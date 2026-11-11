@@ -19314,6 +19314,176 @@ boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *par
 	return derived_make(cache, flags & 0xFF, &recipe, path, pixels, size);
 }
 
+/* (h2_texture_source.c) bytes chain .. chain + size of a derived plain
+bitmap's pixels written into out, made band by band: for a square 32-bit
+bitmap of one level that bitmap_pixels_made only reads (inflates whole) and
+swizzles, which is the pixels of a 2048x2048 sky dome - 16 MB in one block
+the derive arena sometimes had no room for. Its swizzle is the Morton order
+of 64x64 texel tiles one after another, so a band of 64 rows (512 KB of the
+entry, two of its chunks) holds whole tiles, each a run of 16 KB of the
+result; the bands whose tiles lie in the range are read, the rest passed.
+Returns 1 written (out zeroed past total), 0 not a bitmap this makes (the
+whole make then), -1 not made (no room for a band, or the entry short) */
+enum
+{
+	DERIVED_BAND_TILE = 64,
+	DERIVED_BAND_MORE = 64 * 1024
+};
+
+H2_ALIGN static void bitmap_limit_dimensions(struct build const *build, struct bitmap *b, unsigned long limit,
+	struct h2_cache_texture_options *options, boolean *reduced);
+H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y);
+
+H2_ALIGN static unsigned short derived_band_tile_morton[DERIVED_BAND_TILE * DERIVED_BAND_TILE];
+H2_ALIGN static int derived_band_tile_made;
+
+/* whether the recipe is such a bitmap: its size and the entry's skip */
+H2_ALIGN static boolean derived_band_shape(struct h2_cache *cache, struct derived_recipe const *recipe, unsigned long *side,
+	unsigned long *entry_skip, unsigned long *entry_reference, unsigned long *entry_size)
+{
+	struct bitmap b;
+	unsigned long limit = 0;
+	struct h2_cache_texture_options options;
+	boolean reduced = FALSE;
+	struct build *build;
+
+	if (!cache || !h2_cache_is_mcc(cache) || recipe->kind_plus1 != _derived_recipe_plain + 1 || getenv("HALO_H2_NO_BANDS"))
+		return FALSE;
+	derived_plain_bitmap(recipe, &b, &limit);
+	if (b.type != 0 || (b.format != 10 && b.format != 11) || b.width != b.height || b.width < 2 * DERIVED_BAND_TILE ||
+		(b.width & (b.width - 1)))
+		return FALSE;
+	/* (what bitmap_pixels_made does besides: a detail map's scale, a bump map's palette) */
+	if (b.colour_scale > 0.0f || (b.neutral && getenv("HALO_H2_DETAIL_NEUTRAL")) || (b.usage == 5 && b.format == 11) ||
+		b.tile_u > 1)
+		return FALSE;
+	build = calloc(1, offsetof(struct build, shaders));
+	if (!build)
+		return FALSE;
+	build->cache = cache;
+	memset(&options, 0, sizeof(options));
+	bitmap_limit_dimensions(build, &b, limit, &options, &reduced);
+	free(build);
+	if (reduced || options.reduce_log2 || b.mipmaps != 0 || b.width != b.height || b.width > limit || b.height > limit ||
+		b.width < 2 * DERIVED_BAND_TILE || (b.width & (b.width - 1)))
+		return FALSE;
+	*side = b.width;
+	*entry_skip = options.skip;
+	*entry_reference = b.reference;
+	*entry_size = b.size;
+	return TRUE;
+}
+
+/* (h2_texture_source.c) whether a derived entry's pixels can be made by
+bands, and the bytes they come to */
+boolean h2_level_derived_banded(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, unsigned long *total)
+{
+	struct derived_recipe recipe;
+	unsigned long flags, side, skip, reference, size;
+	long k;
+
+	if (!cache || bytes <= H2_TEXTURE_SOURCE_DERIVED_PATH)
+		return FALSE;
+	flags = read32(params);
+	memset(&recipe, 0, sizeof(recipe));
+	recipe.kind_plus1 = (long)((flags >> 8) & 0xFF) + 1;
+	recipe.args[0] = read32(params + 4);
+	for (k = 1; k < DERIVED_ARGS; k++)
+		recipe.args[k] = read32(params + H2_TEXTURE_SOURCE_DERIVED_ARGS + 4 * (k - 1));
+	if (!derived_band_shape(cache, &recipe, &side, &skip, &reference, &size))
+		return FALSE;
+	*total = side * side * 4;
+	return TRUE;
+}
+
+int h2_level_derived_range(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, unsigned long chain,
+	unsigned long wanted, unsigned char *out)
+{
+	struct derived_recipe recipe;
+	unsigned long flags, side, skip, reference, size, total, tiles, band, bands, from, to, tile_texels, x, y;
+	long k;
+	int result = 1;
+
+	if (!cache || bytes <= H2_TEXTURE_SOURCE_DERIVED_PATH || !out)
+		return 0;
+	flags = read32(params);
+	memset(&recipe, 0, sizeof(recipe));
+	recipe.kind_plus1 = (long)((flags >> 8) & 0xFF) + 1;
+	recipe.args[0] = read32(params + 4);
+	for (k = 1; k < DERIVED_ARGS; k++)
+		recipe.args[k] = read32(params + H2_TEXTURE_SOURCE_DERIVED_ARGS + 4 * (k - 1));
+	if (!derived_band_shape(cache, &recipe, &side, &skip, &reference, &size))
+		return 0;
+	total = side * side * 4;
+	if (!derived_band_tile_made)
+	{
+		for (y = 0; y < DERIVED_BAND_TILE; y++)
+			for (x = 0; x < DERIVED_BAND_TILE; x++)
+				derived_band_tile_morton[y * DERIVED_BAND_TILE + x] = (unsigned short)morton(x, y);
+		__atomic_store_n(&derived_band_tile_made, 1, __ATOMIC_RELEASE);
+	}
+	if (chain >= total)
+	{
+		memset(out, 0, wanted);
+		return 1;
+	}
+	from = chain;
+	to = chain + wanted < total ? chain + wanted : total;
+	if (to < chain + wanted)
+		memset(out + (to - chain), 0, chain + wanted - to);
+	tiles = side / DERIVED_BAND_TILE;
+	tile_texels = DERIVED_BAND_TILE * DERIVED_BAND_TILE;
+	bands = tiles;
+	for (band = 0; band < bands && result > 0; band++)
+	{
+		unsigned long tx, row_bytes = side * 4, got = 0;
+		unsigned char *rows = NULL;
+		boolean wanted_band = FALSE;
+
+		/* (the Morton index of the tile; whole tiles of 4096 texels, 16 KB) */
+		for (tx = 0; tx < tiles && !wanted_band; tx++)
+		{
+			unsigned long first = morton(tx, band) * tile_texels * 4;
+
+			wanted_band = first < to && first + tile_texels * 4 > from;
+		}
+		if (!wanted_band)
+			continue;
+		rows = h2_cache_texture_read_span(cache, reference, size, skip + band * DERIVED_BAND_TILE * row_bytes,
+			DERIVED_BAND_TILE * row_bytes, &got);
+		if (!rows || got < DERIVED_BAND_TILE * row_bytes)
+		{
+			free(rows);
+			return -1;
+		}
+		for (tx = 0; tx < tiles; tx++)
+		{
+			unsigned long first = morton(tx, band) * tile_texels * 4, b;
+
+			if (first >= to || first + tile_texels * 4 <= from)
+				continue;
+			for (y = 0; y < DERIVED_BAND_TILE; y++)
+			{
+				unsigned char const *source = rows + y * row_bytes + tx * DERIVED_BAND_TILE * 4;
+
+				for (x = 0; x < DERIVED_BAND_TILE; x++)
+				{
+					unsigned long at = first + 4UL * derived_band_tile_morton[y * DERIVED_BAND_TILE + x];
+
+					if (at >= from && at + 4 <= to)
+						memcpy(out + (at - from), source + 4 * x, 4);
+					else if (at < to && at + 4 > from)
+						for (b = 0; b < 4; b++)
+							if (at + b >= from && at + b < to)
+								out[at + b - from] = source[4 * x + b];
+				}
+			}
+		}
+		free(rows);
+	}
+	return result;
+}
+
 /* (level_make) the bitmaps left out of the level: their record, the
 derived ones' parameters after it */
 struct dat_record

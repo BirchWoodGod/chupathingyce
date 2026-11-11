@@ -252,6 +252,13 @@ void *h2_cache_texture_read_options(
 	unsigned long size,
 	struct h2_cache_texture_options const *options,
 	unsigned long *out_size);
+void *h2_cache_texture_read_span(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long skip,
+	unsigned long most,
+	unsigned long *out_size);
 void *h2_cache_texture_read_window(
 	struct h2_cache *cache,
 	unsigned long reference,

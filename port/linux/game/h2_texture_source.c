@@ -45,6 +45,9 @@ int halo_thread_index(void);
 int halo_game_thread_index(void);
 boolean h2_level_derived_pixels(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, int tail,
 	unsigned char **pixels, unsigned long *size);
+boolean h2_level_derived_banded(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, unsigned long *total);
+int h2_level_derived_range(struct h2_cache *cache, unsigned char const *params, unsigned long bytes, unsigned long chain,
+	unsigned long wanted, unsigned char *out);
 unsigned long long vita_host_time_us(void);
 /* (platform.h) the memory a read is about to write marked written - as
 xbox_files.c's reads do - so that a texture decoded from those addresses
@@ -76,6 +79,11 @@ enum
 	/* (a characters' map made ahead counts as read this many reads ahead) */
 	DERIVED_AHEAD_READS = 4096,
 	DERIVED_SLOTS = 64,
+	/* (a derived bitmap this big or more, made by bands where it can be: a 16 MB sky dome made whole took a block of the
+	derive arena that the play's user RAM sometimes could not give - the read then tried again for ever) */
+	DERIVED_BAND_MINIMUM = 1024 * 1024,
+	/* (a read of a request that made nothing: tried again this many times - half a second apart - then failed) */
+	DERIVED_TRIES_REQUEST = 24,
 	WORKERS_MAXIMUM = 4
 };
 
@@ -94,6 +102,7 @@ struct parked_read
 	long tries;                       /* (made and not: tried again, the memory let go first) */
 	unsigned long long not_before_us; /* (tried again no sooner) */
 	boolean ahead;                    /* (derived_characters_ahead's: kept past the LRU's next turns) */
+	boolean band;                     /* (the whole make failed: made by bands, h2_level_derived_range) */
 };
 
 struct derived_slot
@@ -128,7 +137,7 @@ static struct
 	unsigned long retries;
 	struct derived_slot slots[DERIVED_SLOTS];
 	unsigned long kept_bytes, kept_limit, kept_peak;
-	unsigned long derived_made, derived_hits, derived_failed;
+	unsigned long derived_made, derived_hits, derived_failed, derived_banded, derived_banded_failed;
 	unsigned long long derived_us;
 	struct parked_read parked[PARKED_MAXIMUM];
 	long parked_count;
@@ -323,6 +332,7 @@ void h2_texture_source_unloaded(void)
 	h2_texture_source.worst_make_us = 0;
 	h2_texture_source.kept_bytes = h2_texture_source.kept_peak = 0;
 	h2_texture_source.derived_made = h2_texture_source.derived_hits = h2_texture_source.derived_failed = 0;
+	h2_texture_source.derived_banded = h2_texture_source.derived_banded_failed = 0;
 	h2_texture_source.parked_total = 0;
 	h2_texture_source.tails_held_reads = 0;
 	h2_texture_source.derived_us = 0;
@@ -1017,6 +1027,7 @@ static boolean derived_park(long tag_index, long offset, long size, void *buffer
 	p->tries = 0;
 	p->not_before_us = 0;
 	p->ahead = FALSE;
+	p->band = FALSE;
 	h2_texture_source.parked_total++;
 	pthread_cond_signal(&source_wake);
 	return TRUE;
@@ -1186,6 +1197,63 @@ static void derived_characters_ahead(void)
 		platform_log("h2 textures: %ld characters' multipurpose maps made ahead from the load on", queued);
 }
 
+/* (the lock not held) bytes chain .. chain + size of a derived entry made by bands into buffer: 1 made, 0 not a bitmap that
+can be, -1 not made (no room, the entry short) */
+static int derived_band_into(struct dat_entry const *e, struct h2_cache *cache, unsigned long chain, unsigned long size, void *buffer)
+{
+	unsigned long total = 0;
+	int r;
+
+	if (!cache || !buffer || e->kept < DERIVED_BAND_MINIMUM ||
+		!h2_level_derived_banded(cache, h2_texture_source.params + e->reference, e->bytes, &total) || total != e->kept)
+		return 0;
+	r = h2_level_derived_range(cache, h2_texture_source.params + e->reference, e->bytes, chain, size, buffer);
+	/* (HALO_H2_BAND_CHECK=1: what was made, against the whole make's) */
+	if (r > 0 && getenv("HALO_H2_BAND_CHECK") && atoi(getenv("HALO_H2_BAND_CHECK")) > 0)
+	{
+		unsigned char *pixels = NULL;
+		unsigned long made = 0;
+		boolean same = FALSE;
+
+		if (h2_level_derived_pixels(cache, h2_texture_source.params + e->reference, e->bytes, 0, &pixels, &made) && made == e->kept)
+		{
+			unsigned long n = size < made - chain ? size : made - chain;
+
+			same = !memcmp(pixels + chain, buffer, n);
+		}
+		platform_log("h2 textures: band check %s: %lu bytes at %lu of %lu: %s", derived_path(e), size, chain, e->kept,
+			same ? "the same as the whole make" : (pixels ? "NOT THE SAME" : "the whole make not made"));
+		/* (=2: and ranges of other shapes - unaligned, a chunk's, across tiles', past the end - against it) */
+		if (pixels && made == e->kept && atoi(getenv("HALO_H2_BAND_CHECK")) >= 2)
+		{
+			static unsigned long const at[] = { 0, 1, 3, 4093, 16384, 16385, 262144, 524288 - 7, 4000000, 8388608 + 5, 16777216 - 100, 16777216 - 4 };
+			static unsigned long const length[] = { 1, 2, 4, 5, 16384, 20000, 262144, 600000, 1048576, 3000000 };
+			unsigned long i, j, bad = 0, tried = 0;
+			unsigned char *again;
+
+			for (i = 0; i < sizeof(at) / sizeof(*at); i++)
+				for (j = 0; j < sizeof(length) / sizeof(*length); j++)
+				{
+					unsigned long n = length[j], want = n < made - at[i] ? n : made - at[i];
+
+					again = malloc(n);
+					if (!again)
+						continue;
+					memset(again, 0x5A, n);
+					if (h2_level_derived_range(cache, h2_texture_source.params + e->reference, e->bytes, at[i], n, again) <= 0 ||
+						memcmp(again, pixels + at[i], want) || (want < n && again[want] != 0))
+						bad++;
+					tried++;
+					free(again);
+				}
+			platform_log("h2 textures: band check %s: %lu ranges of other shapes, %lu not the same", derived_path(e), tried, bad);
+		}
+		if (pixels)
+			free(pixels);
+	}
+	return r;
+}
+
 static void *worker_main(void *argument)
 {
 	static long idle_ms = -1, view_limit_kb = -1;
@@ -1301,7 +1369,28 @@ static void *worker_main(void *argument)
 					continue;
 				}
 			}
-			if (!pixels)
+			/* (a big plain bitmap: made by bands into the reader's buffer, no block of its size; one with a sum - checked
+			against the builder's - only after the whole make failed) */
+			if (!pixels && p.buffer && p.size > 0 && (!e->sum || p.band) && e->kept >= DERIVED_BAND_MINIMUM)
+			{
+				int band;
+
+				h2_texture_source.making[index] = e;
+				pthread_mutex_unlock(source_lock());
+				if (!view && h2_texture_source.base)
+					view = h2_cache_open_view(h2_texture_source.base, 0);
+				band = derived_band_into(e, view, (unsigned long)p.offset - e->offset, (unsigned long)p.size, p.buffer);
+				pthread_mutex_lock(source_lock());
+				h2_texture_source.making[index] = NULL;
+				if (band > 0)
+				{
+					ok = TRUE;
+					h2_texture_source.derived_banded++;
+				}
+				else if (band < 0)
+					h2_texture_source.derived_banded_failed++;
+			}
+			if (!pixels && !ok)
 			{
 				h2_texture_source.making[index] = e;
 				pthread_mutex_unlock(source_lock());
@@ -1348,7 +1437,8 @@ static void *worker_main(void *argument)
 					fails after a few tries) */
 					h2_texture_source.derived_failed++;
 					p.tries++;
-					if ((p.request && p.tries < 600) || (p.done && p.tries < 5) || (!p.request && !p.done && p.tries < 3))
+					p.band = TRUE;
+					if ((p.request && p.tries < DERIVED_TRIES_REQUEST) || (p.done && p.tries < 5) || (!p.request && !p.done && p.tries < 3))
 					{
 						p.not_before_us = vita_host_time_us() + (p.done ? 100000ULL : 500000ULL);
 						h2_texture_source.parked[h2_texture_source.parked_count++] = p;
@@ -1356,6 +1446,8 @@ static void *worker_main(void *argument)
 						pthread_cond_broadcast(&source_done);
 						continue;
 					}
+					platform_log("h2 textures: derived %s given up after %ld tries (the read fails: the texture is drawn without it)",
+						derived_path(e), p.tries);
 				}
 			}
 			if (pixels && p.buffer && (unsigned long)p.offset - e->offset < e->kept)
@@ -1625,6 +1717,9 @@ void h2_texture_source_report(void)
 				h2_texture_source.tails_made, h2_texture_source.tails_held_reads, tails_current.count, tails_current.bytes / 1024);
 		platform_log("h2 textures: textures.dat: %lu reads, %lu KB, %lu chunks inflated, %lu ms", h2_texture_source.reads,
 			h2_texture_source.read_bytes / 1024, h2_texture_source.chunks_inflated, (unsigned long)(h2_texture_source.read_us / 1000));
+		if (h2_texture_source.derived_banded || h2_texture_source.derived_banded_failed)
+			platform_log("h2 textures: derived by bands (no block of the bitmap's size): %lu reads made, %lu not",
+				h2_texture_source.derived_banded, h2_texture_source.derived_banded_failed);
 		if (h2_texture_source.derived_made || h2_texture_source.derived_failed)
 			platform_log("h2 textures: derived: %lu made in %lu ms (the slowest %lu ms), %lu read kept, %lu not made; %lu KB kept "
 				"(%lu KB at most); %lu reads parked for the worker (%lu tried again), its view of the map opened %lu times "
