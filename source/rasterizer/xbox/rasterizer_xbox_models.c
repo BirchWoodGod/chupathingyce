@@ -134,7 +134,7 @@ it with render_model's split), in the frames fine_profile.h picks */
 #endif
 void platform_log(const char *format, ...);
 static int model_part_profile_on = -1;
-static unsigned long long model_part_profile_us[5];
+static unsigned long long model_part_profile_us[6];
 static unsigned long model_part_profile_parts;
 /* (Halo 2 materials' per-pixel passes, rasterizer_model_h2_pass: the states
 before them, each pass's program values, each pass's draw, the states after;
@@ -145,10 +145,21 @@ static unsigned long h2_pass_profile_calls, h2_pass_profile_draws;
 #define MODEL_PART_NOW() (MODEL_PART_PROFILE_ON() ? halo_fine_render_now() : 0)
 #define H2_PASS_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); h2_pass_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
 #define MODEL_PART_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); model_part_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
+extern unsigned char halo_texture_bind_profile;
+extern unsigned long long halo_texture_bind_us[3];
+extern unsigned long halo_texture_bind_counts[5];
 void halo_model_part_profile_report(unsigned long frames)
 {
 	if (model_part_profile_on > 0 && frames)
 	{
+		platform_log("texture binds (all passes, a frame): rasterizer_set_texture %.1f calls %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
+			(double)halo_texture_bind_counts[0] / frames, halo_texture_bind_us[0] / 1000.0 / frames,
+			model_part_profile_us[5] / 1000.0 / frames,
+			halo_texture_bind_us[1] / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
+			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] / 1000.0 / frames,
+			(double)halo_texture_bind_counts[3] / frames, (double)halo_texture_bind_counts[4] / frames);
+		memset(halo_texture_bind_us, 0, sizeof(halo_texture_bind_us));
+		memset(halo_texture_bind_counts, 0, sizeof(halo_texture_bind_counts));
 		platform_log("model part split (ms/frame over %.1f parts/frame): textures+states %.2f shader+math %.2f constants %.2f pre-draw %.2f draw %.2f",
 			(double)model_part_profile_parts / frames, model_part_profile_us[0] / 1000.0 / frames, model_part_profile_us[1] / 1000.0 / frames,
 			model_part_profile_us[2] / 1000.0 / frames, model_part_profile_us[3] / 1000.0 / frames, model_part_profile_us[4] / 1000.0 / frames);
@@ -2407,12 +2418,13 @@ void _rasterizer_model_draw(
 	real self_illumination_phase;
 	real self_illumination_animation_fraction;
 #ifdef HALO_LINUX
-	unsigned long long part_from;
+	unsigned long long part_from, part_binds_from;
 	short part_vertex_type;
 	boolean set_static_states = TRUE;
 
-	if (model_part_profile_on < 0) { const char *e = getenv("HALO_RENDER_PROFILE"); model_part_profile_on = e && atoi(e) != 0; }
+	if (model_part_profile_on < 0) { const char *e = getenv("HALO_RENDER_PROFILE"); model_part_profile_on = e && atoi(e) != 0; halo_texture_bind_profile = (unsigned char)(model_part_profile_on > 0); }
 	part_from = MODEL_PART_NOW();
+	part_binds_from = halo_texture_bind_us[0];
 	if (MODEL_PART_PROFILE_ON())
 		model_part_profile_parts++;
 #endif
@@ -2993,6 +3005,7 @@ void _rasterizer_model_draw(
 
 #ifdef HALO_LINUX
 				MODEL_PART_ADD(0, part_from);
+				model_part_profile_us[5] += halo_texture_bind_us[0] - part_binds_from;
 #endif
 				rasterizer_set_vertex_shader_permutation(
 					_rasterizer_vertex_shader_model,

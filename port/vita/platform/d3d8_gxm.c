@@ -11254,6 +11254,19 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			&h2_hud_text_stats_draws ? h2_hud_text_stats_draws / 60.0 : 0.0,
 			&h2_font_remakes ? h2_font_remakes : 0UL, &h2_font_repoints ? h2_font_repoints : 0UL,
 			&h2_font_missing ? h2_font_missing : 0UL);
+		{
+			extern unsigned long h2_hud_text_cache_hits __attribute__((weak)), h2_hud_text_cache_checked __attribute__((weak));
+			extern unsigned long h2_hud_text_cache_differed __attribute__((weak));
+			extern unsigned long long h2_hud_text_stats_us __attribute__((weak));
+
+			if (&h2_hud_text_cache_hits && &h2_hud_text_stats_us)
+			{
+				platform_log("Halo 2's HUD text a frame: %.1f strings from the kept quads, %.3f ms in the stroke font; checked %lu, %lu different",
+					h2_hud_text_cache_hits / 60.0, h2_hud_text_stats_us / 60000.0, h2_hud_text_cache_checked, h2_hud_text_cache_differed);
+				h2_hud_text_cache_hits = 0;
+				h2_hud_text_stats_us = 0;
+			}
+		}
 		if (&h2_hud_text_stats_strings)
 			h2_hud_text_stats_strings = h2_hud_text_stats_quads = h2_hud_text_stats_draws = 0;
 		rasterizer_text_stats_us = 0;

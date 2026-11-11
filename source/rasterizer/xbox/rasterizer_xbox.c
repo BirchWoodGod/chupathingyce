@@ -2370,7 +2370,40 @@ static D3DBaseTexture *rasterizer_texture_streamed(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port) HALO_RENDER_PROFILE's texture-bind split, in the frames the fine
+timers run (models.c turns it on with its model part split and reports it):
+rasterizer_set_texture's calls and time, the binds of a bitmap bound
+already this frame, and the texture cache lookups (the rest) and their time */
+#include "fine_profile.h"
+unsigned char halo_texture_bind_profile;
+unsigned long long halo_texture_bind_us[3];
+unsigned long halo_texture_bind_counts[5];
+#define TEXTURE_BIND_PROFILE_ON() (halo_texture_bind_profile && halo_fine_render_on)
+#endif
+
+static boolean rasterizer_set_texture_bitmap_data_inner(
+	short stage,
+	struct bitmap_data const *bitmap);
+
 boolean rasterizer_set_texture_bitmap_data(
+	short stage,
+	struct bitmap_data const *bitmap)
+{
+#ifdef HALO_LINUX
+	if (TEXTURE_BIND_PROFILE_ON())
+	{
+		unsigned long long from = halo_fine_render_now();
+		boolean result = rasterizer_set_texture_bitmap_data_inner(stage, bitmap);
+
+		halo_texture_bind_us[1] += halo_fine_render_now() - from;
+		return result;
+	}
+#endif
+	return rasterizer_set_texture_bitmap_data_inner(stage, bitmap);
+}
+
+static boolean rasterizer_set_texture_bitmap_data_inner(
 	short stage,
 	struct bitmap_data const *bitmap)
 {
@@ -2400,8 +2433,12 @@ boolean rasterizer_set_texture_bitmap_data(
 			(bitmap->cache_block_index != NONE || !TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit, the private enum of bitmaps.c */)))
 		{
 			IDirect3DDevice8_SetTexture(global_d3d_device, stage, bound[slot].texture);
+			if (TEXTURE_BIND_PROFILE_ON())
+				halo_texture_bind_counts[1]++;
 			return TRUE;
 		}
+		if (TEXTURE_BIND_PROFILE_ON())
+			halo_texture_bind_counts[2]++;
 #endif
 
 		profile_texture_start();
@@ -2409,7 +2446,14 @@ boolean rasterizer_set_texture_bitmap_data(
 		{
 			boolean stand_in_used = FALSE;
 
+			unsigned long long streamed_from = TEXTURE_BIND_PROFILE_ON() ? halo_fine_render_now() : 0;
+
 			d3d_texture = rasterizer_texture_streamed(bitmap, &stand_in_used);
+			if (streamed_from)
+			{
+				halo_texture_bind_us[2] += halo_fine_render_now() - streamed_from;
+				halo_texture_bind_counts[d3d_texture && bitmap->cache_block_index == NONE ? 3 : 4]++;
+			}
 			if (!d3d_texture)
 				d3d_texture = _texture_cache_bitmap_get_hardware_format(bitmap, TRUE, TRUE);
 			profile_texture_end();
@@ -2525,7 +2569,35 @@ boolean rasterizer_set_texture_direct_non_blocking(
 	return texture_pending;
 }
 
+static union point2d *rasterizer_set_texture_inner(
+	short stage,
+	short type,
+	short usage,
+	long bitmap_definition_index,
+	short bitmap_sequence_index);
+
 union point2d *rasterizer_set_texture(
+	short stage,
+	short type,
+	short usage,
+	long bitmap_definition_index,
+	short bitmap_sequence_index)
+{
+#ifdef HALO_LINUX
+	if (TEXTURE_BIND_PROFILE_ON())
+	{
+		unsigned long long from = halo_fine_render_now();
+		union point2d *result = rasterizer_set_texture_inner(stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+
+		halo_texture_bind_us[0] += halo_fine_render_now() - from;
+		halo_texture_bind_counts[0]++;
+		return result;
+	}
+#endif
+	return rasterizer_set_texture_inner(stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+}
+
+static union point2d *rasterizer_set_texture_inner(
 	short stage,
 	short type,
 	short usage,

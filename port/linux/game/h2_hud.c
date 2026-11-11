@@ -15,6 +15,7 @@ the screen in four mirrored quarters, dim, red).
 
 #include "cseries.h"
 #include "h2_hud.h"
+#include "render_epoch.h"
 #include "h2_emblem.h"
 #include "h2_player_models.h"
 #include "h2_level.h"
@@ -1254,6 +1255,9 @@ unsigned long h2_hud_text_stats_strings, h2_hud_text_stats_quads, h2_hud_text_st
 
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 enum { H2_HUD_FONT_QUADS = 256 };
+/* (the batches drawn so far: h2_hud_font_draw's cache keeps a string only
+if none was drawn while its quads were worked out) */
+static unsigned long h2_hud_font_flush_count;
 static struct
 {
 	struct bitmap_data *white;
@@ -1274,6 +1278,7 @@ static void h2_hud_font_flush(void)
 		parameters.framebuffer_blend_function = 0;
 		parameters.map[0] = h2_hud_font_quads.white;
 		rasterizer_psuedo_dynamic_screen_quads_draw(&parameters, h2_hud_font_quads.vertices, h2_hud_font_quads.count);
+		h2_hud_font_flush_count++;
 		h2_hud_text_stats_quads += h2_hud_font_quads.count;
 		h2_hud_text_stats_draws++;
 	}
@@ -1358,13 +1363,142 @@ static void h2_hud_font_stroke(struct bitmap_data *white, real const (*points)[2
 	}
 }
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (perf/vita-draw-cost) a string's stroke quads kept while it is drawn the
+same: the same text, point, height, justification, colour, tracking and
+white bitmap make the same quads (h2_hud_font_draw is a pure function of
+them), so they are copied into the batch instead of worked out again (the
+miters' square roots and divides, ~250 quads a frame in a game's HUD).
+Only a string whose quads fit one batch is kept: drawn from the copy it is
+the one draw it was. HALO_HUD_TEXT_CACHE=0 works every string out as
+before (re-read at @set); =2 works it out and compares it with the copy
+(logged when they differ, then the worked-out quads are drawn). */
+enum { H2_HUD_TEXT_CACHE_ENTRIES = 8, H2_HUD_TEXT_CACHE_QUADS = 128, H2_HUD_TEXT_CACHE_TEXT = 32 };
+struct h2_hud_text_cache_entry
+{
+	char text[H2_HUD_TEXT_CACHE_TEXT];
+	unsigned long x, y, height, tracking;    /* (the reals' bits) */
+	long justification;
+	pixel32 color;
+	struct bitmap_data *white;
+	unsigned long generation;               /* (the map's: h2_hud_text_cache_generation) */
+	unsigned long used;                     /* (LRU clock; 0 = empty) */
+	long count;
+	struct dynamic_screen_vertex vertices[H2_HUD_TEXT_CACHE_QUADS * 4];
+};
+static struct h2_hud_text_cache_entry *h2_hud_text_cache;
+static unsigned long h2_hud_text_cache_clock;
+/* (HALO_GPU_STATS's "text a frame": strings drawn from the copy, and the
+check mode's strings compared / different) */
+unsigned long h2_hud_text_cache_hits, h2_hud_text_cache_checked, h2_hud_text_cache_differed;
+/* (HALO_GPU_STATS: the stroke font's time, h2_hud_font_draw's calls) */
+unsigned long long h2_hud_text_stats_us;
+unsigned long long vita_host_time_us(void);
+
+static unsigned long h2_hud_real_bits(real value)
+{
+	unsigned long bits;
+
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+static int h2_hud_text_cache_mode(void)
+{
+	char const *setting = HALO_ENV_ONCE("HALO_HUD_TEXT_CACHE");
+
+	return setting ? atoi(setting) : 1;
+}
+
+static struct h2_hud_text_cache_entry *h2_hud_text_cache_find(char const *text, real x, real y, real height, long justification,
+	pixel32 color, real tracking, struct bitmap_data *white, boolean *found)
+{
+	extern unsigned long halo_map_generation;
+	struct h2_hud_text_cache_entry *entry, *oldest = NULL;
+	unsigned long bx = h2_hud_real_bits(x), by = h2_hud_real_bits(y), bh = h2_hud_real_bits(height), bt = h2_hud_real_bits(tracking);
+	long i;
+
+	*found = FALSE;
+	if (strlen(text) >= H2_HUD_TEXT_CACHE_TEXT)
+		return NULL;
+	if (!h2_hud_text_cache && !(h2_hud_text_cache = calloc(H2_HUD_TEXT_CACHE_ENTRIES, sizeof(*h2_hud_text_cache))))
+		return NULL;
+	for (i = 0; i < H2_HUD_TEXT_CACHE_ENTRIES; i++)
+	{
+		entry = &h2_hud_text_cache[i];
+		if (entry->used && entry->generation == halo_map_generation && entry->white == white && entry->x == bx &&
+			entry->y == by && entry->height == bh && entry->tracking == bt && entry->justification == justification &&
+			entry->color == color && !strcmp(entry->text, text))
+		{
+			entry->used = ++h2_hud_text_cache_clock;
+			*found = TRUE;
+			return entry;
+		}
+		if (!oldest || entry->used < oldest->used)
+			oldest = entry;
+	}
+	/* (the oldest is made this string's: filled as its quads are worked out) */
+	strcpy(oldest->text, text);
+	oldest->x = bx, oldest->y = by, oldest->height = bh, oldest->tracking = bt;
+	oldest->justification = justification;
+	oldest->color = color;
+	oldest->white = white;
+	oldest->generation = halo_map_generation;
+	oldest->used = 0;
+	oldest->count = 0;
+	return oldest;
+}
+#endif
+
 /* a text in the stroke font (tracking: more space between letters, in cap heights): its cap top at y, its cap height in pixels, justified
 (0 left, 1 centred, 2 right) about x; color's alpha its */
+static void h2_hud_font_draw_timed(char const *text, real x, real y, real height, long justification, pixel32 color, real tracking);
+
 static void h2_hud_font_draw(char const *text, real x, real y, real height, long justification, pixel32 color, real tracking)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (HALO_ENV_ONCE("HALO_GPU_STATS"))
+	{
+		unsigned long long from = vita_host_time_us();
+
+		h2_hud_font_draw_timed(text, x, y, height, justification, color, tracking);
+		h2_hud_text_stats_us += vita_host_time_us() - from;
+		return;
+	}
+#endif
+	h2_hud_font_draw_timed(text, x, y, height, justification, color, tracking);
+}
+
+static void h2_hud_font_draw_timed(char const *text, real x, real y, real height, long justification, pixel32 color, real tracking)
 {
 	long white_tag = h2_hud_tag("h2\\hud\\white");
 	struct bitmap_data *white = white_tag != NONE ? h2_hud_bitmap(white_tag) : NULL;
-	real width = h2_hud_font_width(text, height, tracking);
+	real width;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	int cache_mode = white ? h2_hud_text_cache_mode() : 0;
+	boolean cached = FALSE;
+	struct h2_hud_text_cache_entry *entry = cache_mode ?
+		h2_hud_text_cache_find(text, x, y, height, justification, color, tracking, white, &cached) : NULL;
+
+	if (entry && cached && cache_mode != 2)
+	{
+		/* (the batch is empty here: every drawer of strokes flushes after) */
+		h2_hud_font_flush();
+		h2_hud_text_stats_strings++;
+		h2_hud_text_cache_hits++;
+		h2_hud_font_quads.white = white;
+		memcpy(h2_hud_font_quads.vertices, entry->vertices, (size_t)entry->count * 4 * sizeof(struct dynamic_screen_vertex));
+		h2_hud_font_quads.count = entry->count;
+		h2_hud_font_flush();
+		return;
+	}
+	unsigned long flushes_from;
+
+	if (entry)
+		h2_hud_font_flush();
+	flushes_from = h2_hud_font_flush_count;
+#endif
+	width = h2_hud_font_width(text, height, tracking);
 
 	if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 30) == 0)
 		platform_log("h2 hud font: \"%s\" at %.1f %.1f height %.1f width %.1f white %ld %s", text, x, y, height, width, white_tag, white ? "ok" : "NO BITMAP");
@@ -1395,6 +1529,30 @@ static void h2_hud_font_draw(char const *text, real x, real y, real height, long
 		}
 		x += (h2_font_glyphs[glyph].advance + tracking) * height;
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	/* (the quads worked out: kept while they are the one batch they began
+	as - none flushed on the way, so the batch holds them all) */
+	if (entry && h2_hud_font_flush_count == flushes_from && h2_hud_font_quads.count <= H2_HUD_TEXT_CACHE_QUADS)
+	{
+		if (cached)
+		{
+			h2_hud_text_cache_checked++;
+			if (entry->count != h2_hud_font_quads.count || memcmp(entry->vertices, h2_hud_font_quads.vertices,
+				(size_t)entry->count * 4 * sizeof(struct dynamic_screen_vertex)))
+			{
+				if (h2_hud_text_cache_differed++ < 8)
+					platform_log("h2 hud text cache: \"%s\" differs from its copy (%ld quads, kept %ld)", entry->text,
+						h2_hud_font_quads.count, entry->count);
+			}
+		}
+		else
+		{
+			memcpy(entry->vertices, h2_hud_font_quads.vertices, (size_t)h2_hud_font_quads.count * 4 * sizeof(struct dynamic_screen_vertex));
+			entry->count = h2_hud_font_quads.count;
+			entry->used = ++h2_hud_text_cache_clock;
+		}
+	}
+#endif
 	h2_hud_font_flush();
 }
 
