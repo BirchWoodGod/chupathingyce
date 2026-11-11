@@ -682,6 +682,31 @@ float halo_brightness_curve(void);
 /* the curve the next blit_texture applies (0: none) */
 static float blit_curve;
 
+/* (perf/h2-render-cost) a ring's size from its setting, KB (64 KB..16 MB), else the default */
+static unsigned int ring_size_setting(const char *name, unsigned int fallback)
+{
+	const char *setting = getenv(name);
+	long kilobytes = setting && *setting ? atol(setting) : 0;
+
+	if (kilobytes < 64 || kilobytes > 16384)
+		return fallback;
+	log_line("gxm: %s %ld KB", name, kilobytes);
+	return (unsigned int)kilobytes * 1024;
+}
+
+/* HALO_GXM_DRAW_STALLS=1: each sceGxmDraw of the worker's draws timed, those
+of 100 us and more counted as waits for a full ring (logged with the "gxm:
+300 frames" line) */
+static struct { unsigned long draws, stalls; unsigned long long us, stall_us; } draw_stall_stats;
+static int draw_stalls_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("HALO_GXM_DRAW_STALLS") && atoi(getenv("HALO_GXM_DRAW_STALLS")) != 0;
+	return on;
+}
+
 int vgxm_initialize(void *arena, unsigned long arena_size)
 {
 	SceGxmInitializeParams initialize;
@@ -720,9 +745,16 @@ int vgxm_initialize(void *arena, unsigned long arena_size)
 	gxm.notification = sceGxmGetNotificationRegion();
 	*gxm.notification = 0;
 
-	if (!block_allocate(&gxm.vdm_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE, 1, "vdm ring") ||
-		!block_allocate(&gxm.vertex_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE, 1, "vertex ring") ||
-		!block_allocate(&gxm.fragment_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE, 1, "fragment ring") ||
+	/* (perf/h2-render-cost) HALO_GXM_VDM_RING_KB, HALO_GXM_VERTEX_RING_KB,
+	HALO_GXM_FRAGMENT_RING_KB: the immediate context's rings (default the SDK's
+	128, 2048, 512 KB); a ring a scene fills makes sceGxmDraw wait for the GPU
+	to drain it (HALO_GXM_DRAW_STALLS counts those waits) */
+	if (!block_allocate(&gxm.vdm_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			ring_size_setting("HALO_GXM_VDM_RING_KB", SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE), 1, "vdm ring") ||
+		!block_allocate(&gxm.vertex_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			ring_size_setting("HALO_GXM_VERTEX_RING_KB", SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE), 1, "vertex ring") ||
+		!block_allocate(&gxm.fragment_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			ring_size_setting("HALO_GXM_FRAGMENT_RING_KB", SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE), 1, "fragment ring") ||
 		!block_allocate(&gxm.fragment_usse_ring, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, 0, "fragment usse ring"))
 		return -1;
 	sceGxmMapFragmentUsseMemory(gxm.fragment_usse_ring.base, gxm.fragment_usse_ring.size, &gxm.fragment_usse_offset);
@@ -4083,8 +4115,24 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		gxm.scene_draws++;
 		return;
 	}
-	sceGxmDraw(gxm.context, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16, draw->indices,
-		(unsigned int)draw->index_count);
+	if (draw_stalls_on())
+	{
+		unsigned long long from = sceKernelGetProcessTimeWide(), took;
+
+		sceGxmDraw(gxm.context, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16, draw->indices,
+			(unsigned int)draw->index_count);
+		took = sceKernelGetProcessTimeWide() - from;
+		draw_stall_stats.draws++;
+		draw_stall_stats.us += took;
+		if (took >= 100)
+		{
+			draw_stall_stats.stalls++;
+			draw_stall_stats.stall_us += took;
+		}
+	}
+	else
+		sceGxmDraw(gxm.context, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16, draw->indices,
+			(unsigned int)draw->index_count);
 	gxm.scene_draws++;
 }
 
@@ -6602,6 +6650,13 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 			log_line("gxm: %u frames in %llu ms: %.2f ms/frame waiting for the GPU, %.1f scenes/frame (%.1f splits), ring %u KB; present: end-scene %.2f begin-display %.2f blit+end %.2f queue %.2f ms/frame",
 				frames, elapsed / 1000, waited / 1000.0 / frames, (double)gxm_scene_count / frames, (double)gxm_scene_splits / frames, gxm.ring_offset_peak / 1024,
 				present_step_us[0] / 1000.0 / frames, present_step_us[1] / 1000.0 / frames, present_step_us[2] / 1000.0 / frames, present_step_us[3] / 1000.0 / frames);
+			if (draw_stalls_on() && draw_stall_stats.draws)
+			{
+				log_line("gxm draw stalls (a frame): %.1f draws, %.1f us each; %.2f of 100 us and more, %.2f ms in them",
+					(double)draw_stall_stats.draws / frames, (double)draw_stall_stats.us / draw_stall_stats.draws,
+					(double)draw_stall_stats.stalls / frames, draw_stall_stats.stall_us / 1000.0 / frames);
+				memset(&draw_stall_stats, 0, sizeof(draw_stall_stats));
+			}
 			/* (a session's memory as it goes: the C heap, which the game,
 			the system's libraries and the shader compiler share, and the
 			programs) */
