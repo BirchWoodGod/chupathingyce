@@ -520,6 +520,8 @@ struct ngs_voice_info
 	uint32_t num_outputs;
 	uint32_t num_patches_per_output;
 	uint32_t update_passed;
+	/* (room: the firmware's structure may be longer than the emulator's) */
+	uint32_t reserved[26];
 };
 
 struct ngs_player_states
@@ -530,6 +532,7 @@ struct ngs_player_states
 	int32_t bytes_since_key_on;
 	int32_t samples_total;
 	int32_t bytes_total;
+	int32_t reserved[26];
 };
 
 static struct
