@@ -77,6 +77,10 @@ the Forge menu opens instead (forge.xml), as before. The art is this folder's ow
 	<widget name="h3/mppause/resume" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="3" string_list="h3/mppause_text" string_index="0">
 		<on event="a" close="all"/>
 	</widget>
+	<!-- (Ark Editor, editor6: a game played from the editor - its words and whether it is shown, port h3 mp pause) -->
+	<widget name="h3/mppause/editor" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="3">
+		<on event="a" run="port forge editor back" close="all"/>
+	</widget>
 	<widget name="h3/mppause/players" type="text" width="220" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3" string_list="h3/mppause_text" string_index="1">
 		<on event="a" open="h3/players/screen"/>
 	</widget>
@@ -95,16 +99,18 @@ the Forge menu opens instead (forge.xml), as before. The art is this folder's ow
 	<widget name="h3/mppause/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<data input="port h3 mp pause"/>
 		<child widget="h3/mppause/resume" x="0" y="0"/>
-		<child widget="h3/mppause/players" x="0" y="24"/>
-		<child widget="h3/mppause/settings" x="0" y="48"/>
-		<child widget="h3/mppause/party" x="0" y="72"/>
-		<child widget="h3/mppause/leave" x="0" y="96"/>
-		<child widget="h3/mppause/end" x="0" y="120"/>
+		<child widget="h3/mppause/editor" x="0" y="24"/>
+		<child widget="h3/mppause/players" x="0" y="48"/>
+		<child widget="h3/mppause/settings" x="0" y="72"/>
+		<child widget="h3/mppause/party" x="0" y="96"/>
+		<child widget="h3/mppause/leave" x="0" y="120"/>
+		<child widget="h3/mppause/end" x="0" y="144"/>
 	</widget>
 
 	<!-- (the column behind the rows: one for four, one for five, as many as are shown) -->
 	<widget name="h3/mppause/column_4" left="48" top="112" width="236" height="112" bitmap="h3/column"/>
 	<widget name="h3/mppause/column_5" left="48" top="112" width="236" height="136" bitmap="h3/column"/>
+	<widget name="h3/mppause/column_6" left="48" top="112" width="236" height="160" bitmap="h3/column"/>
 	<widget name="h3/mppause/title" type="text" left="56" top="49" width="540" height="26" font="h3/font_title" color="#FFF4F4F4"/>
 	<widget name="h3/mppause/rules" type="text" left="56" top="88" width="320" height="16" font="h3/font_small" color="#FF9FB6CC"/>
 	<widget name="h3/mppause/count" type="text" left="380" top="92" width="200" height="16" font="h3/font_small" color="#FFEEF2F6"/>
@@ -122,6 +128,7 @@ the Forge menu opens instead (forge.xml), as before. The art is this folder's ow
 		<child widget="h3/pause/nameplate"/>
 		<child widget="h3/mppause/column_4"/>
 		<child widget="h3/mppause/column_5"/>
+		<child widget="h3/mppause/column_6"/>
 		<child widget="h3/pause/objectives_panel"/>
 		<child widget="h3/mppause/game_caption"/>
 		<child widget="h3/pause/objectives_rule"/>

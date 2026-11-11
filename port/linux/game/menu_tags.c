@@ -481,6 +481,7 @@ static char const *const port_function_names[] =
 	"port command side",
 	"port hub remind", "port hub default", "port hub ask back",
 	"port forge template",
+	"port forge editor back",
 };
 
 /* the port's game data functions (menu_functions.c), from
