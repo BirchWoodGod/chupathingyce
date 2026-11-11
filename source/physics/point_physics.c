@@ -68,6 +68,13 @@ real point_physics_definition_get_mass(
 /* (port) point_physics_update, its point named by a key (point_leaf_cache.h:
 a particle's or contrail point's datum) for the collision test, whose leaf or
 cell may be known already (point_leaf_cache.c); NONE: none */
+/* (perf/vita-gpu-effects, HALO_TICK_PROFILE) particles.c sets the first
+while a sampled particle's physics runs: its current (wind, water) and its
+vector test (the move's leaf) timed */
+unsigned char point_physics_split_sample;
+unsigned long long point_physics_split_us[2];
+unsigned long long vita_host_time_us(void);
+
 unsigned long point_physics_update_keyed(
 	long key,
 	unsigned long flags,
@@ -135,7 +142,14 @@ unsigned long point_physics_update(
 		}
 		else
 		{
+#ifdef HALO_LINUX
+			unsigned long long split_at = point_physics_split_sample ? vita_host_time_us() : 0;
+#endif
 			underwater = scenario_get_current(location, position, &wind_vector, wind_flags);
+#ifdef HALO_LINUX
+			if (split_at)
+				point_physics_split_us[0] += vita_host_time_us() - split_at;
+#endif
 		}
 
 		if (underwater)
@@ -198,7 +212,12 @@ unsigned long point_physics_update(
 			delta.k = translational_velocity->k * dt;
 
 #ifdef HALO_LINUX
-			if (!collision_test_vector_keyed(collision_flags, position, &delta, NONE, &collision, key))
+			unsigned long long split_at = point_physics_split_sample ? vita_host_time_us() : 0;
+			boolean missed = !collision_test_vector_keyed(collision_flags, position, &delta, NONE, &collision, key);
+
+			if (split_at)
+				point_physics_split_us[1] += vita_host_time_us() - split_at;
+			if (missed)
 #else
 			if (!collision_test_vector(collision_flags, position, &delta, NONE, &collision))
 #endif

@@ -91,6 +91,14 @@ static unsigned long particles_profile_counts[4], particles_profile_frames;
 #define PARTICLES_PROFILE_NOW() (particles_profile_enabled > 0 ? vita_host_time_us() : 0)
 #define PARTICLES_PROFILE_ADD(index, since) do { if (particles_profile_enabled > 0) \
 	particles_profile_us[index] += vita_host_time_us() - (since); } while (0)
+/* (perf/vita-gpu-effects) the build's split, every eighth particle built
+timed: before its sprite (the particle, its radius, its node matrix, its
+size in pixels, its style), its sprite (build_sprite), and of that the
+trim (render_sprite.c, build_sprite_split_trim_us) */
+static unsigned long long particles_split_us[2];
+static unsigned long particles_split_timed;
+extern unsigned char build_sprite_split_sample;
+extern unsigned long long build_sprite_split_trim_us;
 
 /* (port) HALO_EFFECT_STATS=1: the particles drawn per frame by definition,
 with their screen area (each sprite's diameter in pixels, squared: its
@@ -163,6 +171,12 @@ static void effect_stats_report(void)
 			sprite_trim_sprites / 300.0, sprite_trim_trimmed / 300.0, sprite_trim_empty / 300.0, sprite_trim_fogged / 300.0, sprite_trim_small / 300.0,
 			sprite_trim_area_full > 0.0 ? 100.0 * sprite_trim_area_kept / sprite_trim_area_full : 100.0,
 			vita_sprite_texels_computed, vita_sprite_texels_texels);
+		{
+			extern unsigned long sprite_trim_memo_checked, sprite_trim_memo_differed;
+
+			if (sprite_trim_memo_checked)
+				platform_log("sprite-trim memo check: %lu outlines checked, %lu differed", sprite_trim_memo_checked, sprite_trim_memo_differed);
+		}
 		sprite_trim_area_full = sprite_trim_area_kept = 0.0;
 		sprite_trim_sprites = sprite_trim_trimmed = sprite_trim_empty = sprite_trim_fogged = sprite_trim_small = 0;
 	}
@@ -196,6 +210,28 @@ int halo_particle_render_divisor(
 			divisor = 1;
 	}
 	return divisor;
+}
+#endif
+
+#ifdef HALO_LINUX
+/* (perf/vita-gpu-effects) HALO_VITA_GPU_PARTICLES: the effects lane's
+drawing shortcuts on (1, the default) or off (0, as before) - the sprite
+trim's outlines kept a window (render_sprite.c), ... Each draws the same
+picture; the switch is for A/B timing. Read again at @set */
+int halo_vita_gpu_particles(void)
+{
+	static int enabled = -1;
+	static unsigned long settings_seen;
+	extern volatile unsigned long halo_settings_generation;
+
+	if (enabled < 0 || settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_VITA_GPU_PARTICLES");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
 }
 #endif
 
@@ -499,10 +535,36 @@ void render_particles(
 
 					while (particle_count-- > 0)
 					{
+#ifdef HALO_LINUX
+						/* (the particle two ahead asked of memory now: the
+						sorted list visits the pool out of order, a cache miss
+						a line on the Vita) */
+						if (particle_count >= 2 && halo_vita_gpu_particles())
+						{
+							char const *ahead = (char const *)particle_data->data + particle_data->size *
+								DATUM_INDEX_TO_ABSOLUTE_INDEX(rendered_particle[2].particle_index);
+
+							__builtin_prefetch(ahead);
+							__builtin_prefetch(ahead + 32);
+							__builtin_prefetch(ahead + 64);
+							__builtin_prefetch(ahead + 96);
+						}
+						unsigned long long split_at = particles_profile_enabled > 0 &&
+							(built_particle_count & 7) == 0 ? vita_host_time_us() : 0;
+#endif
 						struct particle_datum *particle =
 							particle_get(rendered_particle->particle_index);
+#ifdef HALO_LINUX
+						/* (particle_get_radius's arithmetic on the particle and
+						definition in hand: it looked both up again) */
+						real radius = halo_vita_gpu_particles() ?
+							((definition->radius_upper_bound - definition->radius_lower_bound) *
+								(particle->age / particle->lifespan) + definition->radius_lower_bound) * particle->radius :
+							particle_get_radius(rendered_particle->particle_index);
+#else
 						real radius =
 							particle_get_radius(rendered_particle->particle_index);
+#endif
 
 						if (particle->object_index != NONE)
 						{
@@ -689,6 +751,14 @@ void render_particles(
 									color = &styled_color;
 									SET_FLAG(flags, _build_sprite_true_aspect_bit, TRUE);
 								}
+								if (split_at)
+								{
+									unsigned long long split_now = vita_host_time_us();
+
+									particles_split_us[0] += split_now - split_at;
+									split_at = split_now;
+									build_sprite_split_sample = 1;
+								}
 								/* (port) the particle's frame is the tick's, read
 								mid-change once: not drawn this frame (render_epoch.h) */
 								if (mesh && particle->sequence_index >= 0 && particle->frame_index >= 0)
@@ -743,6 +813,14 @@ void render_particles(
 									fade,
 									flags);
 
+#ifdef HALO_LINUX
+								if (split_at)
+								{
+									particles_split_us[1] += vita_host_time_us() - split_at;
+									particles_split_timed++;
+									build_sprite_split_sample = 0;
+								}
+#endif
 								particle->last_rendered_frame_index =
 									render.frame_index;
 							}
@@ -800,6 +878,13 @@ void render_particles(
 			particles_profile_us[0] / 300000.0, particles_profile_us[1] / 300000.0, particles_profile_us[2] / 300000.0,
 			particles_profile_us[3] / 300000.0, particles_profile_counts[0] / 300.0, particles_profile_counts[1] / 300.0,
 			particles_profile_counts[2] / 300.0, particles_profile_counts[3] / 300.0, build_sprite_mesh_refused() / 300.0);
+		if (particles_split_timed)
+			platform_log("particles-build-split (us a particle built, 1 in 8 timed): before the sprite %.2f sprite %.2f of it trim %.2f",
+				particles_split_us[0] / (double)particles_split_timed, particles_split_us[1] / (double)particles_split_timed,
+				build_sprite_split_trim_us / (double)particles_split_timed);
+		particles_split_us[0] = particles_split_us[1] = 0;
+		particles_split_timed = 0;
+		build_sprite_split_trim_us = 0;
 		memset(particles_profile_us, 0, sizeof(particles_profile_us));
 		memset(particles_profile_counts, 0, sizeof(particles_profile_counts));
 	}

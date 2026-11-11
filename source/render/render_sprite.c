@@ -291,6 +291,11 @@ static int sprite_trim_mode = -1;
 static real sprite_trim_minimum_pixels;
 /* (HALO_EFFECT_STATS) the effects' quad area kept, weighted by screen coverage */
 double sprite_trim_area_full, sprite_trim_area_kept;
+/* (perf/vita-gpu-effects, HALO_RENDER_PROFILE) render_particles sets the
+first while a sampled particle's sprite is built: the trim's time adds up */
+unsigned char build_sprite_split_sample;
+unsigned long long build_sprite_split_trim_us;
+unsigned long long vita_host_time_us(void);
 unsigned long sprite_trim_sprites, sprite_trim_trimmed, sprite_trim_empty, sprite_trim_fogged, sprite_trim_small;
 
 static int sprite_trim_enabled(void)
@@ -476,6 +481,60 @@ static real sprite_trim_polygon_area(real_point2d const *points, short count)
 #endif
 
 /* ---------- public code */
+
+#ifdef HALO_LINUX
+/* (perf/vita-gpu-effects) the trim's outline of a sprite - its texture's
+hardware format, its texels' bounds, the polygon cut to them
+(vita_sprite_texel_bounds, sprite_trim_polygon) - kept for the rest of the
+window: every particle of a kind shares its sprites, and each one looked
+the texture up, hashed its bounds and cut the polygon again. The same
+outline, so the same quads. HALO_VITA_GPU_PARTICLES=0: each worked out
+again, as before */
+struct sprite_trim_memo
+{
+	unsigned long window;
+	void const *bitmap;
+	void const *sprite;
+	unsigned char channels, octagon, resource_known, polygon_known;
+	short point_count;
+	void *resource;
+	real_point2d points[8];
+};
+enum { SPRITE_TRIM_MEMO_ENTRIES = 256 };
+static struct sprite_trim_memo sprite_trim_memos[SPRITE_TRIM_MEMO_ENTRIES];
+static unsigned long sprite_trim_memo_window = 1;
+int halo_vita_gpu_particles(void);
+unsigned long sprite_trim_memo_checked, sprite_trim_memo_differed;
+
+static int sprite_trim_memo_check(void)
+{
+	static int check = -1;
+
+	if (check < 0)
+		check = getenv("HALO_SPRITE_TRIM_MEMO_CHECK") && atoi(getenv("HALO_SPRITE_TRIM_MEMO_CHECK"));
+	return check;
+}
+
+static struct sprite_trim_memo *sprite_trim_memo_find(void const *bitmap, void const *sprite, int channels, boolean octagon)
+{
+	unsigned long key = ((unsigned long)sprite >> 2) * 2654435761UL ^ ((unsigned long)bitmap >> 4) ^ (unsigned long)channels << 1 ^ octagon;
+	struct sprite_trim_memo *memo = &sprite_trim_memos[(key >> 7) % SPRITE_TRIM_MEMO_ENTRIES];
+
+	if (!halo_vita_gpu_particles())
+		return NULL;
+	if (memo->window != sprite_trim_memo_window || memo->bitmap != bitmap || memo->sprite != sprite ||
+		memo->channels != channels || memo->octagon != octagon)
+	{
+		memo->window = sprite_trim_memo_window;
+		memo->bitmap = bitmap;
+		memo->sprite = sprite;
+		memo->channels = (unsigned char)channels;
+		memo->octagon = (unsigned char)octagon;
+		memo->resource_known = memo->polygon_known = FALSE;
+	}
+	return memo;
+}
+#endif
 
 void build_sprites_begin(
 	struct build_sprite_data *data,
@@ -1186,6 +1245,9 @@ void build_sprite_prepare_for_window(void)
 
 	build_sprite_globals.screen_coverage = 0.f;
 	build_sprite_globals.big_sprite_count = 0;
+#ifdef HALO_LINUX
+	sprite_trim_memo_window++;
+#endif
 	matrix4x3_transform_normal(
 		&render.frustum.world_to_view,
 		global_up3d,
@@ -1419,20 +1481,93 @@ void build_sprite(
 					}
 
 #ifdef HALO_LINUX
+					unsigned long long trim_at = build_sprite_split_sample ? vita_host_time_us() : 0;
+
 					if (!TEST_FLAG(data->flags, _build_sprites_screen_space_bit) && sprite_trim_enabled())
 					{
 						int channels = sprite_trim_channels(data->shader);
-						void *resource = channels ? _texture_cache_bitmap_get_hardware_format(bitmap, FALSE, FALSE) : NULL;
+						boolean octagon = sprite_trim_mode >= 2 && TEST_FLAG(data->pad22, group_index);
+						struct sprite_trim_memo *memo = channels ? sprite_trim_memo_find(bitmap, sprite, channels, octagon) : NULL;
+						void *resource;
 						struct vita_sprite_texels texels;
 						float texture_width, texture_height;
 						float rectangle[4];
 						real_point2d points[8];
 						short point_count = -1;
 
+						if (!channels)
+							resource = NULL;
+						else if (memo && memo->resource_known)
+							resource = memo->resource;
+						else
+						{
+							resource = _texture_cache_bitmap_get_hardware_format(bitmap, FALSE, FALSE);
+							if (memo)
+							{
+								memo->resource = resource;
+								memo->resource_known = TRUE;
+							}
+						}
+
 						rectangle[0] = sprite->bounds.x0;
 						rectangle[1] = sprite->bounds.y0;
 						rectangle[2] = sprite->bounds.x1;
 						rectangle[3] = sprite->bounds.y1;
+						/* (perf/vita-gpu-effects: the small test first - most
+						particle sprites are under the size, and the fog test
+						transforms four corners; either one leaves the quad
+						whole, so the same quads. HALO_VITA_GPU_PARTICLES=0 the
+						fog first, as before) */
+						boolean small_first = halo_vita_gpu_particles();
+
+						if (small_first)
+						{
+							if (resource)
+							{
+								/* (only sprites at least HALO_SPRITE_TRIM_MIN_PIXELS
+								across on screen, default 32, in front of the near
+								plane: a small sprite's cut corners land on the
+								GPU's sub-pixel grid apart from where its texels
+								map, and its edge pixels sample a little elsewhere;
+								small sprites are little of the fill) */
+								struct build_sprite_vertex const *corners =
+									&((struct build_sprite_vertex *)group->vertices)[first_vertex_index];
+								real x0 = 1.0e30f, x1 = -1.0e30f, y0 = 1.0e30f, y1 = -1.0e30f;
+								short corner;
+
+								for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+								{
+									real depth = -corners[corner].point.z;
+									real x, y;
+
+									if (depth <= render.frustum.z_near)
+									{
+										x0 = y0 = 0.f;
+										x1 = y1 = -1.f;
+										break;
+									}
+									x = corners[corner].point.x*render.frustum.projection_world_to_screen.i/depth;
+									y = corners[corner].point.y*render.frustum.projection_world_to_screen.j/depth;
+									x0 = MIN(x0, x); x1 = MAX(x1, x);
+									y0 = MIN(y0, y); y1 = MAX(y1, y);
+								}
+								if (x1 - x0 < sprite_trim_minimum_pixels || y1 - y0 < sprite_trim_minimum_pixels)
+								{
+									resource = NULL;
+									sprite_trim_small++;
+								}
+							}
+							/* (only where the cut quad's corners get the fog the
+							whole quad interpolates to there) */
+							if (resource && !sprite_trim_fog_linear(
+								&((struct build_sprite_vertex *)group->vertices)[first_vertex_index]))
+							{
+								resource = NULL;
+								sprite_trim_fogged++;
+							}
+						}
+						else
+						{
 						/* (only where the cut quad's corners get the fog the
 						whole quad interpolates to there) */
 						if (resource && !sprite_trim_fog_linear(
@@ -1476,12 +1611,40 @@ void build_sprite(
 								sprite_trim_small++;
 							}
 						}
-						if (resource &&
-							vita_sprite_texel_bounds(resource, rectangle, channels, &texels, &texture_width, &texture_height))
+						}
+						if (resource && memo && memo->polygon_known)
 						{
-							boolean octagon = sprite_trim_mode >= 2 && TEST_FLAG(data->pad22, group_index);
+							point_count = memo->point_count;
+							if (point_count > 0)
+								memcpy(points, memo->points, point_count * sizeof(points[0]));
+							/* (HALO_SPRITE_TRIM_MEMO_CHECK=1: worked out again and
+							compared, the differences counted in the sprite-trim line) */
+							if (sprite_trim_memo_check())
+							{
+								real_point2d again[8];
+								short again_count = -1;
+								void *again_resource = _texture_cache_bitmap_get_hardware_format(bitmap, FALSE, FALSE);
 
-							point_count = sprite_trim_polygon(sprite, &texels, texture_width, texture_height, octagon, points);
+								if (again_resource &&
+									vita_sprite_texel_bounds(again_resource, rectangle, channels, &texels, &texture_width, &texture_height))
+									again_count = sprite_trim_polygon(sprite, &texels, texture_width, texture_height, octagon, again);
+								sprite_trim_memo_checked++;
+								if (again_resource != resource || again_count != point_count ||
+									(point_count > 0 && memcmp(again, points, point_count * sizeof(points[0]))))
+									sprite_trim_memo_differed++;
+							}
+						}
+						else if (resource)
+						{
+							if (vita_sprite_texel_bounds(resource, rectangle, channels, &texels, &texture_width, &texture_height))
+								point_count = sprite_trim_polygon(sprite, &texels, texture_width, texture_height, octagon, points);
+							if (memo)
+							{
+								memo->point_count = point_count;
+								if (point_count > 0)
+									memcpy(memo->points, points, point_count * sizeof(points[0]));
+								memo->polygon_known = TRUE;
+							}
 						}
 						sprite_trim_sprites++;
 						if (point_count >= 0)
@@ -1547,6 +1710,8 @@ void build_sprite(
 							}
 						}
 					}
+					if (trim_at)
+						build_sprite_split_trim_us += vita_host_time_us() - trim_at;
 #endif
 					data->centroid.x += transformed_origin.x;
 					data->centroid.y += transformed_origin.y;
