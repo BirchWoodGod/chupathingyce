@@ -1826,6 +1826,35 @@ void _rasterizer_environment_fog_screen_draw(
 	return;
 }
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, perf/ce-fights-30) HALO_FOG_SCREEN_PASS0_QUADS: 1 the first
+pass's two screen quads drawn as on the Xbox, 0 (the default) left out
+when the screen fog is drawn in two passes (fog_screen_drawn). Neither can
+change the picture: the first writes only the target's alpha, with the
+depth test off, and the second pass's begin clears that alpha
+(D3DCLEAR_TARGET_A) before anything reads it - its geometry writes the
+alpha its own quad reads again; the second adds nothing (every input of its
+pixel shader zero, INVDESTALPHA/ONE: the colour as it was, exactly). The
+states are set as before, the two whole-screen draws (c10 at the Xbox's
+pixel count, dev Vita: ~3 ms of the GPU's ~40 a frame) are not. Read again
+when a setting changes (@set) */
+extern volatile unsigned long halo_settings_generation;
+static int fog_screen_pass0_quads_drawn(void)
+{
+	static unsigned long generation = (unsigned long)-1;
+	static int drawn;
+
+	if (generation != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_FOG_SCREEN_PASS0_QUADS");
+
+		generation = halo_settings_generation;
+		drawn = setting && atoi(setting) != 0;
+	}
+	return drawn;
+}
+#endif
+
 void _rasterizer_environment_fog_screen_end(
 	void)
 {
@@ -1842,6 +1871,9 @@ void _rasterizer_environment_fog_screen_end(
 		boolean fog_screen_drawn = local_environment_fog_screen_flag ||
 			local_environment_fog_screen_model_flag;
 		short layer;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		boolean pass0_quads_left_out = FALSE;
+#endif
 
 		match_assert(
 			"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment_fog.c",
@@ -2015,6 +2047,13 @@ void _rasterizer_environment_fog_screen_end(
 
 		if (FOG_SCREEN_SKIPS(local_fog_pass ? 8 : 4))
 			goto fog_screen_quads_done;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (the first pass's quads when the second pass clears what they
+		write: fog_screen_pass0_quads_drawn; the states as before) */
+		pass0_quads_left_out = local_fog_pass == 0 && fog_screen_drawn && !fog_screen_pass0_quads_drawn();
+		if (!pass0_quads_left_out)
+#endif
+		{
 		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_SPECULAR, -1, 1);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, 1);
@@ -2025,6 +2064,7 @@ void _rasterizer_environment_fog_screen_end(
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_SPECULAR, -1, -1);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, -1);
 		IDirect3DDevice8_End(global_d3d_device);
+		}
 
 		if (local_fog_pass == 0 && fog_screen_drawn && !FOG_SCREEN_SKIPS(16))
 		{
@@ -2045,6 +2085,10 @@ void _rasterizer_environment_fog_screen_end(
 			pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
 			rasterizer_set_pixel_shader(&pixel_shader);
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			if (!pass0_quads_left_out)
+#endif
+			{
 			IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
 			IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_SPECULAR, -1, 1);
 			IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, 1);
@@ -2055,6 +2099,7 @@ void _rasterizer_environment_fog_screen_end(
 			IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_SPECULAR, -1, -1);
 			IDirect3DDevice8_SetVertexData2s(global_d3d_device, D3DVSDE_POSITION, -1, -1);
 			IDirect3DDevice8_End(global_d3d_device);
+			}
 		}
 fog_screen_quads_done:;
 	}
