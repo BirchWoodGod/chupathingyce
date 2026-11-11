@@ -296,6 +296,40 @@ struct vgxm_draw
 
 void vgxm_draw(const struct vgxm_draw *draw);
 
+/* ---------- precomputed draws (perf/vita-precomputed-draws)
+
+A draw whose programs, textures, fragment uniforms and vertex streams do not
+change from frame to frame - the structure's passes - baked once into GXM's
+precomputed objects (sceGxmPrecomputedFragmentState / VertexState / Draw)
+and replayed with sceGxmDrawPrecomputed: what sceGxmDraw does for each draw
+(the programs' secondary attributes - texture control words, uniform buffer
+addresses - and the stream setup) is done at the bake. The bake copies the
+fragment uniform buffers (the worker's are per frame) into memory of its
+own, GPU-visible, which lives until vgxm_precomputed_reset. The null
+device keeps the draw and hashes the replay as it hashes a draw. */
+struct vgxm_precomputed;
+
+/* the draw as vgxm_draw would issue it now (the worker's expanded draw,
+after its programs were resolved): NULL when it cannot be baked (no
+program, a blend GXM links as passes, a visibility test, no memory) */
+struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw);
+/* the replay: live from *draw - its indices and index count, vertex chunk
+and vertex uniform pointers, viewport, clip, the fixed-function states -
+the programs, textures, fragment uniforms and streams the bake's. The
+textures the bake sampled are those the caller compared with the cache
+(d3d8_gxm.c) before calling */
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw);
+/* the bake's memory given back, RING_COUNT presents later (the GPU may
+still read it) */
+void vgxm_precomputed_free(struct vgxm_precomputed *baked);
+/* every bake gone (the worker and the GPU idle: a map or a BSP gone) */
+void vgxm_precomputed_reset(void);
+/* the bake's copy of a fragment uniform buffer (0 or 1), GPU-visible while
+the bake lives: a replay drawn the plain way (a texture moved) reads it */
+const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index);
+/* bytes of bake memory in use, and the bakes alive */
+unsigned long vgxm_precomputed_bytes(unsigned long *bakes);
+
 /* D3DCLEAR_* flags and D3DCOLOR; clip as in vgxm_draw */
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4]);
 

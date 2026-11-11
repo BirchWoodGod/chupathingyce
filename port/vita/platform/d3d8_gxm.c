@@ -38,6 +38,28 @@ the game gave their surface, as in the OpenGL device.
 #include "vita_controls.h"
 #include "frame_timing.h"
 #include "vita_native.h"
+#include "vita_precomputed.h"
+
+struct render_command;
+struct render_record;
+struct vgxm_draw;
+struct vgxm_texture;
+/* (precomputed draws: d3d8_gxm_precomputed.inc, included below the native
+draws; vita_precomputed.h) */
+struct precomputed_slot;
+struct precomputed_entry;
+static void precomputed_texture_note(struct render_command *command, int stage, const void *entry,
+	const struct vgxm_texture *source, BOOL bakeable);
+static void precomputed_check(struct render_command *command, const struct vgxm_draw *draw);
+static void precomputed_bake(struct render_command *command, const struct vgxm_draw *draw, int blend_passes);
+static void execute_replay(struct render_record *record);
+static void replay_commit_held(void);
+static void precomputed_record_tag(struct render_record *record);
+static void precomputed_constants_note(unsigned long first, const void *data, unsigned long count);
+static void precomputed_frame_end(void);
+static void precomputed_flush(const char *why, BOOL wait);
+static int precomputed_pending_draw(void);
+static int precomputed_slot_ready(const struct precomputed_slot *slot);
 #include "../../linux/src/xgpu_stage_dump.h"
 
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
@@ -1602,6 +1624,8 @@ static void constants_store(unsigned long first, const void *data, unsigned long
 {
 	int changed = memcmp(&CONSTANT(first), data, count * sizeof(CONSTANT(0))) != 0;
 
+	precomputed_constants_note(first, data, count);
+
 	{
 		/* (debug) HALO_LIGHT_CHECK=1: a vertex constant written as a value
 		that is not a finite number (NaN or infinity: what it reaches draws
@@ -2811,6 +2835,8 @@ enum
 	/* the frame's interface begins (halo_d3d_interface_begin): the back
 	buffer's draws after it go to the display */
 	_command_interface,
+	/* (precomputed draws, d3d8_gxm_precomputed.inc) a list of replays */
+	_command_replay,
 };
 
 /* HALO_RECORD_SPLIT (default on): the device state a draw is made from,
@@ -2971,8 +2997,18 @@ struct render_command
 	block; NULL for the others */
 	struct custom_fragment_record *custom;
 	struct vgxm_draw draw;
+	/* (precomputed draws) the slot the draw bakes into or is checked
+	against; NULL for the others */
+	struct precomputed_slot *precomputed;
 	/* (the worker's) */
 	BOOL skip;
+	/* (precomputed draws, bind_recorded_textures) per stage the texture
+	cache's entry and the texture it gave; set when a stage's texture is
+	not one a bake may keep (a render target, a linear texture, one not
+	decoded) */
+	const void *texture_entry[D3DTSS_MAXSTAGES];
+	const struct vgxm_texture *texture_source[D3DTSS_MAXSTAGES];
+	BOOL texture_unbakeable;
 	struct nv2a_pixel_shader_key key;
 	DWORD texture_header[D3DTSS_MAXSTAGES][5];
 	BOOL texture_present[D3DTSS_MAXSTAGES];
@@ -3032,6 +3068,9 @@ struct render_record
 			const struct native_record *native;
 			/* (a custom fragment program's block, custom_fragment_set; NULL none) */
 			struct custom_fragment_record *custom;
+			/* (precomputed draws) the slot this draw bakes into, or is
+			checked against; NULL for the others */
+			struct precomputed_slot *precomputed;
 			struct vertex_shader_object *program;
 			unsigned long provided_mask, packed_mask, color_mask;
 			const struct record_view *view;
@@ -3056,6 +3095,15 @@ struct render_record
 		} clear;
 		struct
 		{
+			/* (precomputed draws) the replays, in the frame's arena, and what
+			they share: the view, the vm snapshot */
+			const struct precomputed_entry *entries;
+			unsigned long count;
+			const struct record_view *view;
+			const void *vertex_uniforms;
+		} replay;
+		struct
+		{
 			BOOL screenshot;
 			unsigned long frame;
 			/* the movie frame drawn over the picture (halo_d3d_movie_draw):
@@ -3069,6 +3117,7 @@ struct render_record
 } __attribute__((aligned(32)));
 
 #define COMMAND_RING 6144
+
 
 /* The recording's buffers that last the whole run - the command ring (1.5 MB;
 6 MB before its entries held only the game thread's part of a record), the
@@ -3396,7 +3445,7 @@ static void worker_wait_presented(unsigned long behind)
 		waiter_sleep(&game_waiter, frames_presented_within, behind);
 	}
 }
-static unsigned long long worker_time, worker_kind_time[4];
+static unsigned long long worker_time, worker_kind_time[8];
 /* (the frame-timing line's render worker part: halo_render_worker_report)
 the worker's time asleep or spinning for records, and in the frame's tail -
 the records it holds for the present (deferred, waved) and the present
@@ -3583,6 +3632,10 @@ static void bind_recorded_textures(struct render_command *command, float texture
 			stage_zero_texture(command, stage, mode, sampled, state);
 			if (!command->immediate)
 				stats.zero_unbound++;
+			/* (a bake keeps the zero texture of a stage never bound; one
+			whose bitmap is not loaded yet draws zeros until it is - not one
+			to keep) */
+			precomputed_texture_note(command, stage, NULL, NULL, !command->texture_present[stage]);
 			continue;
 		}
 		target = render_target_entry_find_version(header[1], command->texture_version[stage]);
@@ -3711,6 +3764,10 @@ static void bind_recorded_textures(struct render_command *command, float texture
 				}
 			}
 		}
+		if (target || render_target_entry_known(header[1]) || !source || description.linear || command->skip)
+			precomputed_texture_note(command, stage, NULL, NULL, FALSE);
+		else
+			precomputed_texture_note(command, stage, vita_texture_last_entry(), source, vita_texture_last_entry() != NULL);
 		if (!source)
 		{
 			/* (a texture not decoded - the pool full, a format it cannot
@@ -5233,6 +5290,8 @@ static void execute_draw(struct render_command *command)
 	DRAW_PROFILE_ADD(6, profile_from);
 	draw->vertex_input_mask = command->program->input_mask;
 	draw->vertex_program_hash = command->program->instruction_hash;
+	if (command->precomputed && precomputed_slot_ready(command->precomputed))
+		precomputed_check(command, draw);
 	if (blend_passes)
 	{
 		/* each pass with its factors and program; the first of two only
@@ -5266,6 +5325,8 @@ static void execute_draw(struct render_command *command)
 	}
 	else
 		issue_draw(command, draw, 1);
+	if (command->precomputed)
+		precomputed_bake(command, draw, blend_passes);
 	if (worker_color_entry && draw->color_write)
 		worker_color_entry->drawn = TRUE;
 	DRAW_PROFILE_ADD(7, profile_from);
@@ -5316,6 +5377,10 @@ static void expand_record(const struct render_record *record, struct render_comm
 	command->segments = record->draw.segments;
 	command->native = record->draw.native;
 	command->custom = record->draw.custom;
+	command->precomputed = record->draw.precomputed;
+	command->texture_unbakeable = FALSE;
+	memset(command->texture_entry, 0, sizeof(command->texture_entry));
+	memset(command->texture_source, 0, sizeof(command->texture_source));
 	draw->attribute_count = attributes;
 	draw->stream_count = streams;
 	draw->primitive = record->primitive;
@@ -5375,6 +5440,9 @@ static void execute_command(struct render_record *command)
 			if (worker_color_entry && (flags & D3DCLEAR_TARGET))
 				worker_color_entry->drawn = TRUE;
 		}
+		break;
+	case _command_replay:
+		execute_replay(command);
 		break;
 	case _command_interface:
 	{
@@ -6009,6 +6077,7 @@ static struct render_record *command_begin(unsigned long kind)
 	place - at most one of the two is held) */
 	stream_commit_held();
 	immediate_commit_held();
+	replay_commit_held();
 
 	if (worker_enabled < 0)
 		worker_start();
@@ -6151,6 +6220,7 @@ static struct render_record *command_begin(unsigned long kind)
 			command->draw.native = NULL;
 			command->draw.custom = NULL;
 			command->draw.layout = NULL;
+			command->draw.precomputed = NULL;
 		}
 	}
 	command->color_version = 0;
@@ -6787,6 +6857,8 @@ static void renderer_map_unloaded(void)
 	if (worker_enabled > 0)
 		worker_wait_presented(0);
 	vgxm_wait_gpu_idle();
+	precomputed_flush("map unloaded", TRUE);
+	vgxm_precomputed_reset();
 	vita_texture_decodes_quiesce();
 	freed = vita_texture_pool_release();
 	trimmed = vgxm_memory_trim();
@@ -8191,6 +8263,7 @@ static void record_state_frame_end(void)
 {
 	record_texture_frame_end();
 	native_frame_end();
+	precomputed_frame_end();
 	view_blocks_used = 0;
 	view_last = NULL;
 	full_records_used = 0;
@@ -9694,7 +9767,7 @@ static BOOL stream_hold(struct render_record *command)
 	int stage;
 
 	if (command->kind != _command_draw || command->primitive != D3DPT_TRIANGLELIST || command->draw.custom ||
-		command->draw.native || command->segment_count > 1 || device.extra_attribute_reg >= 0)
+		command->draw.native || command->draw.precomputed || command->segment_count > 1 || device.extra_attribute_reg >= 0)
 	{
 		return FALSE;
 	}
@@ -9834,7 +9907,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	int merge_mode = native ? 0 : draw_merge_mode();
 	struct render_record *check_held = NULL;
 
-	if (!native && held_stream.command)
+	if (!native && held_stream.command && !precomputed_pending_draw())
 	{
 		if (merge_mode && primitive_type == D3DPT_TRIANGLELIST && vertex_count && index_data && stream_merge_inputs_same())
 		{
@@ -9854,6 +9927,8 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	}
 	if (!vertex_count || !index_data || !(command = native ? record_native(native) : record_draw(FALSE)))
 		return 0;
+	if (!native)
+		precomputed_record_tag(command);
 	profile_from = DRAW_PROFILE_NOW();
 	declaration = device.vertex_shader;
 	for (stream = 0; stream < declaration->element_count; stream++)
@@ -10666,6 +10741,8 @@ static void execute_native(struct render_command *command)
 	if (worker_color_entry && draw->color_write)
 		worker_color_entry->drawn = TRUE;
 }
+
+#include "d3d8_gxm_precomputed.inc"
 
 /* ---------- immediate mode */
 
