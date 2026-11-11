@@ -9584,6 +9584,9 @@ static struct
 	UINT stream_stride[16];
 	BOOL stream_in_place[16];
 	UINT base_vertex_index;
+	/* (how far the node matrices go: chunk D's snapshot takes them, and a
+	write of the same values moves them without a new generation) */
+	unsigned long d_extent_frame, d_last_object_extent;
 	/* (the segments: the held draw's own indices, then each joined draw's) */
 	struct draw_segment segments[DRAW_MERGE_SEGMENT_MAXIMUM];
 	unsigned long segment_count, index_total;
@@ -9620,6 +9623,7 @@ static BOOL stream_merge_inputs_same(void)
 		held_stream.phase != halo_render_phase || held_stream.sky_depth != device_sky_depth ||
 		held_stream.blend_alpha_single != halo_blend_alpha_single || held_stream.logicop != D3D__RenderState[D3DRS_LOGICOP] ||
 		held_stream.base_vertex_index != device.base_vertex_index || custom_fragment_current.body || simple_fragment ||
+		held_stream.d_extent_frame != device.d_extent_frame || held_stream.d_last_object_extent != device.d_last_object_extent ||
 		device.extra_attribute_reg >= 0 || held_stream.scissor_on != device_scissor_on ||
 		memcmp(&held_stream.viewport, &device.viewport, sizeof(device.viewport)) ||
 		memcmp(held_stream.viewport_scale, device.viewport_scale, sizeof(held_stream.viewport_scale)) ||
@@ -9743,6 +9747,8 @@ static BOOL stream_hold(struct render_record *command)
 		held_stream.stream_in_place[stage] = device.streams[stage].in_place;
 	}
 	held_stream.base_vertex_index = device.base_vertex_index;
+	held_stream.d_extent_frame = device.d_extent_frame;
+	held_stream.d_last_object_extent = device.d_last_object_extent;
 	held_stream.segment_count = 1;
 	held_stream.segments[0].first_index = 0;
 	held_stream.segments[0].index_count = command->draw.index_count;
