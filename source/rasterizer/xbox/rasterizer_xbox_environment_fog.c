@@ -1826,8 +1826,8 @@ void _rasterizer_environment_fog_screen_draw(
 	return;
 }
 
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-/* (port, perf/ce-fights-30) HALO_FOG_SCREEN_PASS0_QUADS: 1 the first
+#ifdef HALO_LINUX
+/* (port, perf/ce-fights-30; every port) HALO_FOG_SCREEN_PASS0_QUADS: 1 the first
 pass's two screen quads drawn as on the Xbox, 0 (the default) left out
 when the screen fog is drawn in two passes (fog_screen_drawn). Neither can
 change the picture: the first writes only the target's alpha, with the
@@ -1871,7 +1871,7 @@ void _rasterizer_environment_fog_screen_end(
 		boolean fog_screen_drawn = local_environment_fog_screen_flag ||
 			local_environment_fog_screen_model_flag;
 		short layer;
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#ifdef HALO_LINUX
 		boolean pass0_quads_left_out = FALSE;
 #endif
 
@@ -2047,7 +2047,7 @@ void _rasterizer_environment_fog_screen_end(
 
 		if (FOG_SCREEN_SKIPS(local_fog_pass ? 8 : 4))
 			goto fog_screen_quads_done;
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#ifdef HALO_LINUX
 		/* (the first pass's quads when the second pass clears what they
 		write: fog_screen_pass0_quads_drawn; the states as before) */
 		pass0_quads_left_out = local_fog_pass == 0 && fog_screen_drawn && !fog_screen_pass0_quads_drawn();
@@ -2085,7 +2085,7 @@ void _rasterizer_environment_fog_screen_end(
 			pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
 			rasterizer_set_pixel_shader(&pixel_shader);
 
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#ifdef HALO_LINUX
 			if (!pass0_quads_left_out)
 #endif
 			{
