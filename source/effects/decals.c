@@ -2936,7 +2936,7 @@ void decal_new_from_collision(
 				}
 				/* (HALO_H2_DECAL_GAP=1, a check: each vertex's distance to the
 				nearest world face under it) */
-				if (getenv("HALO_H2_DECAL_GAP") && h2_world_active())
+				if (HALO_ENV_ONCE("HALO_H2_DECAL_GAP") && h2_world_active())
 					decal_world_gap_report(&decal_geometry, &basis.position, decal_definition_index);
 			}
 #endif

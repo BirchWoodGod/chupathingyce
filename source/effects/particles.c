@@ -100,6 +100,9 @@ symbols in this file:
 #include <string.h>
 #include "h2_particle_styles.h"
 #include "point_leaf_cache.h"
+/* (HALO_ENV_ONCE: the diagnostics' switches read once a settings change - getenv walked
+the whole environment for every particle refused, on the tick) */
+#include "render_epoch.h"
 #endif
 
 /* ---------- constants */
@@ -1197,7 +1200,7 @@ void particle_new(
 #endif
 	{
 #ifdef HALO_LINUX
-		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+		if (HALO_ENV_ONCE("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
 			platform_log("distortion particle not made: %s - %s", tag_get_name(data->definition_index), location.leaf_index == NONE ? "no leaf" : "not visible");
 #endif
 		return;
@@ -1212,7 +1215,7 @@ void particle_new(
 			MAX(definition->radius_lower_bound, definition->radius_upper_bound) * data->radius,
 			definition->lod_cutoff))
 	{
-		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+		if (HALO_ENV_ONCE("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
 			platform_log("distortion particle not made: %s - the budget", tag_get_name(data->definition_index));
 		return;
 	}
@@ -1223,7 +1226,7 @@ void particle_new(
 	if (particle_index == NONE)
 	{
 #ifdef HALO_LINUX
-		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+		if (HALO_ENV_ONCE("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
 			platform_log("distortion particle not made: %s - no datum", tag_get_name(data->definition_index));
 #endif
 		return;

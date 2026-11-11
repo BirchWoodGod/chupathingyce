@@ -14,6 +14,7 @@ the particle tag, struct particle_definition):
 */
 
 #include "h2_particle_styles.h"
+#include "render_epoch.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -167,7 +168,7 @@ int h2_particle_style_vertical(void const *definition)
 	unsigned long mark;
 
 	memcpy(&mark, p + STYLE_MARK, 4);
-	return mark == STYLE_MARK_VALUE && (p[STYLE_FLAGS] & H2_PARTICLE_STYLE_VERTICAL) && !getenv("HALO_H2_NO_VERTICAL");
+	return mark == STYLE_MARK_VALUE && (p[STYLE_FLAGS] & H2_PARTICLE_STYLE_VERTICAL) && !HALO_ENV_ONCE("HALO_H2_NO_VERTICAL");
 }
 
 float h2_particle_style_sort_bias(void const *definition)
