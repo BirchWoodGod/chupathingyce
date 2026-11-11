@@ -487,6 +487,12 @@ struct biped_physics
 	a biped that stood keeps standing on ground this far below its pill (0:
 	none; biped_update_moving) */
 	real ground_snap_distance;
+#ifdef HALO_LINUX
+	/* (port, biped_far_cut.c) ticks this move covers: 1, or 2 when the tick
+	before it was left out (the move swept twice as far, the velocity one
+	tick's) */
+	short move_ticks;
+#endif
 };
 
 struct animation_frame_info_dx_dy
@@ -1879,6 +1885,11 @@ static void biped_start_landing(
 static void biped_update_jumping(
 	long biped_index,
 	struct unit_animation_update_data *animation);
+#ifdef HALO_LINUX
+#include <stdlib.h>
+struct biped_physics;
+boolean biped_far_cut_skip(long biped_index, struct biped_physics *physics);
+#endif
 static void biped_update_physics(
 	struct biped_physics *physics);
 static void biped_snap_facing(
@@ -3968,6 +3979,120 @@ static void biped_find_nearby_support_surface(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, perf/ce-fights-30: a Quality-preset cut, owner Nov 11 "Quality at
+30 with cuts") HALO_BIPED_FAR_CUT=<world units>, 0 (the default) off. A
+biped moves every other tick when ALL of: no player owns it, it rides
+nothing, stands on the ground (not airborne, slipping, flying, climbing, in a
+melee move, on an elevator), its actor is not in combat, the render has not
+drawn it (or what it is attached to) in the last frames, and every player's
+unit is farther than that distance (campaign only, not network co-op).
+HALO_BIPED_FAR_CUT_COMBAT=1 lets actors in combat in too (their AI and
+aiming still run every tick: only the body's move is every other tick). The
+tick it is left out it keeps its place and its velocity; the next tick it
+moves both ticks' worth in one swept move (collision_move_pill with twice
+the velocity: it slides and stops as one move would, never through a wall
+or floor). A biped that stops qualifying after a left-out tick still makes
+its catch-up move. Read again when a setting changes (@set) */
+static struct { short identifier; unsigned char skipped; } biped_far_cut_state[MAXIMUM_OBJECTS_PER_MAP];
+unsigned long biped_far_cut_census[3]; /* asked, left out, catch-up moves */
+unsigned long biped_far_cut_why[4]; /* refused for: state/ride/ground, combat, drawn, near a player */
+boolean render_objects_drawn_recently(long object_index, long frames);
+boolean network_coop_active(void);
+
+boolean biped_far_cut_skip(long biped_index, struct biped_physics *physics)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long generation = (unsigned long)-1;
+	static real distance;
+	static int combat;
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index);
+	struct biped_datum *biped = biped_get(biped_index);
+	boolean was_skipped;
+	boolean eligible;
+
+	if (generation != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_BIPED_FAR_CUT");
+
+		generation = halo_settings_generation;
+		distance = setting ? (real)atof(setting) : 0.f;
+		setting = getenv("HALO_BIPED_FAR_CUT_COMBAT");
+		combat = setting && atoi(setting) != 0;
+	}
+	if (absolute_index < 0 || absolute_index >= MAXIMUM_OBJECTS_PER_MAP)
+		return FALSE;
+	was_skipped = biped_far_cut_state[absolute_index].skipped &&
+		biped_far_cut_state[absolute_index].identifier == DATUM_INDEX_TO_IDENTIFIER(biped_index);
+	biped_far_cut_state[absolute_index].skipped = 0;
+	biped_far_cut_state[absolute_index].identifier = DATUM_INDEX_TO_IDENTIFIER(biped_index);
+	if (was_skipped)
+	{
+		/* (the catch-up move, whatever happens now) */
+		physics->move_ticks = 2;
+		biped_far_cut_census[2]++;
+		return FALSE;
+	}
+	if (distance <= 0.f)
+		return FALSE;
+	if (++biped_far_cut_census[0] % 4096 == 0)
+	{
+		void platform_log(const char *format, ...);
+
+		platform_log("biped far cut (%.1f): %lu biped moves asked, %lu left out, %lu catch-up moves; refused: %lu state, %lu combat, %lu drawn, %lu near", distance,
+			biped_far_cut_census[0], biped_far_cut_census[1], biped_far_cut_census[2], biped_far_cut_why[0], biped_far_cut_why[1],
+			biped_far_cut_why[2], biped_far_cut_why[3]);
+	}
+	eligible = biped->unit.player_index == NONE &&
+		biped->object.parent_object_index == NONE &&
+		biped->biped.elevator_object_index == NONE &&
+		!TEST_FLAG(biped->unit.flags, _unit_suspended_bit) &&
+		!(physics->in_flags & (FLAG(_biped_physics_in_airborne_bit) | FLAG(_biped_physics_in_slipping_bit) |
+			FLAG(_biped_physics_in_flying_bit) | FLAG(_biped_physics_in_melee_move_bit) |
+			FLAG(_biped_physics_in_absolute_movement_bit) | FLAG(_biped_physics_in_climb_anything_bit))) &&
+		!game_engine_running() && !network_coop_active();
+	if (!eligible)
+		biped_far_cut_why[0]++;
+	if (eligible && biped->unit.actor_index != NONE)
+	{
+		struct actor_datum *actor = actor_get(biped->unit.actor_index);
+
+		/* (asleep 0, alert 1, combat 2: actions.c global_actor_mode_names) */
+		eligible = actor->state.mode < 2 || combat;
+		if (!eligible)
+			biped_far_cut_why[1]++;
+	}
+	if (eligible)
+	{
+		eligible = !render_objects_drawn_recently(biped_index, 4);
+		if (!eligible)
+			biped_far_cut_why[2]++;
+	}
+	if (eligible)
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+		real limit = distance * distance;
+
+		data_iterator_new(&iterator, player_data);
+		while (eligible && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			struct object_datum *unit = player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+
+			if (unit && distance_squared3d(&unit->object.position, &biped->object.position) <= limit)
+				eligible = FALSE;
+		}
+		if (!eligible)
+			biped_far_cut_why[3]++;
+	}
+	if (!eligible)
+		return FALSE;
+	biped_far_cut_state[absolute_index].skipped = 1;
+	biped_far_cut_census[1]++;
+	return TRUE;
+}
+#endif
+
 static void biped_update_physics(
 	struct biped_physics *physics)
 {
@@ -4240,10 +4365,20 @@ static void biped_update_physics(
 	}
 	else
 	{
+#ifdef HALO_LINUX
+		real_vector3d move = velocity;
+
+		if (physics->move_ticks > 1)
+			scale_vector3d(&move, (real)physics->move_ticks, &move);
+#endif
 		collision_count = collision_move_pill(
 			collision_flags,
 			&position,
+#ifdef HALO_LINUX
+			&move,
+#else
 			&velocity,
+#endif
 			physics->height,
 			physics->width,
 			physics->biped_index,
@@ -4251,6 +4386,11 @@ static void biped_update_physics(
 			&clipped_velocity,
 			16,
 			collisions);
+#ifdef HALO_LINUX
+		/* (a swept catch-up move: the velocity kept as one tick's) */
+		if (physics->move_ticks > 1)
+			scale_vector3d(&clipped_velocity, 1.f / (real)physics->move_ticks, &clipped_velocity);
+#endif
 	}
 
 	if (debug_biped_physics &&
@@ -5741,6 +5881,26 @@ static void biped_update_moving(
 	}
 	physics.in_flags = in_flags;
 
+#ifdef HALO_LINUX
+	/* (port, a Quality-preset cut: biped_far_cut.c) a far biped no player
+	sees, not fighting, on the ground, moves every other tick, the skipped
+	tick's move made with the next one's (swept: it cannot pass through
+	anything). Off by default (HALO_BIPED_FAR_CUT=0) */
+	physics.move_ticks = 1;
+	if (biped_far_cut_skip(biped_index, &physics))
+	{
+		physics.out_flags = 0;
+		physics.new_position = physics.position;
+		physics.new_velocity = physics.velocity;
+		physics.support_surface_index = physics.existing_support_surface_index;
+		physics.stick_surface_index = NONE;
+		physics.bumped_object_index = NONE;
+		physics.elevator_object_index = NONE;
+		physics.landing_velocity = 0.f;
+		physics.collision_velocity = 0.f;
+	}
+	else
+#endif
 	{ HALO_DETAIL_BEGIN(); biped_update_physics(&physics); HALO_DETAIL_END("biped:physics"); }
 	biped_melee_move_finish(biped_index);
 
