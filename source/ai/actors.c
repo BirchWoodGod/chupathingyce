@@ -292,6 +292,10 @@ symbols in this file:
 #include "actor_types.h"
 #include "encounters.h"
 #include "props.h"
+#ifdef HALO_LINUX
+extern boolean h2_ai_actor_follows_player(long actor_index);
+#define h2_ai_follows_player_extern h2_ai_actor_follows_player
+#endif
 
 #include "ai.h"
 #include "actor_looking.h"
@@ -4227,6 +4231,19 @@ static boolean actor_general_update(
 					{
 						can_become_dormant = FALSE;
 					}
+#ifdef HALO_LINUX
+					/* port: a Halo 2 squad on a "follow closest player" order is this
+					engine's encounter following the players: its guards on their way
+					to a position do not fall asleep out of the players' sight - 03a's
+					e1_mars_inf1 (placed 26 wu off, out of view) stood dormant at its
+					start; the H2EK's walked to the player in 13 s.
+					HALO_H2_FOLLOWERS_DORMANT=1: as before */
+					else if (actor->state.action == _actor_action_guard && h2_ai_follows_player_extern(actor_index) &&
+						!getenv("HALO_H2_FOLLOWERS_DORMANT"))
+					{
+						can_become_dormant = FALSE;
+					}
+#endif
 					break;
 
 				case _destination_prop:
