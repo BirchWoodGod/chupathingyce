@@ -1891,6 +1891,9 @@ unsigned long halo_d3d_state_serial(void)
 	return ++serial;
 }
 
+/* (xdk_d3d8.h) equal render and texture stage states not passed on */
+unsigned char halo_d3d_set_compare = 1;
+
 void D3DFASTCALL D3DDevice_SetRenderState_SimpleIndex(DWORD state, DWORD value)
 {
 	if (state < D3DRS_MAX)

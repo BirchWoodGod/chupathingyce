@@ -2068,6 +2068,25 @@ void D3DFASTCALL D3DDevice_SetRenderState_Simple(DWORD method, DWORD value)
 	}
 }
 
+/* (xdk_d3d8.h) equal render and texture stage states not passed on:
+HALO_D3D_SET_COMPARE (default 1; 0 every call passed on), re-read at a
+present after an @set (d3d_set_compare_refresh) */
+unsigned char halo_d3d_set_compare = 1;
+
+static void d3d_set_compare_refresh(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_D3D_SET_COMPARE");
+
+		seen = halo_settings_generation;
+		halo_d3d_set_compare = !setting || atoi(setting) != 0;
+	}
+}
+
 void D3DFASTCALL D3DDevice_SetRenderState_SimpleIndex(DWORD state, DWORD value)
 {
 	/* (D3DDevice_SetRenderState_Simple and the caller's store: the state
@@ -9827,6 +9846,13 @@ static struct
 } held_stream;
 
 static unsigned long draw_merge_merged, draw_merge_held, draw_merge_checked, draw_merge_differed;
+/* (HALO_GPU_STATS) draws not held: 0 not an indexed list (or custom,
+native...), 1 a blend of passes, 2 a render target read, 3 streams in the
+ring; and a held draw's next one not joined: 4 inputs differ (by the first
+input that differs: 5 serial 6 constants 7 attributes 8 program/declaration
+9 targets/view/scissor 10 phase/sky/ui/logicop 11 D extent 12 textures 13
+streams) */
+static unsigned long merge_refused[14];
 
 static int draw_merge_mode(void)
 {
@@ -9849,6 +9875,33 @@ static BOOL stream_merge_inputs_same(void)
 {
 	int stage;
 
+	if (gpu_stats_on > 0)
+	{
+		int reason = held_stream.serial != d3d_state_serial ? 5 : held_stream.constants != constant_generation ? 6 :
+			device.vertex_attributes_changed ? 7 :
+			held_stream.program != current_program() || held_stream.declaration != device.vertex_shader ? 8 :
+			held_stream.render_target != device.render_target || held_stream.depth_stencil != device.depth_stencil ||
+				held_stream.scissor_on != device_scissor_on || memcmp(&held_stream.viewport, &device.viewport, sizeof(device.viewport)) ? 9 :
+			held_stream.phase != halo_render_phase || held_stream.sky_depth != device_sky_depth ||
+				held_stream.ui_offset != ui_offset || held_stream.logicop != D3D__RenderState[D3DRS_LOGICOP] ||
+				held_stream.blend_alpha_single != halo_blend_alpha_single ? 10 :
+			held_stream.d_extent_frame != device.d_extent_frame || held_stream.d_last_object_extent != device.d_last_object_extent ? 11 : 0;
+
+		if (!reason)
+		{
+			int stage;
+
+			for (stage = 0; stage < D3DTSS_MAXSTAGES && !reason; stage++)
+				if (held_stream.textures[stage] != device.textures[stage] || held_stream.palettes[stage] != device.palettes[stage])
+					reason = 12;
+			for (stage = 0; stage < 16 && !reason; stage++)
+				if (held_stream.stream_data[stage] != device.streams[stage].data ||
+					held_stream.stream_stride[stage] != device.streams[stage].stride)
+					reason = 13;
+		}
+		if (reason)
+			merge_refused[reason]++;
+	}
 	if (held_stream.serial != d3d_state_serial || held_stream.constants != constant_generation ||
 		device.vertex_attributes_changed || held_stream.program != current_program() ||
 		held_stream.declaration != device.vertex_shader || held_stream.render_target != device.render_target ||
@@ -9930,12 +9983,14 @@ static BOOL stream_hold(struct render_record *command)
 	if (command->kind != _command_draw || command->primitive != D3DPT_TRIANGLELIST || command->draw.custom ||
 		command->draw.native || command->segment_count > 1 || device.extra_attribute_reg >= 0)
 	{
+		merge_refused[0]++;
 		return FALSE;
 	}
 	/* (a blend made of passes runs each pass over the whole draw) */
 	if (rs[D3DRS_ALPHABLENDENABLE] && blend_constant_plan(rs[D3DRS_SRCBLEND], rs[D3DRS_DESTBLEND], rs[D3DRS_BLENDOP],
 		rs[D3DRS_COLORWRITEENABLE], rs[D3DRS_BLENDCOLOR], &plan))
 	{
+		merge_refused[1]++;
 		return FALSE;
 	}
 	/* (not a draw that samples a render target: their versions move as
@@ -9945,7 +10000,10 @@ static BOOL stream_hold(struct render_record *command)
 		const D3DBaseTexture *texture = device.textures[stage];
 
 		if (command->texture_version[stage] || (texture && render_target_entry_find(texture->Data)))
+		{
+			merge_refused[2]++;
 			return FALSE;
+		}
 		held_stream.textures[stage] = device.textures[stage];
 		held_stream.palettes[stage] = device.palettes[stage];
 		if (texture)
@@ -10158,6 +10216,8 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 		stream_merge_check(check_held, command);
 	/* (held only with its vertex streams where the game keeps them: a
 	stream copied into the ring holds only this draw's vertices) */
+	if (merge_mode && !native && !streams_static)
+		merge_refused[3]++;
 	if (!(merge_mode && !native && streams_static && stream_hold(command)))
 		command_commit(command);
 	DRAW_PROFILE_ADD(10, profile_from);
@@ -11854,6 +11914,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		present_wait_time += frame_drain_us;
 		timing_game_present_us += frame_drain_us;
 		timing_frames++;
+		d3d_set_compare_refresh();
 		/* the next frame's ring: every snapshot is written anew */
 		vgxm_ring_next(device.frame + 1);
 		index_reuse_frame_end();
@@ -12103,6 +12164,13 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 				memset(merge_census_contiguous, 0, sizeof(merge_census_contiguous));
 				memset(merge_census_apart, 0, sizeof(merge_census_apart));
 				block_census_report(frames);
+				platform_log("draw merge refusals (per frame): not a list %.1f, blend of passes %.1f, target read %.1f, ring streams %.1f | "
+					"next differs: serial %.1f constants %.1f attributes %.1f program %.1f target/view %.1f phase/misc %.1f D extent %.1f "
+					"textures %.1f streams %.1f", merge_refused[0] / frames, merge_refused[1] / frames, merge_refused[2] / frames,
+					merge_refused[3] / frames, merge_refused[5] / frames, merge_refused[6] / frames, merge_refused[7] / frames,
+					merge_refused[8] / frames, merge_refused[9] / frames, merge_refused[10] / frames, merge_refused[11] / frames,
+					merge_refused[12] / frames, merge_refused[13] / frames);
+				memset(merge_refused, 0, sizeof(merge_refused));
 				platform_log("chunk reuse (per frame): %.1f snapshots taken from this frame's (HALO_CHUNK_REUSE); checked %lu, %lu different",
 					chunk_reuse_taken / frames, chunk_reuse_checked, chunk_reuse_differed);
 				chunk_reuse_taken = 0;
