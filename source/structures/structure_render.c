@@ -1261,6 +1261,28 @@ lightmap atlas at a time, each run's triangles as the view's surfaces' are
 (the dynamic triangles). Not yet: the clusters' visibility (every run), the
 transparent shaders (glass, water), the dynamic lights' and shadows' passes
 (their own surface lists) */
+/* (perf/h2-render-cost, a preset's trim - not Halo 2's own:
+HALO_H2_FAR_SPECULAR=<world units>, 0 or unset off) the world's ranges whose
+sphere lies wholly past that distance from the camera are left out of the
+specular lightmap pass: no highlight on the far structure */
+static real structure_render_far_specular(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static real distance = -1.0f;
+
+	if (distance < 0.0f || seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_FAR_SPECULAR");
+
+		seen = halo_settings_generation;
+		distance = setting && *setting ? (real)atof(setting) : 0.0f;
+		if (distance < 0.0f)
+			distance = 0.0f;
+	}
+	return distance;
+}
+
 static void structure_render_world_pass(
 	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
 	void (*draw_triangles)(
@@ -1429,6 +1451,7 @@ static void structure_render_world_pass(
 			/* (each pass: a light's reaches fewer) */
 			{
 				long r;
+				real far_specular = structure_render_far_specular();
 				static int all_clusters = -1;
 
 				if (all_clusters < 0)
@@ -1443,6 +1466,20 @@ static void structure_render_world_pass(
 					if (cached && world_pass_cache_check())
 						world_pass_cache_check_note(group->ranges[r].pad_visible ==
 							structure_render_world_range_visible(&group->ranges[r], all_clusters));
+					/* (a preset's trim: Halo 2's specular lightmap pass left
+					out of the ranges past HALO_H2_FAR_SPECULAR world units -
+					structure_render_far_specular) */
+					if (group->ranges[r].pad_visible && far_specular > 0.0f &&
+						draw_triangles == rasterizer_environment_specular_lightmap_draw)
+					{
+						real dx = group->ranges[r].center[0] - render.camera.position.x;
+						real dy = group->ranges[r].center[1] - render.camera.position.y;
+						real dz = group->ranges[r].center[2] - render.camera.position.z;
+						real reach = far_specular + group->ranges[r].radius;
+
+						if (dx * dx + dy * dy + dz * dz > reach * reach)
+							group->ranges[r].pad_visible = FALSE;
+					}
 					if (group->ranges[r].pad_visible)
 						group->visible_triangles += group->ranges[r].count;
 				}
