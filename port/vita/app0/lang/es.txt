@@ -3893,3 +3893,11 @@
 "The Great Journey" = "El Gran Viaje"
 "Your MCC Halo 2 maps were not found" = "No se encontraron tus mapas de Halo 2 de MCC"
 
+"F2 or Pause > BACK TO EDITOR" = "F2 o Pausa > VOLVER AL EDITOR"
+"BACK TO EDITOR" = "VOLVER AL EDITOR"
+"Team Slayer" = "Asesino por equipos"
+"Assault" = "Asalto"
+"Territories" = "Territorios"
+"Team King" = "Rey por equipos"
+"Team Oddball" = "Bola loca por equipos"
+"Juggernaut" = "Juggernaut"
