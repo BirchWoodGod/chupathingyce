@@ -9707,6 +9707,33 @@ static void main_test_autoplay(
 			break;
 		}
 	}
+	/* (a thread that waits for a volume AND a BSP - 08b's e5_main, in
+	tv_e5_main_begin with BSP 0 loaded -: stood in its volume three times
+	already, its BSP pulled; the walk there passes the BSP's switch, the
+	teleport does not) */
+	if (main_h2run_mode && k < count)
+	{
+		long b, v;
+
+		for (b = 0; b < count; b++)
+		{
+			short bsp = (short)(-2 - volumes[b]);
+
+			if (volumes[b] > -2 || volumes[b] <= -100 || bsp == global_structure_bsp_index_get() || !scripts[b] || !scripts[b][0])
+				continue;
+			for (v = 0; v < count; v++)
+			{
+				if (volumes[v] >= 0 && volumes[v] < (long)sizeof(visits) && visits[volumes[v]] >= 3 && scripts[v] &&
+					!strcmp(scripts[v], scripts[b]))
+				{
+					h2_run_log("harness", "%s waits for a volume and BSP %d: the volume stood in %d times, the BSP pulled",
+						scripts[b], (int)bsp, (int)visits[volumes[v]]);
+					main_test_autoplay_toward_bsp(scenario, bsp, scripts[b]);
+					return;
+				}
+			}
+		}
+	}
 	/* (a structure BSP the mission waits for, not the loaded one: the
 	switch trigger from here to it pulled) */
 	for (k = k < count ? count : 0; k < count; k++)
@@ -9778,6 +9805,11 @@ static void main_test_autoplay(
 
 			object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &here);
 			score += (long)(sqrtf(distance_squared3d(&here, &v->position)) / 10.0f);
+			/* (and the earlier encounter's first, as the level is walked - 03b:
+			BSP 1 loaded for e16, the step went to e18's volume there and e17's,
+			back in BSP 0, never played) */
+			if (main_test_encounter_number(script) >= 0)
+				score += 4 * main_test_encounter_number(script);
 		}
 #endif
 		/* (one outside the loaded BSP last: going there switches BSPs, often
@@ -10000,6 +10032,16 @@ static void main_test_autoplay(
 		short killed = 0;
 
 		static unsigned char bsp_tries[100];
+		/* (and while beats still come: a minute and a half with none, the
+		fight waited on is not moving on - 03a's e8 held the steps until the
+		run's four-minute stuck check ended it) */
+		static unsigned long hold_beats;
+		static long hold_beat_tick;
+		boolean quiet_too_long;
+
+		if (h2_run_beats != hold_beats || hold_beat_tick > game_time_get())
+			hold_beats = h2_run_beats, hold_beat_tick = game_time_get();
+		quiet_too_long = game_time_get() - hold_beat_tick >= 90 * 30;
 
 		if (holds_generation != main_test_maps_loaded)
 		{
@@ -10035,7 +10077,7 @@ static void main_test_autoplay(
 			from now) */
 			if (e >= 0 && e < 100 && holds[e] > game_time_get())
 				holds[e] = MAX(game_time_get(), 1);
-			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 300 * 30))
+			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 300 * 30) && !quiet_too_long)
 				earliest = e;
 		}
 		if (wanted >= 0 && earliest < wanted && h2_scripts_level())

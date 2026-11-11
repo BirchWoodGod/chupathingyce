@@ -57,6 +57,7 @@ is used for. No Bungie text is kept here.
 #include "h2_skulls.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
+#include "game/game_allegiance.h"
 #include "game/game_engine.h"
 #include "hs/hs.h"
 #include "cutscene/cinematics.h"
@@ -2670,8 +2671,19 @@ boolean h2_scripts_damage_passes_by(long object_index, short owner_team_index)
 		if (player_team_only_units[k] == object_index)
 		{
 			long player_index = local_player_get_player_index(0);
+			short player_team = player_index != NONE ? (short)player_get(player_index)->team_index : NONE;
 
-			return player_index != NONE && (long)owner_team_index != (long)player_get(player_index)->team_index;
+			/* (the players' team and its allies: 08b's fight is Johnson's
+			beam rifle taking Tartarus's shield down - his shots, the human
+			team's (ai_allegiance player human), passed him by and the shield
+			never fell, the fight's loop never went on: a softlock) */
+			boolean passes = player_index != NONE && owner_team_index != player_team &&
+				game_team_is_enemy(player_team, owner_team_index);
+
+			if (HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG"))
+				platform_log("h2 damage: %08lx (players' team only) hit by team %d, the players' %d: %s", (unsigned long)object_index,
+					(int)owner_team_index, (int)player_team, passes ? "passes by" : "taken");
+			return passes;
 		}
 	}
 	return FALSE;
