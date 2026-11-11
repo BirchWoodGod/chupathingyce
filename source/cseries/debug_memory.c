@@ -633,8 +633,15 @@ void debug_free(
 	const char *file,
 	long line)
 {
-	struct debug_memory_header *header =
-		(struct debug_memory_header *)pointer - 1;
+	struct debug_memory_header *header;
+
+	/* free(NULL) does nothing (C standard); scene_pack frees a failed malloc under memory pressure
+	(Nov 11 dev Vita: data abort at NULL-0x20 in the menu backdrop build) */
+	if (!pointer)
+	{
+		return;
+	}
+	header = (struct debug_memory_header *)pointer - 1;
 
 	/* (the header too: a neighbour's push or removal rewrites its links
 	and checksum) */
