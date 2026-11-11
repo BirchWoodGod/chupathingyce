@@ -7794,6 +7794,70 @@ static void chunk_census(int chunk, const float (*values)[4], unsigned long coun
 	last_count[chunk] = count;
 }
 
+/* (perf/vita-draw-cost-2) HALO_CHUNK_REUSE: a chunk's new snapshot (not D)
+whose registers equal one of the chunk's last 8 snapshots of this frame
+takes that snapshot - the same bytes in the frame's ring, which lasts the
+frame - instead of a copy (Cairo's start view: 320 chunk B snapshots a
+frame, the part's texture animation and tint, 236 of them a recent one's;
+C1 63, 49). The values compared are a copy of what was copied, in cached
+memory. 0: a copy each time, as before (re-read at @set); 2 (check): the
+copy made, and the snapshot that would have been taken compared with it
+(chunk reuse line in the GPU stats; logged at a difference). */
+#define CHUNK_REUSE_RECENT 8
+#define CHUNK_REUSE_REGISTERS 32
+static struct
+{
+	unsigned long frame, count;
+	const void *snapshot;
+	float values[CHUNK_REUSE_REGISTERS][4];
+} chunk_recent[VITA_VC_CHUNKS][CHUNK_REUSE_RECENT];
+static unsigned long chunk_recent_next[VITA_VC_CHUNKS];
+static unsigned long chunk_reuse_taken, chunk_reuse_checked, chunk_reuse_differed;
+
+static int chunk_reuse_mode(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = 1;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_CHUNK_REUSE");
+
+		seen = halo_settings_generation;
+		mode = setting ? atoi(setting) : 1;
+	}
+	return mode;
+}
+
+/* this frame's snapshot of the chunk with these registers, or NULL */
+static const void *chunk_reuse_find(int chunk, const float (*values)[4], unsigned long count)
+{
+	int index;
+
+	for (index = 0; index < CHUNK_REUSE_RECENT; index++)
+	{
+		const void *recent = chunk_recent[chunk][index].snapshot;
+
+		if (recent && chunk_recent[chunk][index].frame == device.frame && chunk_recent[chunk][index].count == count &&
+			!memcmp(chunk_recent[chunk][index].values, values, count * sizeof(values[0])))
+		{
+			return recent;
+		}
+	}
+	return NULL;
+}
+
+static void chunk_reuse_keep(int chunk, const float (*values)[4], unsigned long count, const void *snapshot)
+{
+	unsigned long slot = chunk_recent_next[chunk]++ % CHUNK_REUSE_RECENT;
+
+	chunk_recent[chunk][slot].frame = device.frame;
+	chunk_recent[chunk][slot].count = count;
+	chunk_recent[chunk][slot].snapshot = snapshot;
+	memcpy(chunk_recent[chunk][slot].values, values, count * sizeof(values[0]));
+}
+
 /* the program's constants in the ring: a snapshot per chunk it reads, each
 serving later draws until a register of it changes. Chunk D (the node
 matrices) is copied up to the highest register written this frame or the
@@ -7842,6 +7906,44 @@ static BOOL constants_snapshot(const struct vertex_shader_object *program, struc
 				count = 3;
 			if (device.chunk_snapshot[chunk] && device.d_snapshot_count < count)
 				device.chunk_snapshot[chunk] = NULL;
+		}
+		if (!device.chunk_snapshot[chunk] && chunk != VITA_VC_D && count <= CHUNK_REUSE_REGISTERS)
+		{
+			int reuse = chunk_reuse_mode();
+
+			if (reuse)
+			{
+				const void *recent = chunk_reuse_find(chunk, (const float (*)[4])&device.constants[first], count);
+
+				if (reuse == 1 && recent)
+				{
+					device.chunk_snapshot[chunk] = recent;
+					chunk_reuse_taken++;
+				}
+				else
+				{
+					unsigned char *snapshot = vgxm_ring_alloc(count * sizeof(device.constants[0]), 16);
+
+					if (!snapshot)
+						return FALSE;
+					memcpy(snapshot, device.constants[first], count * sizeof(device.constants[0]));
+					if (gpu_stats_on > 0)
+						chunk_census(chunk, &device.constants[first], count);
+					stats.copied_bytes += count * sizeof(device.constants[0]);
+					stats.vertex_snapshots++;
+					stats.copied_uniforms += count * sizeof(device.constants[0]);
+					stats.copied_chunk[chunk] += count * sizeof(device.constants[0]);
+					if (recent)
+					{
+						chunk_reuse_checked++;
+						if (memcmp(recent, snapshot, count * sizeof(device.constants[0])) && chunk_reuse_differed++ < 8)
+							platform_log("chunk reuse check: chunk %d's kept snapshot differs from its copy (frame %lu)", chunk,
+								device.frame);
+					}
+					chunk_reuse_keep(chunk, (const float (*)[4])&device.constants[first], count, snapshot);
+					device.chunk_snapshot[chunk] = snapshot;
+				}
+			}
 		}
 		if (!device.chunk_snapshot[chunk])
 		{
@@ -12001,6 +12103,9 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 				memset(merge_census_contiguous, 0, sizeof(merge_census_contiguous));
 				memset(merge_census_apart, 0, sizeof(merge_census_apart));
 				block_census_report(frames);
+				platform_log("chunk reuse (per frame): %.1f snapshots taken from this frame's (HALO_CHUNK_REUSE); checked %lu, %lu different",
+					chunk_reuse_taken / frames, chunk_reuse_checked, chunk_reuse_differed);
+				chunk_reuse_taken = 0;
 			}
 			platform_log("record census per frame: new state blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; new values blocks %lu, equal to one of the last 8 %.0f, 64 %.0f; draws the draw before made but for the cull mode and chunk B %.0f",
 				stats.state_new / stats.presents, stats.state_dup8 / frames, stats.state_dup64 / frames,
