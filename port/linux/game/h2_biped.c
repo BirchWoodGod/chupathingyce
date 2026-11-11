@@ -68,6 +68,9 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 heap's, not the C heap's - h2_build_heap.h) */
 #define H2_BUILD_HEAP_WRAP
 #include "h2_build_heap.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
@@ -1402,7 +1405,7 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 				}
 				corners[q] = (unsigned short)remap[v];
 			}
-			if (getenv("HALO_H2_BIPED_FLIP"))
+			if (HALO_ENV_ONCE("HALO_H2_BIPED_FLIP"))
 				strip_triangle(strip, &strip_count, corners[0], corners[2], corners[1]);
 			else
 				strip_triangle(strip, &strip_count, corners[0], corners[1], corners[2]);
@@ -1520,7 +1523,7 @@ H2_ALIGN static void vertices_finish(struct made_biped *biped)
 				{
 					/* (HALO_H2_BIPED_NODE_LIMIT=n, tests: nodes past n skinned to
 					their nearest ancestor below it) */
-					long limit = getenv("HALO_H2_BIPED_NODE_LIMIT") ? atol(getenv("HALO_H2_BIPED_NODE_LIMIT")) : 0;
+					long limit = HALO_ENV_ONCE("HALO_H2_BIPED_NODE_LIMIT") ? atol(HALO_ENV_ONCE("HALO_H2_BIPED_NODE_LIMIT")) : 0;
 					int k;
 
 					for (k = 0; k < 2 && limit > 0; k++)

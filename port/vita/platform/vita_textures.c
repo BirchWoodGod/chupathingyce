@@ -35,6 +35,9 @@ memory_watch.c detects that by write-protecting the pages.
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83f1
@@ -1166,7 +1169,7 @@ static int texture_initialize(struct vgxm_texture *texture, const struct texture
 {
 	int result = vgxm_texture_initialize(texture, build->memory, build->format, build->layout, build->width,
 		build->height, build->levels);
-	const char *directory = getenv("HALO_TEXTURE_DUMP_DIR");
+	const char *directory = HALO_ENV_ONCE("HALO_TEXTURE_DUMP_DIR");
 	const struct xgpu_texture_description *description = build->description;
 	const unsigned char *source = build->base;
 	unsigned long index, hash = 2166136261UL;

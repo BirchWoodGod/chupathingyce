@@ -1002,7 +1002,7 @@ static void rasterizer_model_prt_constants(
 	the baked colour with it) */
 	if (gain < 0.0f)
 		gain = getenv("HALO_H2_PRT_VERTEX_GAIN") ? (float)atof(getenv("HALO_H2_PRT_VERTEX_GAIN")) : 1.0f;
-	if (!(parameters->geometry_flags & 0x40000000UL) || getenv("HALO_H2_NO_PRT_VERTEX") ||
+	if (!(parameters->geometry_flags & 0x40000000UL) || HALO_ENV_ONCE("HALO_H2_NO_PRT_VERTEX") ||
 		parameters->effect.type != _render_model_effect_type_none || !rasterizer_model_prt_basis || !node)
 	{
 		rasterizer_model_prt_constants_off();

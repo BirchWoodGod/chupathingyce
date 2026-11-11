@@ -4502,7 +4502,7 @@ static long props_jolt_level_gather(struct props_jolt_mesh *mesh)
 			continue;
 		}
 		model = collision_model_definition_get(definition->object.collision_model.index);
-		if (!mesh->counting && getenv("HALO_H2_HULL_MESH_LOG"))
+		if (!mesh->counting && HALO_ENV_ONCE("HALO_H2_HULL_MESH_LOG"))
 		{
 			real_matrix4x3 const *m = object_get_node_matrix(iterator.index, 0);
 

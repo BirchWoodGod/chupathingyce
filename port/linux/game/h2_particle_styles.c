@@ -281,7 +281,7 @@ short h2_particle_style_tier(void)
 
 float h2_particle_style_size_scale(void)
 {
-	char const *setting = getenv("HALO_H2_EFFECTS_SIZE");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_EFFECTS_SIZE");
 	float scale = setting ? (float)atof(setting) : 1.0f;
 
 	return scale > 0.0f ? scale : 1.0f;

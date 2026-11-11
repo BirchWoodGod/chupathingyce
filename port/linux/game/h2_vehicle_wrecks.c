@@ -58,6 +58,9 @@ HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -380,7 +383,7 @@ void h2_vehicle_wreck_update(long unit_index)
 	(the Banshee's perm_hull_destroyed_damage...), never the Warthog's
 	burning engine and wheel smoke, which a dead Banshee wore here) */
 	own_effects = !ghost && h2_wrecks.h2_burn != NONE && !strstr(tag_get_name(object->definition_index), "warthog") &&
-		!getenv("HALO_H2_WRECK_ANY_BURNS");
+		!HALO_ENV_ONCE("HALO_H2_WRECK_ANY_BURNS");
 	/* (HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion every 3 ticks) */
 	if (body < 0.5f && getenv("HALO_H2_WRECK_TRACE") && (now % 3) == 0)
 	{
