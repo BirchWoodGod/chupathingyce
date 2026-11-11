@@ -555,8 +555,31 @@ static int render_effects_quality(
 	return quality;
 }
 #define RENDER_EFFECTS_AT_LEAST(quality) (render_effects_quality() >= (quality))
+/* (perf/ce-fights-30, a measuring knob and a finer cut for a preset)
+HALO_EFFECTS_PARTS=mask: of the Full effects' passes, those drawn - 1 the
+dynamic lights' specular pass, 2 the specular lightmaps, 4 the reflections
+(and their masks), 8 the detail objects; 15 (the default) all. Drawing
+only. Read again when a setting changes (@set) */
+static int render_effects_parts(
+	void)
+{
+	static int parts = -1;
+	static unsigned long settings_seen;
+	extern volatile unsigned long halo_settings_generation;
+
+	if (parts < 0 || settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_EFFECTS_PARTS");
+
+		settings_seen = halo_settings_generation;
+		parts = setting && *setting ? atoi(setting) : 15;
+	}
+	return parts;
+}
+#define RENDER_EFFECTS_FULL_PART(bit) (RENDER_EFFECTS_AT_LEAST(2) && (render_effects_parts() & (bit)))
 #else
 #define RENDER_EFFECTS_AT_LEAST(quality) TRUE
+#define RENDER_EFFECTS_FULL_PART(bit) TRUE
 #endif
 
 static void render_window(
@@ -813,22 +836,22 @@ static void render_window(
 		RENDER_PHASE_END(32, "decals");
 
 		RENDER_PHASE_BEGIN_ID(9, "lights_specular");
-		if (RENDER_EFFECTS_AT_LEAST(2))
+		if (RENDER_EFFECTS_FULL_PART(1))
 			lights_render_specular();
 		RENDER_PHASE_END(9, "lights_specular");
 		RENDER_PHASE_BEGIN_ID(10, "specular_lightmaps");
-		if (RENDER_EFFECTS_AT_LEAST(2))
+		if (RENDER_EFFECTS_FULL_PART(2))
 			structure_render_specular_lightmaps();
 		RENDER_PHASE_END(10, "specular_lightmaps");
 		RENDER_PHASE_BEGIN_ID(33, "reflection_masks");
-		if (RENDER_EFFECTS_AT_LEAST(2))
+		if (RENDER_EFFECTS_FULL_PART(4))
 		{
 			structure_render_reflection_lightmap_masks();
 			structure_render_reflection_mirrors();
 		}
 		RENDER_PHASE_END(33, "reflection_masks");
 		RENDER_PHASE_BEGIN_ID(11, "reflections");
-		if (RENDER_EFFECTS_AT_LEAST(2))
+		if (RENDER_EFFECTS_FULL_PART(4))
 			structure_render_reflections();
 		RENDER_PHASE_END(11, "reflections");
 		RENDER_PHASE_BEGIN_ID(12, "structure_transparent");
@@ -887,7 +910,7 @@ static void render_window(
 		RENDER_PHASE_END(32, "decals");
 
 		RENDER_PHASE_BEGIN_ID(19, "detail_objects");
-		if (RENDER_EFFECTS_AT_LEAST(2))
+		if (RENDER_EFFECTS_FULL_PART(8))
 			structure_render_detail_objects();
 		RENDER_PHASE_END(19, "detail_objects");
 		RENDER_PHASE_BEGIN_ID(35, "transparent_rest");
