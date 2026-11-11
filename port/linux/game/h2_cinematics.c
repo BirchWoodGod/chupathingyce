@@ -46,6 +46,7 @@ camera's forward and its z axis to its up.
 #include <stdlib.h>
 #include <pthread.h>
 #include <string.h>
+#include <stddef.h>
 #ifdef HALO_LINUX
 #include "render_epoch.h"
 #endif
@@ -1103,6 +1104,155 @@ H2_ALIGN static long face_graph(struct h2_cache *cache, long object_index)
 
 /* the sound's lip-sync read (its English extra info, from sounds_en.dat)
 into the face; FALSE if it has none */
+/* (perf/cairo-tick, HALO_H2_FACE_MEMO) what face_sound_read looked up the
+same way every time, kept: the cache's sound gestalt (found by walking every
+tag), sounds_en.dat open (an open of a file on the Vita's memory card every
+line), and the blocks it read from it by place (the lines of one sound -
+its permutations, its next speakers - share one block). Same bytes, same
+answers; the dev Vita's Cairo fight spent 2-10 ms a tick in these reads */
+static struct
+{
+	struct h2_cache *cache;
+	unsigned long generation;
+	long gestalt;
+	FILE *file;
+	char path[512];
+} face_kept = { NULL, 0, NONE, NULL, "" };
+
+#define FACE_BLOCK_ENTRIES 48
+#define FACE_BLOCK_BYTES (384UL * 1024UL)
+
+static struct face_block
+{
+	unsigned long generation, offset, size, last_used;
+	unsigned char *data;
+	char path[512];
+} face_blocks[FACE_BLOCK_ENTRIES];
+static unsigned long face_block_clock, face_block_bytes, face_block_hits, face_block_checked, face_block_different;
+
+static long face_gestalt(struct h2_cache *cache)
+{
+	long i, gestalt = NONE;
+	struct h2_cache_tag t;
+
+	if (face_memo_setting() && face_kept.cache == cache && face_kept.generation == halo_map_generation)
+		return face_kept.gestalt;
+	for (i = 0; i < h2_cache_tag_count(cache) && gestalt == NONE; i++)
+	{
+		if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'ugh!')
+			gestalt = i;
+	}
+	face_kept.cache = cache;
+	face_kept.generation = halo_map_generation;
+	face_kept.gestalt = gestalt;
+	return gestalt;
+}
+
+/* size bytes at offset of the file at path, in a block of the caller's
+(malloc; free it): kept ones copied, else read (FALSE: the open or the read
+failed, *opened saying whether the file opened) */
+static unsigned char *face_file_read(char const *path, unsigned long offset, unsigned long size, boolean *opened)
+{
+	int setting = face_memo_setting();
+	unsigned char *raw;
+	FILE *file;
+	long i;
+	struct face_block *oldest = NULL, *found = NULL;
+
+	*opened = FALSE;
+	if (setting)
+	{
+		face_block_clock++;
+		for (i = 0; i < FACE_BLOCK_ENTRIES; i++)
+		{
+			struct face_block *b = &face_blocks[i];
+
+			if (b->data && b->generation == halo_map_generation && b->offset == offset && b->size == size && !strcmp(b->path, path))
+			{
+				face_block_hits++;
+				if (setting == 2)
+				{
+					/* (the check: read again below, compared) */
+					found = b;
+					break;
+				}
+				raw = (unsigned char *)malloc(size);
+				if (!raw)
+					break;
+				memcpy(raw, b->data, size);
+				b->last_used = face_block_clock;
+				*opened = TRUE;
+				return raw;
+			}
+		}
+	}
+	if (setting && face_kept.file && !strcmp(face_kept.path, path))
+	{
+		file = face_kept.file;
+	}
+	else
+	{
+		file = fopen(path, "rb");
+		if (setting && file && strlen(path) < sizeof(face_kept.path))
+		{
+			if (face_kept.file)
+				fclose(face_kept.file);
+			face_kept.file = file;
+			strcpy(face_kept.path, path);
+		}
+	}
+	raw = file ? (unsigned char *)malloc(size) : NULL;
+	*opened = file != NULL;
+	if (raw && !(fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size))
+	{
+		/* (as before: a short read reads as no block) */
+		memset(raw, 0, 4);
+	}
+	if (file && file != face_kept.file)
+		fclose(file);
+	if (found)
+	{
+		face_block_checked++;
+		if (!raw || memcmp(raw, found->data, size))
+			face_block_different++;
+		return raw;
+	}
+	if (raw && setting && size <= FACE_BLOCK_BYTES / 4 && strlen(path) < sizeof(face_blocks[0].path) && !memcmp(raw, "hklb", 4))
+	{
+		/* (kept: room made from the least used) */
+		while (face_block_bytes + size > FACE_BLOCK_BYTES || !oldest)
+		{
+			oldest = NULL;
+			for (i = 0; i < FACE_BLOCK_ENTRIES; i++)
+				if (!face_blocks[i].data || !oldest || (oldest->data && face_blocks[i].last_used < oldest->last_used))
+					oldest = &face_blocks[i];
+			if (!oldest->data || face_block_bytes + size <= FACE_BLOCK_BYTES)
+				break;
+			face_block_bytes -= oldest->size;
+			free(oldest->data);
+			oldest->data = NULL;
+		}
+		if (oldest->data)
+		{
+			face_block_bytes -= oldest->size;
+			free(oldest->data);
+			oldest->data = NULL;
+		}
+		oldest->data = (unsigned char *)malloc(size);
+		if (oldest->data)
+		{
+			memcpy(oldest->data, raw, size);
+			oldest->generation = halo_map_generation;
+			oldest->offset = offset;
+			oldest->size = size;
+			oldest->last_used = face_block_clock;
+			strcpy(oldest->path, path);
+			face_block_bytes += size;
+		}
+	}
+	return raw;
+}
+
 H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *sound_name, long permutation, struct face *face)
 {
 	long sound = h2_cache_tag_find(cache, 'snd!', sound_name), gestalt = NONE, i, count, resource_count;
@@ -1111,7 +1261,6 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	unsigned short extra;
 	unsigned char *raw = NULL;
 	char path[512];
-	FILE *file;
 	boolean read = FALSE;
 
 	/* (the scripts' names leave "sound\\" off) */
@@ -1132,11 +1281,7 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	face->seconds = (float)h2_cache_read32(cache, t.address + 0x10) / 1000.0f;
 	if (extra == 0xFFFF)
 		return FALSE;
-	for (i = 0; i < h2_cache_tag_count(cache) && gestalt == NONE; i++)
-	{
-		if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'ugh!')
-			gestalt = i;
-	}
+	gestalt = face_gestalt(cache);
 	if (gestalt == NONE || !h2_cache_tag_get(cache, gestalt, &t) ||
 		!h2_cache_block(cache, t.address + 8 * FACE_EXTRA_INFOS, FACE_EXTRA_INFO_SIZE, &count, &infos) || extra >= count)
 	{
@@ -1150,9 +1295,12 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	if (!size || size > 1024 * 1024 || 8 + section_size > size || !h2_cache_block(cache, record + 0x10, 16, &resource_count, &resources))
 		return FALSE;
 	snprintf(path, sizeof(path), "%ssounds_en.dat", h2_resource_directory(h2_level_maps_directory(), "sounds_en.dat"));
-	file = fopen(path, "rb");
-	raw = file ? malloc(size) : NULL;
-	if (raw && fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size && !memcmp(raw, "hklb", 4))
+	{
+		boolean opened;
+
+		raw = face_file_read(path, offset, size, &opened);
+	}
+	if (raw && !memcmp(raw, "hklb", 4))
 	{
 		unsigned long encoded = 0, encoded_size = 0, lipsync = 0, lipsync_size = 0;
 
@@ -1182,9 +1330,288 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 	else if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s: extra info %u: no block at %lx of %s", sound_name, (unsigned)extra, offset, path);
 	free(raw);
-	if (file)
-		fclose(file);
 	return read;
+}
+
+/* (perf/cairo-tick) HALO_H2_FACE_MEMO: a line's lip-sync as face_sound_read
+found it, kept for the line's next time. face_sound_read reads the line's
+sound tag, walks the cache's every tag for the sound gestalt, and reads up
+to a megabyte of sounds_en.dat from the memory card - on the tick, for
+every line a speaker starts: on the Vita's Cairo grunt fight that was
+10-15 ms a tick (unit_dialogue_update, tick-detail). Its answer depends
+only on the level's cache (the map, as loaded), the name and the
+permutation, and the face it writes into comes cleared (face_free, just
+before): kept is the answer and every field it set - the same face
+afterwards. 0 off, 1 on (default), 2 check: read again and compared (the
+"h2 faces memo" line, HALO_TICK_PROFILE) */
+#define FACE_MEMO_ENTRIES 96
+
+static struct face_memo
+{
+	struct h2_cache *cache;
+	unsigned long generation;
+	long permutation;
+	unsigned long last_used;
+	boolean used, read;
+	float seconds;
+	short phoneme_count, key_total;
+	short key_first[FACE_PHONEMES], key_count[FACE_PHONEMES];
+	float *keys; /* key_time then key_weight, key_total each */
+	char name[200];
+} face_memo[FACE_MEMO_ENTRIES];
+static unsigned long face_memo_clock, face_memo_hits, face_memo_misses, face_memo_checked, face_memo_different;
+static struct face face_memo_check_face;
+/* (face_decode_kept's, below) */
+static unsigned long face_decode_clock, face_decode_hits, face_decode_misses, face_decode_checked, face_decode_different;
+
+static int face_memo_setting(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+	{
+		const char *value = getenv("HALO_H2_FACE_MEMO");
+
+		setting = value ? atoi(value) : 1;
+		if (setting < 0 || setting > 2)
+			setting = 1;
+	}
+	return setting;
+}
+
+/* (a face face_free left) the memo's entry laid into it */
+static void face_memo_apply(struct face_memo const *entry, struct face *face)
+{
+	face->seconds = entry->seconds;
+	face->phoneme_count = entry->phoneme_count;
+	face->key_total = entry->key_total;
+	memcpy(face->key_first, entry->key_first, sizeof(face->key_first));
+	memcpy(face->key_count, entry->key_count, sizeof(face->key_count));
+	if (entry->key_total > 0)
+	{
+		memcpy(face->key_time, entry->keys, sizeof(float) * (size_t)entry->key_total);
+		memcpy(face->key_weight, entry->keys + entry->key_total, sizeof(float) * (size_t)entry->key_total);
+	}
+}
+
+/* the fields face_sound_read sets, equal? (the rest of both cleared) */
+static boolean face_memo_same(struct face const *a, struct face const *b)
+{
+	return !memcmp(&a->seconds, &b->seconds, sizeof(a->seconds)) && a->phoneme_count == b->phoneme_count &&
+		a->key_total == b->key_total && !memcmp(a->key_first, b->key_first, sizeof(a->key_first)) &&
+		!memcmp(a->key_count, b->key_count, sizeof(a->key_count)) &&
+		!memcmp(a->key_time, b->key_time, sizeof(a->key_time)) && !memcmp(a->key_weight, b->key_weight, sizeof(a->key_weight));
+}
+
+H2_ALIGN static boolean face_sound_read_kept(struct h2_cache *cache, char const *sound_name, long permutation, struct face *face)
+{
+	int setting = face_memo_setting();
+	struct face_memo *entry = NULL, *oldest = NULL;
+	long i;
+	boolean read;
+
+	if (!setting || strlen(sound_name) >= sizeof(face_memo[0].name))
+		return face_sound_read(cache, sound_name, permutation, face);
+	face_memo_clock++;
+	{
+		static int report = -1;
+
+		if (report < 0)
+			report = getenv("HALO_TICK_PROFILE") && atoi(getenv("HALO_TICK_PROFILE")) != 0;
+		if (report && face_memo_clock % 16 == 0)
+			platform_log("h2 faces memo: %lu lines: %lu from the memo, %lu read; check: %lu compared, %lu different | phonemes "
+				"decoded: %lu from the memo, %lu decoded; check: %lu compared, %lu different | sound blocks: %lu kept answered, "
+				"%lu KB kept; check: %lu compared, %lu different", face_memo_clock, face_memo_hits,
+				face_memo_misses, face_memo_checked, face_memo_different, face_decode_hits, face_decode_misses, face_decode_checked,
+				face_decode_different, face_block_hits, face_block_bytes / 1024, face_block_checked, face_block_different);
+	}
+	for (i = 0; i < FACE_MEMO_ENTRIES; i++)
+	{
+		struct face_memo *m = &face_memo[i];
+
+		if (m->used && m->cache == cache && m->generation == halo_map_generation && m->permutation == permutation &&
+			!strcmp(m->name, sound_name))
+		{
+			entry = m;
+			break;
+		}
+		if (!oldest || !m->used || (oldest->used && m->last_used < oldest->last_used))
+			oldest = m;
+	}
+	if (entry)
+	{
+		entry->last_used = face_memo_clock;
+		face_memo_hits++;
+		if (setting == 2)
+		{
+			/* (the check: read as before into a cleared face, compared) */
+			struct face *fresh = &face_memo_check_face;
+
+			memset(fresh, 0, sizeof(*fresh));
+			memcpy(fresh, face, offsetof(struct face, seconds));
+			read = face_sound_read(cache, sound_name, permutation, fresh);
+			face_memo_apply(entry, face);
+			face_memo_checked++;
+			if (read != entry->read || !face_memo_same(fresh, face))
+				face_memo_different++;
+			*face = *fresh;
+			return read;
+		}
+		face_memo_apply(entry, face);
+		return entry->read;
+	}
+	face_memo_misses++;
+	read = face_sound_read(cache, sound_name, permutation, face);
+	if (oldest)
+	{
+		float *keys = face->key_total > 0 ? (float *)malloc(sizeof(float) * 2 * (size_t)face->key_total) : NULL;
+
+		if (face->key_total > 0 && !keys)
+			return read;
+		free(oldest->keys);
+		oldest->keys = keys;
+		oldest->cache = cache;
+		oldest->generation = halo_map_generation;
+		oldest->permutation = permutation;
+		oldest->last_used = face_memo_clock;
+		oldest->used = TRUE;
+		oldest->read = read;
+		oldest->seconds = face->seconds;
+		oldest->phoneme_count = face->phoneme_count;
+		oldest->key_total = face->key_total;
+		memcpy(oldest->key_first, face->key_first, sizeof(oldest->key_first));
+		memcpy(oldest->key_count, face->key_count, sizeof(oldest->key_count));
+		if (keys)
+		{
+			memcpy(keys, face->key_time, sizeof(float) * (size_t)face->key_total);
+			memcpy(keys + face->key_total, face->key_weight, sizeof(float) * (size_t)face->key_total);
+		}
+		strcpy(oldest->name, sound_name);
+	}
+	return read;
+}
+
+/* (perf/cairo-tick) the same switch: a speaker's phonemes overlay as
+h2_animation_decode_raw made it - the graph read whole and the animation
+decoded, on the tick, for every line - kept per (level, graph, animation):
+a level's speakers are a dozen graphs. The decode depends on those alone;
+a kept one is handed out as copies of its poses and node sets, the same
+bytes, in blocks of the caller's to free as before */
+#define FACE_DECODE_ENTRIES 16
+
+static struct face_decode_memo
+{
+	struct h2_cache *cache;
+	unsigned long generation, last_used;
+	long jmad, animation;
+	boolean used, decoded;
+	struct h2_animation_pose *poses;
+	unsigned char *sets;
+	short node_count, frame_count, type;
+} face_decode_memo[FACE_DECODE_ENTRIES];
+
+H2_ALIGN static boolean face_decode_kept(struct h2_cache *cache, long jmad, long animation, struct h2_animation_pose **poses,
+	unsigned char **sets, short *node_count, short *frame_count, short *type)
+{
+	int setting = face_memo_setting();
+	struct face_decode_memo *entry = NULL, *oldest = NULL;
+	unsigned long pose_bytes;
+	long i;
+	boolean decoded;
+
+	if (!setting)
+		return h2_animation_decode_raw(cache, jmad, animation, poses, sets, node_count, frame_count, type);
+	face_decode_clock++;
+	for (i = 0; i < FACE_DECODE_ENTRIES; i++)
+	{
+		struct face_decode_memo *m = &face_decode_memo[i];
+
+		if (m->used && m->cache == cache && m->generation == halo_map_generation && m->jmad == jmad && m->animation == animation)
+		{
+			entry = m;
+			break;
+		}
+		if (!oldest || !m->used || (oldest->used && m->last_used < oldest->last_used))
+			oldest = m;
+	}
+	if (entry && entry->decoded)
+	{
+		struct h2_animation_pose *copy;
+		unsigned char *copy_sets;
+
+		pose_bytes = sizeof(*copy) * (unsigned long)entry->frame_count * (unsigned long)entry->node_count;
+		copy = (struct h2_animation_pose *)malloc(pose_bytes ? pose_bytes : 1);
+		copy_sets = (unsigned char *)malloc((unsigned long)entry->node_count + 1);
+		if (copy && copy_sets)
+		{
+			entry->last_used = face_decode_clock;
+			face_decode_hits++;
+			memcpy(copy, entry->poses, pose_bytes);
+			memcpy(copy_sets, entry->sets, (unsigned long)entry->node_count + 1);
+			if (setting == 2)
+			{
+				/* (the check: decoded again, compared) */
+				struct h2_animation_pose *fresh = NULL;
+				unsigned char *fresh_sets = NULL;
+				short n = 0, f = 0, t = 0;
+				boolean again = h2_animation_decode_raw(cache, jmad, animation, &fresh, &fresh_sets, &n, &f, &t);
+
+				face_decode_checked++;
+				if (!again || n != entry->node_count || f != entry->frame_count || t != entry->type ||
+					memcmp(fresh, copy, pose_bytes) || memcmp(fresh_sets, copy_sets, (unsigned long)n + 1))
+				{
+					face_decode_different++;
+				}
+				h2_build_heap_free(fresh);
+				h2_build_heap_free(fresh_sets);
+			}
+			*poses = copy;
+			*sets = copy_sets;
+			*node_count = entry->node_count;
+			*frame_count = entry->frame_count;
+			*type = entry->type;
+			return TRUE;
+		}
+		free(copy);
+		free(copy_sets);
+	}
+	face_decode_misses++;
+	decoded = h2_animation_decode_raw(cache, jmad, animation, poses, sets, node_count, frame_count, type);
+	/* (kept: a decode that worked, copied) */
+	if (decoded && oldest && *node_count >= 0 && *frame_count >= 0)
+	{
+		struct h2_animation_pose *keep;
+		unsigned char *keep_sets;
+
+		pose_bytes = sizeof(*keep) * (unsigned long)*frame_count * (unsigned long)*node_count;
+		keep = (struct h2_animation_pose *)malloc(pose_bytes ? pose_bytes : 1);
+		keep_sets = (unsigned char *)malloc((unsigned long)*node_count + 1);
+		if (keep && keep_sets)
+		{
+			free(oldest->poses);
+			free(oldest->sets);
+			memcpy(keep, *poses, pose_bytes);
+			memcpy(keep_sets, *sets, (unsigned long)*node_count + 1);
+			oldest->poses = keep;
+			oldest->sets = keep_sets;
+			oldest->cache = cache;
+			oldest->generation = halo_map_generation;
+			oldest->jmad = jmad;
+			oldest->animation = animation;
+			oldest->last_used = face_decode_clock;
+			oldest->used = TRUE;
+			oldest->decoded = TRUE;
+			oldest->node_count = *node_count;
+			oldest->frame_count = *frame_count;
+			oldest->type = *type;
+		}
+		else
+		{
+			free(keep);
+			free(keep_sets);
+		}
+	}
+	return decoded;
 }
 
 /* (h2_scripts.c: sound_impulse_start on an object) the line's lip-sync
@@ -1238,7 +1665,18 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s on %08lx (%s): graph %s", sound_name, (unsigned long)object_index,
 			tag_get_name(object_get(object_index)->definition_index), jmad != NONE ? h2_cache_tag_name(cache, jmad) : "none");
-	if (jmad == NONE || !face_sound_read(cache, sound_name, permutation, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
+	{
+		/* (perf/cairo-tick, HALO_TICK_PROFILE=3) the face's parts timed (tick_detail.c) */
+		extern unsigned long long halo_tick_detail_begin(void);
+		extern void halo_tick_detail_end(const char *name, unsigned long long started);
+		unsigned long long detail_at = halo_tick_detail_begin();
+		boolean read = jmad != NONE && face_sound_read_kept(cache, sound_name, permutation, face);
+
+		halo_tick_detail_end("face:sound_read", detail_at);
+		if (!read)
+			jmad = NONE;
+	}
+	if (jmad == NONE || !h2_cache_tag_get(cache, jmad, &tag) ||
 		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
 		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
 	{
@@ -1256,8 +1694,18 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 			phonemes = i;
 		}
 	}
-	if (phonemes == NONE || !h2_animation_decode_raw(cache, jmad, phonemes, &face->poses, &sets, &face->node_count, &face->frame_count,
-		&type) || face->node_count < 1)
+	{
+		extern unsigned long long halo_tick_detail_begin(void);
+		extern void halo_tick_detail_end(const char *name, unsigned long long started);
+		unsigned long long detail_at = halo_tick_detail_begin();
+		boolean decoded = phonemes != NONE && face_decode_kept(cache, jmad, phonemes, &face->poses, &sets, &face->node_count,
+			&face->frame_count, &type);
+
+		halo_tick_detail_end("face:decode", detail_at);
+		if (!decoded)
+			phonemes = NONE;
+	}
+	if (phonemes == NONE || face->node_count < 1)
 	{
 		h2_build_heap_free(sets);
 		h2_faces.failed++;
