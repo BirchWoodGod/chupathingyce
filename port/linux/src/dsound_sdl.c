@@ -1005,11 +1005,21 @@ void dsound_sdl_stream_set_radio(LPDIRECTSOUNDSTREAM stream, int radio)
 	}
 }
 
+static void mix_one_voice_with(struct sdl_stream *stream, struct voice_mix_parameters parameters, float *output,
+	unsigned long frames);
+
 static void mix_one_voice(struct sdl_stream *stream, float *output, unsigned long frames)
 {
 	struct voice_mix_parameters parameters;
 
 	voice_mix_parameters(stream, &parameters);
+	mix_one_voice_with(stream, parameters, output, frames);
+}
+
+/* (a fade tail made later: fade_job) the voice mixed with the parameters it had */
+static void mix_one_voice_with(struct sdl_stream *stream, struct voice_mix_parameters parameters, float *output,
+	unsigned long frames)
+{
 	if (stream->radio && !getenv("HALO_H2_NO_RADIO_FILTER"))
 	{
 		static float radio_voice[RADIO_CHUNK * OUTPUT_CHANNELS];
@@ -1371,6 +1381,9 @@ static unsigned long mix_pass;
 static void mix_buffers(float *output, unsigned long frames);
 static void fade_tails_mix(float *output, unsigned long frames);
 static int frame_locked_mixing_now(void);
+struct fade_job;
+static struct fade_job *fade_jobs;
+static void fade_jobs_make(void);
 
 /* ---------- (Vita, HALO_VITA_NGS=1) the voices on the Vita's NGS audio engine
 
@@ -1840,6 +1853,9 @@ static void mix(float *output, unsigned long frames)
 	else
 		ngs.active = 0;
 #endif
+	/* (stopped voices' tails kept by the flush: made first, as at the stop) */
+	if (fade_jobs)
+		fade_jobs_make();
 	mix_pass++;
 	generation = stream_list_generation;
 	stream = streams;
@@ -2507,7 +2523,8 @@ void dsound_fade_next_stop(unsigned long milliseconds, char const *name)
 }
 
 /* (mixer_lock held) */
-static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
+static struct fade_tail *fade_tail_make(struct sdl_stream *stream, unsigned long frames,
+	const struct voice_mix_parameters *parameters, const char *name)
 {
 	struct fade_tail *tail = NULL;
 	unsigned long i;
@@ -2519,11 +2536,11 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 			tail = &fade_tails[i];
 	}
 	if (!tail)
-		return;
+		return NULL;
 	if (!tail->samples && !(tail->samples = malloc(FADE_TAIL_MAXIMUM_FRAMES * OUTPUT_CHANNELS * sizeof(float))))
-		return;
+		return NULL;
 	memset(tail->samples, 0, frames * OUTPUT_CHANNELS * sizeof(float));
-	mix_one_voice(stream, tail->samples, frames);
+	mix_one_voice_with(stream, *parameters, tail->samples, frames);
 	for (i = 0; i < frames; i++)
 	{
 		float gain = 0.5f + 0.5f * cosf(3.14159265f * (float)i / (float)frames);
@@ -2533,7 +2550,7 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 		tail->samples[OUTPUT_CHANNELS * i] *= gain;
 		tail->samples[OUTPUT_CHANNELS * i + 1] *= gain;
 	}
-	snprintf(tail->name, sizeof(tail->name), "%s", fade_next_stop_name);
+	snprintf(tail->name, sizeof(tail->name), "%s", name);
 	tail->frames = frames;
 	tail->position = 0;
 	if (fade_trace < 0)
@@ -2541,6 +2558,199 @@ static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
 	if (fade_trace)
 		platform_log("sound trace: fade start: %s out over %lu ms (its level %.3f at the stop)", tail->name,
 			frames / (OUTPUT_RATE / 1000), peak);
+	return tail;
+}
+
+/* ---------- (perf/vita-audio-hw) fade tails made on the mixer's thread
+
+A stopped voice's tail (fade_tail_make: its next frames mixed, ~120 ms) was
+made by the flush, on the thread that stops the sound - the tick's on the
+Vita, inside sound_render: on a Halo 2 level each sound that takes a
+playing channel cost the tick ~0.5 ms ("stops of taken channels" 0.6-2 ms a
+call in Zanzibar's fights with 15 bots, dev Vita Nov 11). Now the flush
+keeps what the tail is made from - a copy of the stream (its packets, its
+place), the packets' samples handed over and their undecoded bytes copied
+(the game may reuse its memory once the packets complete), and the gains
+and pitch it had - and the mixer's thread makes the same tail with the same
+code at the start of its next mix, before any tail is mixed: where the
+tail made at the stop would have begun too. The stream itself moves on as
+the tail's mixing would have moved it (fade_tail_advance: the packets the
+tail plays through finish, so they complete as before - the game queues
+more on a finished packet, not on a flushed one). HALO_FADE_DEFER=0: made
+at the stop as before; =2: both, compared (the tail's samples and the
+packets finished), the old one used; "fade tails" lines count them */
+
+struct fade_job
+{
+	struct fade_job *next;
+	struct sdl_stream snapshot;
+	struct voice_mix_parameters parameters;
+	unsigned long frames;
+	char name[48];
+	/* the packets whose samples are the job's, and copies of undecoded bytes */
+	BOOL owned[MAXIMUM_STREAM_PACKETS];
+	void *bytes[MAXIMUM_STREAM_PACKETS];
+	/* (HALO_FADE_DEFER=2) the tail made at the stop */
+	float *expected;
+};
+
+static struct fade_job **fade_jobs_end = &fade_jobs;
+static int fade_defer = -1;
+static unsigned long fade_deferred, fade_compared, fade_different, fade_state_different;
+
+/* the stream moved on as mix_voice would move it mixing frames frames with
+parameters, without mixing or decoding: the frames a run takes from a
+packet are those whose index (the position's high word, stepping in 32.32
+fixed point) stays inside it, as mix_run counts them */
+static void fade_tail_advance(struct sdl_stream *stream, const struct voice_mix_parameters *parameters, unsigned long frames)
+{
+	double step = parameters->step;
+	uint64_t fixed_step;
+	unsigned long frame = 0;
+
+	if (!parameters->playing)
+		return;
+	fixed_step = (uint64_t)(step * 4294967296.0 + 0.5);
+	while (frame < frames)
+	{
+		struct voice_packet *packet = NULL;
+		unsigned long position_index, mixed, run = frames - frame;
+		uint32_t whole;
+		uint64_t position, end;
+		double cursor;
+
+		/* (mix_voice_packet: the first not played out, those passed finished) */
+		for (;;)
+		{
+			unsigned long index;
+
+			packet = NULL;
+			for (index = 0; index < stream->packet_count; index++)
+			{
+				struct voice_packet *candidate = &stream->packets[(stream->packet_head + index) % MAXIMUM_STREAM_PACKETS];
+
+				if (!candidate->finished)
+				{
+					packet = candidate;
+					break;
+				}
+			}
+			if (!packet || stream->cursor < (double)packet->frames)
+				break;
+			stream->cursor -= (double)packet->frames;
+			packet->finished = TRUE;
+		}
+		if (!packet)
+			break;
+		cursor = stream->cursor;
+		whole = (uint32_t)cursor;
+		position = ((uint64_t)whole << 32) | (uint32_t)((cursor - (double)whole) * 4294967296.0);
+		end = (uint64_t)packet->frames << 32;
+		position_index = (unsigned long)(position >> 32);
+		if (position_index >= packet->frames)
+			mixed = 0;
+		else if (!fixed_step)
+			mixed = run;
+		else
+		{
+			uint64_t inside = (end - position + fixed_step - 1) / fixed_step;
+
+			mixed = inside < (uint64_t)run ? (unsigned long)inside : run;
+		}
+		stream->cursor = cursor + (double)mixed * step;
+		frame += mixed;
+		if (!mixed)
+			break;
+	}
+}
+
+/* (mixer_lock held, the flush) the tail kept for the mixer's thread; own:
+the samples handed over (else the job decodes its own from copies of the
+bytes, the stream keeping its samples: HALO_FADE_DEFER=2) */
+static struct fade_job *fade_job_queue(struct sdl_stream *stream, unsigned long frames, const char *name, BOOL own)
+{
+	struct fade_job *job = calloc(1, sizeof(*job));
+	unsigned long index;
+
+	if (!job)
+		return NULL;
+	job->snapshot = *stream;
+	job->snapshot.next = NULL;
+	voice_mix_parameters(stream, &job->parameters);
+	job->frames = frames;
+	snprintf(job->name, sizeof(job->name), "%s", name);
+	for (index = 0; index < stream->packet_count; index++)
+	{
+		unsigned long ring = (stream->packet_head + index) % MAXIMUM_STREAM_PACKETS;
+		struct voice_packet *original = &stream->packets[ring], *copy = &job->snapshot.packets[ring];
+
+		if (original->finished)
+		{
+			/* (never read: the tail starts past it) */
+			copy->samples = NULL;
+			continue;
+		}
+		job->owned[ring] = TRUE;
+		if (own)
+		{
+			/* its samples the job's (the flush's completion frees nothing) */
+			original->samples = NULL;
+		}
+		else
+		{
+			/* (decoded again by the job from the bytes) */
+			copy->samples = NULL;
+			copy->decoded = FALSE;
+			copy->decoded_frames = 0;
+		}
+		if ((!copy->decoded || (stream->adpcm && copy->decoded_frames < copy->frames)) && copy->packet.pvBuffer &&
+			copy->packet.dwMaxSize)
+		{
+			job->bytes[ring] = malloc(copy->packet.dwMaxSize);
+			if (job->bytes[ring])
+				memcpy(job->bytes[ring], copy->packet.pvBuffer, copy->packet.dwMaxSize);
+			else if (!copy->decoded)
+				copy->frames = 0;
+			copy->packet.pvBuffer = job->bytes[ring];
+		}
+	}
+	*fade_jobs_end = job;
+	fade_jobs_end = &job->next;
+	fade_deferred++;
+	return job;
+}
+
+/* (mixer_lock held, mix()) the tails kept, made in their order */
+static void fade_jobs_make(void)
+{
+	while (fade_jobs)
+	{
+		struct fade_job *job = fade_jobs;
+		struct fade_tail *tail;
+		unsigned long index;
+
+		fade_jobs = job->next;
+		if (!fade_jobs)
+			fade_jobs_end = &fade_jobs;
+		tail = fade_tail_make(&job->snapshot, job->frames, &job->parameters, job->name);
+		if (job->expected)
+		{
+			fade_compared++;
+			if (!tail || memcmp(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float)))
+				fade_different++;
+			/* (=2: the tail made at the stop plays) */
+			if (tail)
+				memcpy(tail->samples, job->expected, job->frames * OUTPUT_CHANNELS * sizeof(float));
+		}
+		for (index = 0; index < MAXIMUM_STREAM_PACKETS; index++)
+		{
+			if (job->owned[index])
+				free(job->snapshot.packets[index].samples);
+			free(job->bytes[index]);
+		}
+		free(job->expected);
+		free(job);
+	}
 }
 
 /* (mixer_lock held) the tails added to the mix */
@@ -2574,7 +2784,60 @@ static HRESULT STDMETHODCALLTYPE stream_flush(IDirectSoundStream *object)
 	stream->ngs_flushes++;
 #endif
 	if (fade_next_stop_frames && stream->packet_count && !stream->paused)
-		fade_tail_make(stream, fade_next_stop_frames);
+	{
+		struct voice_mix_parameters parameters;
+
+		static unsigned long flushes;
+
+		/* (read again every 32 fades: @set HALO_FADE_DEFER in a test run) */
+		if (fade_defer < 0 || !(++flushes & 31))
+		{
+			fade_defer = getenv("HALO_FADE_DEFER") ? atoi(getenv("HALO_FADE_DEFER")) : 1;
+			if (fade_defer < 0 || fade_defer > 2)
+				fade_defer = 1;
+		}
+		voice_mix_parameters(stream, &parameters);
+		if (fade_defer == 1)
+		{
+			fade_job_queue(stream, fade_next_stop_frames, fade_next_stop_name, TRUE);
+			fade_tail_advance(stream, &parameters, fade_next_stop_frames);
+		}
+		else if (fade_defer == 2)
+		{
+			/* both: the job from the stream as it is (its own decoding), the
+			stream moved on by fade_tail_advance and by the tail made now (which
+			plays), compared */
+			static struct sdl_stream advanced;
+			struct fade_job *job = fade_job_queue(stream, fade_next_stop_frames, fade_next_stop_name, FALSE);
+			struct fade_tail *tail;
+			unsigned long index;
+			BOOL same = TRUE;
+
+			advanced = *stream;
+			fade_tail_advance(&advanced, &parameters, fade_next_stop_frames);
+			tail = fade_tail_make(stream, fade_next_stop_frames, &parameters, fade_next_stop_name);
+			if (job && tail && (job->expected = malloc(fade_next_stop_frames * OUTPUT_CHANNELS * sizeof(float))))
+				memcpy(job->expected, tail->samples, fade_next_stop_frames * OUTPUT_CHANNELS * sizeof(float));
+			/* (its slot free again: the job's tail, made first at the next mix, plays this one's samples) */
+			if (tail && job && job->expected)
+				tail->position = tail->frames;
+			if (job && !job->expected)
+				fade_compared++, fade_different++;
+			for (index = 0; index < stream->packet_count; index++)
+			{
+				unsigned long ring = (stream->packet_head + index) % MAXIMUM_STREAM_PACKETS;
+
+				if (advanced.packets[ring].finished != stream->packets[ring].finished)
+					same = FALSE;
+			}
+			if (advanced.cursor != stream->cursor)
+				same = FALSE;
+			if (!same)
+				fade_state_different++;
+		}
+		else
+			fade_tail_make(stream, fade_next_stop_frames, &parameters, fade_next_stop_name);
+	}
 	fade_next_stop_frames = 0;
 	while (stream->packet_count)
 	{
@@ -2710,6 +2973,9 @@ VOID WINAPI DirectSoundDoWork(void)
 		statistics_callbacks_late = 0;
 		statistics_mix_us = statistics_wait_us = 0;
 		statistics_mixes = statistics_voices = statistics_waits = 0;
+		if (fade_deferred)
+			platform_log("fade tails: %lu made on the mixer's thread; compared %lu, different %lu, stream state different %lu",
+				fade_deferred, fade_compared, fade_different, fade_state_different);
 		if (limiter_compared)
 			platform_log("limiter fast path: %lu mixes compared, %lu at rest, %lu different", limiter_compared, limiter_rested,
 				limiter_different);
