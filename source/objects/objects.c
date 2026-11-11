@@ -425,8 +425,11 @@ instructions. Kept by data.c's new-datum watch and the type's assignment
 new map, the array's datum counter not where the watch left it, game time
 going back) is found at the next iterator and the bitmaps rebuilt from the
 headers. Only the tick's thread alone uses them (not a speculating parallel
-tick's helpers). HALO_OBJECT_ITERATOR_BITS=0 the header walk as before, 2
-both (each answer compared: "object iterator bits check" lines). */
+tick's helpers). HALO_OBJECT_ITERATOR_BITS=1 on (DEFAULT OFF: Cairo's callgrind
+showed the walks' instructions up, 154k -> 333k a tick even for one- or
+two-type walks - a bitmap word per answer costs more than reading the ~16
+headers it skips, and the 24 KB header array stays in L2), 2 both (each answer
+compared: "object iterator bits check" lines). */
 #define OIT_WORDS (HALO_PORT_MAXIMUM_OBJECTS_PER_MAP / 32)
 static unsigned long oit_type_bits[NUMBER_OF_OBJECT_TYPES][OIT_WORDS];
 static unsigned long oit_any_bits[OIT_WORDS];
@@ -442,6 +445,7 @@ static struct
 static int oit_mode = -1;
 static unsigned long oit_mode_seen, oit_census[5]; /* rebuilds, fast answers, checks, differ, slots skipped */
 void halo_data_watch(int slot, struct data_array *data, void (*watch_new)(struct data_array *data, long index));
+extern volatile unsigned long halo_settings_generation;
 
 static void oit_note_new(struct data_array *data, long index)
 {
@@ -476,8 +480,17 @@ static boolean oit_usable(void)
 	struct data_array *data = object_header_data;
 	long now;
 
-	if (halo_native_switch("HALO_OBJECT_ITERATOR_BITS", &oit_mode, &oit_mode_seen))
-		oit.valid = FALSE;
+	/* (default OFF since callgrind showed no win - see above: a probe for the train) */
+	if (oit_mode < 0 || oit_mode_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_OBJECT_ITERATOR_BITS");
+		int value = setting && *setting ? atoi(setting) : 0;
+
+		oit_mode_seen = halo_settings_generation;
+		if (value != oit_mode)
+			oit.valid = FALSE;
+		oit_mode = value < 0 ? 0 : value;
+	}
 	if (!oit_mode || !data || data->maximum_count > OIT_WORDS * 32 || !halo_epoch_mutator_alone_inline() ||
 		halo_ptick_speculating)
 	{
