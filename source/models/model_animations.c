@@ -861,12 +861,135 @@ void animation_get_root_velocity(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/vita-native-2) a base animation's frame decoded once: the
+orientations animation_get_node_orientations gives are a function of the
+animation (its data: the pointer and halo_map_generation), the frame and
+whether compression is on, given a model it fits - so a frame asked again
+(71% of Cairo's: units playing the same animations, the root's lookups)
+takes a copy of what the first decode gave. Four-way sets; the tick's own
+thread; not kept while render-only nodes are skipped (h2_render_only.c).
+HALO_ANIMATION_FRAME_MEMO=0 as before, 2 both and compared. */
+#define FRAME_MEMO_WAYS 4
+#define FRAME_MEMO_SETS 128
+/* (the frames' orientations in a ring, each at its own length: 384 KB, ~300
+frames of Cairo's ~39 nodes; an entry's are good while the ring has not
+come round over them. Static: not the Vita's tight C heap) */
+#define FRAME_MEMO_POOL 12288
+static void animation_get_node_orientations_body(
+	struct model const *model,
+	struct animation const *animation,
+	short frame_index,
+	struct real_orientation *node_orientations);
+static struct frame_memo_entry
+{
+	struct animation const *animation;
+	unsigned long generation, used;
+	unsigned long pool_at; /* (its first orientation's place in all the ring has written) */
+	short frame_index;
+	boolean compression, valid;
+} frame_memo[FRAME_MEMO_SETS][FRAME_MEMO_WAYS];
+static struct real_orientation frame_memo_pool[FRAME_MEMO_POOL];
+static unsigned long frame_memo_clock, frame_memo_pool_head;
+unsigned long frame_memo_census[4]; /* asked, answered from what was kept, compared, different */
+
 void animation_get_node_orientations(
 	struct model const *model,
 	struct animation const *animation,
 	short frame_index,
 	struct real_orientation *node_orientations)
 {
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	struct frame_memo_entry *set, *entry;
+	unsigned long slot;
+	short way, count;
+
+	halo_native_switch("HALO_ANIMATION_FRAME_MEMO", &mode, &mode_seen);
+	count = animation->node_count;
+	/* (the decode's own case: a base animation that fits the model, its frame there) */
+	if (!mode || count <= 0 || count > MAXIMUM_NODES_PER_ANIMATION || !halo_epoch_mutator_alone_inline() ||
+		!(animation->type==_animation_base &&
+			(!model ||
+				((!animation->node_list_checksum || animation->node_list_checksum==model->node_list_checksum || !model->node_list_checksum) &&
+				model->nodes.count==animation->node_count)) &&
+			animation_frame_valid(animation, frame_index, TRUE)))
+	{
+		animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+		return;
+	}
+	if (log_on < 0)
+		log_on = getenv("HALO_ANIMATION_FRAME_MEMO_LOG") != NULL;
+	slot = ((unsigned long)(__SIZE_TYPE__)animation >> 2) * 2654435761UL ^ (unsigned long)(unsigned short)frame_index * 40503UL;
+	set = frame_memo[(slot ^ (slot >> 15)) % FRAME_MEMO_SETS];
+	entry = &set[0];
+	for (way = 0; way < FRAME_MEMO_WAYS; way++)
+	{
+		struct frame_memo_entry *candidate = &set[way];
+
+		if (candidate->valid && frame_memo_pool_head - candidate->pool_at > FRAME_MEMO_POOL - (unsigned long)count)
+			candidate->valid = FALSE;
+		if (candidate->valid && candidate->animation == animation && candidate->frame_index == frame_index &&
+			candidate->generation == halo_map_generation && candidate->compression == hs_model_animation_compression_enabled)
+		{
+			entry = candidate;
+			break;
+		}
+		if (!candidate->valid ? entry->valid : (entry->valid && candidate->used < entry->used))
+			entry = candidate;
+	}
+	entry->used = ++frame_memo_clock;
+	frame_memo_census[0]++;
+	if (log_on && (frame_memo_census[0] & 0xffff) == 0)
+		platform_log("animation frame memo: %lu asked, %lu answered from what was kept, %lu compared, %lu different",
+			frame_memo_census[0], frame_memo_census[1], frame_memo_census[2], frame_memo_census[3]);
+	if (way < FRAME_MEMO_WAYS)
+	{
+		frame_memo_census[1]++;
+		if (mode == 2)
+		{
+			animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+			frame_memo_census[2]++;
+			if (memcmp(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations)) &&
+				frame_memo_census[3]++ < 8)
+				platform_log("animation frame memo: a kept frame differs (%lu of %lu compared)", frame_memo_census[3], frame_memo_census[2]);
+			return;
+		}
+		memcpy(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations));
+		return;
+	}
+	animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+	if (h2_render_only_skip_mask)
+		return;
+	/* (the ring's count kept far from the wrap of an unsigned long: all let go, from the start) */
+	if (frame_memo_pool_head > 0x40000000UL)
+	{
+		memset(frame_memo, 0, sizeof(frame_memo));
+		frame_memo_pool_head = 0;
+	}
+	/* (contiguous in the ring: past its end, from its start) */
+	if (frame_memo_pool_head % FRAME_MEMO_POOL + (unsigned long)count > FRAME_MEMO_POOL)
+		frame_memo_pool_head += FRAME_MEMO_POOL - frame_memo_pool_head % FRAME_MEMO_POOL;
+	entry->pool_at = frame_memo_pool_head;
+	frame_memo_pool_head += (unsigned long)count;
+	entry->animation = animation;
+	entry->generation = halo_map_generation;
+	entry->frame_index = frame_index;
+	entry->compression = hs_model_animation_compression_enabled;
+	memcpy(&frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], node_orientations, count * sizeof(*node_orientations));
+	entry->valid = TRUE;
+}
+
+static void animation_get_node_orientations_body(
+#else
+void animation_get_node_orientations(
+#endif
+	struct model const *model,
+	struct animation const *animation,
+	short frame_index,
+	struct real_orientation *node_orientations)
+{
+
 	/* port: and a node count the engine's arrays hold, and frame data inside
 	the animation's data (a map's counts and offsets; without a model, a
 	first-person weapon's, nothing else checked the count) */
