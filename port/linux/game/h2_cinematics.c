@@ -950,6 +950,67 @@ static long animation_frame(struct object_animation const *a)
 	return track_frame(&a->track, a->start_time, a->loop);
 }
 
+/* (a device's position track: the frame its position falls on, and how far
+toward the next - Halo 2 plays a device's animation at its position, between
+frames: 06b's Key, a 31-frame track 1131 units long, moved 37.7 units at once
+every 8 seconds when its frame was rounded, and the players on it - the
+machine riders follow a move of a unit at most - were left behind and fell
+through the city) */
+static long animation_frame_between(struct object_animation const *a, real *toward)
+{
+	real position, at;
+	long frame;
+
+	*toward = 0.0f;
+	if (!a->device_driven || a->track.frame_count < 2 || HALO_ENV_ONCE("HALO_H2_DEVICE_FRAME_ROUNDED"))
+		return animation_frame(a);
+	position = object_try_and_get_and_verify_type(a->object_index, _object_mask_device) ?
+		device_get_position(a->object_index) : 0.0f;
+	if (!(position > 0.0f))
+		position = 0.0f;
+	if (position > 1.0f)
+		position = 1.0f;
+	at = position * (real)(a->track.frame_count - 1);
+	frame = (long)at;
+	if (frame >= a->track.frame_count - 1)
+		return a->track.frame_count - 1;
+	/* (the next frame in the decoded window only: across a window's edge the
+	two would load in turn, node by node - the pose holds there a frame) */
+	if ((frame + 1) / WINDOW_FRAMES != frame / WINDOW_FRAMES)
+		return frame;
+	*toward = at - (real)frame;
+	return frame;
+}
+
+/* the pose of node k between frame and the next, toward of the way */
+static void track_pose_between(struct track *track, long frame, real toward, long k, struct h2_animation_pose *out)
+{
+	struct h2_animation_pose next;
+	float dot, sign;
+	short c;
+
+	track_pose(track, frame, k, out);
+	if (!(toward > 0.0001f))
+		return;
+	track_pose(track, frame + 1, k, &next);
+	dot = out->rotation[0] * next.rotation[0] + out->rotation[1] * next.rotation[1] + out->rotation[2] * next.rotation[2] +
+		out->rotation[3] * next.rotation[3];
+	sign = dot < 0.0f ? -1.0f : 1.0f;
+	for (c = 0; c < 4; c++)
+		out->rotation[c] = out->rotation[c] * (1.0f - toward) + next.rotation[c] * sign * toward;
+	{
+		float length = sqrtf(out->rotation[0] * out->rotation[0] + out->rotation[1] * out->rotation[1] +
+			out->rotation[2] * out->rotation[2] + out->rotation[3] * out->rotation[3]);
+
+		if (length > 0.0001f)
+			for (c = 0; c < 4; c++)
+				out->rotation[c] /= length;
+	}
+	for (c = 0; c < 3; c++)
+		out->translation[c] = out->translation[c] * (1.0f - toward) + next.translation[c] * toward;
+	out->scale = out->scale * (1.0f - toward) + next.scale * toward;
+}
+
 /* a device's overlay's frame now: its position, moving from where it was to
 where device_animate_overlay sent it over its seconds */
 static long overlay_frame(struct object_animation const *a)
@@ -2844,6 +2905,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	struct place world[MAXIMUM_NODES_PER_MODEL];
 	boolean done[MAXIMUM_NODES_PER_MODEL];
 	long i, frame, pass;
+	real toward = 0.0f;
 	short count;
 
 	for (i = 0; i < h2_cine.object_count && !a; i++)
@@ -2870,7 +2932,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	face = face_of(object_index);
 	emotion = emotion_of(object_index);
 	count = (short)MIN(MIN(model->nodes.count, a->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
-	frame = animation_frame(a);
+	frame = animation_frame_between(a, &toward);
 	memset(done, 0, sizeof(done));
 	/* (parents first: a pass for each depth, the models' parents before
 	their children as a rule) */
@@ -2908,7 +2970,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 			{
 				struct h2_animation_pose posed, *pose = &posed;
 
-				track_pose(&a->track, frame, k, &posed);
+				track_pose_between(&a->track, frame, toward, k, &posed);
 				if (a->track.sets[k] & 1)
 					memcpy(rotation, pose->rotation, sizeof(rotation));
 				if (a->track.sets[k] & 2)
