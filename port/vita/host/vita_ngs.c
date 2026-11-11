@@ -129,6 +129,7 @@ int sceNgsVoicePatchSetVolumesMatrix(ngs_handle patch, const struct ngs_volume_m
 int sceNgsVoicePause(ngs_handle voice);
 int sceNgsVoiceResume(ngs_handle voice);
 int sceNgsVoiceGetInfo(ngs_handle voice, void *info);
+int sceNgsVoiceBypassModule(ngs_handle voice, uint32_t module, uint32_t flag);
 const void *sceNgsVoiceDefGetMasterBuss(void);
 const void *sceNgsVoiceDefGetSimpleVoice(void);
 
@@ -546,7 +547,19 @@ static struct
 	/* the playing voice's player parameters last written */
 	struct ngs_player_params params[NGS_MAXIMUM_BACKEND_VOICES];
 	unsigned long long update_us, updates;
+	/* the Simple voice's modules bypassed after each init (bit n: module n) */
+	unsigned bypass_mask;
 } ngs_backend;
+
+/* a voice made ready to play again, its modules bypassed as calibration_modules found */
+static int backend_voice_init(int voice)
+{
+	int result = sceNgsVoiceInit(ngs_backend.voice[voice], NULL, NGS_VOICE_INIT_BASE), module;
+
+	for (module = 1; result >= 0 && module <= 5; module++)
+		sceNgsVoiceBypassModule(ngs_backend.voice[voice], (uint32_t)module, (ngs_backend.bypass_mask >> module) & 1 ? 2 : 0);
+	return result;
+}
 
 static int backend_write_params(int voice, const struct ngs_player_params *params)
 {
@@ -639,7 +652,7 @@ static int calibration_play(const int16_t *pcm, int channels, int frames, int ro
 	ngs_backend.params[0].buffers[0].bytes = frames * channels * 2;
 	ngs_backend.params[0].buffers[0].loop_count = -1;
 	sceNgsVoiceKill(ngs_backend.voice[0]);
-	if (sceNgsVoiceInit(ngs_backend.voice[0], NULL, NGS_VOICE_INIT_BASE) < 0 || backend_write_params(0, &ngs_backend.params[0]) < 0)
+	if (backend_voice_init(0) < 0 || backend_write_params(0, &ngs_backend.params[0]) < 0)
 		return 0;
 	if (row >= 0)
 	{
@@ -665,6 +678,92 @@ static int calibration_play(const int16_t *pcm, int channels, int frames, int ro
 }
 
 static int16_t calibration_pcm[4096 * 2];
+
+/* (calibration) a 48 kHz tone's level out against in, dB, on voice 0 with its modules as they are */
+static double calibration_tone(double frequency, double rate)
+{
+	static int16_t output[BENCH_GRANULARITY * 2];
+	double in = 0.0, out = 0.0;
+	int sample, update;
+
+	/* whole periods in the buffer (it loops): the frequency made a multiple of rate/4096 */
+	frequency = (double)(int)(frequency * 4096.0 / rate + 0.5) * rate / 4096.0;
+	for (sample = 0; sample < 4096; sample++)
+	{
+		double value = 0.5 * sin(2.0 * 3.14159265358979 * frequency * sample / rate);
+
+		calibration_pcm[sample] = (int16_t)(value * 32767.0);
+		in += value * value;
+	}
+	in /= 4096.0;
+	backend_params_make(&ngs_backend.params[0], 1, (float)rate);
+	ngs_backend.params[0].buffers[0].buffer = calibration_pcm;
+	ngs_backend.params[0].buffers[0].bytes = 4096 * 2;
+	ngs_backend.params[0].buffers[0].loop_count = -1;
+	sceNgsVoiceKill(ngs_backend.voice[0]);
+	backend_voice_init(0);
+	backend_write_params(0, &ngs_backend.params[0]);
+	backend_matrix(0, 1, 1.0f, 0.0f);
+	sceNgsVoicePlay(ngs_backend.voice[0]);
+	for (update = 0; update < 8; update++)
+	{
+		int index;
+
+		backend_update(output);
+		if (update < 4)
+			continue;
+		for (index = 0; index < BENCH_GRANULARITY; index++)
+		{
+			double value = output[index * 2] / 32768.0;
+
+			out += value * value;
+		}
+	}
+	out /= 4.0 * BENCH_GRANULARITY;
+	return 10.0 * log10((out > 1e-20 ? out : 1e-20) / in);
+}
+
+/* (calibration) the response at a few frequencies: the Simple voice's modules
+after its player (equalizer, envelope, pauser, two filters) as their
+defaults leave them, then each bypassed in turn; the ones that bend it are
+bypassed on every voice (the game's sound has no such filters) */
+static void calibration_modules(void)
+{
+	static const double frequencies[] = { 60.0, 250.0, 1000.0, 4000.0, 8000.0, 12000.0, 16000.0 };
+	char line[256];
+	int module, index, n;
+	double flat[7];
+
+	for (module = 0; module <= 6; module++)
+	{
+		/* (module 6: all of 1, 2, 4, 5 bypassed - the pauser kept) */
+		ngs_backend.bypass_mask = module == 6 ? 0x36u : module ? 1u << module : 0u;
+		n = snprintf(line, sizeof(line), "ngs: calibration: response (dB, 48 kHz tones) %s:",
+			module == 0 ? "as it is" : module == 6 ? "modules 1 2 4 5 bypassed" : "one module bypassed");
+		if (module > 0 && module < 6)
+			n += snprintf(line + n, sizeof(line) - n, " [%d]", module);
+		for (index = 0; index < 7; index++)
+		{
+			double level = calibration_tone(frequencies[index], 48000.0);
+
+			if (module == 6)
+				flat[index] = level;
+			n += snprintf(line + n, sizeof(line) - n, " %.0f %+.2f", frequencies[index], level);
+		}
+		logf_line("%s", line);
+	}
+	{
+		/* (with them bypassed) a 22050 Hz voice's tones: the resampler's own */
+		n = snprintf(line, sizeof(line), "ngs: calibration: response (dB) of a 22050 Hz voice, modules bypassed:");
+		for (index = 0; index < 6; index++)
+			n += snprintf(line + n, sizeof(line) - n, " %.0f %+.2f", frequencies[index] < 10000.0 ? frequencies[index] : 10000.0,
+				calibration_tone(frequencies[index] < 10000.0 ? frequencies[index] : 10000.0, 22050.0));
+		logf_line("%s", line);
+	}
+	(void)flat;
+	/* (kept: 1 2 4 5 bypassed) */
+	ngs_backend.bypass_mask = 0x36u;
+}
 
 static int backend_calibrate(void)
 {
@@ -748,7 +847,7 @@ static int backend_calibrate(void)
 		ngs_backend.params[0].buffers[0].bytes = 4096 * 2;
 		ngs_backend.params[0].buffers[0].loop_count = 0;
 		sceNgsVoiceKill(ngs_backend.voice[0]);
-		sceNgsVoiceInit(ngs_backend.voice[0], NULL, NGS_VOICE_INIT_BASE);
+		backend_voice_init(0);
 		backend_write_params(0, &ngs_backend.params[0]);
 		backend_matrix(0, 1, 1.0f, 0.0f);
 		sceNgsVoicePlay(ngs_backend.voice[0]);
@@ -786,7 +885,7 @@ static int backend_calibrate(void)
 		ngs_backend.params[0].buffers[1].bytes = 768 * 2;
 		ngs_backend.params[0].start_buffer = 2;
 		sceNgsVoiceKill(ngs_backend.voice[0]);
-		sceNgsVoiceInit(ngs_backend.voice[0], NULL, NGS_VOICE_INIT_BASE);
+		backend_voice_init(0);
 		backend_write_params(0, &ngs_backend.params[0]);
 		backend_matrix(0, 1, 1.0f, 0.0f);
 		sceNgsVoicePlay(ngs_backend.voice[0]);
@@ -809,6 +908,7 @@ static int backend_calibrate(void)
 			return 0;
 		}
 	}
+	calibration_modules();
 	sceNgsVoiceKill(ngs_backend.voice[0]);
 	logf_line("ngs: calibration OK: mono L [%d][%d] R [%d][%d], stereo L [%d][%d] R [%d][%d], unity %.3f",
 		ngs_backend.entry_row[0][0], ngs_backend.entry_column[0][0], ngs_backend.entry_row[0][1], ngs_backend.entry_column[0][1],
@@ -889,6 +989,8 @@ int vita_ngs_open(int voices)
 		backend_close();
 		return 0;
 	}
+	/* (calibration_modules: the Simple voice's equalizer, envelope and filters
+	off on every voice from its next start - the pauser kept for sceNgsVoicePause) */
 	ngs_backend.open = 1;
 	logf_line("ngs: open, %d voices (system %u bytes, voice rack %u bytes)", voices, (unsigned)size, (unsigned)memory.size);
 	return voices;
@@ -916,7 +1018,7 @@ int vita_ngs_voice_start(int voice, int channels, float frequency, const void *c
 	params->start_buffer = (int8_t)first;
 	params->start_bytes = start_bytes;
 	sceNgsVoiceKill(ngs_backend.voice[voice]);
-	result = sceNgsVoiceInit(ngs_backend.voice[voice], NULL, NGS_VOICE_INIT_BASE);
+	result = backend_voice_init(voice);
 	if (result >= 0)
 		result = backend_write_params(voice, params);
 	if (result >= 0)
