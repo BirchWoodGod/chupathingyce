@@ -46,6 +46,12 @@ start); 0 when it could not be recorded (the ring full: the draw is lost,
 as a Direct3D draw that fails) */
 int halo_precomputed_replay(const unsigned short *indices, unsigned long index_count);
 void halo_precomputed_end(void);
+/* (before halo_precomputed_begin) the indices the hook's draw will read: a
+draw record outside them is not the hook's draw */
+void halo_precomputed_expect(const unsigned short *indices, unsigned long count);
+/* (the end of the caller's draw function, on the plain path) what the plain
+draw wrote and left is learned here: a replay leaves the same state */
+void halo_precomputed_done(void);
 /* (debug) what the last halo_precomputed_begin did: 0 replayed, 1 a new
 slot (first sighting), 2 a slot still baking, 3 volatile or refused */
 int halo_precomputed_last_outcome(void);

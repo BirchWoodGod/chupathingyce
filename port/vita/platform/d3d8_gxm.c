@@ -54,7 +54,8 @@ static void precomputed_check(struct render_command *command, const struct vgxm_
 static void precomputed_bake(struct render_command *command, const struct vgxm_draw *draw, int blend_passes);
 static void execute_replay(struct render_record *record);
 static void replay_commit_held(void);
-static void precomputed_record_tag(struct render_record *record);
+static void precomputed_record_tag(struct render_record *record, const WORD *index_data);
+static void precomputed_record_untag(struct render_record *record);
 static void precomputed_constants_note(unsigned long first, const void *data, unsigned long count);
 static void precomputed_frame_end(void);
 static void precomputed_flush(const char *why, BOOL wait);
@@ -9928,7 +9929,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	if (!vertex_count || !index_data || !(command = native ? record_native(native) : record_draw(FALSE)))
 		return 0;
 	if (!native)
-		precomputed_record_tag(command);
+		precomputed_record_tag(command, index_data);
 	profile_from = DRAW_PROFILE_NOW();
 	declaration = device.vertex_shader;
 	for (stream = 0; stream < declaration->element_count; stream++)
@@ -9956,6 +9957,9 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	}
 	else
 	{
+		/* (a stream copied into the ring is this frame's: not a draw to bake) */
+		if (command->draw.precomputed)
+			precomputed_record_untag(command);
 		index_extent(index_data, vertex_count, &minimum, &maximum);
 		if (!setup_streams(command, device.base_vertex_index + minimum, maximum - minimum + 1))
 			return 0;

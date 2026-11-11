@@ -397,3 +397,14 @@ void rasterizer_set_vertex_shader_permutation(
 }
 
 /* ---------- private code */
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, precomputed draws: port/vita/platform/d3d8_gxm_precomputed.inc) the
+vertex shader the game believes is set, which decides whether a draw sets
+one: part of the state a precomputed draw is keyed on and leaves behind */
+void *halo_vertex_shader_runtime_state(unsigned long *bytes)
+{
+	*bytes = sizeof(vertex_shader_runtime_globals);
+	return &vertex_shader_runtime_globals;
+}
+#endif

@@ -1219,6 +1219,9 @@ void _rasterizer_environment_lightmap_draw(
 					triangle_count);
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 
@@ -2077,6 +2080,9 @@ void _rasterizer_environment_diffuse_texture_draw(
 			}
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 
@@ -2742,6 +2748,9 @@ void _rasterizer_environment_specular_lightmap_draw(
 			}
 		}
 	}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 

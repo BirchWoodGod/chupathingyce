@@ -1363,6 +1363,15 @@ boolean scenario_switch_structure_bsp(
 			loaded ? "loaded" : "REFUSED", system_milliseconds() - switch_started_ms, (int)objects_before,
 			(int)(object_header_data ? object_header_data->actual_count : 0));
 		}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		{
+			/* (port) and again now that the new bsp is in (the render may have
+			baked draws meanwhile, before the load relocated memory) */
+			extern void halo_precomputed_structure_bsp_switched(void);
+
+			halo_precomputed_structure_bsp_switched();
+		}
+#endif
 #endif
 	}
 
