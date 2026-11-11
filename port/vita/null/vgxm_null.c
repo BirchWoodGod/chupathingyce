@@ -1736,6 +1736,106 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		draw_hash_add(draw);
 }
 
+/* ---------- precomputed draws (vita_gxm.h): the draw kept as it was
+issued - its programs, attributes, streams, textures (by value: the
+device's sampled copies are reused) and fragment uniforms (copied: the
+worker's are per frame) - and the replay hashed as the draw it stands for,
+the live fields from the caller's */
+struct vgxm_precomputed
+{
+	struct vgxm_draw draw;
+	struct vgxm_texture textures[VGXM_TEXTURE_STAGES];
+	unsigned char fragment_uniforms[2][18 * 16];
+};
+
+static unsigned long precomputed_bakes, precomputed_frees;
+
+struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
+{
+	struct vgxm_precomputed *baked;
+	unsigned int index;
+
+	if (!null.ready || !draw->index_count || draw->visibility_index || draw->vertex_extra || !draw->fragment_shader ||
+		!draw->vertex_shader)
+	{
+		return NULL;
+	}
+	if (!(baked = calloc(1, sizeof(*baked))))
+		return NULL;
+	baked->draw = *draw;
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+	{
+		if (draw->textures[index])
+		{
+			baked->textures[index] = *draw->textures[index];
+			baked->draw.textures[index] = &baked->textures[index];
+		}
+	}
+	for (index = 0; index < 2; index++)
+	{
+		unsigned long bytes = index == 0 ? 18 * 16 : 15 * 16;
+
+		if (draw->fragment_uniforms[index])
+		{
+			memcpy(baked->fragment_uniforms[index], draw->fragment_uniforms[index], bytes);
+			baked->draw.fragment_uniforms[index] = baked->fragment_uniforms[index];
+		}
+	}
+	precomputed_bakes++;
+	return baked;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw)
+{
+	struct vgxm_draw replay;
+	unsigned int index;
+
+	if (!null.ready || !draw->index_count || !baked)
+		return;
+	/* the live fields over the bake's draw */
+	replay = *draw;
+	replay.attribute_count = baked->draw.attribute_count;
+	replay.stream_count = baked->draw.stream_count;
+	memcpy(replay.attributes, baked->draw.attributes, sizeof(replay.attributes));
+	memcpy(replay.streams, baked->draw.streams, sizeof(replay.streams));
+	memcpy(replay.strides, baked->draw.strides, sizeof(replay.strides));
+	replay.vertex_shader = baked->draw.vertex_shader;
+	replay.fragment_shader = baked->draw.fragment_shader;
+	replay.vertex_extra = NULL;
+	for (index = 0; index < 2; index++)
+		replay.fragment_uniforms[index] = baked->draw.fragment_uniforms[index];
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+		replay.textures[index] = baked->draw.textures[index];
+	replay.vertex_input_mask = baked->draw.vertex_input_mask;
+	replay.vertex_program_hash = baked->draw.vertex_program_hash;
+	vgxm_draw(&replay);
+}
+
+void vgxm_precomputed_free(struct vgxm_precomputed *baked)
+{
+	if (baked)
+	{
+		free(baked);
+		precomputed_frees++;
+	}
+}
+
+void vgxm_precomputed_reset(void)
+{
+}
+
+const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
+{
+	return baked && index >= 0 && index < 2 ? baked->draw.fragment_uniforms[index] : NULL;
+}
+
+unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
+{
+	if (bakes)
+		*bakes = precomputed_bakes - precomputed_frees;
+	return (precomputed_bakes - precomputed_frees) * sizeof(struct vgxm_precomputed);
+}
+
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])
 {
 	null.clears++;
@@ -1870,6 +1970,17 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 		if (draw_hash_on == 4)
 			draw_hash ^= draw_hash_targets_sum();
 		platform_log("draw hash: present %lu draws %llu hash %016llx", null.presents, draw_hash_draws, draw_hash);
+		{
+			/* HALO_DRAW_HASH_FRAME=1: the hash starts again at each present, so
+			two runs that differ by a frame somewhere (a menu frame more before
+			the level) still compare frame by frame after it */
+			static int per_frame = -1;
+
+			if (per_frame < 0)
+				per_frame = getenv("HALO_DRAW_HASH_FRAME") && atoi(getenv("HALO_DRAW_HASH_FRAME"));
+			if (per_frame)
+				draw_hash = 1469598103934665603ull;
+		}
 		if (draw_hash_parts < 0)
 			draw_hash_parts = getenv("HALO_DRAW_HASH_PARTS") && atoi(getenv("HALO_DRAW_HASH_PARTS"));
 		if (draw_hash_parts)

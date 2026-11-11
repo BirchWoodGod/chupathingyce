@@ -83,4 +83,23 @@ void rasterizer_draw(
 	struct vertex_buffer const *vertex_buffer,
 	long dynamic_vertex_buffer_index);
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port) the structure's static draws replayed from the Vita's precomputed
+draws (rasterizer_vita_precomputed.c): TRUE when the draw was replayed and
+the caller is to touch no Direct3D state; FALSE: draw as before (the draw
+is baked for the next time, unless volatile) */
+enum
+{
+	_precomputed_pass_lightmap = 1,
+	_precomputed_pass_diffuse,
+	_precomputed_pass_specular,
+	_precomputed_pass_fog,
+};
+unsigned long long rasterizer_precomputed_key(unsigned long pass, void const *shader, long bitmap_index,
+	void const *vertex_buffer, unsigned long extra);
+boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean volatile_draw,
+	long dynamic_triangle_buffer_index, long first_triangle_index, long triangle_count,
+	struct vertex_buffer const *vertex_buffer0, struct vertex_buffer const *vertex_buffer1);
+#endif
+
 #endif // __RASTERIZER_XBOX_DRAW_PRIMITIVES_H

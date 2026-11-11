@@ -3856,25 +3856,25 @@ static void cell_place(float viewport[6], long clip[4])
 	clip[3] += (long)cell->cell_y;
 }
 
-void vgxm_draw(const struct vgxm_draw *draw)
+static void precomputed_states_clear(void);
+
+/* the draw's GXM programs: the vertex program for its shader and vertex
+layout, the fragment program for its shader and blend; NULL when one cannot
+be linked */
+static void draw_programs(const struct vgxm_draw *draw, SceGxmVertexProgram **vertex_program,
+	SceGxmFragmentProgram **fragment_program)
 {
 	struct vertex_program_key key;
-	SceGxmVertexProgram *vertex_program;
-	SceGxmFragmentProgram *fragment_program;
 	SceGxmBlendInfo blend;
 	const SceGxmBlendInfo *blend_info = NULL;
-	const struct shader *fragment_shader;
-	unsigned int index;
 
-	if (!gxm.ready || !draw->index_count || !scene_ensure_sampling())
-		return;
 	memset(&key, 0, sizeof(key));
 	key.shader = draw->vertex_shader;
 	key.attribute_count = draw->attribute_count;
 	memcpy(key.attributes, draw->attributes, sizeof(key.attributes[0]) * draw->attribute_count);
 	key.stream_count = draw->stream_count;
 	memcpy(key.strides, draw->strides, sizeof(key.strides[0]) * draw->stream_count);
-	vertex_program = vertex_program_get(&key);
+	*vertex_program = vertex_program_get(&key);
 	if (draw->blend || color_mask(draw->color_write) != SCE_GXM_COLOR_MASK_ALL)
 	{
 		memset(&blend, 0, sizeof(blend));
@@ -3907,76 +3907,13 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		}
 		blend_info = &blend;
 	}
-	fragment_program = fragment_program_get(draw->fragment_shader, draw->vertex_shader, blend_info);
-	if (!vertex_program || !fragment_program)
-		return;
-	if (!shadow.valid)
-		shadow_invalidate();
-	if (shadow.vertex_program != vertex_program)
-	{
-		shadow.vertex_program = vertex_program;
-		sceGxmSetVertexProgram(gxm.context, vertex_program);
-	}
-	if (shadow.fragment_program != fragment_program)
-	{
-		shadow.fragment_program = fragment_program;
-		sceGxmSetFragmentProgram(gxm.context, fragment_program);
-	}
-	for (index = 0; index < draw->stream_count; index++)
-	{
-		if (shadow.streams[index] != draw->streams[index])
-		{
-			shadow.streams[index] = draw->streams[index];
-			sceGxmSetVertexStream(gxm.context, index, draw->streams[index]);
-		}
-	}
-	{
-		/* the constant chunks' BUFFER indices (vita_xgpu.h VITA_VC_BUFFER) */
-		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
-		unsigned int chunk;
+	*fragment_program = fragment_program_get(draw->fragment_shader, draw->vertex_shader, blend_info);
+}
 
-		for (chunk = 0; chunk < 6; chunk++)
-		{
-			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
-			{
-				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
-				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
-			}
-		}
-	}
-	if (shadow.vertex_uniforms != draw->vertex_uniforms)
-	{
-		shadow.vertex_uniforms = draw->vertex_uniforms;
-		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
-	}
-	/* (a custom program pair's values: read by its vertex program alone,
-	set each time) */
-	if (draw->vertex_extra)
-		sceGxmSetVertexUniformBuffer(gxm.context, 7, draw->vertex_extra);
-	for (index = 0; index < 2; index++)
-	{
-		if (shadow.fragment_uniforms[index] != draw->fragment_uniforms[index])
-		{
-			shadow.fragment_uniforms[index] = draw->fragment_uniforms[index];
-			sceGxmSetFragmentUniformBuffer(gxm.context, index, draw->fragment_uniforms[index]);
-		}
-	}
-	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
-	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
-	{
-		int slot = fragment_shader->sampler_index[index];
-
-		if (slot < 0 || slot >= 16 || !draw->textures[index])
-			continue;
-		/* (the device declares a sampler only for a stage with a texture) */
-		if (!shadow.texture_set[slot] || memcmp(shadow.textures[slot], draw->textures[index]->control, 16))
-		{
-			memcpy(shadow.textures[slot], draw->textures[index]->control, 16);
-			shadow.texture_set[slot] = 1;
-			sceGxmSetFragmentTexture(gxm.context, (unsigned int)slot, (const SceGxmTexture *)draw->textures[index]);
-		}
-	}
-
+/* the fixed-function states, the viewport and the clip of a draw into the
+context, each when it differs from the last set (vgxm_draw and the
+precomputed replay alike) */
+static void context_states_apply(const struct vgxm_draw *draw)
 	{
 		/* (the interface on the display has no depth buffer: no depth or
 		stencil test there, vgxm_interface_begin) */
@@ -4087,6 +4024,88 @@ void vgxm_draw(const struct vgxm_draw *draw)
 			}
 		}
 	}
+
+void vgxm_draw(const struct vgxm_draw *draw)
+{
+	SceGxmVertexProgram *vertex_program;
+	SceGxmFragmentProgram *fragment_program;
+	const struct shader *fragment_shader;
+	unsigned int index;
+
+	if (!gxm.ready || !draw->index_count || !scene_ensure_sampling())
+		return;
+	draw_programs(draw, &vertex_program, &fragment_program);
+	if (!vertex_program || !fragment_program)
+		return;
+	precomputed_states_clear();
+	if (!shadow.valid)
+		shadow_invalidate();
+	if (shadow.vertex_program != vertex_program)
+	{
+		shadow.vertex_program = vertex_program;
+		sceGxmSetVertexProgram(gxm.context, vertex_program);
+	}
+	if (shadow.fragment_program != fragment_program)
+	{
+		shadow.fragment_program = fragment_program;
+		sceGxmSetFragmentProgram(gxm.context, fragment_program);
+	}
+	for (index = 0; index < draw->stream_count; index++)
+	{
+		if (shadow.streams[index] != draw->streams[index])
+		{
+			shadow.streams[index] = draw->streams[index];
+			sceGxmSetVertexStream(gxm.context, index, draw->streams[index]);
+		}
+	}
+	{
+		/* the constant chunks' BUFFER indices (vita_xgpu.h VITA_VC_BUFFER) */
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		unsigned int chunk;
+
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
+			{
+				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
+				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
+			}
+		}
+	}
+	if (shadow.vertex_uniforms != draw->vertex_uniforms)
+	{
+		shadow.vertex_uniforms = draw->vertex_uniforms;
+		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
+	}
+	/* (a custom program pair's values: read by its vertex program alone,
+	set each time) */
+	if (draw->vertex_extra)
+		sceGxmSetVertexUniformBuffer(gxm.context, 7, draw->vertex_extra);
+	for (index = 0; index < 2; index++)
+	{
+		if (shadow.fragment_uniforms[index] != draw->fragment_uniforms[index])
+		{
+			shadow.fragment_uniforms[index] = draw->fragment_uniforms[index];
+			sceGxmSetFragmentUniformBuffer(gxm.context, index, draw->fragment_uniforms[index]);
+		}
+	}
+	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+	{
+		int slot = fragment_shader->sampler_index[index];
+
+		if (slot < 0 || slot >= 16 || !draw->textures[index])
+			continue;
+		/* (the device declares a sampler only for a stage with a texture) */
+		if (!shadow.texture_set[slot] || memcmp(shadow.textures[slot], draw->textures[index]->control, 16))
+		{
+			memcpy(shadow.textures[slot], draw->textures[index]->control, 16);
+			shadow.texture_set[slot] = 1;
+			sceGxmSetFragmentTexture(gxm.context, (unsigned int)slot, (const SceGxmTexture *)draw->textures[index]);
+		}
+	}
+
+	context_states_apply(draw);
 	if (draw->visibility_index && draw->visibility_index < VGXM_VISIBILITY_SLOTS && gxm.visibility.base)
 	{
 		/* a visibility test's draw (a lens flare's occlusion quad): its
@@ -4134,6 +4153,480 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		sceGxmDraw(gxm.context, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16, draw->indices,
 			(unsigned int)draw->index_count);
 	gxm.scene_draws++;
+}
+
+
+/* ---------- precomputed draws (vita_gxm.h) */
+
+/* the bake memory: GPU-visible blocks of their own (uncached user RAM, as
+the rings), carved in 16-byte classes with a free list per class, so a bake
+made again after a texture moved takes the pieces of one freed. Freed
+pieces come back RING_COUNT presents later: the GPU may still read them */
+#define PRECOMPUTED_BLOCK_BYTES (1024u * 1024u)
+#define PRECOMPUTED_BLOCKS_MAX 16
+#define PRECOMPUTED_CLASS_BYTES 16u
+#define PRECOMPUTED_CLASSES 512
+#define PRECOMPUTED_ALIGNMENT 16u
+
+struct precomputed_piece
+{
+	struct precomputed_piece *next;
+};
+
+struct vgxm_precomputed
+{
+	SceGxmVertexProgram *vertex_program;
+	SceGxmFragmentProgram *fragment_program;
+	unsigned long vertex_shader, fragment_shader;
+	/* the fragment state: textures and fragment uniform buffers, never
+	changed after the bake */
+	SceGxmPrecomputedFragmentState fragment_state;
+	void *fragment_memory;
+	unsigned long fragment_bytes;
+	/* the draw: one per ring, its indices set again when they moved (the
+	frame's dynamic triangles) while the GPU may read another ring's */
+	SceGxmPrecomputedDraw draws[RING_COUNT];
+	void *draw_memory[RING_COUNT];
+	const void *draw_indices[RING_COUNT];
+	unsigned long draw_index_count[RING_COUNT], draw_primitive[RING_COUNT];
+	unsigned long draw_bytes;
+	/* the vertex state (HALO_PRECOMPUTED_VSTATE): one per ring, its uniform
+	buffer pointers patched to the frame's snapshots */
+	SceGxmPrecomputedVertexState vertex_states[RING_COUNT];
+	void *vertex_memory[RING_COUNT];
+	const void *vertex_buffers[RING_COUNT][8];
+	unsigned long vertex_bytes;
+	/* the fragment uniform buffers, copied */
+	void *fragment_uniforms[2];
+	unsigned long fragment_uniform_bytes[2];
+	unsigned long stream_count;
+	const void *streams[VGXM_STREAM_COUNT];
+	/* (the free list) */
+	struct vgxm_precomputed *next_free;
+	unsigned long freed_at;
+};
+
+static struct
+{
+	struct block blocks[PRECOMPUTED_BLOCKS_MAX];
+	unsigned int block_count, blocks_wanted;
+	unsigned int bump_block;
+	unsigned long bump_offset;
+	struct precomputed_piece *classes[PRECOMPUTED_CLASSES];
+	unsigned long bytes_used, bytes_held, bakes, frees, failed;
+	/* the bakes freed, given back when their present is RING_COUNT behind */
+	struct vgxm_precomputed *freed;
+	unsigned long presents;
+	/* the context's precomputed states set (cleared before a plain draw) */
+	int vertex_state_set, fragment_state_set;
+	int vertex_state_on;
+	int settings_read;
+} precomputed;
+
+static void precomputed_settings(void)
+{
+	if (precomputed.settings_read)
+		return;
+	precomputed.settings_read = 1;
+	{
+		/* HALO_PRECOMPUTED_MB: the bake memory, 1 MB blocks as needed (default
+		3); HALO_PRECOMPUTED_VSTATE=1: the vertex state precomputed too (the
+		uniform buffer pointers patched per replay) */
+		const char *mb = getenv("HALO_PRECOMPUTED_MB"), *vstate = getenv("HALO_PRECOMPUTED_VSTATE");
+		long blocks = mb && *mb ? atol(mb) : 3;
+
+		if (blocks < 1)
+			blocks = 1;
+		if (blocks > PRECOMPUTED_BLOCKS_MAX)
+			blocks = PRECOMPUTED_BLOCKS_MAX;
+		precomputed.blocks_wanted = (unsigned int)blocks;
+		precomputed.vertex_state_on = vstate && *vstate ? atoi(vstate) != 0 : 0;
+	}
+}
+
+static void *precomputed_alloc(unsigned long bytes)
+{
+	unsigned long class;
+
+	bytes = (bytes + PRECOMPUTED_CLASS_BYTES - 1) & ~(unsigned long)(PRECOMPUTED_CLASS_BYTES - 1);
+	if (!bytes)
+		bytes = PRECOMPUTED_CLASS_BYTES;
+	class = bytes / PRECOMPUTED_CLASS_BYTES;
+	if (class < PRECOMPUTED_CLASSES && precomputed.classes[class])
+	{
+		struct precomputed_piece *piece = precomputed.classes[class];
+
+		precomputed.classes[class] = piece->next;
+		precomputed.bytes_held -= bytes;
+		precomputed.bytes_used += bytes;
+		return piece;
+	}
+	for (;;)
+	{
+		if (precomputed.bump_block < precomputed.block_count)
+		{
+			struct block *block = &precomputed.blocks[precomputed.bump_block];
+
+			if (precomputed.bump_offset + bytes <= block->size)
+			{
+				void *memory = (unsigned char *)block->base + precomputed.bump_offset;
+
+				precomputed.bump_offset += bytes;
+				precomputed.bytes_used += bytes;
+				return memory;
+			}
+			precomputed.bump_block++;
+			precomputed.bump_offset = 0;
+			continue;
+		}
+		if (precomputed.block_count >= precomputed.blocks_wanted)
+			return NULL;
+		if (!block_allocate(&precomputed.blocks[precomputed.block_count], SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			PRECOMPUTED_BLOCK_BYTES, 1, "precomputed draws"))
+		{
+			/* (no more: the blocks wanted lowered to those there are) */
+			precomputed.blocks_wanted = precomputed.block_count;
+			return NULL;
+		}
+		precomputed.block_count++;
+	}
+}
+
+static void precomputed_release(void *memory, unsigned long bytes)
+{
+	unsigned long class;
+
+	if (!memory)
+		return;
+	bytes = (bytes + PRECOMPUTED_CLASS_BYTES - 1) & ~(unsigned long)(PRECOMPUTED_CLASS_BYTES - 1);
+	if (!bytes)
+		bytes = PRECOMPUTED_CLASS_BYTES;
+	class = bytes / PRECOMPUTED_CLASS_BYTES;
+	precomputed.bytes_used -= bytes;
+	if (class < PRECOMPUTED_CLASSES)
+	{
+		struct precomputed_piece *piece = memory;
+
+		piece->next = precomputed.classes[class];
+		precomputed.classes[class] = piece;
+		precomputed.bytes_held += bytes;
+	}
+}
+
+/* the context's precomputed states off before a draw that is not one */
+static void precomputed_states_clear(void)
+{
+	if (precomputed.vertex_state_set)
+	{
+		precomputed.vertex_state_set = 0;
+		sceGxmSetPrecomputedVertexState(gxm.context, NULL);
+	}
+	if (precomputed.fragment_state_set)
+	{
+		precomputed.fragment_state_set = 0;
+		sceGxmSetPrecomputedFragmentState(gxm.context, NULL);
+	}
+}
+
+static void precomputed_pieces_release(struct vgxm_precomputed *baked)
+{
+	unsigned int ring;
+
+	precomputed_release(baked->fragment_memory, baked->fragment_bytes);
+	for (ring = 0; ring < RING_COUNT; ring++)
+	{
+		precomputed_release(baked->draw_memory[ring], baked->draw_bytes);
+		precomputed_release(baked->vertex_memory[ring], baked->vertex_bytes);
+	}
+	precomputed_release(baked->fragment_uniforms[0], baked->fragment_uniform_bytes[0]);
+	precomputed_release(baked->fragment_uniforms[1], baked->fragment_uniform_bytes[1]);
+	free(baked);
+}
+
+/* (each present) the bakes freed long enough ago given back */
+static void precomputed_frame_end(void)
+{
+	struct vgxm_precomputed **link = &precomputed.freed;
+
+	precomputed.presents++;
+	while (*link)
+	{
+		struct vgxm_precomputed *baked = *link;
+
+		if (precomputed.presents - baked->freed_at > RING_COUNT)
+		{
+			*link = baked->next_free;
+			precomputed_pieces_release(baked);
+		}
+		else
+			link = &baked->next_free;
+	}
+}
+
+static int precomputed_vertex_state_make(struct vgxm_precomputed *baked, unsigned int ring)
+{
+	int result;
+
+	if (!baked->vertex_memory[ring] && !(baked->vertex_memory[ring] = precomputed_alloc(baked->vertex_bytes)))
+		return 0;
+	result = sceGxmPrecomputedVertexStateInit(&baked->vertex_states[ring], baked->vertex_program, baked->vertex_memory[ring]);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: precomputed vertex state: 0x%08x", (unsigned)result);
+		return 0;
+	}
+	memset(baked->vertex_buffers[ring], 0, sizeof(baked->vertex_buffers[ring]));
+	return 1;
+}
+
+static int precomputed_draw_make(struct vgxm_precomputed *baked, unsigned int ring)
+{
+	int result;
+
+	if (!baked->draw_memory[ring] && !(baked->draw_memory[ring] = precomputed_alloc(baked->draw_bytes)))
+		return 0;
+	result = sceGxmPrecomputedDrawInit(&baked->draws[ring], baked->vertex_program, baked->draw_memory[ring]);
+	if (result >= 0)
+		result = sceGxmPrecomputedDrawSetAllVertexStreams(&baked->draws[ring], baked->streams);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: precomputed draw: 0x%08x", (unsigned)result);
+		return 0;
+	}
+	baked->draw_indices[ring] = NULL;
+	baked->draw_index_count[ring] = 0;
+	baked->draw_primitive[ring] = ~0UL;
+	return 1;
+}
+
+struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
+{
+	struct vgxm_precomputed *baked;
+	const struct shader *fragment_shader;
+	unsigned int index, ring;
+	int result = 0;
+
+	precomputed_settings();
+	if (!gxm.ready || !draw->index_count || draw->visibility_index || draw->vertex_extra || !draw->fragment_shader ||
+		!draw->vertex_shader || draw->stream_count > VGXM_STREAM_COUNT)
+	{
+		precomputed.failed++;
+		return NULL;
+	}
+	if (!(baked = calloc(1, sizeof(*baked))))
+	{
+		precomputed.failed++;
+		return NULL;
+	}
+	draw_programs(draw, &baked->vertex_program, &baked->fragment_program);
+	if (!baked->vertex_program || !baked->fragment_program)
+		goto failed;
+	baked->vertex_shader = draw->vertex_shader;
+	baked->fragment_shader = draw->fragment_shader;
+	baked->stream_count = draw->stream_count;
+	for (index = 0; index < draw->stream_count; index++)
+		baked->streams[index] = draw->streams[index];
+	/* the fragment uniform buffers: copies of this frame's */
+	for (index = 0; index < 2; index++)
+	{
+		unsigned long bytes = index == 0 ? 18 * 16 : 15 * 16;
+
+		if (!draw->fragment_uniforms[index])
+			continue;
+		baked->fragment_uniform_bytes[index] = bytes;
+		if (!(baked->fragment_uniforms[index] = precomputed_alloc(bytes)))
+			goto failed;
+		memcpy(baked->fragment_uniforms[index], draw->fragment_uniforms[index], bytes);
+	}
+	/* the fragment state: the program's textures by their sampler slots
+	(as vgxm_draw binds them), its uniform buffers the copies */
+	baked->fragment_bytes = sceGxmGetPrecomputedFragmentStateSize(baked->fragment_program);
+	if (!(baked->fragment_memory = precomputed_alloc(baked->fragment_bytes)))
+		goto failed;
+	result = sceGxmPrecomputedFragmentStateInit(&baked->fragment_state, baked->fragment_program, baked->fragment_memory);
+	if (result < 0)
+		goto failed;
+	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
+	for (index = 0; index < VGXM_TEXTURE_STAGES && result >= 0; index++)
+	{
+		int slot = fragment_shader->sampler_index[index];
+
+		if (slot < 0 || slot >= 16 || !draw->textures[index])
+			continue;
+		result = sceGxmPrecomputedFragmentStateSetTexture(&baked->fragment_state, (unsigned int)slot,
+			(const SceGxmTexture *)draw->textures[index]);
+	}
+	for (index = 0; index < 2 && result >= 0; index++)
+	{
+		if (baked->fragment_uniforms[index])
+			result = sceGxmPrecomputedFragmentStateSetUniformBuffer(&baked->fragment_state, index, baked->fragment_uniforms[index]);
+	}
+	if (result < 0)
+		goto failed;
+	/* the draws, one per ring; the vertex states likewise when on */
+	baked->draw_bytes = sceGxmGetPrecomputedDrawSize(baked->vertex_program);
+	baked->vertex_bytes = precomputed.vertex_state_on ? sceGxmGetPrecomputedVertexStateSize(baked->vertex_program) : 0;
+	for (ring = 0; ring < RING_COUNT; ring++)
+	{
+		if (!precomputed_draw_make(baked, ring))
+			goto failed;
+		if (precomputed.vertex_state_on && !precomputed_vertex_state_make(baked, ring))
+			goto failed;
+	}
+	precomputed.bakes++;
+	return baked;
+failed:
+	{
+		static unsigned int logged;
+
+		if (result < 0 && logged++ < 4)
+			log_line("gxm: cannot bake a draw: 0x%08x", (unsigned)result);
+	}
+	precomputed.failed++;
+	precomputed_pieces_release(baked);
+	return NULL;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked_const, const struct vgxm_draw *draw)
+{
+	/* (the ring copies are this frame's to write: the bake is the caller's
+	while alive, so the const is the interface's) */
+	struct vgxm_precomputed *baked = (struct vgxm_precomputed *)baked_const;
+	unsigned int ring;
+	int result;
+
+	if (!gxm.ready || !draw->index_count || !baked || !scene_ensure_sampling())
+		return;
+	ring = gxm.worker_ring_index;
+	if (!shadow.valid)
+		shadow_invalidate();
+	if (shadow.vertex_program != baked->vertex_program)
+	{
+		shadow.vertex_program = baked->vertex_program;
+		sceGxmSetVertexProgram(gxm.context, baked->vertex_program);
+	}
+	if (shadow.fragment_program != baked->fragment_program)
+	{
+		shadow.fragment_program = baked->fragment_program;
+		sceGxmSetFragmentProgram(gxm.context, baked->fragment_program);
+	}
+	if (baked->vertex_memory[ring])
+	{
+		/* the vertex state: the chunk and vm pointers of this frame patched
+		where they moved since this ring's copy was last drawn */
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		const void **set = baked->vertex_buffers[ring];
+		unsigned int chunk;
+
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			const void *pointer = draw->vertex_chunks[chunk];
+
+			if (pointer && set[chunk_buffer[chunk]] != pointer)
+			{
+				set[chunk_buffer[chunk]] = pointer;
+				sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], chunk_buffer[chunk], pointer);
+			}
+		}
+		if (draw->vertex_uniforms && set[1] != draw->vertex_uniforms)
+		{
+			set[1] = draw->vertex_uniforms;
+			sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], 1, draw->vertex_uniforms);
+		}
+		sceGxmSetPrecomputedVertexState(gxm.context, &baked->vertex_states[ring]);
+		precomputed.vertex_state_set = 1;
+	}
+	else
+	{
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		unsigned int chunk;
+
+		if (precomputed.vertex_state_set)
+		{
+			precomputed.vertex_state_set = 0;
+			sceGxmSetPrecomputedVertexState(gxm.context, NULL);
+		}
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
+			{
+				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
+				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
+			}
+		}
+		if (shadow.vertex_uniforms != draw->vertex_uniforms)
+		{
+			shadow.vertex_uniforms = draw->vertex_uniforms;
+			sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
+		}
+	}
+	sceGxmSetPrecomputedFragmentState(gxm.context, &baked->fragment_state);
+	precomputed.fragment_state_set = 1;
+	context_states_apply(draw);
+	if (baked->draw_indices[ring] != draw->indices || baked->draw_index_count[ring] != draw->index_count ||
+		baked->draw_primitive[ring] != draw->primitive)
+	{
+		baked->draw_indices[ring] = draw->indices;
+		baked->draw_index_count[ring] = draw->index_count;
+		baked->draw_primitive[ring] = draw->primitive;
+		sceGxmPrecomputedDrawSetParams(&baked->draws[ring], primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16,
+			draw->indices, (unsigned int)draw->index_count);
+	}
+	result = sceGxmDrawPrecomputed(gxm.context, &baked->draws[ring]);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: sceGxmDrawPrecomputed: 0x%08x", (unsigned)result);
+	}
+	gxm.scene_draws++;
+}
+
+void vgxm_precomputed_free(struct vgxm_precomputed *baked)
+{
+	if (!baked)
+		return;
+	baked->freed_at = precomputed.presents;
+	baked->next_free = precomputed.freed;
+	precomputed.freed = baked;
+	precomputed.frees++;
+}
+
+void vgxm_precomputed_reset(void)
+{
+	/* (the caller has the worker and the GPU idle: the freed given back
+	now, the blocks kept for the next bakes) */
+	while (precomputed.freed)
+	{
+		struct vgxm_precomputed *baked = precomputed.freed;
+
+		precomputed.freed = baked->next_free;
+		precomputed_pieces_release(baked);
+	}
+	memset(precomputed.classes, 0, sizeof(precomputed.classes));
+	precomputed.bump_block = 0;
+	precomputed.bump_offset = 0;
+	precomputed.bytes_used = 0;
+	precomputed.bytes_held = 0;
+}
+
+const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
+{
+	return baked && index >= 0 && index < 2 ? baked->fragment_uniforms[index] : NULL;
+}
+
+unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
+{
+	if (bakes)
+		*bakes = precomputed.bakes - precomputed.frees;
+	return precomputed.bytes_used + precomputed.bytes_held;
 }
 
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])
@@ -4266,6 +4759,7 @@ void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned 
 		sceGxmSetViewport(gxm.context, viewport[0], viewport[3], viewport[1], viewport[4], viewport[2], viewport[5]);
 		set_clip(placed);
 	}
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 	gxm.scene_draws++;
 }
@@ -4411,6 +4905,7 @@ static void blit_texture(const SceGxmTexture *texture, float left, float top, fl
 	sceGxmSetViewport(gxm.context, DISPLAY_WIDTH * 0.5f, DISPLAY_WIDTH * 0.5f, DISPLAY_HEIGHT * 0.5f,
 		-DISPLAY_HEIGHT * 0.5f, 0.0f, 1.0f);
 	sceGxmSetRegionClip(gxm.context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 	gxm.scene_draws++;
 }
@@ -5799,6 +6294,7 @@ static void h3_draw(void)
 	sceGxmSetFragmentProgram(gxm.context, fragment_program);
 	sceGxmSetVertexStream(gxm.context, 0, vertices);
 	sceGxmSetFragmentTexture(gxm.context, 0, &h3.texture);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, total);
 	gxm.scene_draws++;
 }
@@ -6117,6 +6613,7 @@ static void overlay_draw(void)
 	sceGxmSetViewport(gxm.context, DISPLAY_WIDTH * 0.5f, DISPLAY_WIDTH * 0.5f, DISPLAY_HEIGHT * 0.5f,
 		-DISPLAY_HEIGHT * 0.5f, 0.0f, 1.0f);
 	sceGxmSetRegionClip(gxm.context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count * 6);
 	gxm.scene_draws++;
 	h3_draw();
@@ -6736,6 +7233,7 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 	__atomic_store_n(&gxm.visibility_frame[gxm.worker_ring_index], gxm.frame, __ATOMIC_RELEASE);
 	/* the worker's next frame goes to its next ring */
 	gxm.worker_ring_index = (gxm.worker_ring_index + 1) % RING_COUNT;
+	precomputed_frame_end();
 	gxm.worker_ring_offset = 0;
 	if (gxm.visibility.base)
 	{
