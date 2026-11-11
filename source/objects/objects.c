@@ -514,25 +514,19 @@ static boolean oit_usable(void)
 	return TRUE;
 }
 
-/* the first slot at or after absolute_index that may hold one of type_flags' types (count: none) */
+/* the first slot at or after absolute_index that may hold one of type_flags' types - one or two of them (count: none) */
 static short oit_next_candidate(unsigned long type_flags, short absolute_index, short count)
 {
 	long word = absolute_index >> 5;
 	long last_word = ((long)count + 31) >> 5;
 	unsigned long first_mask = ~0UL << (absolute_index & 31);
+	unsigned long types = type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1);
+	int type0 = __builtin_ctzl(types), type1 = (types & (types - 1)) ? __builtin_ctzl(types & (types - 1)) : -1;
 
 	for (; word < last_word; word++, first_mask = ~0UL)
 	{
-		unsigned long bits = oit_any_bits[word];
-		unsigned long types = type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1);
+		unsigned long bits = oit_any_bits[word] | oit_type_bits[type0][word] | (type1 >= 0 ? oit_type_bits[type1][word] : 0);
 
-		while (types)
-		{
-			int type = __builtin_ctzl(types);
-
-			types &= types - 1;
-			bits |= oit_type_bits[type][word];
-		}
 		bits &= first_mask;
 		if (bits)
 		{
@@ -581,7 +575,12 @@ void *object_iterator_next(
 	header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
 
 #ifdef HALO_LINUX
-	if (oit_usable())
+	/* (the bitmaps pay off for one or two types: a walk for more types meets
+	their headers often enough that reading them is as cheap - Cairo's
+	all-object walks cost 3.5x the instructions through the bitmaps) */
+	if ((iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
+		__builtin_popcountl(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) <= 2 &&
+		oit_usable())
 	{
 		short count = object_header_data->count;
 		short start = abs_index;
