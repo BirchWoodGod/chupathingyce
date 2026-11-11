@@ -233,6 +233,10 @@ typedef char rasterizer_dynamic_geometry_camera_offset_assert[
 
 static void submit_screen_vertex(
 	struct dynamic_screen_vertex const *vertex);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+int halo_d3d_immediate_screen_quads(void const *vertices, long quad_count, short const *corners, int color_reg,
+	int texcoord_reg, int position_reg);
+#endif
 
 /* ---------- globals */
 
@@ -662,6 +666,12 @@ void _rasterizer_psuedo_dynamic_screen_quad_draw(
 		long quad_index;
 
 		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLELIST);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		/* (perf/vita-draw-cost: d3d8_gxm.c, the same vertices in one call) */
+		if (!halo_d3d_immediate_screen_quads(vertices, rasterizer_screen_quads_count, corners,
+			_screen_geometry_vertex_register_color, _screen_geometry_vertex_register_texcoord,
+			_screen_geometry_vertex_register_position))
+#endif
 		for (quad_index = 0; quad_index < rasterizer_screen_quads_count; quad_index++)
 		{
 			for (vertex_index = 0; vertex_index < 6; vertex_index++)

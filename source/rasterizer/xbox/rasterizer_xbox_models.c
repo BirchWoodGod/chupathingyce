@@ -134,8 +134,13 @@ it with render_model's split), in the frames fine_profile.h picks */
 #endif
 void platform_log(const char *format, ...);
 static int model_part_profile_on = -1;
-static unsigned long long model_part_profile_us[5];
+static unsigned long long model_part_profile_us[6];
 static unsigned long model_part_profile_parts;
+/* (perf/vita-draw-cost) the full-state path's slot 0 split, in 1 part in 8
+of the timed frames: the dispatch before it, the render states, the
+textures with their stage states, the rest (the self-illumination's math) */
+static unsigned long long model_part_slot0_us[4];
+static unsigned long model_part_slot0_parts, model_part_slot0_counter;
 /* (Halo 2 materials' per-pixel passes, rasterizer_model_h2_pass: the states
 before them, each pass's program values, each pass's draw, the states after;
 the calls and the passes drawn) */
@@ -145,10 +150,65 @@ static unsigned long h2_pass_profile_calls, h2_pass_profile_draws;
 #define MODEL_PART_NOW() (MODEL_PART_PROFILE_ON() ? halo_fine_render_now() : 0)
 #define H2_PASS_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); h2_pass_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
 #define MODEL_PART_ADD(slot, from) do { if (MODEL_PART_PROFILE_ON()) { unsigned long long now_ = halo_fine_render_now(); model_part_profile_us[slot] += now_ - (from); (from) = now_; } } while (0)
+extern unsigned char halo_texture_bind_profile;
+extern unsigned long long halo_texture_bind_us[3];
+extern unsigned long halo_texture_bind_counts[5];
+extern unsigned long halo_texture_bind_fast_hits;
 void halo_model_part_profile_report(unsigned long frames)
 {
 	if (model_part_profile_on > 0 && frames)
 	{
+		platform_log("texture binds (all passes, a frame; times from 1 bind in 16, x16): rasterizer_set_texture %.1f calls (%.1f from the bind table) %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
+			(double)halo_texture_bind_counts[0] / frames, (double)halo_texture_bind_fast_hits / frames,
+			halo_texture_bind_us[0] * 16 / 1000.0 / frames,
+			model_part_profile_us[5] * 16 / 1000.0 / frames,
+			halo_texture_bind_us[1] * 16 / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
+			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] * 16 / 1000.0 / frames,
+			(double)halo_texture_bind_counts[3] / frames, (double)halo_texture_bind_counts[4] / frames);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		{
+			/* (port/linux/game/h2_hud.c: the stroke font's time and its kept strings) */
+			extern unsigned long long h2_hud_text_stats_us __attribute__((weak));
+			extern unsigned long h2_hud_text_profile_strings __attribute__((weak)), h2_hud_text_profile_kept __attribute__((weak));
+
+			if (&h2_hud_text_stats_us && &h2_hud_text_profile_strings && h2_hud_text_profile_strings)
+			{
+				platform_log("h2 hud text (a frame): %.1f strings, %.1f from the kept quads, %.3f ms",
+					(double)h2_hud_text_profile_strings / frames, (double)h2_hud_text_profile_kept / frames,
+					h2_hud_text_stats_us / 1000.0 / frames);
+				h2_hud_text_profile_strings = h2_hud_text_profile_kept = 0;
+				h2_hud_text_stats_us = 0;
+			}
+		}
+#endif
+		{
+			extern unsigned long halo_texture_bind_memo_checked, halo_texture_bind_memo_differed;
+
+			if (halo_texture_bind_memo_checked)
+				platform_log("texture-bind check: %lu resident binds kept compared with the lookup, %lu different",
+					halo_texture_bind_memo_checked, halo_texture_bind_memo_differed);
+		}
+		memset(halo_texture_bind_us, 0, sizeof(halo_texture_bind_us));
+		memset(halo_texture_bind_counts, 0, sizeof(halo_texture_bind_counts));
+		halo_texture_bind_fast_hits = 0;
+		{
+			extern unsigned long halo_tg_draw_calls, halo_tg_draw_timed;
+			extern unsigned long long halo_tg_draw_us;
+
+			if (halo_tg_draw_timed)
+				platform_log("transparent group draws (a frame): %.1f calls, %.2f ms in the draw calls (%.1f us a call, 1 in 8 timed)",
+					(double)halo_tg_draw_calls / frames, (double)halo_tg_draw_us / halo_tg_draw_timed * halo_tg_draw_calls / 1000.0 / frames,
+					(double)halo_tg_draw_us / halo_tg_draw_timed);
+			halo_tg_draw_calls = halo_tg_draw_timed = 0;
+			halo_tg_draw_us = 0;
+		}
+		if (model_part_slot0_parts)
+			platform_log("model part slot 0 (us a full-state part, 1 in 8 timed, %lu timed): dispatch %.1f states %.1f textures %.1f rest %.1f",
+				model_part_slot0_parts, (double)model_part_slot0_us[0] / model_part_slot0_parts,
+				(double)model_part_slot0_us[1] / model_part_slot0_parts, (double)model_part_slot0_us[2] / model_part_slot0_parts,
+				(double)model_part_slot0_us[3] / model_part_slot0_parts);
+		memset(model_part_slot0_us, 0, sizeof(model_part_slot0_us));
+		model_part_slot0_parts = 0;
 		platform_log("model part split (ms/frame over %.1f parts/frame): textures+states %.2f shader+math %.2f constants %.2f pre-draw %.2f draw %.2f",
 			(double)model_part_profile_parts / frames, model_part_profile_us[0] / 1000.0 / frames, model_part_profile_us[1] / 1000.0 / frames,
 			model_part_profile_us[2] / 1000.0 / frames, model_part_profile_us[3] / 1000.0 / frames, model_part_profile_us[4] / 1000.0 / frames);
@@ -2407,12 +2467,14 @@ void _rasterizer_model_draw(
 	real self_illumination_phase;
 	real self_illumination_animation_fraction;
 #ifdef HALO_LINUX
-	unsigned long long part_from;
+	unsigned long long part_from, part_binds_from, slot0_at = 0;
+	boolean slot0_sampled = FALSE;
 	short part_vertex_type;
 	boolean set_static_states = TRUE;
 
-	if (model_part_profile_on < 0) { const char *e = getenv("HALO_RENDER_PROFILE"); model_part_profile_on = e && atoi(e) != 0; }
+	if (model_part_profile_on < 0) { const char *e = getenv("HALO_RENDER_PROFILE"); model_part_profile_on = e && atoi(e) != 0; halo_texture_bind_profile = (unsigned char)(model_part_profile_on > 0); }
 	part_from = MODEL_PART_NOW();
+	part_binds_from = halo_texture_bind_us[0];
 	if (MODEL_PART_PROFILE_ON())
 		model_part_profile_parts++;
 #endif
@@ -2611,6 +2673,13 @@ void _rasterizer_model_draw(
 					goto part_drawn;
 				}
 				local_part_state_valid = FALSE;
+				slot0_sampled = MODEL_PART_PROFILE_ON() && !(++model_part_slot0_counter & 7);
+				if (slot0_sampled)
+				{
+					slot0_at = halo_fine_render_now();
+					model_part_slot0_us[0] += slot0_at - part_from;
+					model_part_slot0_parts++;
+				}
 				set_static_states = !local_static_states_valid ||
 					halo_d3d_state_serial() != local_static_states_serial ||
 					local_static_states_prt != rasterizer_model_prt_on;
@@ -2729,6 +2798,13 @@ void _rasterizer_model_draw(
 					D3DRS_ALPHAREF,
 					0x7F);
 
+				if (slot0_sampled)
+				{
+					unsigned long long now_ = halo_fine_render_now();
+
+					model_part_slot0_us[1] += now_ - slot0_at;
+					slot0_at = now_;
+				}
 				rasterizer_set_texture(
 					0,
 					0,
@@ -2820,6 +2896,13 @@ void _rasterizer_model_draw(
 				SetTextureStageStateSmart(
 					3, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
 
+				if (slot0_sampled)
+				{
+					unsigned long long now_ = halo_fine_render_now();
+
+					model_part_slot0_us[2] += now_ - slot0_at;
+					slot0_at = now_;
+				}
 				seed = local_parameters->unique_identifier;
 				if (TEST_FLAG(
 						shader_model->model.self_illumination_flags,
@@ -2993,6 +3076,9 @@ void _rasterizer_model_draw(
 
 #ifdef HALO_LINUX
 				MODEL_PART_ADD(0, part_from);
+				model_part_profile_us[5] += halo_texture_bind_us[0] - part_binds_from;
+				if (slot0_sampled)
+					model_part_slot0_us[3] += part_from - slot0_at;
 #endif
 				rasterizer_set_vertex_shader_permutation(
 					_rasterizer_vertex_shader_model,
