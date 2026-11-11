@@ -1833,7 +1833,7 @@ void object_disconnect_from_map(
 	{
 		/* (port, ptick.h: the partition half now, or at the commit; the
 		deactivation now in both cases) */
-		if (!halo_ptick_defer_object(_ptick_deferred_disconnect, object_index))
+		if (!(halo_ptick_speculating && halo_ptick_defer_object(_ptick_deferred_disconnect, object_index)))
 			object_disconnect_from_map_list_half(object_index);
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 		{
@@ -2970,7 +2970,8 @@ void object_reconnect_to_map(
 		SET_FLAG(header->flags, _object_header_child_bit, FALSE);
 
 		/* (port, ptick.h) the shared-list half: now, or recorded for the commit */
-		if (!halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location))
+		/* (the global's test first, as every ptick guard: nothing speculates -> no call) */
+		if (!(halo_ptick_speculating && halo_ptick_defer_reconnect(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location)))
 			object_reconnect_to_map_list_half(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius, &object->object.location);
 
 		/* (the activation runs now in both cases: it reads the header's cluster and the
