@@ -62,9 +62,6 @@ static struct
 	unsigned long long run;
 	/* on the fourth core (it asked and was given it) */
 	int fourth;
-	/* (vita_host_tick_core_guard) kept off the tick's core: its mask before */
-	int kept_off;
-	int mask_before;
 	/* filled in (a report skips an entry still being written) */
 	volatile int ready;
 } watched[MAXIMUM_WATCHED];
@@ -201,119 +198,6 @@ int vita_host_fourth_core_step_aside(int aside)
 	if (sceKernelGetThreadCpuAffinityMask(self) == mask)
 		return 0;
 	return sceKernelChangeThreadCpuAffinityMask(self, mask) >= 0;
-}
-
-/* ---------- the tick's core kept for the tick (perf/ce-fights-30)
-
-The tick runs pinned on the third core (CPU 2), the game's thread on the
-first and the render worker on the second. Every other thread of the game
-starts with the default mask, cores 0-2, so the scheduler puts it on any of
-them - the tick's included, where a thread above the tick's priority puts
-the tick off for as long as it runs: the sound mixer (the game's highest
-priority, a mix every 10.7 ms: 2 ms a mix with 24+ voices playing, ~19% of
-a core in Halo CE's a50 fights, its thread seen on cpu 2 every few seconds)
-and the display queue (priority 64) the most. In Halo CE's fights the tick
-is the limit (its core 94-98% busy, the other two 30-70%).
-
-HALO_TICK_CORE_ALONE: 1 (default) the watched threads of a higher priority
-than the tick's (a smaller number), other than the game's thread and the
-render worker, kept on cores 0-1 (mask 0x30000); 2 every watched thread but
-those three; 0 none (as before). A thread on the fourth core stays there.
-Masks only: what each thread does is the same, so the game plays and sounds
-the same. Read again when a setting changes (@set); a thread watched later
-is placed when it is. Called by the game's thread once a frame
-(frame_timing.c). */
-extern volatile unsigned long halo_settings_generation;
-
-static int tick_core_alone_level(void)
-{
-	static unsigned long generation = (unsigned long)-1;
-	static int level = 1;
-
-	if (generation != halo_settings_generation)
-	{
-		const char *setting = getenv("HALO_TICK_CORE_ALONE");
-
-		generation = halo_settings_generation;
-		level = setting ? atoi(setting) : 1;
-	}
-	return level;
-}
-
-void vita_host_tick_core_guard(void)
-{
-	static int applied_level = -1, applied_count = -1;
-	int level = tick_core_alone_level(), count = __atomic_load_n(&watched_count, __ATOMIC_ACQUIRE);
-	int index, tick_priority = -1, moved = 0, restored = 0;
-	char line[400];
-	int length;
-
-	if (count > MAXIMUM_WATCHED)
-		count = MAXIMUM_WATCHED;
-	if (level == applied_level && count == applied_count)
-		return;
-	for (index = 0; index < count; index++)
-	{
-		SceKernelThreadInfo info;
-
-		if (!__atomic_load_n(&watched[index].ready, __ATOMIC_ACQUIRE) || strcmp(watched[index].role, "tick") != 0)
-			continue;
-		memset(&info, 0, sizeof(info));
-		info.size = sizeof(info);
-		if (sceKernelGetThreadInfo(watched[index].thread, &info) >= 0)
-			tick_priority = info.currentPriority;
-	}
-	/* (no tick thread watched yet: try again next frame) */
-	if (tick_priority < 0 && level > 0)
-		return;
-	applied_level = level;
-	applied_count = count;
-	length = snprintf(line, sizeof(line), "tick core alone %d (tick priority %d):", level, tick_priority);
-	for (index = 0; index < count; index++)
-	{
-		SceKernelThreadInfo info;
-		int want;
-
-		if (!__atomic_load_n(&watched[index].ready, __ATOMIC_ACQUIRE) || watched[index].fourth)
-			continue;
-		if (!strcmp(watched[index].role, "tick") || !strcmp(watched[index].role, "game") ||
-			!strcmp(watched[index].role, "render worker"))
-			continue;
-		memset(&info, 0, sizeof(info));
-		info.size = sizeof(info);
-		if (sceKernelGetThreadInfo(watched[index].thread, &info) < 0)
-			continue;
-		want = level >= 2 || (level == 1 && info.currentPriority < tick_priority);
-		if (want && !watched[index].kept_off)
-		{
-			int mask = sceKernelGetThreadCpuAffinityMask(watched[index].thread);
-
-			/* (a thread pinned to one core of 0-1 already, or on no part of
-			the tick's core, is left as it is) */
-			if (mask > 0 && !(mask & 0x40000))
-				continue;
-			if (sceKernelChangeThreadCpuAffinityMask(watched[index].thread, 0x30000) >= 0)
-			{
-				watched[index].kept_off = 1;
-				watched[index].mask_before = mask;
-				moved++;
-				if (length < (int)sizeof(line))
-					length += snprintf(line + length, sizeof(line) - (size_t)length, " %s(%d) off", watched[index].role,
-						info.currentPriority);
-			}
-		}
-		else if (!want && watched[index].kept_off)
-		{
-			sceKernelChangeThreadCpuAffinityMask(watched[index].thread,
-				watched[index].mask_before > 0 ? watched[index].mask_before : 0x70000);
-			watched[index].kept_off = 0;
-			restored++;
-			if (length < (int)sizeof(line))
-				length += snprintf(line + length, sizeof(line) - (size_t)length, " %s back", watched[index].role);
-		}
-	}
-	if (moved || restored)
-		vita_host_log(line);
 }
 
 /* with each frame-timing line: the watched threads' run time a frame, and
