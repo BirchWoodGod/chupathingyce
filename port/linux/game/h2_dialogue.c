@@ -1438,6 +1438,13 @@ static boolean speaker_may(long unit_index, short vocalization, short *line, uns
 
 		if (status > v->max_combat_status && v->max_combat_status > 0)
 			return FALSE;
+		/* (unknown_20fe20.cpp 0x20d8c0: an actor in its retreat behaviour (0x38 -
+		flee, cower: this engine's flee action) says nothing under scream
+		priority (13: flee, cower, fear lines, deaths) - the H2EK's lone e1 Grunt,
+		fleeing, says no newordr_fallback when its squad's order falls back.
+		HALO_H2_RETREAT_SPEAKS=1: as before) */
+		if (actor->state.action == _actor_action_flee && v->priority < _h2_priority_scream && !getenv("HALO_H2_RETREAT_SPEAKS"))
+			return FALSE;
 		if (conditions && !TEST_FLAG(conditions, status))
 			return FALSE;
 		if (conditions)
