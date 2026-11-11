@@ -9190,6 +9190,19 @@ static short main_test_player_team(
 player's - on a Halo CE level never the player's or the humans' team (1, 2):
 its allegiance table holds only each team's own until a script's
 ai_allegiance, and a10's crew read as enemies */
+/* (the harness kills an enemy the player is not fighting: its grenades dropped and live would blow up beside
+the friendlies - a50's captain died of the return wave's grenades, then game_lost looped) */
+static void main_test_harness_kill_unit(
+	long unit_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	short g;
+
+	for (g = 0; g < NUMBER_OF_UNIT_GRENADE_TYPES; g++)
+		unit->unit.grenade_counts[g] = 0;
+	unit_kill(unit_index);
+}
+
 static boolean main_test_is_enemy(
 	short player_team,
 	short team)
@@ -9232,7 +9245,7 @@ static short main_test_ce_kill_enemies(
 		if (t < 64)
 			continue;
 		tried[tried_next++ % 64] = actor->meta.unit_index;
-		unit_kill(actor->meta.unit_index);
+		main_test_harness_kill_unit(actor->meta.unit_index);
 		killed++;
 	}
 	return killed;
@@ -10040,7 +10053,7 @@ static void main_test_h2run_update(
 {
 	static unsigned long generation = (unsigned long)-1;
 	static int levels_seen;
-	static long level_start, last_tick, last_beat_tick, last_step, last_fight, last_shot, cinematic_since;
+	static long level_start, last_tick, last_beat_tick, last_step, last_fight, look_no_fire_tick = -1, last_shot, cinematic_since;
 	static unsigned long last_beats;
 	static short last_bsp;
 	static boolean dead, in_cinematic;
@@ -10318,6 +10331,7 @@ static void main_test_h2run_update(
 				h2_run_log("harness", "input: looked at %s: %s (%ld near)", found < 0 ? "what a script waits to be seen" :
 					"a friendly near", tag_get_name(object_get(chosen)->definition_index), found);
 				last_fight = now;
+				look_no_fire_tick = now;
 			}
 		}
 	}
@@ -10330,7 +10344,7 @@ static void main_test_h2run_update(
 		last_fight = now;
 		player_control_aim_test_command((now / 60) % 10 == 5 ? "near fight" : "face visible fight");
 	}
-	else if (!in_cinematic && now - last_fight == 1)
+	else if (!in_cinematic && now - last_fight == 1 && look_no_fire_tick != last_fight)
 		player_control_aim_test_command("pad 0 0 0 0 1 55 fight");
 	/* (the next step. fast, every 7.5 s: the player's enemies within 40 m
 	killed (the fight here played out at once); else the enemies of the
@@ -10338,12 +10352,22 @@ static void main_test_h2run_update(
 	with no beat for 20 s - or 2 minutes of that fighting with none -
 	@autoplay's move to what the scripts wait for next. real: @autoplay's
 	move only after 45 s with no beat) */
-	if (!in_cinematic && now - level_start >= 600 && now - last_step >= (main_h2run_mode == 1 ? 225 : 450) &&
+	/* (Halo CE fast: the near-enemy kill alone also every 2.5 s - a50's captain was killed by the
+	return wave placed beside him before the 7.5 s step came; the rest keeps the 7.5 s pace) */
+	static long last_full_step;
+	boolean full_step;
+
+	if (last_full_step > now)
+		last_full_step = now;
+	full_step = now - last_full_step >= (main_h2run_mode == 1 ? 225 : 450);
+	if (!in_cinematic && now - level_start >= 600 && (full_step || (main_h2run_mode == 1 && !h2_scripts_level() && now - last_step >= 75)) &&
 		(main_h2run_mode == 1 || now - last_beat_tick >= 45 * 30))
 	{
 		short killed = 0, near = 0;
 
 		last_step = now;
+		if (full_step)
+			last_full_step = now;
 		if (main_h2run_mode == 1 && local_player_get_player_index(0) != NONE && now - last_beat_tick < 120 * 30)
 		{
 			struct player_datum *player = player_get(local_player_get_player_index(0));
@@ -10376,14 +10400,14 @@ static void main_test_h2run_update(
 						tried[tried_next++ % 64] = iterator.index;
 						platform_log("autoplay: fight: %s (team %d, player's %d) killed", tag_get_name(object->definition_index),
 							(int)object->object.owner_team_index, (int)team);
-						unit_kill(iterator.index);
+						main_test_harness_kill_unit(iterator.index);
 						near++;
 					}
 				}
 			}
 			if (near)
 				h2_run_log("harness", "fight: %d enemies within 40 m killed", (int)near);
-			else
+			else if (full_step)
 			{
 				long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
 				short h2_ai_harness_kill_enemies(long ai_index, short player_team);
@@ -10409,8 +10433,8 @@ static void main_test_h2run_update(
 		/* (Halo 2: no beat for 20 s; Halo CE: no script event either) */
 		long quiet = h2_scripts_level() ? now - last_beat_tick : MIN(now - last_beat_tick, now - last_activity_tick);
 
-		if ((!killed && !near && (main_h2run_mode != 1 || quiet >= 600)) ||
-			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600 || now - last_move >= 3600)))
+		if (full_step && ((!killed && !near && (main_h2run_mode != 1 || quiet >= 600)) ||
+			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600 || now - last_move >= 3600))))
 		{
 			long hs_runtime_waited_looks(long *targets, char *kinds, long maximum);
 			static int look_holds;
