@@ -1238,7 +1238,18 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	if (HALO_ENV_ONCE("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s on %08lx (%s): graph %s", sound_name, (unsigned long)object_index,
 			tag_get_name(object_get(object_index)->definition_index), jmad != NONE ? h2_cache_tag_name(cache, jmad) : "none");
-	if (jmad == NONE || !face_sound_read(cache, sound_name, permutation, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
+	{
+		/* (perf/cairo-tick, HALO_TICK_PROFILE=3) the face's parts timed (tick_detail.c) */
+		extern unsigned long long halo_tick_detail_begin(void);
+		extern void halo_tick_detail_end(const char *name, unsigned long long started);
+		unsigned long long detail_at = halo_tick_detail_begin();
+		boolean read = jmad != NONE && face_sound_read(cache, sound_name, permutation, face);
+
+		halo_tick_detail_end("face:sound_read", detail_at);
+		if (!read)
+			jmad = NONE;
+	}
+	if (jmad == NONE || !h2_cache_tag_get(cache, jmad, &tag) ||
 		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
 		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
 	{
@@ -1256,8 +1267,18 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 			phonemes = i;
 		}
 	}
-	if (phonemes == NONE || !h2_animation_decode_raw(cache, jmad, phonemes, &face->poses, &sets, &face->node_count, &face->frame_count,
-		&type) || face->node_count < 1)
+	{
+		extern unsigned long long halo_tick_detail_begin(void);
+		extern void halo_tick_detail_end(const char *name, unsigned long long started);
+		unsigned long long detail_at = halo_tick_detail_begin();
+		boolean decoded = phonemes != NONE && h2_animation_decode_raw(cache, jmad, phonemes, &face->poses, &sets, &face->node_count,
+			&face->frame_count, &type);
+
+		halo_tick_detail_end("face:decode", detail_at);
+		if (!decoded)
+			phonemes = NONE;
+	}
+	if (phonemes == NONE || face->node_count < 1)
 	{
 		h2_build_heap_free(sets);
 		h2_faces.failed++;
