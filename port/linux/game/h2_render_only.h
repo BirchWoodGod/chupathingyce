@@ -10,6 +10,8 @@ void h2_render_only_map_loaded(struct h2_cache *cache);
 void h2_render_only_dispose(void);
 /* a definition's render-only nodes (bit n: this engine's model's node n; 0: none) */
 unsigned long long h2_render_only_definition_mask(long definition_index);
+/* the definitions with masks, one by one (which from 0): FALSE past the last */
+unsigned char h2_render_only_definition_at(short which, long *definition_index, unsigned long long *mask);
 
 /* (render_objects.c) a frame's objects found: the frame, then each */
 void h2_render_only_frame_begin(void);

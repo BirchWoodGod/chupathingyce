@@ -2068,6 +2068,15 @@ void biped_start_limp_body_physics(
 		!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
 		!TEST_FLAG(biped->biped.flags, _biped_limp_body_physics_active_bit))
 	{
+#ifdef HALO_LINUX
+		/* (perf/h2-render-nodes) the limp body moves every node from the
+		matrices as they are: the render-only ones the last compute left to
+		the render made now (port/linux/game/h2_render_nodes.c) */
+		{
+			extern void h2_render_nodes_complete(long object_index);
+			h2_render_nodes_complete(biped_index);
+		}
+#endif
 		biped->biped.limp_body_current_relaxation_iterations = 0;
 		biped->biped.limp_body_max_relaxation_iterations =
 			(byte)biped_limp_noodle_get_max_relaxation_iterations(biped_index);

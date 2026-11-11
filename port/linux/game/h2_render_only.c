@@ -33,6 +33,7 @@ this engine's model's nodes by name (the maker's node collapse keeps names).
 #include "h2_cache.h"
 #include "h2_biped.h"
 #include "h2_render_only.h"
+#include "h2_render_nodes.h"
 #include "cache/cache_files.h"
 #include "cutscene/cinematics.h"
 #include "models/model_definitions.h"
@@ -107,10 +108,31 @@ unsigned long long h2_render_only_definition_mask(long definition_index)
 	return entry && entry->definition_index == definition_index ? entry->mask : 0;
 }
 
+/* (h2_render_nodes.c) the definitions with masks, one by one: FALSE past the last */
+boolean h2_render_only_definition_at(short which, long *definition_index, unsigned long long *mask)
+{
+	long i;
+	short seen = 0;
+
+	for (i = 0; i < RENDER_ONLY_TABLE; i++)
+	{
+		if (render_only_table[i].definition_index == NONE || !render_only_table[i].mask)
+			continue;
+		if (seen++ == which)
+		{
+			*definition_index = render_only_table[i].definition_index;
+			*mask = render_only_table[i].mask;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 void h2_render_only_dispose(void)
 {
 	long i;
 
+	h2_render_nodes_dispose();
 	for (i = 0; i < RENDER_ONLY_TABLE; i++)
 	{
 		render_only_table[i].definition_index = NONE;
@@ -232,6 +254,8 @@ void h2_render_only_map_loaded(struct h2_cache *cache)
 		"%ld no Halo 2 tag, %ld no hlmt, %ld none set, %ld no render model, %ld none matched); HALO_H2_RENDER_ONLY %d",
 		definitions, bipeds_seen, nodes_masked, render_only_why[0], render_only_why[1], render_only_why[2], render_only_why[3],
 		render_only_why[4], render_only_why[5], render_only_mode());
+	/* (perf/h2-render-nodes) their matrices left to the render */
+	h2_render_nodes_map_loaded();
 }
 
 /* (render_objects.c) an object found to be drawn this frame */
