@@ -1434,6 +1434,23 @@ static void precomputed_texture_note(struct render_command *command, int stage, 
 		command->texture_unbakeable = TRUE;
 }
 
+/* (the worker) a bake's texture as it stands now: the entry's fast path, or -
+when that declines (the memory watch moved on: any texture the game's cache
+read meanwhile) - the full lookup by the bake's header, which re-validates the
+entry; NULL when the bitmap's memory changed or another entry answers */
+static const struct vgxm_texture *precomputed_texture_now(const struct precomputed_slot *slot, int stage)
+{
+	const struct vgxm_texture *texture = vita_texture_entry_touch(slot->texture_entry[stage], 1);
+	struct xgpu_texture_description description;
+
+	if (texture)
+		return texture;
+	texture = vita_texture_get(slot->texture_header[stage], slot->palette[stage], &description, 1);
+	if (!texture || vita_texture_last_entry() != slot->texture_entry[stage])
+		return NULL;
+	return texture;
+}
+
 /* (execute_draw, before the draw) a draw of a ready slot in check mode
 against what its replay would draw */
 static void precomputed_check(struct render_command *command, const struct vgxm_draw *draw)
@@ -1459,7 +1476,7 @@ static void precomputed_check(struct render_command *command, const struct vgxm_
 
 			if (!slot->texture_entry[stage])
 				continue;
-			texture = vita_texture_entry_touch(slot->texture_entry[stage], 1);
+			texture = precomputed_texture_now(slot, stage);
 			if (!texture || memcmp(texture->control, slot->texture_control[stage], sizeof(slot->texture_control[stage])))
 				stale = TRUE;
 		}
@@ -1719,7 +1736,7 @@ static void replay_entry(const struct render_record *record, const struct precom
 		draw.textures[stage] = NULL;
 		if (!slot->texture_entry[stage])
 			continue;
-		texture = vita_texture_entry_touch(slot->texture_entry[stage], 1);
+		texture = precomputed_texture_now(slot, stage);
 		if (!texture || memcmp(texture->control, slot->texture_control[stage], sizeof(slot->texture_control[stage])))
 			stale = TRUE;
 	}
