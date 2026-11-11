@@ -220,6 +220,13 @@ static struct xbox_cache_sound_datum *sound_cache_sound_get_cache_sound(
 /* ---------- globals */
 
 extern short assertion_count;
+#ifdef HALO_LINUX
+/* (perf/vita-audio-hw, the sound-split line: sound_manager.c) load starts,
+then their microseconds in the block's allocation, the decoder's queue and
+the disk read's queue, then blocks deleted */
+unsigned long long sound_cache_start_stats[8];
+unsigned long long vita_host_time_us(void) __attribute__((weak));
+#endif
 extern boolean debug_sound_cache;
 extern boolean debug_sound_reference_counts;
 static struct xbox_sound_cache_globals xbox_sound_cache_globals = { 0 };
@@ -579,6 +586,9 @@ static void sound_cache_delete_block_proc(
 	cache_sound->sound->cache_block_index = NONE;
 	cache_sound->sound->cache_base_address = 0;
 	datum_delete(xbox_sound_cache_globals.cache_sounds, block_index);
+#ifdef HALO_LINUX
+	sound_cache_start_stats[4]++;
+#endif
 
 	return;
 }
@@ -632,9 +642,20 @@ static void sound_cache_start_loading_sound(
 		return;
 	}
 
+#ifdef HALO_LINUX
+	unsigned long long start_from = vita_host_time_us ? vita_host_time_us() : 0, start_mark = start_from;
+#endif
 	cache_block_index = lruv_block_new(
 		xbox_sound_cache_globals.cache,
 		size);
+#ifdef HALO_LINUX
+	if (start_from)
+	{
+		start_mark = vita_host_time_us();
+		sound_cache_start_stats[0]++;
+		sound_cache_start_stats[1] += start_mark - start_from;
+	}
+#endif
 	if (cache_block_index != NONE)
 	{
 		byte *cache_address;
@@ -669,6 +690,8 @@ static void sound_cache_start_loading_sound(
 			sound->samples.size,
 			cache_address,
 			&cache_sound->loaded);
+		if (start_from)
+			sound_cache_start_stats[transcoded ? 2 : 3] += vita_host_time_us() - start_mark;
 #else
 		cache_file_read(
 			sound->cache_tag_index,

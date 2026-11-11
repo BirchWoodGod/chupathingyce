@@ -1620,6 +1620,22 @@ int main(int argc, char **argv)
 		clock_check();
 		primitive_benchmarks();
 	}
+	/* (perf/vita-audio-hw, debug) HALO_VITA_NGS_BENCH=1: the Vita's NGS
+	audio engine against this build's mixer on the same voices (vita_ngs.c) */
+	if (getenv("HALO_VITA_NGS_BENCH") && atoi(getenv("HALO_VITA_NGS_BENCH")))
+	{
+		void vita_ngs_bench(void);
+
+		vita_ngs_bench();
+	}
+	/* (perf/vita-audio-hw, debug) HALO_VITA_NGS_AB=<directory>: the same sound
+	mixed by this build's mixer and by NGS, compared (dsound_sdl.c) */
+	if (getenv("HALO_VITA_NGS_AB") && *getenv("HALO_VITA_NGS_AB"))
+	{
+		void dsound_sdl_ngs_ab(const char *directory);
+
+		dsound_sdl_ngs_ab(getenv("HALO_VITA_NGS_AB"));
+	}
 	{
 		/* free space on the memory card: the cache files of the maps the
 		game decompresses take up to 765 MB */
