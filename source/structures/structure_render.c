@@ -251,6 +251,43 @@ void structure_render_merge_touch_decal(long decal_index, long creation_time, re
 	}
 }
 
+/* (perf/h2-render-cost) a Halo 2 level's world (h2_world.h) has no
+surfaces of the structure's: what a dynamic light's or a shadow's pass draws
+on it is marked as the spans of the world runs' own index buffers it drew
+(structure_render_world_pass), and a lightmap run is touched when one of
+them overlaps it - its two passes kept whole, never split by surfaces (the
+surface partition below reads the structure's surface list, which the world's
+runs are not in) */
+boolean h2_world_active(void);
+#define STRUCTURE_MERGE_WORLD_SPANS 4096
+static struct { long buffer, first, end; } structure_merge_world_spans[STRUCTURE_MERGE_WORLD_SPANS];
+static long structure_merge_world_span_count;
+static boolean structure_merge_world_marking;
+static long structure_merge_run_buffer = NONE;
+
+static void structure_merge_world_touch(long buffer, long first, long count)
+{
+	if (!structure_merge_world_marking)
+		return;
+	structure_merge_marks++;
+	if (structure_merge_world_span_count >= STRUCTURE_MERGE_WORLD_SPANS)
+	{
+		structure_merge_touched_all = TRUE;
+		return;
+	}
+	structure_merge_world_spans[structure_merge_world_span_count].buffer = buffer;
+	structure_merge_world_spans[structure_merge_world_span_count].first = first;
+	structure_merge_world_spans[structure_merge_world_span_count].end = first + count;
+	structure_merge_world_span_count++;
+}
+
+/* (rasterizer_vita_merge_resolve, before a run's partition) the run's
+dynamic triangle buffer */
+void structure_render_merge_run_buffer(long dynamic_triangle_buffer_index)
+{
+	structure_merge_run_buffer = dynamic_triangle_buffer_index;
+}
+
 void structure_render_merge_touch_all(void)
 {
 	structure_merge_marks++;
@@ -274,6 +311,26 @@ static void structure_merge_partition(long first_triangle_index, long triangle_c
 	*touched_count = *untouched_count = 0;
 	if (triangle_count <= 0)
 		return;
+	/* (a Halo 2 world's run: touched whole or not at all, by the spans the
+	lights and shadows drew; a mark of the structure's surfaces - a decal's -
+	keeps every run's two passes) */
+	if (h2_world_active())
+	{
+		boolean marked = structure_merge_touched_all || structure_merge_touched_any;
+		long span;
+
+		for (span = 0; span < structure_merge_world_span_count && !marked; span++)
+		{
+			marked = structure_merge_world_spans[span].buffer == structure_merge_run_buffer &&
+				structure_merge_world_spans[span].first < first_triangle_index + triangle_count &&
+				structure_merge_world_spans[span].end > first_triangle_index;
+		}
+		if (marked)
+			*touched_count = triangle_count;
+		else
+			*untouched_count = triangle_count;
+		return;
+	}
 	if (!structure_merge_touched_all)
 	{
 		/* (no surface of the run's range marked - the run's surfaces are in
@@ -1412,7 +1469,12 @@ static void structure_render_world_pass(
 					group->buffers, &centroid, water ? &plane : NULL, global_zero_vector3d, &world_lighting, 0);
 			}
 			else if (!group->range_count)
+			{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+				structure_merge_world_touch(triangles_index, 0, group->triangle_count);
+#endif
 				draw_triangles(shader, 0, triangles_index, 0, group->triangle_count, group->buffers);
+			}
 			else
 			{
 				/* the visible ranges, a draw each run of them in a row */
@@ -1429,6 +1491,9 @@ static void structure_render_world_pass(
 					first = group->ranges[r].first;
 					while (r < group->range_count && group->ranges[r].pad_visible)
 						count += group->ranges[r++].count;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+					structure_merge_world_touch(triangles_index, first, count);
+#endif
 					draw_triangles(shader, 0, triangles_index, first, count, group->buffers);
 				}
 			}
@@ -1783,6 +1848,7 @@ void structure_render_lightmaps(
 			csmemset(structure_merge_touched, 0, sizeof(structure_merge_touched));
 		structure_merge_touched_all = FALSE;
 		structure_merge_touched_any = FALSE;
+		structure_merge_world_span_count = 0;
 		rasterizer_vita_merge_begin();
 #endif
 
@@ -2155,7 +2221,13 @@ void structure_render_diffuse_light(
 	{
 		structure_render_world_filter_set(bounding_sphere_center, bounding_sphere_radius);
 		rasterizer_environment_diffuse_light_begin(rasterizer_light_index);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		structure_merge_world_marking = TRUE;
+#endif
 		structure_render_world_pass(NULL, rasterizer_environment_diffuse_light_draw, NULL, NULL);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		structure_merge_world_marking = FALSE;
+#endif
 		rasterizer_environment_diffuse_light_end();
 		structure_render_world_filter_set(NULL, 0.0f);
 		profile_exit(render_structure_diffuse_lights_section);
@@ -2241,8 +2313,13 @@ void structure_render_shadow(
 	if (h2_world_active())
 	{
 		structure_render_world_filter_set(bounding_sphere_center, bounding_sphere_radius);
-		
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		structure_merge_world_marking = TRUE;
+#endif
 		structure_render_world_pass(NULL, rasterizer_environment_shadow_draw, NULL, NULL);
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		structure_merge_world_marking = FALSE;
+#endif
 		
 		structure_render_world_filter_set(NULL, 0.0f);
 		profile_exit(render_structure_shadows_section);

@@ -2433,6 +2433,69 @@ static void light_get_bounding_sphere(
 
 #define SCENE_LIGHT_COUNT() lights_globals.scene_point_light_count
 
+#ifdef HALO_LINUX
+/* (port, perf/h2-render-cost) HALO_RENDER_PROFILE: the dynamic lights' diffuse
+pass on the structure, every 300 frames - the lights drawn a frame, their
+draws, and the light definitions that drew most (draws a frame, lights a
+frame, each light's mean radius) */
+#include <stdlib.h>
+void halo_render_draw_counts(unsigned long *stream, unsigned long *immediate);
+void platform_log(char const *format, ...);
+#define LIGHT_CENSUS_SLOTS 64
+static struct
+{
+	int on;
+	unsigned long frames, lights, draws;
+	struct { long definition; unsigned long lights, draws; double radius; } slots[LIGHT_CENSUS_SLOTS];
+} light_census = { -1 };
+
+static void light_census_add(long definition_index, unsigned long draws, real radius)
+{
+	int k;
+
+	light_census.lights++;
+	light_census.draws += draws;
+	for (k = 0; k < LIGHT_CENSUS_SLOTS; k++)
+	{
+		if (light_census.slots[k].definition == definition_index || !light_census.slots[k].lights)
+		{
+			light_census.slots[k].definition = definition_index;
+			light_census.slots[k].lights++;
+			light_census.slots[k].draws += draws;
+			light_census.slots[k].radius += radius;
+			return;
+		}
+	}
+}
+
+static void light_census_frame(void)
+{
+	char line[1200];
+	int n = 0, shown, k;
+
+	if (++light_census.frames < 300)
+		return;
+	for (shown = 0; shown < 6; shown++)
+	{
+		int best = -1;
+
+		for (k = 0; k < LIGHT_CENSUS_SLOTS; k++)
+			if (light_census.slots[k].lights && (best < 0 || light_census.slots[k].draws > light_census.slots[best].draws))
+				best = k;
+		if (best < 0)
+			break;
+		n += snprintf(line + n, sizeof(line) - n, " | %s %.1f draws %.2f lights r %.1f",
+			tag_name_strip_path(tag_get_name(light_census.slots[best].definition)), light_census.slots[best].draws / 300.0,
+			light_census.slots[best].lights / 300.0, light_census.slots[best].radius / (double)light_census.slots[best].lights);
+		light_census.slots[best].lights = 0;
+	}
+	platform_log("light census (a frame): %.2f dynamic lights drew on the structure, %.1f draws%s",
+		light_census.lights / 300.0, light_census.draws / 300.0, n ? line : "");
+	memset(&light_census.slots, 0, sizeof(light_census.slots));
+	light_census.frames = light_census.lights = light_census.draws = 0;
+}
+#endif
+
 void lights_render_diffuse(
 	void)
 {
@@ -2474,16 +2537,37 @@ void lights_render_diffuse(
 					FALSE,
 					&center,
 					&radius);
+#ifdef HALO_LINUX
+				unsigned long census_stream = 0, census_immediate = 0;
+
+				if (light_census.on < 0)
+					light_census.on = getenv("HALO_RENDER_PROFILE") && atoi(getenv("HALO_RENDER_PROFILE")) > 0;
+				if (light_census.on)
+					halo_render_draw_counts(&census_stream, &census_immediate);
+#endif
 				structure_render_diffuse_light(
 					light->rasterizer_light_index,
 					&center,
 					radius,
 					cluster_count,
 					skip_clusters ? NULL : cluster_indices);
+#ifdef HALO_LINUX
+				if (light_census.on)
+				{
+					unsigned long stream_now, immediate_now;
+
+					halo_render_draw_counts(&stream_now, &immediate_now);
+					light_census_add(light->definition_index, stream_now + immediate_now - census_stream - census_immediate, radius);
+				}
+#endif
 			}
 		}
 	}
 	rasterizer_environment_diffuse_lights_end();
+#ifdef HALO_LINUX
+	if (light_census.on > 0)
+		light_census_frame();
+#endif
 
 	return;
 }

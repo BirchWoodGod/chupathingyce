@@ -372,6 +372,8 @@ struct h2_material_extension const *h2_material_extension_get(
 (lightmap present, no self-illumination; pixel_shader a struct
 pixel_shader_definition), material_color its final constant: TRUE when
 written (the cheap tier: the lightmap without bump) */
+/* the level lightmap relief's combiner output scale: 1, 2 or 4 */
+int h2_material_level_relief(void);
 boolean h2_material_lightmap_program(
 	struct h2_material_extension const *extension,
 	void *pixel_shader,
