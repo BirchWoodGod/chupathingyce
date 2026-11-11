@@ -1154,6 +1154,22 @@ static void decal_batch_ensure(void)
 }
 #endif
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (perf/vita-gpu-effects) each decal's reach for the merged passes' marks,
+by its slot (below) */
+struct decal_radius_memo
+{
+	long decal_index;
+	long creation_time;
+	unsigned long offset;
+	long quad_count;
+	real_point3d position;
+	real radius;
+};
+static struct decal_radius_memo decal_radius_memos[MAXIMUM_DECALS_PER_MAP];
+int halo_vita_gpu_particles(void);
+#endif
+
 void _rasterizer_decals_draw(
 	short cluster_index)
 {
@@ -1328,23 +1344,49 @@ void _rasterizer_decals_draw(
 			if (decal->quad_count > 0 && vertex_data_offset < DECAL_VERTEX_CACHE_SIZE &&
 				vertex_data_offset + decal->quad_count * 4 * sizeof(struct decal_vertex) <= DECAL_VERTEX_CACHE_SIZE)
 			{
-				const struct decal_vertex *quads = (const struct decal_vertex *)
-					((const byte *)halo_d3d_resource_pointer(local_d3d_vertex_buffer) + vertex_data_offset);
-				real radius_squared = 0.0f;
-				long vertex;
+				/* (perf/vita-gpu-effects) the radius kept by the decal's slot
+				while its creation time, place in the vertex cache, quads and
+				centre stay: a decal's vertices do not move (they are made
+				again at a new place in the cache if purged) */
+				long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(decal_index);
+				struct decal_radius_memo *memo = slot >= 0 && slot < MAXIMUM_DECALS_PER_MAP && halo_vita_gpu_particles() ?
+					&decal_radius_memos[slot] : NULL;
 
-				for (vertex = 0; vertex < decal->quad_count * 4; vertex++)
+				if (!memo || memo->creation_time != decal->creation_time || memo->offset != vertex_data_offset ||
+					memo->quad_count != decal->quad_count || memo->position.x != decal->position.x ||
+					memo->position.y != decal->position.y || memo->position.z != decal->position.z ||
+					memo->decal_index != decal_index)
 				{
-					real dx = quads[vertex].position.x - decal->position.x;
-					real dy = quads[vertex].position.y - decal->position.y;
-					real dz = quads[vertex].position.z - decal->position.z;
-					real d = dx * dx + dy * dy + dz * dz;
+					const struct decal_vertex *quads = (const struct decal_vertex *)
+						((const byte *)halo_d3d_resource_pointer(local_d3d_vertex_buffer) + vertex_data_offset);
+					real radius_squared = 0.0f;
+					real radius;
+					long vertex;
 
-					if (d > radius_squared)
-						radius_squared = d;
+					for (vertex = 0; vertex < decal->quad_count * 4; vertex++)
+					{
+						real dx = quads[vertex].position.x - decal->position.x;
+						real dy = quads[vertex].position.y - decal->position.y;
+						real dz = quads[vertex].position.z - decal->position.z;
+						real d = dx * dx + dy * dy + dz * dz;
+
+						if (d > radius_squared)
+							radius_squared = d;
+					}
+					radius = square_root(radius_squared) + 0.05f;
+					if (memo)
+					{
+						memo->decal_index = decal_index;
+						memo->creation_time = decal->creation_time;
+						memo->offset = vertex_data_offset;
+						memo->quad_count = decal->quad_count;
+						memo->position = decal->position;
+						memo->radius = radius;
+					}
+					structure_render_merge_touch_decal(decal_index, decal->creation_time, &decal->position, radius);
 				}
-				structure_render_merge_touch_decal(decal_index, decal->creation_time, &decal->position,
-					square_root(radius_squared) + 0.05f);
+				else
+					structure_render_merge_touch_decal(decal_index, decal->creation_time, &decal->position, memo->radius);
 			}
 			else
 				structure_render_merge_touch_all();

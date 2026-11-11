@@ -1397,12 +1397,44 @@ void particle_new(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, perf/vita-gpu-effects) HALO_TICK_PROFILE=1: particles_update's
+time split - every eighth live particle's steps timed (the clock read is a
+0.7 us system call on the Vita: timing every particle would double the
+cost), and the slots walked - reported every 300 calls as
+"particles-update-split" (us a particle timed, scaled by eight per call) */
+unsigned long long vita_host_time_us(void);
+int halo_lines_profile_enabled(void);
+static unsigned long long particles_split_us[4];
+static unsigned long particles_split_timed, particles_split_live, particles_split_slots, particles_split_calls;
+static unsigned long particles_split_physics_timed;
+
+static void particles_split_report(void)
+{
+	double timed = particles_split_timed ? (double)particles_split_timed : 1.0;
+	double calls = (double)particles_split_calls;
+
+	platform_log("particles-update-split: %.0f live %.0f slots walked a call; us a particle: check+age %.2f frame %.2f "
+		"physics %.2f (%.0f%% of them moved) children %.2f; est. ms a call %.3f",
+		particles_split_live / calls, particles_split_slots / calls,
+		particles_split_us[0] / timed, particles_split_us[1] / timed, particles_split_us[2] / timed,
+		100.0 * particles_split_physics_timed / timed, particles_split_us[3] / timed,
+		(particles_split_us[0] + particles_split_us[1] + particles_split_us[2] + particles_split_us[3]) / timed *
+			(particles_split_live / calls) / 1000.0);
+	memset(particles_split_us, 0, sizeof(particles_split_us));
+	particles_split_timed = particles_split_live = particles_split_slots = particles_split_calls = 0;
+	particles_split_physics_timed = 0;
+}
+#endif
+
 void particles_update(
 	real dt)
 {
 	long particle_index;
 #ifdef HALO_LINUX
 	long unrendered_free;
+	int split_on = halo_lines_profile_enabled() && vita_host_time_us;
+	unsigned long split_counter = 0;
 #endif
 
 	profile_enter(particles_update_section);
@@ -1430,6 +1462,10 @@ void particles_update(
 		particle_index != NONE;
 		particle_index = data_next_index(particle_data, particle_index))
 	{
+#ifdef HALO_LINUX
+		int split_this = split_on && (split_counter++ & 7) == 0;
+		unsigned long long split_at = split_this ? vita_host_time_us() : 0, split_now;
+#endif
 		struct particle_datum *particle = particle_get(particle_index);
 		struct particle_definition *definition = particle_definition_get(particle->definition_index);
 		boolean was_new = (particle->age == 0.0f);
@@ -1462,18 +1498,63 @@ void particles_update(
 			}
 			else
 			{
-				if (particle_update_frame_time(particle_index, dt))
-					particle_update_physics(particle_index, dt);
 #ifdef HALO_LINUX
+				if (split_this)
+				{
+					split_now = vita_host_time_us();
+					particles_split_us[0] += split_now - split_at;
+					split_at = split_now;
+				}
+				if (particle_update_frame_time(particle_index, dt))
+				{
+					if (split_this)
+					{
+						split_now = vita_host_time_us();
+						particles_split_us[1] += split_now - split_at;
+						split_at = split_now;
+						particles_split_physics_timed += !TEST_FLAG(particle->flags, _particle_datum_at_rest_bit) &&
+							particle->object_index == NONE;
+					}
+					particle_update_physics(particle_index, dt);
+					if (split_this)
+					{
+						split_now = vita_host_time_us();
+						particles_split_us[2] += split_now - split_at;
+						split_at = split_now;
+					}
+				}
+				else if (split_this)
+				{
+					split_now = vita_host_time_us();
+					particles_split_us[1] += split_now - split_at;
+					split_at = split_now;
+				}
 				/* (port) a Halo 2 particle's attached particle system: its
 				children made from it (h2_particle_styles.h) */
 				if (!was_new)
 					particle_h2_children(particle_index, dt);
+				if (split_this)
+				{
+					particles_split_us[3] += vita_host_time_us() - split_at;
+					particles_split_timed++;
+				}
+#else
+				if (particle_update_frame_time(particle_index, dt))
+					particle_update_physics(particle_index, dt);
 #endif
 			}
 		}
 	}
 
+#ifdef HALO_LINUX
+	if (split_on)
+	{
+		particles_split_live += (unsigned long)particle_data->actual_count;
+		particles_split_slots += (unsigned long)particle_data->count;
+		if (++particles_split_calls >= 300)
+			particles_split_report();
+	}
+#endif
 	profile_exit(particles_update_section);
 
 	return;
