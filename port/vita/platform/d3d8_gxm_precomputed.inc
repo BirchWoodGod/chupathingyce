@@ -95,7 +95,17 @@ struct precomputed_slot
 	float constant_values[PRECOMPUTED_CONSTANT_REGISTERS][4];
 	struct vgxm_precomputed *baked;
 	struct precomputed_material *material;
+	/* what the draw leaves in the words that are in its key (the vertex
+	shader words and the game's vertex shader state: a draw sets its shader
+	only when the game's belief differs, so what it leaves depends on the
+	pre-state - the slot's, not the material's), as its last plain draw
+	under this key left them */
+	DWORD keyed_leftover[10];
+	unsigned char keyed_known;
 };
+
+/* the device words of the key (precomputed_device_word) */
+static const unsigned char precomputed_keyed_words[10] = { 0, 1, 2, 18, 19, 20, 21, 22, 23, 24 };
 
 /* a material by the caller's key: the stages its program samples, known
 from its first bake. The pre-state hash covers only those stages' texture
@@ -219,7 +229,7 @@ static struct
 	int plain_open, plain_foreign, plain_tail_constants, plain_drew;
 	const unsigned short *expect_indices;
 	unsigned long expect_count;
-	struct precomputed_slot *check_slot;
+	struct precomputed_slot *check_slot, *begin_slot;
 	DWORD before_render_state[D3DRS_MAX];
 	DWORD before_texture_state[D3DTSS_MAXSTAGES][D3DTSS_MAX];
 	D3DBaseTexture *before_textures[D3DTSS_MAXSTAGES];
@@ -767,6 +777,11 @@ static unsigned char *precomputed_vs_runtime(void)
 	return state;
 }
 
+static int precomputed_device_keyed(int index)
+{
+	return index <= 2 || (index >= PRECOMPUTED_VS_RUNTIME_FIRST && index < PRECOMPUTED_VS_RUNTIME_FIRST + PRECOMPUTED_VS_RUNTIME_WORDS);
+}
+
 /* the device's words besides the states (PRECOMPUTED_DEVICE_WORDS) */
 static DWORD precomputed_device_word(int index)
 {
@@ -982,6 +997,15 @@ static void precomputed_plain_end(void)
 			else
 				code = (unsigned short)((_leftover_device << 13) | (index - D3DRS_MAX - D3DTSS_MAXSTAGES * (D3DTSS_MAX + 2)));
 			replayed = precomputed_leftover_before(code);
+			if ((code >> 13) == _leftover_device && precomputed_device_keyed(code & 0x7ff))
+			{
+				int word;
+
+				for (word = 0; word < 10; word++)
+					if (precomputed_keyed_words[word] == (code & 0x7ff))
+						replayed = pc.check_slot->keyed_known ? pc.check_slot->keyed_leftover[word] : precomputed_leftover_current(code);
+			}
+			else
 			for (kept = 0; kept < material->leftover_count; kept++)
 				if (material->leftover_code[kept] == code)
 				{
@@ -1000,6 +1024,15 @@ static void precomputed_plain_end(void)
 			pc.check_leftovers_different++;
 	}
 	pc.check_slot = NULL;
+	if (pc.begin_slot)
+	{
+		/* (the slot's: the words of its key, as this draw left them) */
+		int word;
+
+		for (word = 0; word < 10; word++)
+			pc.begin_slot->keyed_leftover[word] = precomputed_device_word(precomputed_keyed_words[word]);
+		pc.begin_slot->keyed_known = 1;
+	}
 	{
 		/* the leftovers: every word the material writes, as it is now */
 		unsigned long count = 0;
@@ -1026,7 +1059,7 @@ static void precomputed_plain_end(void)
 				LEFTOVER_ADD((_leftover_palette << 13) | (stage << 11));
 		}
 		for (index = 0; index < PRECOMPUTED_DEVICE_APPLIED; index++)
-			if (material->written_device & (1UL << index))
+			if ((material->written_device & (1UL << index)) && !precomputed_device_keyed((int)index))
 				LEFTOVER_ADD((_leftover_device << 13) | index);
 #undef LEFTOVER_ADD
 		material->leftover_count = (unsigned short)count;
@@ -1159,6 +1192,7 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 
 	pc.replaying = NULL;
 	pc.begin_material = NULL;
+	pc.begin_slot = NULL;
 	/* (a plain region the caller never ended: nothing learned from it) */
 	if (pc.plain_open)
 	{
@@ -1214,6 +1248,7 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 		slot->state == _precomputed_slot_baking ? 2 : 3;
 	slot->last_frame = device.frame;
 	slot->material = pc.begin_material;
+	pc.begin_slot = slot;
 	if (slot->state == _precomputed_slot_baking && device.frame > slot->baking_frame + 8)
 		slot->state = _precomputed_slot_empty;
 	if (slot->state == _precomputed_slot_ready && precomputed_textures_moved(slot))
@@ -1221,7 +1256,8 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 		slot->state = _precomputed_slot_empty;
 		pc.texture_moves++;
 	}
-	if (slot->state == _precomputed_slot_ready && (!pc.begin_material->leftovers_known || pc.begin_material->replay_refused))
+	if (slot->state == _precomputed_slot_ready && (!pc.begin_material->leftovers_known || pc.begin_material->replay_refused ||
+		!slot->keyed_known))
 	{
 		/* (what the draw leaves is not known yet: drawn the plain way, which
 		learns it) */
@@ -1257,6 +1293,16 @@ int halo_precomputed_begin(unsigned long long key, int volatile_draw)
 		}
 		/* what the draw would have left, for the draws that follow */
 		precomputed_leftovers_apply(pc.begin_material);
+		{
+			int word;
+
+			for (word = 0; word < 10; word++)
+				if (precomputed_device_word(precomputed_keyed_words[word]) != slot->keyed_leftover[word])
+				{
+					precomputed_device_word_set(precomputed_keyed_words[word], slot->keyed_leftover[word]);
+					pc.leftover_words++;
+				}
+		}
 		pc.replaying = slot;
 		return 1;
 	}
