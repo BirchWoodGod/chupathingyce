@@ -969,8 +969,29 @@ static __thread struct
 	unsigned long *stamps;
 	long count;
 } thread_object_marker;
-/* (objects.h object_mark_inline) nonzero between a helper's begin and end */
-__thread int halo_thread_object_marks_active;
+/* (objects.h object_mark_inline) nonzero between a helper's begin and end;
+(perf/cairo-tick) the threads with theirs on counted (objects.h) */
+static __thread int thread_object_marks_on;
+volatile int halo_thread_object_marks_threads;
+
+__attribute__((noinline)) int halo_thread_object_marks_read(void)
+{
+	return thread_object_marks_on;
+}
+
+static void thread_object_marks_set(int value)
+{
+	if (value)
+	{
+		__atomic_add_fetch(&halo_thread_object_marks_threads, 1, __ATOMIC_SEQ_CST);
+		thread_object_marks_on = 1;
+	}
+	else
+	{
+		thread_object_marks_on = 0;
+		__atomic_sub_fetch(&halo_thread_object_marks_threads, 1, __ATOMIC_SEQ_CST);
+	}
+}
 
 /* a helper running one of the tick's items (the render thread, which also
 walks objects under the marker while a phase is open, keeps the lock and
@@ -1019,7 +1040,7 @@ static boolean thread_object_marker_begin(void)
 		thread_object_marker.stamp = 0;
 	}
 	thread_object_marker.stamp++;
-	halo_thread_object_marks_active = 1;
+	thread_object_marks_set(1);
 	halo_ptick_walk_begin(); /* (ptick.h) a helper's list walk begins */
 	return TRUE;
 }
@@ -1048,7 +1069,7 @@ void object_marker_end(
 	if (halo_thread_object_marks_active)
 	{
 		halo_ptick_walk_end(); /* (ptick.h) the walk ends: torn if a relink ran meanwhile */
-		halo_thread_object_marks_active = 0;
+		thread_object_marks_set(0);
 		return;
 	}
 #endif

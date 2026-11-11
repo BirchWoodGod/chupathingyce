@@ -114,7 +114,7 @@ symbols in this file:
 #include "objects/object_types.h"
 #include "objects/objects.h"
 #ifdef HALO_LINUX
-extern __thread int halo_thread_object_marks_active; /* (perf/parallel-tick-2, objects.c) */
+/* (perf/parallel-tick-2, objects.c: halo_thread_object_marks_active, objects.h) */
 #endif
 #include "game/game_globals.h"
 #include "math/real_math_planes.h"

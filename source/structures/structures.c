@@ -284,6 +284,16 @@ static __thread struct
 	unsigned long stamps[MAXIMUM_CLUSTERS_PER_STRUCTURE];
 	int active;
 } thread_cluster_marker;
+/* (perf/cairo-tick) the threads with their own cluster marks on, counted:
+the thread-local flag (a call on the Vita, emulated TLS) read only when
+some thread has it on (objects.h's object marks likewise) */
+static volatile int thread_cluster_marks_threads;
+
+static __attribute__((noinline)) int thread_cluster_marks_read(void)
+{
+	return thread_cluster_marker.active;
+}
+#define THREAD_CLUSTER_MARKS_ON() (thread_cluster_marks_threads && thread_cluster_marks_read())
 
 /* (a helper running one of the tick's items, as objects.c) */
 int halo_thread_marks_wanted(void);
@@ -300,6 +310,7 @@ void structure_cluster_marker_begin(
 	if (thread_cluster_marker_here())
 	{
 		thread_cluster_marker.stamp++;
+		__atomic_add_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
 		thread_cluster_marker.active = 1;
 		return;
 	}
@@ -319,9 +330,10 @@ void structure_cluster_marker_end(
 	void)
 {
 #ifdef HALO_LINUX
-	if (thread_cluster_marker.active)
+	if (THREAD_CLUSTER_MARKS_ON())
 	{
 		thread_cluster_marker.active = 0;
+		__atomic_sub_fetch(&thread_cluster_marks_threads, 1, __ATOMIC_SEQ_CST);
 		return;
 	}
 #endif
@@ -341,7 +353,7 @@ boolean structure_cluster_unmarked(
 	short cluster_index)
 {
 #ifdef HALO_LINUX
-	if (thread_cluster_marker.active)
+	if (THREAD_CLUSTER_MARKS_ON())
 	{
 		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
 			return FALSE;
@@ -373,7 +385,7 @@ boolean structure_cluster_unmarked(
 void halo_ptick_cluster_marker_cleanup(void)
 {
 	/* (a helper's session is its thread-local one; nothing of the tick's is its to end) */
-	if (thread_cluster_marker.active)
+	if (THREAD_CLUSTER_MARKS_ON())
 	{
 		structure_cluster_marker_end();
 		return;
@@ -389,7 +401,7 @@ boolean structure_cluster_mark(
 	short cluster_index)
 {
 #ifdef HALO_LINUX
-	if (thread_cluster_marker.active)
+	if (THREAD_CLUSTER_MARKS_ON())
 	{
 		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
 			return FALSE;

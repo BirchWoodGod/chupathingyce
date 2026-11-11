@@ -219,9 +219,9 @@ static void tick_item(void *context, long index)
 	struct tick_items const *items = (struct tick_items const *)context;
 	int was = halo_epoch_tick_view;
 
-	halo_epoch_tick_view = 1;
+	halo_epoch_tick_view_set(1);
 	items->function(items->context, index);
-	halo_epoch_tick_view = was;
+	halo_epoch_tick_view_set(was);
 }
 
 void halo_mt_run_tick(long count, void (*function)(void *context, long index), void *context)
@@ -326,7 +326,7 @@ static void futures_help(unsigned char taken)
 		return;
 	}
 	was = halo_epoch_tick_view;
-	halo_epoch_tick_view = 1;
+	halo_epoch_tick_view_set(1);
 	while (__atomic_load_n(&futures.open, __ATOMIC_SEQ_CST) == generation)
 	{
 		long index = __atomic_fetch_add(&futures.next, 1, __ATOMIC_ACQ_REL);
@@ -341,7 +341,7 @@ static void futures_help(unsigned char taken)
 			__atomic_add_fetch(taken == 1 ? &futures_stats.game : &futures_stats.worker, 1, __ATOMIC_RELAXED);
 		}
 	}
-	halo_epoch_tick_view = was;
+	halo_epoch_tick_view_set(was);
 	__atomic_sub_fetch(&futures.helpers_in, 1, __ATOMIC_SEQ_CST);
 }
 

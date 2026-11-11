@@ -243,7 +243,7 @@ static void helper_phase(int index)
 	}
 	take = spin.take;
 	context = spin.context;
-	halo_epoch_tick_view = 1;
+	halo_epoch_tick_view_set(1);
 	while (__atomic_load_n(&spin.phase, __ATOMIC_SEQ_CST) == generation && !__atomic_load_n(&spin.paused, __ATOMIC_SEQ_CST))
 	{
 		if (taken == 0 && !__atomic_exchange_n(&spin.first_taken, 1, __ATOMIC_ACQ_REL) && spin.began_us)
@@ -270,7 +270,7 @@ static void helper_phase(int index)
 				spin_relax();
 		}
 	}
-	halo_epoch_tick_view = 0;
+	halo_epoch_tick_view_set(0);
 	__atomic_add_fetch(&stats.items_helpers, taken, __ATOMIC_RELAXED);
 	__atomic_sub_fetch(&spin.inside, 1, __ATOMIC_SEQ_CST);
 }
