@@ -466,6 +466,38 @@ static unsigned long long objects_refresh_before;
 #define OBJECTS_REFRESH_END() ((void)0)
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/ce-fights-30) the frames objects were last found to be drawn in
+(find_rendered_objects; the render's thread writes, the tick reads) */
+static volatile unsigned long render_objects_drawn_counter = 1;
+static volatile unsigned long render_objects_drawn_frame[MAXIMUM_OBJECTS_PER_MAP];
+
+/* (bipeds.c) whether the object, or what it is attached to, was drawn in
+the last frames frames */
+boolean render_objects_drawn_recently(long object_index, long frames)
+{
+	short depth;
+
+	for (depth = 0; depth < 8 && object_index != NONE; depth++)
+	{
+		long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+		struct object_datum *object;
+		unsigned long drawn;
+
+		if (absolute_index < 0 || absolute_index >= MAXIMUM_OBJECTS_PER_MAP)
+			return TRUE;
+		drawn = render_objects_drawn_frame[absolute_index];
+		if (drawn && render_objects_drawn_counter - drawn <= (unsigned long)frames)
+			return TRUE;
+		object = object_try_and_get(object_index);
+		if (!object)
+			return TRUE;
+		object_index = object->object.parent_object_index;
+	}
+	return FALSE;
+}
+#endif
+
 void render_objects(
 	void)
 {
@@ -742,6 +774,20 @@ static void find_rendered_objects(
 		h2_render_only_frame_begin();
 		for (index = 0; index < render_object_globals.rendered_object_count; index++)
 			h2_render_only_drawn(render_object_globals.rendered_object_indices[index]);
+	}
+	/* (perf/ce-fights-30) every object found to be drawn, by frame, for the
+	tick's far-biped cut (bipeds.c biped_far_cut_skip) */
+	{
+		short index;
+
+		render_objects_drawn_counter++;
+		for (index = 0; index < render_object_globals.rendered_object_count; index++)
+		{
+			long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(render_object_globals.rendered_object_indices[index]);
+
+			if (absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP)
+				render_objects_drawn_frame[absolute_index] = render_objects_drawn_counter;
+		}
 	}
 #endif
 
