@@ -699,7 +699,7 @@ samples are gathered by lane loads (a mono frame's two, a stereo frame's
 four in one load) and interpolated, scaled and added in vectors; the
 gains of the four lanes step by four ramps at once, which may round them
 differently from the reference's one at a time in their last bit. */
-static unsigned long mix_run(const short *samples, unsigned long packet_frames, BOOL mono, uint64_t position,
+static unsigned long mix_run_lanes(const short *samples, unsigned long packet_frames, BOOL mono, uint64_t position,
 	uint64_t step, aligned_float *output, unsigned long run, float *left_gain, float *right_gain, float ramp_left,
 	float ramp_right)
 {
@@ -825,6 +825,280 @@ static unsigned long mix_run(const short *samples, unsigned long packet_frames, 
 	*left_gain = left;
 	*right_gain = right;
 	return k;
+}
+
+/* HALO_MIX_NEON (perf/vita-mix-neon): 1 (default) mix_run_table, 0
+mix_run_lanes (the loop before), 2 both from the same state every run, the
+output mix_run_lanes' ("sound mixer NEON" lines count runs compared and
+those that differ in any output bit, frames mixed or gains). Read again
+every 64 mixes (@set in a test run). */
+static int mix_neon = -1;
+static unsigned long long mix_neon_compared, mix_neon_different, mix_neon_table_blocks, mix_neon_runs;
+
+/* mix_run_lanes' output, bit for bit, with fewer instructions a frame. Its
+loop held a 64-bit position for each of the four lanes, gathered the
+samples by eight lane loads (each an address made in an integer register)
+and spilled ~8 values a block on the Cortex-A9. Here, while the four
+frames' samples all lie within the eight frames from the block's first
+index (step at most 2, the block's first index at most last - 7: nearly
+every block of the game's sounds), the block's eight frames are loaded at
+once and the lanes' samples picked out of them by vtbl: each lane's offset
+from the first index and its fraction come from the position's low word
+alone (low word + the lane's j * step: its carry and its low word), so
+only one position steps. The same samples meet the same vector operations
+in the same order as in mix_run_lanes, so the sums are the same; blocks
+past that (the packet's end, steps above 2) go on in mix_run_lanes' own
+loop from where these stopped. */
+static unsigned long mix_run_table(const short *samples, unsigned long packet_frames, BOOL mono, uint64_t position,
+	uint64_t step, aligned_float *output, unsigned long run, float *left_gain, float *right_gain, float ramp_left,
+	float ramp_right)
+{
+	unsigned long k = 0, last = packet_frames - 1;
+	float left = *left_gain, right = *right_gain;
+
+#ifdef __ARM_NEON
+	if (run >= 4 && (position + 3 * step) >> 32 < last)
+	{
+		uint32_t fraction = (uint32_t)position, fraction_step = (uint32_t)step;
+		uint32_t fraction_lanes[4] = { fraction, fraction + fraction_step, fraction + 2 * fraction_step,
+			fraction + 3 * fraction_step };
+		float left_lanes[4], right_lanes[4];
+		uint32x4_t fractions;
+		uint32x4_t fraction_step4 = vdupq_n_u32(4 * fraction_step);
+		float32x4_t lefts, rights, left_step4 = vdupq_n_f32(4.0f * ramp_left), right_step4 = vdupq_n_f32(4.0f * ramp_right);
+		uint64_t step2 = 2 * step, step4 = 4 * step;
+		unsigned long blocks = 0;
+		int lane;
+
+		for (lane = 0; lane < 4; lane++)
+		{
+			left_lanes[lane] = left;
+			right_lanes[lane] = right;
+			left += ramp_left;
+			right += ramp_right;
+		}
+		lefts = vld1q_f32(left_lanes);
+		rights = vld1q_f32(right_lanes);
+		/* (the blocks whose first index is at most last - 7: position + 4 i step below (last - 6) << 32) */
+		if (step <= (2ull << 32) && last >= 7)
+		{
+			uint64_t end = (uint64_t)(last - 6) << 32;
+
+			if (position < end)
+			{
+				blocks = run / 4;
+				if (step && (end - 1 - position) / step4 + 1 < blocks)
+					blocks = (unsigned long)((end - 1 - position) / step4 + 1);
+			}
+		}
+		if (blocks)
+		{
+			/* (lane j's j * step: high word, low word) */
+			uint32_t high_lanes[4] = { 0, (uint32_t)(step >> 32), (uint32_t)(step2 >> 32), (uint32_t)((step + step2) >> 32) };
+			uint32x4_t lane_high = vld1q_u32(high_lanes), lane_low = vld1q_u32(fraction_lanes);
+			unsigned long end_k = blocks * 4;
+
+			lane_low = vsubq_u32(lane_low, vdupq_n_u32(fraction));
+			mix_neon_table_blocks += blocks;
+			if (mono)
+			{
+				/* (vtbl byte indices: a lane at offset r takes bytes 2r, 2r + 1, its next sample 2r + 2, 2r + 3) */
+				const uint16x4_t a_bytes = vdup_n_u16(0x0100), next_bytes = vdup_n_u16(0x0202);
+
+				for (; k < end_k; k += 4)
+				{
+					uint32x4_t low = vdupq_n_u32((uint32_t)position);
+					uint32x4_t lane_fractions = vaddq_u32(low, lane_low);
+					/* (a carry out of the low word: all ones, so subtracting it adds 1) */
+					uint32x4_t offsets = vsubq_u32(lane_high, vcltq_u32(lane_fractions, low));
+					uint16x4_t a_index = vmla_n_u16(a_bytes, vmovn_u32(offsets), 0x0202);
+					int16x8_t frames = vld1q_s16(samples + (unsigned long)(position >> 32));
+					uint8x8x2_t table = { { vreinterpret_u8_s16(vget_low_s16(frames)), vreinterpret_u8_s16(vget_high_s16(frames)) } };
+					int16x4_t a = vreinterpret_s16_u8(vtbl2_u8(table, vreinterpret_u8_u16(a_index)));
+					int16x4_t b = vreinterpret_s16_u8(vtbl2_u8(table, vreinterpret_u8_u16(vadd_u16(a_index, next_bytes))));
+					float32x4_t fraction_values = vcvtq_n_f32_u32(lane_fractions, 32);
+					float32x4x2_t mixed = vld2q_f32(output + k * 2);
+					float32x4_t a_values = vcvtq_n_f32_s32(vmovl_s16(a), 15);
+					float32x4_t b_values = vcvtq_n_f32_s32(vmovl_s16(b), 15);
+					float32x4_t values = vaddq_f32(a_values, vmulq_f32(vsubq_f32(b_values, a_values), fraction_values));
+
+					mixed.val[0] = vaddq_f32(mixed.val[0], vmulq_f32(values, lefts));
+					mixed.val[1] = vaddq_f32(mixed.val[1], vmulq_f32(values, rights));
+					vst2q_f32(output + k * 2, mixed);
+					lefts = vaddq_f32(lefts, left_step4);
+					rights = vaddq_f32(rights, right_step4);
+					position += step4;
+				}
+			}
+			else
+			{
+				/* (a frame at offset r: its left bytes 4r, 4r + 1, right 4r + 2, 4r + 3; the next frame's 4 on) */
+				const uint16x4_t left_bytes = vdup_n_u16(0x0100), right_bytes = vdup_n_u16(0x0302);
+				const uint16x4_t next_bytes = vdup_n_u16(0x0404);
+
+				for (; k < end_k; k += 4)
+				{
+					uint32x4_t low = vdupq_n_u32((uint32_t)position);
+					uint32x4_t lane_fractions = vaddq_u32(low, lane_low);
+					uint32x4_t offsets = vsubq_u32(lane_high, vcltq_u32(lane_fractions, low));
+					uint16x4_t offset4 = vmul_n_u16(vmovn_u32(offsets), 0x0404);
+					uint16x4_t left_index = vadd_u16(offset4, left_bytes), right_index = vadd_u16(offset4, right_bytes);
+					const short *base = samples + (unsigned long)(position >> 32) * 2;
+					int16x8_t frames03 = vld1q_s16(base), frames47 = vld1q_s16(base + 8);
+					uint8x8x4_t table = { { vreinterpret_u8_s16(vget_low_s16(frames03)), vreinterpret_u8_s16(vget_high_s16(frames03)),
+						vreinterpret_u8_s16(vget_low_s16(frames47)), vreinterpret_u8_s16(vget_high_s16(frames47)) } };
+					int16x4_t a_left16 = vreinterpret_s16_u8(vtbl4_u8(table, vreinterpret_u8_u16(left_index)));
+					int16x4_t b_left16 = vreinterpret_s16_u8(vtbl4_u8(table, vreinterpret_u8_u16(vadd_u16(left_index, next_bytes))));
+					int16x4_t a_right16 = vreinterpret_s16_u8(vtbl4_u8(table, vreinterpret_u8_u16(right_index)));
+					int16x4_t b_right16 = vreinterpret_s16_u8(vtbl4_u8(table, vreinterpret_u8_u16(vadd_u16(right_index, next_bytes))));
+					float32x4_t fraction_values = vcvtq_n_f32_u32(lane_fractions, 32);
+					float32x4x2_t mixed = vld2q_f32(output + k * 2);
+					float32x4_t a_left = vcvtq_n_f32_s32(vmovl_s16(a_left16), 15);
+					float32x4_t b_left = vcvtq_n_f32_s32(vmovl_s16(b_left16), 15);
+					float32x4_t a_right = vcvtq_n_f32_s32(vmovl_s16(a_right16), 15);
+					float32x4_t b_right = vcvtq_n_f32_s32(vmovl_s16(b_right16), 15);
+					float32x4_t left_values = vaddq_f32(a_left, vmulq_f32(vsubq_f32(b_left, a_left), fraction_values));
+					float32x4_t right_values = vaddq_f32(a_right, vmulq_f32(vsubq_f32(b_right, a_right), fraction_values));
+
+					mixed.val[0] = vaddq_f32(mixed.val[0], vmulq_f32(left_values, lefts));
+					mixed.val[1] = vaddq_f32(mixed.val[1], vmulq_f32(right_values, rights));
+					vst2q_f32(output + k * 2, mixed);
+					lefts = vaddq_f32(lefts, left_step4);
+					rights = vaddq_f32(rights, right_step4);
+					position += step4;
+				}
+			}
+		}
+		/* (the rest: mix_run_lanes' loop, from this block's lanes) */
+		fractions = vaddq_u32(vdupq_n_u32((uint32_t)position), vsubq_u32(vld1q_u32(fraction_lanes), vdupq_n_u32(fraction)));
+		for (; k + 4 <= run; k += 4)
+		{
+			uint64_t position1 = position + step, position3 = position1 + step2;
+			unsigned long index0 = (unsigned long)(position >> 32), index1 = (unsigned long)(position1 >> 32);
+			unsigned long index2 = (unsigned long)((position + step2) >> 32), index3 = (unsigned long)(position3 >> 32);
+			float32x4_t fraction_values = vcvtq_n_f32_u32(fractions, 32);
+			float32x4x2_t mixed = vld2q_f32(output + k * 2);
+
+			if (index3 >= last)
+				break;
+			if (mono)
+			{
+				int16x4_t a = vdup_n_s16(0), b = vdup_n_s16(0);
+				float32x4_t a_values, b_values, values;
+
+				a = vld1_lane_s16(samples + index0, a, 0);
+				b = vld1_lane_s16(samples + index0 + 1, b, 0);
+				a = vld1_lane_s16(samples + index1, a, 1);
+				b = vld1_lane_s16(samples + index1 + 1, b, 1);
+				a = vld1_lane_s16(samples + index2, a, 2);
+				b = vld1_lane_s16(samples + index2 + 1, b, 2);
+				a = vld1_lane_s16(samples + index3, a, 3);
+				b = vld1_lane_s16(samples + index3 + 1, b, 3);
+				a_values = vcvtq_n_f32_s32(vmovl_s16(a), 15);
+				b_values = vcvtq_n_f32_s32(vmovl_s16(b), 15);
+				values = vaddq_f32(a_values, vmulq_f32(vsubq_f32(b_values, a_values), fraction_values));
+				mixed.val[0] = vaddq_f32(mixed.val[0], vmulq_f32(values, lefts));
+				mixed.val[1] = vaddq_f32(mixed.val[1], vmulq_f32(values, rights));
+			}
+			else
+			{
+				int16x8_t frames01 = vcombine_s16(vld1_s16(samples + index0 * 2), vld1_s16(samples + index1 * 2));
+				int16x8_t frames23 = vcombine_s16(vld1_s16(samples + index2 * 2), vld1_s16(samples + index3 * 2));
+				int16x8x2_t sides = vuzpq_s16(frames01, frames23);
+				int16x4x2_t lefts_ab = vuzp_s16(vget_low_s16(sides.val[0]), vget_high_s16(sides.val[0]));
+				int16x4x2_t rights_ab = vuzp_s16(vget_low_s16(sides.val[1]), vget_high_s16(sides.val[1]));
+				float32x4_t a_left = vcvtq_n_f32_s32(vmovl_s16(lefts_ab.val[0]), 15);
+				float32x4_t b_left = vcvtq_n_f32_s32(vmovl_s16(lefts_ab.val[1]), 15);
+				float32x4_t a_right = vcvtq_n_f32_s32(vmovl_s16(rights_ab.val[0]), 15);
+				float32x4_t b_right = vcvtq_n_f32_s32(vmovl_s16(rights_ab.val[1]), 15);
+				float32x4_t left_values = vaddq_f32(a_left, vmulq_f32(vsubq_f32(b_left, a_left), fraction_values));
+				float32x4_t right_values = vaddq_f32(a_right, vmulq_f32(vsubq_f32(b_right, a_right), fraction_values));
+
+				mixed.val[0] = vaddq_f32(mixed.val[0], vmulq_f32(left_values, lefts));
+				mixed.val[1] = vaddq_f32(mixed.val[1], vmulq_f32(right_values, rights));
+			}
+			vst2q_f32(output + k * 2, mixed);
+			fractions = vaddq_u32(fractions, fraction_step4);
+			lefts = vaddq_f32(lefts, left_step4);
+			rights = vaddq_f32(rights, right_step4);
+			position += step4;
+		}
+		left = vgetq_lane_f32(lefts, 0);
+		right = vgetq_lane_f32(rights, 0);
+	}
+#endif
+	for (; k < run; k++)
+	{
+		unsigned long index = (unsigned long)(position >> 32);
+		float fraction = (float)(uint32_t)position * (1.0f / 4294967296.0f);
+
+		if (index >= packet_frames)
+			break;
+		if (mono)
+		{
+			float a0 = samples[index] * (1.0f / 32768.0f);
+			float b0 = index < last ? samples[index + 1] * (1.0f / 32768.0f) : a0;
+			float sample_left = a0 + (b0 - a0) * fraction;
+
+			output[k * 2] += sample_left * left;
+			output[k * 2 + 1] += sample_left * right;
+		}
+		else
+		{
+			float a0 = samples[index * 2] * (1.0f / 32768.0f);
+			float a1 = samples[index * 2 + 1] * (1.0f / 32768.0f);
+			float b0 = a0, b1 = a1;
+			float sample_left, sample_right;
+
+			if (index < last)
+			{
+				b0 = samples[index * 2 + 2] * (1.0f / 32768.0f);
+				b1 = samples[index * 2 + 3] * (1.0f / 32768.0f);
+			}
+			sample_left = a0 + (b0 - a0) * fraction;
+			sample_right = a1 + (b1 - a1) * fraction;
+			output[k * 2] += sample_left * left;
+			output[k * 2 + 1] += sample_right * right;
+		}
+		left += ramp_left;
+		right += ramp_right;
+		position += step;
+	}
+	*left_gain = left;
+	*right_gain = right;
+	return k;
+}
+
+static unsigned long mix_run(const short *samples, unsigned long packet_frames, BOOL mono, uint64_t position,
+	uint64_t step, aligned_float *output, unsigned long run, float *left_gain, float *right_gain, float ramp_left,
+	float ramp_right)
+{
+	mix_neon_runs++;
+	if (mix_neon == 2 && run <= MIX_CHUNK_FRAMES)
+	{
+		/* (the mixer's lock held, as for the radio filter's buffer) */
+		static aligned_float check[MIX_CHUNK_FRAMES * OUTPUT_CHANNELS];
+		float check_left = *left_gain, check_right = *right_gain;
+		unsigned long check_k, k;
+
+		memcpy(check, output, run * OUTPUT_CHANNELS * sizeof(float));
+		check_k = mix_run_table(samples, packet_frames, mono, position, step, check, run, &check_left, &check_right,
+			ramp_left, ramp_right);
+		k = mix_run_lanes(samples, packet_frames, mono, position, step, output, run, left_gain, right_gain, ramp_left,
+			ramp_right);
+		mix_neon_compared++;
+		if (check_k != k || memcmp(check, output, run * OUTPUT_CHANNELS * sizeof(float)) ||
+			memcmp(&check_left, left_gain, sizeof(float)) || memcmp(&check_right, right_gain, sizeof(float)))
+		{
+			mix_neon_different++;
+		}
+		return k;
+	}
+	if (mix_neon)
+		return mix_run_table(samples, packet_frames, mono, position, step, output, run, left_gain, right_gain, ramp_left,
+			ramp_right);
+	return mix_run_lanes(samples, packet_frames, mono, position, step, output, run, left_gain, right_gain, ramp_left,
+		ramp_right);
 }
 
 /* mixes one voice into output (frames of stereo float), a run of frames
@@ -1448,6 +1722,10 @@ these: SDL's and the device's part of a call) */
 static unsigned long long stage_us[4], stage_mixes;
 /* (the limiter's wall time a mix by HALO_LIMITER_FAST 0 1 2, the run) */
 static unsigned long long limiter_mode_us[3], limiter_mode_mixes[3];
+/* (the run, by HALO_MIX_NEON 0 1 2) the mixer thread's own us a mix by voices, and the voices stage's wall us a mix */
+static unsigned long long cost_mode_us[3][COST_BUCKETS], cost_mode_mixes[3][COST_BUCKETS];
+static unsigned long long voices_mode_us[3], voices_mode_mixes[3];
+static int cost_previous_mode = -1;
 /* (wall, the run) the device calls' own time, SDL_PutAudioStreamData's in it, and the calls */
 static unsigned long long callback_us, put_us, callbacks;
 /* the call before's: its state, voices, and the run clock at its start */
@@ -1492,6 +1770,7 @@ static struct
 static void cost_call_ended(void)
 {
 	cost_previous_state = ngs.on ? 1 : 0;
+	cost_previous_mode = mix_neon >= 0 && mix_neon <= 2 ? mix_neon : -1;
 	cost_previous_voices = last_mix_voices;
 	if (callback_started)
 	{
@@ -1834,6 +2113,16 @@ static void mix(float *output, unsigned long frames)
 	unsigned long long started = statistics_now();
 
 	memset(output, 0, frames * OUTPUT_CHANNELS * sizeof(float));
+	{
+		static unsigned long neon_calls;
+
+		if (mix_neon < 0 || !(++neon_calls & 63))
+		{
+			mix_neon = getenv("HALO_MIX_NEON") ? atoi(getenv("HALO_MIX_NEON")) : 1;
+			if (mix_neon < 0 || mix_neon > 2)
+				mix_neon = 1;
+		}
+	}
 	if (audio_verify < 0)
 		audio_verify = getenv("HALO_AUDIO_VERIFY") && atoi(getenv("HALO_AUDIO_VERIFY"));
 	if (audio_verify > 0 && frames <= VERIFY_FRAMES)
@@ -1905,6 +2194,11 @@ static void mix(float *output, unsigned long frames)
 	unsigned long long stage_mark = statistics_now();
 
 	stage_us[0] += stage_mark - started;
+	if (mix_neon >= 0 && mix_neon <= 2)
+	{
+		voices_mode_us[mix_neon] += stage_mark - started;
+		voices_mode_mixes[mix_neon]++;
+	}
 #endif
 	mix_buffers(output, frames);
 	fade_tails_mix(output, frames);
@@ -2099,6 +2393,11 @@ static void SDLCALL audio_callback(void *userdata, SDL_AudioStream *stream, int 
 		{
 			cost_us[cost_previous_state][cost_bucket(cost_previous_voices)] += run - cost_previous_run;
 			cost_mixes[cost_previous_state][cost_bucket(cost_previous_voices)]++;
+			if (cost_previous_mode >= 0)
+			{
+				cost_mode_us[cost_previous_mode][cost_bucket(cost_previous_voices)] += run - cost_previous_run;
+				cost_mode_mixes[cost_previous_mode][cost_bucket(cost_previous_voices)]++;
+			}
 		}
 		cost_previous_run = run;
 	}
@@ -3011,6 +3310,28 @@ VOID WINAPI DirectSoundDoWork(void)
 			if (callbacks)
 				platform_log("sound mixer: device calls (wall us a call, the run): %.0f, SDL_PutAudioStreamData %.0f of it (%llu calls)",
 					(double)callback_us / callbacks, (double)put_us / callbacks, callbacks);
+			{
+				/* (perf/vita-mix-neon) the same, by HALO_MIX_NEON */
+				char modes[1024];
+				int mode, used = 0;
+
+				for (mode = 0; mode < 3; mode++)
+				{
+					used += snprintf(modes + used, sizeof(modes) - used, "%s%d:", mode ? " | " : "", mode);
+					for (bucket = 0; bucket < COST_BUCKETS; bucket++)
+						if (cost_mode_mixes[mode][bucket])
+							used += snprintf(modes + used, sizeof(modes) - used, " %lu+ %.0f (%llu)", cost_bucket_low[bucket],
+								(double)cost_mode_us[mode][bucket] / (double)cost_mode_mixes[mode][bucket],
+								cost_mode_mixes[mode][bucket]);
+				}
+				platform_log("sound mixer NEON cost (its thread's us a mix by voices playing, mixes, by HALO_MIX_NEON): %s", modes);
+				platform_log("sound mixer NEON: voices stage wall us a mix by HALO_MIX_NEON: 0 %.1f (%llu) | 1 %.1f (%llu) | "
+					"2 %.1f (%llu); runs %llu, vtbl blocks %llu; compared %llu, different %llu",
+					voices_mode_mixes[0] ? (double)voices_mode_us[0] / voices_mode_mixes[0] : 0.0, voices_mode_mixes[0],
+					voices_mode_mixes[1] ? (double)voices_mode_us[1] / voices_mode_mixes[1] : 0.0, voices_mode_mixes[1],
+					voices_mode_mixes[2] ? (double)voices_mode_us[2] / voices_mode_mixes[2] : 0.0, voices_mode_mixes[2],
+					mix_neon_runs, mix_neon_table_blocks, mix_neon_compared, mix_neon_different);
+			}
 			platform_log("limiter (wall us a mix, the run, by HALO_LIMITER_FAST): 0 %.1f (%llu) | 1 %.1f (%llu) | 2 %.1f (%llu)",
 				limiter_mode_mixes[0] ? (double)limiter_mode_us[0] / limiter_mode_mixes[0] : 0.0, limiter_mode_mixes[0],
 				limiter_mode_mixes[1] ? (double)limiter_mode_us[1] / limiter_mode_mixes[1] : 0.0, limiter_mode_mixes[1],
