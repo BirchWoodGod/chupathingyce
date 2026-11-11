@@ -109,11 +109,36 @@ void halo_epoch_register_mutator(void)
 		(unsigned long)(mutator_stack_high - mutator_stack_low) / 1024);
 }
 
-__thread int halo_epoch_tick_view;
+static __thread int epoch_tick_view;
+volatile int halo_epoch_tick_view_threads;
+
+__attribute__((noinline)) int halo_epoch_tick_view_read(void)
+{
+	return epoch_tick_view;
+}
+
+void halo_epoch_tick_view_set(int value)
+{
+	value = value != 0;
+	if (value == epoch_tick_view)
+		return;
+	if (value)
+	{
+		__atomic_add_fetch(&halo_epoch_tick_view_threads, 1, __ATOMIC_SEQ_CST);
+		epoch_tick_view = 1;
+	}
+	else
+	{
+		epoch_tick_view = 0;
+		__atomic_sub_fetch(&halo_epoch_tick_view_threads, 1, __ATOMIC_SEQ_CST);
+	}
+}
 
 int halo_epoch_sees_tick(void)
 {
-	return halo_epoch_on_mutator() || (halo_mt_parallel && halo_epoch_tick_view);
+	if (halo_epoch_on_mutator())
+		return 1;
+	return halo_mt_parallel && halo_epoch_tick_view;
 }
 
 int halo_epoch_on_mutator(void)

@@ -79,11 +79,26 @@ the tick does - the datums the tick made or deleted this epoch, the live
 poses and cluster lists, the tick's elapsed time - where any other reader
 sees the render's view. The tick's caches and scratch stay the tick's alone
 (halo_epoch_mutator_alone_inline). Read only while halo_mt_parallel. */
-extern __thread int halo_epoch_tick_view;
+/* (perf/cairo-tick) The flag is thread-local, and on the Vita every
+__thread access is a call (emulated TLS: __emutls_get_address), which the
+compilers made even where the && before it was false (a TLS address is a
+"pure" value to them: halo_epoch_sees_tick called it on every call off the
+tick thread). So: a plain count of the threads whose flag is set, read
+first, and the flag itself read through a call the compiler cannot move
+(halo_epoch_tick_view_read, not inlined) - only when some thread has it
+set. A thread sets and clears its own flag (halo_epoch_tick_view_set),
+counting itself in before setting it and out after clearing it, so a count
+of 0 seen by any thread means its own flag is clear: the same answers. */
+extern volatile int halo_epoch_tick_view_threads;
+int halo_epoch_tick_view_read(void);
+void halo_epoch_tick_view_set(int value);
+#define halo_epoch_tick_view (halo_epoch_tick_view_threads && halo_epoch_tick_view_read())
 /* does the calling thread see the game state as the tick does? */
 static __inline int halo_epoch_sees_tick_inline(void)
 {
-	return halo_epoch_on_mutator_inline() || (halo_mt_parallel && halo_epoch_tick_view);
+	if (halo_epoch_on_mutator_inline())
+		return 1;
+	return halo_mt_parallel && halo_epoch_tick_view;
 }
 int halo_epoch_sees_tick(void);
 /* changes with every game state / map replacement (halo_epoch_discard) */

@@ -270,6 +270,8 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
                  "-Wl,--wrap=sceKernelAllocMemBlock,--wrap=sceKernelFreeMemBlock "
                  # (port/vita/host/vita_getenv.c: getenv's answers kept)
                  "-Wl,--wrap=getenv,--wrap=setenv,--wrap=unsetenv,--wrap=putenv "
+                 # (perf/cairo-tick, port/vita/host/vita_main.c: emulated TLS calls counted)
+                 "-Wl,--wrap=__emutls_get_address "
                  + ("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=memalign,--wrap=free "
                     if os.environ.get("VITA_HEAP_CENSUS") == "1" else "") +
                  "-o $out @$out.rsp $libs"),

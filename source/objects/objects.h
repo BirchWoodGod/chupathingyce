@@ -637,6 +637,16 @@ static __inline void *object_header_block_get_inline(long object_index, struct o
 #endif
 
 #ifdef HALO_LINUX
+/* (perf/parallel-tick-2, objects.c) a helper thread's own object marks are
+on - thread-local. (perf/cairo-tick) Read as render_epoch.h's tick view
+is: a plain count of the threads with theirs on first, the thread-local
+flag (a call on the Vita, emulated TLS) only when some thread has it */
+#ifdef HALO_LINUX
+extern volatile int halo_thread_object_marks_threads;
+int halo_thread_object_marks_read(void);
+#define halo_thread_object_marks_active (halo_thread_object_marks_threads && halo_thread_object_marks_read())
+#endif
+
 /* object_mark_function, inline (the collision queries' object walks) */
 static __inline__ boolean object_mark_inline(long object_index)
 {
@@ -645,8 +655,6 @@ static __inline__ boolean object_mark_inline(long object_index)
 	/* (perf/parallel-tick-2) a helper thread's marks are its own
 	(objects.c object_mark_function) */
 	{
-		extern __thread int halo_thread_object_marks_active;
-
 		if (halo_thread_object_marks_active)
 			return object_mark_function(object_index);
 	}

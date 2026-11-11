@@ -6676,6 +6676,20 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 				vita_host_user_ram_census(census, sizeof(census));
 				vita_host_log(census);
 			}
+			{
+				/* (perf/cairo-tick) the blocks by memory type, with the deep tick profile */
+				static int types = -1;
+
+				if (types < 0)
+					types = getenv("HALO_TICK_PROFILE") && atoi(getenv("HALO_TICK_PROFILE")) >= 3;
+				if (types)
+				{
+					char census[1400];
+
+					vita_host_memory_type_census(census, sizeof(census));
+					vita_host_log(census);
+				}
+			}
 			if (gxm.dependency_waits || gxm.dependency_splits)
 				log_line("gxm: render to texture: %.1f scene waits/frame, %.2f scenes begun again to wait/frame",
 					(double)gxm.dependency_waits / frames, (double)gxm.dependency_splits / frames);

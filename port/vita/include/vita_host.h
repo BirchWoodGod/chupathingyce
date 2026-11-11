@@ -22,6 +22,7 @@ void vita_host_block_free(int uid);
 unsigned long vita_host_free_user_bytes(void);
 /* (the log's "user RAM" line: vita_main.c's census of our memory blocks) */
 void vita_host_user_ram_census(char *line, unsigned long size);
+void vita_host_memory_type_census(char *line, unsigned long size);
 
 /* the game reads a file (counted: vita_gxm.c's clean-up of old shader
 caches removes files only while the game reads none) */

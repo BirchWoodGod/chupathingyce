@@ -318,6 +318,8 @@ static struct census_block
 	of their own, apart from the 256 MB the kernel's user figure counts) */
 	unsigned char cdram;
 	char name[27];
+	/* (perf/cairo-tick) the block's memory type as asked: the memory-types census */
+	SceKernelMemBlockType type;
 } census_blocks[CENSUS_BLOCKS];
 static int census_lock;
 static unsigned long census_untracked;
@@ -352,6 +354,7 @@ SceUID __wrap_sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType typ
 	{
 		census_blocks[index].uid = uid;
 		census_blocks[index].size = size;
+		census_blocks[index].type = type;
 		census_blocks[index].cdram = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 1 :
 			type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW ? 2 : 0;
 		/* (no snprintf: newlib's own heap block is asked for before the C
@@ -442,6 +445,80 @@ void vita_host_user_ram_census(char *line, unsigned long size)
 			names[best].count > 1 ? " (" : "", names[best].count > 1 ? names[best].count : 0,
 			names[best].count > 1 ? ")" : "");
 		names[best].count = 0;
+	}
+	census_give();
+}
+
+/* (perf/cairo-tick, HALO_TICK_PROFILE >= 3) "memory types: ..." - our blocks
+by the memory type they were asked with and name, largest first: cached
+user RAM (USER_RW), cached contiguous main memory (PHYCONT_RW), and the
+kinds the CPU reads slowly - UNCACHED user RAM (USER_RW_UNCACHE), uncached
+contiguous (PHYCONT_NC_RW) and video memory (CDRAM_RW): which of the game's
+data the CPU reads where */
+void vita_host_memory_type_census(char *line, unsigned long size)
+{
+	static const struct { SceKernelMemBlockType type; const char *label; } kinds[] = {
+		{ SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, "cached" },
+		{ SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW, "phycont cached" },
+		{ SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, "UNCACHED" },
+		{ SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, "phycont UNCACHED" },
+		{ SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, "CDRAM" },
+	};
+	int used = snprintf(line, size, "memory types (our blocks by kind, KB):"), kind, index;
+
+	census_take();
+	for (kind = 0; kind <= (int)(sizeof(kinds) / sizeof(kinds[0])) && used > 0 && (unsigned long)used < size; kind++)
+	{
+		/* (the last pass: any other type) */
+		struct { const char *name; unsigned long bytes; int count; } names[48];
+		int name_count = 0;
+		unsigned long total = 0;
+
+		for (index = 0; index < CENSUS_BLOCKS; index++)
+		{
+			struct census_block *block = &census_blocks[index];
+			int name, known = 0, k;
+
+			if (!block->size)
+				continue;
+			for (k = 0; k < (int)(sizeof(kinds) / sizeof(kinds[0])); k++)
+				known |= block->type == kinds[k].type;
+			if (kind < (int)(sizeof(kinds) / sizeof(kinds[0])) ? block->type != kinds[kind].type : known)
+				continue;
+			total += block->size;
+			for (name = 0; name < name_count && strcmp(names[name].name, block->name); name++)
+				;
+			if (name == name_count && name_count < (int)(sizeof(names) / sizeof(names[0])))
+			{
+				names[name].name = block->name;
+				names[name].bytes = 0;
+				names[name].count = 0;
+				name_count++;
+			}
+			if (name < name_count)
+			{
+				names[name].bytes += block->size;
+				names[name].count++;
+			}
+		}
+		if (!total)
+			continue;
+		used += snprintf(line + used, size - used, " | %s %lu:", kind < (int)(sizeof(kinds) / sizeof(kinds[0])) ?
+			kinds[kind].label : "other", total / 1024);
+		while (used > 0 && (unsigned long)used < size)
+		{
+			int best = -1;
+
+			for (index = 0; index < name_count; index++)
+				if (names[index].count && (best < 0 || names[index].bytes > names[best].bytes))
+					best = index;
+			if (best < 0)
+				break;
+			used += snprintf(line + used, size - used, " %s %lu%s%.0d%s", names[best].name, names[best].bytes / 1024,
+				names[best].count > 1 ? " (" : "", names[best].count > 1 ? names[best].count : 0,
+				names[best].count > 1 ? ")" : "");
+			names[best].count = 0;
+		}
 	}
 	census_give();
 }
@@ -1345,6 +1422,20 @@ thread has its own. */
 volatile void *halo_tls_pthread_cancel;
 static __thread int tls_probe;
 
+/* (perf/cairo-tick) every __thread access is a call here (emulated TLS):
+counted, all threads together (a plain count: close, not exact), and a
+call's cost measured at the start - "tick-detail" and the log's
+"threads: emulated TLS" line say how much of the tick they take */
+void *__real___emutls_get_address(void *object);
+volatile unsigned long halo_emutls_calls;
+double halo_emutls_call_us;
+
+void *__wrap___emutls_get_address(void *object)
+{
+	halo_emutls_calls++;
+	return __real___emutls_get_address(object);
+}
+
 static void *tls_probe_thread(void *unused)
 {
 	(void)unused;
@@ -1366,6 +1457,22 @@ static void tls_check(void)
 	pthread_join(thread, NULL);
 	vita_host_log(tls_probe == 1 ? "threads: thread-local storage: each thread its own" :
 		"threads: thread-local storage SHARED by every thread: file calls, errors and copies will cross threads");
+	{
+		/* (perf/cairo-tick) a __thread read's cost: 20000 of them */
+		unsigned long long before = vita_host_time_us(), after;
+		volatile int sink = 0;
+		int index;
+		char line[128];
+
+		for (index = 0; index < 20000; index++)
+			sink += *(volatile int *)&tls_probe;
+		after = vita_host_time_us();
+		halo_emutls_call_us = (double)(after - before) / 20000.0;
+		snprintf(line, sizeof(line), "threads: emulated TLS: %.3f us a __thread access (%lu so far)", halo_emutls_call_us,
+			halo_emutls_calls);
+		vita_host_log(line);
+		(void)sink;
+	}
 }
 
 static int game_thread(SceSize arguments_size, void *arguments_data)
