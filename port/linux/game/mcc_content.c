@@ -194,7 +194,14 @@ int mcc_content_name_is_menu(char const *name)
 	return menu_stem(last);
 }
 
-int mcc_content_menu_source_choose(char const *setting, int xbox_ui, int mcc_ui, char const **reason)
+int mcc_content_prefer_xbox_choose(char const *setting)
+{
+	/* (1.2.0, owner Nov 11: MCC's files come first; "xbox" is the old order) */
+	return setting && same_name(setting, "xbox");
+}
+
+int mcc_content_menu_source_choose(char const *setting, int xbox_ui, int mcc_ui, int prefer_xbox, int mcc_menus_ok,
+	char const **reason)
 {
 	char const *why = "the Xbox's ui.map";
 	int source = _mcc_content_menu_source_xbox;
@@ -214,13 +221,15 @@ int mcc_content_menu_source_choose(char const *setting, int xbox_ui, int mcc_ui,
 			why = xbox_ui ? "paths.menu_source is mcc, but the Halo content folder has no halo1\\maps\\ui.map" :
 				"no ui.map anywhere";
 	}
-	else if (xbox_ui)
-		why = "the Xbox's ui.map, which comes first";
-	else if (mcc_ui)
+	else if (mcc_ui && (!xbox_ui || (!prefer_xbox && mcc_menus_ok)))
 	{
 		source = _mcc_content_menu_source_mcc;
-		why = "no Xbox ui.map in the maps folder";
+		why = !xbox_ui ? "no Xbox ui.map in the maps folder" :
+			"MCC's ui.map comes first (paths.content_prefer), this Menu style plays on it";
 	}
+	else if (xbox_ui)
+		why = mcc_ui && !prefer_xbox ? "the Xbox's ui.map: this Menu style is not supported with MCC's menu file yet" :
+			"the Xbox's ui.map";
 	else
 		why = "no ui.map anywhere";
 	if (reason)

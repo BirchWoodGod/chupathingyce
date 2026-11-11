@@ -203,7 +203,8 @@ PLATFORMS = (
 )
 MODES = (
     Choice("automatic", "Automatic (recommended)",
-           "Everything comes from your own Halo: The Master Chief Collection on Steam."),
+           "Everything comes from your own Halo: The Master Chief Collection on Steam. The game plays "
+           "MCC's files first."),
     Choice("manual", "Manual", "No MCC? Pick your Xbox disc image, the Halo Custom Edition files and the movies "
            "yourself."),
 )

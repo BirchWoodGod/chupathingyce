@@ -337,10 +337,19 @@ static const struct config_setting config_settings[] =
 		"for as with \"auto\"). \"none\": no MCC, the Xbox maps alone. The log\n"
 		"says what was found. Only read, never written." },
 
+	{ "paths.content_prefer", _config_string, "\"mcc\"", "HALO_CONTENT_PREFER", _environment_value, _platform_all,
+		"Which files come first when both the Xbox maps folder and the Halo MCC\n"
+		"folder (paths.content) are there: \"mcc\" (the default, 1.2.0) uses MCC's\n"
+		"files for everything it provides - the campaign and multiplayer maps (the\n"
+		"menus' map for the ElDewrito and Halo 3 Menu styles) - and the Xbox maps\n"
+		"folder only for what MCC lacks (Xbox-only content, custom maps); \"xbox\"\n"
+		"is the order of 1.1: the Xbox maps folder's files first, MCC's levels\n"
+		"added after them." },
 	{ "paths.menu_source", _config_string, "\"\"", "HALO_MENU_SOURCE", _environment_value, _platform_all,
-		"Where the menus' map (ui.map) comes from: empty or \"auto\" uses the Xbox's\n"
-		"ui.map in the maps folder when there is one, else MCC's own\n"
-		"halo1/maps/ui.map from the Halo content folder (paths.content); \"xbox\"\n"
+		"Where the menus' map (ui.map) comes from: empty or \"auto\" uses MCC's own\n"
+		"halo1/maps/ui.map from the Halo content folder (paths.content) when it is\n"
+		"there and the Menu style plays on it (not with paths.content_prefer\n"
+		"\"xbox\"), else the Xbox's ui.map in the maps folder; \"xbox\"\n"
 		"only the Xbox's; \"mcc\" MCC's even when the Xbox's is there. MCC's menu\n"
 		"file is Halo PC's menus: some menu screens are not supported with it yet." },
 	{ "network.address", _config_string, "\"\"", "HALO_NET_ADDRESS", _environment_value, _platform_all,

@@ -4243,6 +4243,8 @@ static void test_variables_kept(void)
 		"HALO_H2_MATERIALS", "HALO_H2_FAR_SPECULAR",
 		/* (1.2.0: ask before following the party leader, the security review) */
 		"HALO_PARTY_FOLLOW_ASK",
+		/* (1.2.0, owner Nov 11: MCC's files first) */
+		"HALO_CONTENT_PREFER",
 		/* (1.2.0 menu rework: the volumes) */
 		"HALO_VOLUME", "HALO_MUSIC_VOLUME", "HALO_EFFECTS_VOLUME", "HALO_DIALOGUE_VOLUME", "HALO_AMBIENCE_VOLUME",
 	};
@@ -6413,16 +6415,17 @@ int main(void)
 	check(!strcmp(menu_line(2, line, sizeof(line)), "Mod manager\x02  >") &&
 		!strncmp(menu_line(3, line, sizeof(line)), "PC maps\x02", 8) &&
 		!strcmp(menu_line(4, line, sizeof(line)), "Halo content folder\x02  Found by itself >") &&
-		!strcmp(menu_line(5, line, sizeof(line)), "Map downloads\x02  Ask >") && !menu_line(6, line, sizeof(line))[0] &&
-		!strcmp(menu_line(7, line, sizeof(line)), "!Missing: sounds.map loc.map") &&
-		!strcmp(menu_line(8, line, sizeof(line)), "!Copy them in, or the Halo CE installer") &&
-		!strcmp(menu_line(9, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/project-ark") &&
-		!strcmp(menu_line(10, line, sizeof(line)), "\x04" "Content: the Xbox maps (no MCC folder)"),
-		"Mod manager, PC maps switch, Halo content folder (found by itself), Map downloads (Ask), a gap; a CE map "
+		!strcmp(menu_line(5, line, sizeof(line)), "Files first\x02  MCC >") &&
+		!strcmp(menu_line(6, line, sizeof(line)), "Map downloads\x02  Ask >") && !menu_line(7, line, sizeof(line))[0] &&
+		!strcmp(menu_line(8, line, sizeof(line)), "!Missing: sounds.map loc.map") &&
+		!strcmp(menu_line(9, line, sizeof(line)), "!Copy them in, or the Halo CE installer") &&
+		!strcmp(menu_line(10, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/project-ark") &&
+		!strcmp(menu_line(11, line, sizeof(line)), "\x04" "Content: the Xbox maps (no MCC folder)"),
+		"Mod manager, PC maps switch, Halo content folder (found by itself), Files first (MCC), Map downloads (Ask), a gap; a CE map "
 		"without sounds.map/loc.map: the warning, and that the installer does; no MCC folder: the Xbox maps");
-	check(!strncmp(menu_line(11, line, sizeof(line)), "cemap\x02", 6) && !strncmp(menu_line(12, line, sizeof(line)), "cesolo\x02", 7) &&
-		!strncmp(menu_line(13, line, sizeof(line)), "inplay\x02", 7) &&
-		!strncmp(menu_line(14, line, sizeof(line)), "mygulch\x02", 8) && menu_line(15, line, sizeof(line))[0] == '\x05',
+	check(!strncmp(menu_line(12, line, sizeof(line)), "cemap\x02", 6) && !strncmp(menu_line(13, line, sizeof(line)), "cesolo\x02", 7) &&
+		!strncmp(menu_line(14, line, sizeof(line)), "inplay\x02", 7) &&
+		!strncmp(menu_line(15, line, sizeof(line)), "mygulch\x02", 8) && menu_line(16, line, sizeof(line))[0] == '\x05',
 		"the custom maps listed in order, not the Xbox's or CE resource maps");
 	/* the Halo content folder (port/linux/game/mcc_content.c): found by
 	itself, or one of the memory cards' data/mcc; in the environment the game

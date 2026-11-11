@@ -49,9 +49,34 @@ A PC with MCC found and no Xbox `maps/` folder starts without asking for a
 disc image (the executable's folder the data root, an empty `maps/` made
 there); with none found (`"auto"`) the main menu says **Halo MCC not
 found** (the Halo 3 menu under the title, the original menu's corner in turn
-with the version). With both, the Xbox `maps/` folder's files come first
-(`ui.map`, the Halo PC files) and MCC's levels join the lists: the settings
-first, then the Xbox maps folder, then the MCC found.
+with the version). With both, **MCC's files come first** (1.2.0, owner Nov 11: "MCC maps are
+the priority and Xbox maps are a fallback"): the settings first, then the MCC
+found, then the Xbox maps folder, which serves what MCC lacks (Xbox-only
+content, custom maps that live there). In detail, with both there:
+
+- the Xbox levels the menus, Forge, Command, FIREFIGHT, the editor and the
+  Halo 3 lobby name (`levels\a10\a10`, `levels\test\bloodgulch\bloodgulch`)
+  are played from MCC's copy where MCC has and can play it (the campaign as
+  `mods\mcc_a10`, the multiplayer maps in the Xbox level's place under the
+  Xbox name and picture; `map_check_use_mcc`, `custom_edition_cache_campaign_level_translate`);
+  the log says `custom edition: N of the Xbox's levels are MCC's copies`;
+- the Halo PC files (`bitmaps.map`, `loc.map`, `sounds.map`) are the content
+  folder's `custom_edition/` ones, the maps folder's when MCC lacks them;
+- the menus' map is MCC's `ui.map` in Menu styles ElDewrito and Halo 3
+  (which stand in for the Xbox screens it lacks), the Xbox's in Classic+
+  (whose Xbox screens do not all work on Halo PC's menu file yet), and
+  MCC's with no Xbox `ui.map`; `paths.menu_source` still forces either;
+- the classic campaign list shows the ten Xbox names only (they play MCC's copy); MCC's own
+  "(MCC)" entries are left out as duplicates (`paths.content_prefer` `"xbox"` keeps them);
+- a map only the Xbox folder has (a stock map MCC lacks, a custom map) is
+  played from there as before.
+
+**`paths.content_prefer`** (`HALO_CONTENT_PREFER`): `"mcc"` (default) is the
+order above; `"xbox"` is the order of 1.1, the Xbox maps folder's files first
+and MCC's levels added after them (MCC's copy stands in only for an Xbox map
+the folder lacks). The Vita's panel keeps the choice with the other file
+settings; the Setup tool's Automatic mode (MCC) is the recommended one and
+its Manual mode (your Xbox disc) serves players without MCC.
 
 On the PS Vita, copy from MCC's folder on your PC (Steam: right-click
 the game, Manage, Browse local files) to the memory card:
@@ -98,11 +123,12 @@ Edition UI, not MCC's Scaleform one) is the menus' map when:
 
 | `paths.menu_source` (`HALO_MENU_SOURCE`) | the menus' map |
 | --- | --- |
-| empty or `auto` (default) | the Xbox's `ui.map` when the maps folder has it, else MCC's |
+| empty or `auto` (default) | MCC's `ui.map` when the content folder has it and the Menu style plays on it (ElDewrito, Halo 3; not with `paths.content_prefer` `"xbox"`), else the Xbox's when the maps folder has it, else MCC's |
 | `xbox` | the Xbox's only |
 | `mcc` | MCC's, when the content folder has it, even with the Xbox's there |
 
-So an Xbox player keeps the Xbox's menus, whatever else is installed; a
+So a player with MCC gets MCC's menu file in the ElDewrito and Halo 3 styles
+and keeps the Xbox's menus in Classic+; an Xbox-only player keeps the Xbox's; a
 player with only MCC gets the classic menu (CAMPAIGN, MULTIPLAYER, PROFILES,
 SETTINGS, CREDITS, QUIT) from MCC's file, and `menu_tags_loaded` runs on it as
 on the Xbox's. The choice is logged (`menus: the menu map is MCC's

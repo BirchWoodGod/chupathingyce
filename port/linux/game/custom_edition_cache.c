@@ -683,12 +683,42 @@ static boolean file_path_exists(
 /* ---------- the menus' map
 
 (port) The menus' map, the bare name "ui", is the Xbox's ui.map of the maps
-folder, or - with no Xbox ui.map, or with paths.menu_source "mcc" - MCC's own
+folder, or - MCC's first since 1.2.0 for the ElDewrito and Halo 3 Menu styles, always with no Xbox ui.map,
+or with paths.menu_source "mcc" - MCC's own
 halo1\maps\ui.map (Halo PC's menus, a Halo: CE Anniversary cache of the same
 kind as MCC's other maps), a map of the Halo content folder like the rest
 (mcc_content_menu_source_choose says which). Chosen at each use from the
 files that are there; the choice is logged when it changes. */
 const char *config_string(char const *name);
+int halo_menu_style_halo3(void);
+
+/* (1.2.0, owner Nov 11: "MCC maps are the priority and Xbox maps the fallback") TRUE when the player wants the
+1.1 order, the Xbox maps folder's files first: paths.content_prefer / HALO_CONTENT_PREFER "xbox". The default,
+MCC's files first for everything the content folder provides */
+boolean custom_edition_cache_prefer_xbox(
+	void)
+{
+	char const *setting = getenv("HALO_CONTENT_PREFER");
+
+	if (!setting)
+	{
+		setting = config_string("paths.content_prefer");
+	}
+
+	{
+		static int logged = -1;
+		int prefer_xbox = mcc_content_prefer_xbox_choose(setting);
+
+		if (logged != prefer_xbox)
+		{
+			logged = prefer_xbox;
+			error(_error_silent, "content: %s (paths.content_prefer %s)",
+				prefer_xbox ? "the Xbox maps folder's files first, MCC's for what it lacks" :
+				"MCC's files first, the Xbox maps folder's for what MCC lacks", setting && *setting ? setting : "mcc");
+		}
+		return prefer_xbox ? TRUE : FALSE;
+	}
+}
 
 static boolean custom_edition_cache_menu_from_mcc(
 	void)
@@ -712,7 +742,10 @@ static boolean custom_edition_cache_menu_from_mcc(
 		mcc_content_map_path("ui", path, sizeof(path));
 		mcc_ui = file_path_exists(path);
 	}
-	source = mcc_content_menu_source_choose(setting, xbox_ui, mcc_ui, &reason);
+	/* (MCC's ui.map is Halo PC's menus: the ElDewrito and Halo 3 styles play on it - menu_tags.c stands in for
+	the Xbox screens it lacks -, Classic+'s Xbox screens do not all work on it yet) */
+	source = mcc_content_menu_source_choose(setting, xbox_ui, mcc_ui, custom_edition_cache_prefer_xbox(),
+		halo_menu_style_halo3(), &reason);
 	if (logged != source)
 	{
 		logged = source;
@@ -2618,11 +2651,12 @@ void halo_map_load_refused(
 }
 
 /* (port) A campaign level the classic menus name as the Xbox's
-("levels\a10\a10") for a machine with no Xbox maps: MCC's own campaign map
-of the Halo content folder as a mod's ("mods\mcc_a10"), written into `out`;
-FALSE (nothing written) for any other name, for a level whose Xbox map is in
-the maps folder (the Xbox install keeps playing its own) and for one the
-content folder does not have. main_set_map_name's. */
+("levels\a10\a10"): MCC's own campaign map of the Halo content folder as a
+mod's ("mods\mcc_a10"), written into `out` - MCC's first since 1.2.0, the Xbox
+maps folder's file only for a level MCC lacks; paths.content_prefer "xbox": only
+for a machine with no such Xbox map. FALSE (nothing written) for any other
+name, for a level the content folder does not have and, with "xbox", for one
+whose Xbox map is in the maps folder. main_set_map_name's. */
 boolean custom_edition_cache_campaign_level_translate(
 	char const *level_name,
 	char *out,
@@ -2660,7 +2694,10 @@ boolean custom_edition_cache_campaign_level_translate(
 		return FALSE;
 	}
 	snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), stem);
-	if (file_path_exists(path) || !mcc_content_map_path(stem, path, sizeof(path)) || !file_path_exists(path))
+	/* (1.2.0, owner Nov 11: MCC's copy first, whatever the maps folder has; paths.content_prefer "xbox": the Xbox's
+	map when the maps folder has it) */
+	if ((custom_edition_cache_prefer_xbox() && file_path_exists(path)) || !mcc_content_map_path(stem, path, sizeof(path)) ||
+		!file_path_exists(path))
 	{
 		return FALSE;
 	}

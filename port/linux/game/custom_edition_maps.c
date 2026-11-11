@@ -958,6 +958,19 @@ static void custom_edition_mods_maps_add(
 				MAXIMUM_CUSTOM_EDITION_MAPS);
 			break;
 		}
+		/* (1.2.0, owner Nov 11: MCC's files first - with the Xbox's level in the maps folder too, the Xbox name
+		already plays MCC's copy (custom_edition_cache_campaign_level_translate), so MCC's own entry would be the
+		same level twice; paths.content_prefer "xbox" keeps both) */
+		{
+			char mcc_stem[MCC_CONTENT_STEM_BYTES];
+
+			if (mcc_content_name_stem(name, mcc_stem) == _mcc_content_campaign && !custom_edition_cache_prefer_xbox() &&
+				map_check(mcc_stem, NULL, 0) != _map_check_missing)
+			{
+				error(_error_silent, "custom edition: MCC's campaign '%s' is not listed twice: the Xbox name plays MCC's copy", name);
+				continue;
+			}
+		}
 		map = &globals->maps[globals->map_count++];
 		csmemset(map, 0, sizeof(*map));
 		map->campaign = TRUE;
@@ -1520,7 +1533,7 @@ char **custom_edition_maps_level_list(
 	}
 	/* (port: an install from MCC alone - the Vita's Setup, automatic mode;
 	the recommended one - has none of the Xbox's multiplayer maps: each Xbox
-	level whose file is not there but whose MCC copy is (map_check_mcc_level,
+	level whose MCC copy is there (map_check_use_mcc: first, 1.2.0; with paths.content_prefer "xbox" only when its file is not,
 	as Forge, Command and FIREFIGHT play it) is that copy, in the Xbox
 	level's place - its name, picture and description the Xbox's -, and the
 	copy is not listed again after them; the Xbox layout's list is as it was) */
@@ -1533,8 +1546,7 @@ char **custom_edition_maps_level_list(
 		{
 			char mcc_level[64];
 
-			if (!globals->levels[level_index] || map_check(globals->levels[level_index], NULL, 0) != _map_check_missing ||
-				!map_check_mcc_level(globals->levels[level_index], mcc_level, sizeof(mcc_level)))
+			if (!globals->levels[level_index] || !map_check_use_mcc(globals->levels[level_index], mcc_level, sizeof(mcc_level)))
 			{
 				continue;
 			}

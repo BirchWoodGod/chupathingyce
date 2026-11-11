@@ -120,13 +120,20 @@ _mcc_content_none (and `stem` empty). */
 int mcc_content_name_stem(char const *name, char *stem);
 
 /* Which map file the menus (the bare map name "ui") are read from:
-`setting` is paths.menu_source (NULL, "", "auto": the Xbox's ui.map when
-there is one, else MCC's; "xbox": the Xbox's alone; "mcc": MCC's when it is
+`setting` is paths.menu_source (NULL, "", "auto": MCC's ui.map when the
+content folder has it and `mcc_menus_ok` (the Menu style plays on it) unless
+`prefer_xbox`, else the Xbox's when there is one, else MCC's; "xbox": the Xbox's alone; "mcc": MCC's when it is
 there, else the Xbox's), `xbox_ui` and `mcc_ui` whether each file is there
 (MCC's only counts with the Halo content folder). When neither is there
 the answer is the Xbox's (the error the missing file always gave).
 `reason` (may be NULL) gets one short phrase for the log. */
-int mcc_content_menu_source_choose(char const *setting, int xbox_ui, int mcc_ui, char const **reason);
+int mcc_content_menu_source_choose(char const *setting, int xbox_ui, int mcc_ui, int prefer_xbox, int mcc_menus_ok,
+	char const **reason);
+
+/* paths.content_prefer (HALO_CONTENT_PREFER): TRUE for "xbox", the 1.1 order (the Xbox maps folder's files first,
+MCC's levels added after them); anything else ("", "mcc", "auto") is the 1.2.0 order, MCC's files first for
+everything they provide and the Xbox maps folder for what MCC lacks */
+int mcc_content_prefer_xbox_choose(char const *setting);
 
 /* Whether `name` (any path, any case) is the bare name of the menus' map,
 "ui". */

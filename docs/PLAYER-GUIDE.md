@@ -299,10 +299,14 @@ Or, the Xbox way:
   Linux you can also drop the Custom Edition installer
   (`halocesetup*.exe`) next to `maps/` and the game takes them out itself.
 
-With both, the game uses both: the Xbox `maps/` folder's files come first
-(its menus, its levels), and MCC's levels are listed beside them. Which
+With both, the game uses both, **MCC's files first** (since 1.2.0): its
+campaign and multiplayer maps, bitmaps and sounds, and its menus map for the
+ElDewrito and Halo 3 menu styles; the Xbox `maps/` folder is the fallback for
+what MCC does not have (Xbox-only content, custom maps kept there). Which
 wins, from first to last: what you set in `config.toml` (`paths.data`,
-`paths.content`), then the Xbox `maps/` folder, then the MCC the game found.
+`paths.content`), then the MCC the game found, then the Xbox `maps/` folder.
+Prefer the old order (the Xbox `maps/` folder first, as in 1.1)? Set
+`paths.content_prefer = "xbox"` in `config.toml`, or `HALO_CONTENT_PREFER=xbox`.
 
 ### First start
 
