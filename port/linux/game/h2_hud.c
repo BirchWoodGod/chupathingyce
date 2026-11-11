@@ -1393,6 +1393,7 @@ check mode's strings compared / different) */
 unsigned long h2_hud_text_cache_hits, h2_hud_text_cache_checked, h2_hud_text_cache_differed;
 /* (HALO_GPU_STATS: the stroke font's time, h2_hud_font_draw's calls) */
 unsigned long long h2_hud_text_stats_us;
+unsigned long h2_hud_text_profile_strings, h2_hud_text_profile_kept;
 unsigned long long vita_host_time_us(void);
 
 static unsigned long h2_hud_real_bits(real value)
@@ -1457,12 +1458,15 @@ static void h2_hud_font_draw_timed(char const *text, real x, real y, real height
 static void h2_hud_font_draw(char const *text, real x, real y, real height, long justification, pixel32 color, real tracking)
 {
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
-	if (HALO_ENV_ONCE("HALO_GPU_STATS"))
+	if (HALO_ENV_ONCE("HALO_GPU_STATS") || HALO_ENV_ONCE("HALO_RENDER_PROFILE"))
 	{
 		unsigned long long from = vita_host_time_us();
+		unsigned long hits = h2_hud_text_cache_hits;
 
 		h2_hud_font_draw_timed(text, x, y, height, justification, color, tracking);
 		h2_hud_text_stats_us += vita_host_time_us() - from;
+		h2_hud_text_profile_strings++;
+		h2_hud_text_profile_kept += h2_hud_text_cache_hits - hits;
 		return;
 	}
 #endif

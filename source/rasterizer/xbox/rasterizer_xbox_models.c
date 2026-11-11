@@ -158,6 +158,27 @@ void halo_model_part_profile_report(unsigned long frames)
 			halo_texture_bind_us[1] / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
 			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] / 1000.0 / frames,
 			(double)halo_texture_bind_counts[3] / frames, (double)halo_texture_bind_counts[4] / frames);
+		{
+			/* (port/linux/game/h2_hud.c: the stroke font's time and its kept strings) */
+			extern unsigned long long h2_hud_text_stats_us __attribute__((weak));
+			extern unsigned long h2_hud_text_profile_strings __attribute__((weak)), h2_hud_text_profile_kept __attribute__((weak));
+
+			if (&h2_hud_text_stats_us && &h2_hud_text_profile_strings && h2_hud_text_profile_strings)
+			{
+				platform_log("h2 hud text (a frame): %.1f strings, %.1f from the kept quads, %.3f ms",
+					(double)h2_hud_text_profile_strings / frames, (double)h2_hud_text_profile_kept / frames,
+					h2_hud_text_stats_us / 1000.0 / frames);
+				h2_hud_text_profile_strings = h2_hud_text_profile_kept = 0;
+				h2_hud_text_stats_us = 0;
+			}
+		}
+		{
+			extern unsigned long halo_texture_bind_memo_checked, halo_texture_bind_memo_differed;
+
+			if (halo_texture_bind_memo_checked)
+				platform_log("texture-bind check: %lu resident binds kept compared with the lookup, %lu different",
+					halo_texture_bind_memo_checked, halo_texture_bind_memo_differed);
+		}
 		memset(halo_texture_bind_us, 0, sizeof(halo_texture_bind_us));
 		memset(halo_texture_bind_counts, 0, sizeof(halo_texture_bind_counts));
 		platform_log("model part split (ms/frame over %.1f parts/frame): textures+states %.2f shader+math %.2f constants %.2f pre-draw %.2f draw %.2f",

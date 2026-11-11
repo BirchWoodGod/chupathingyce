@@ -2376,6 +2376,7 @@ timers run (models.c turns it on with its model part split and reports it):
 rasterizer_set_texture's calls and time, the binds of a bitmap bound
 already this frame, and the texture cache lookups (the rest) and their time */
 #include "fine_profile.h"
+#include "render_epoch.h"
 unsigned char halo_texture_bind_profile;
 unsigned long long halo_texture_bind_us[3];
 unsigned long halo_texture_bind_counts[5];
@@ -2385,6 +2386,19 @@ unsigned long halo_texture_bind_counts[5];
 static boolean rasterizer_set_texture_bitmap_data_inner(
 	short stage,
 	struct bitmap_data const *bitmap);
+
+#ifdef HALO_LINUX
+/* (HALO_TEXTURE_BIND_MEMO, rasterizer_set_texture_bitmap_data: 1 default) */
+unsigned long halo_texture_bind_memo_checked, halo_texture_bind_memo_differed;
+
+static int rasterizer_texture_bind_memo_mode(
+	void)
+{
+	char const *setting = HALO_ENV_ONCE("HALO_TEXTURE_BIND_MEMO");
+
+	return setting ? atoi(setting) : 1;
+}
+#endif
 
 boolean rasterizer_set_texture_bitmap_data(
 	short stage,
@@ -2424,13 +2438,23 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 		/* (a table by bitmap, not one entry per stage: a frame's parts share
 		bitmaps far more often than one stage binds the same one twice
 		running) */
-		static struct { const struct bitmap_data *bitmap; long block; long frame; D3DBaseTexture *texture; } bound[512];
+		/* (perf/vita-draw-cost) a Halo 2 level's texture whose base is
+		resident outside the texture cache (h2_texture_stream_resident: no
+		cache block, never evicted, the bitmap's own hardware format) is kept
+		too: it missed the table at every bind (no block), and was found again
+		through the streaming checks and the resident table - the same texture
+		each time. HALO_TEXTURE_BIND_MEMO=0 looks those up as before (@set),
+		=2 looks them up and compares (texture-bind check lines). */
+		static struct { const struct bitmap_data *bitmap; long block; long frame; D3DBaseTexture *texture; boolean resident; } bound[512];
 		unsigned long slot = (((unsigned long)bitmap >> 4) ^ ((unsigned long)bitmap >> 13)) & 511UL;
 		int on_render = !halo_epoch_on_mutator();
+		int memo_mode = rasterizer_texture_bind_memo_mode();
+		boolean resident_kept = FALSE;
 
 		if (on_render && bound[slot].bitmap == bitmap && bound[slot].frame == render.frame_index &&
 			bound[slot].block == bitmap->cache_block_index &&
-			(bitmap->cache_block_index != NONE || !TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit, the private enum of bitmaps.c */)))
+			(bitmap->cache_block_index != NONE || !TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit, the private enum of bitmaps.c */) ||
+				(memo_mode && bound[slot].resident && (resident_kept = TRUE) && memo_mode != 2)))
 		{
 			IDirect3DDevice8_SetTexture(global_d3d_device, stage, bound[slot].texture);
 			if (TEXTURE_BIND_PROFILE_ON())
@@ -2458,6 +2482,13 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 				d3d_texture = _texture_cache_bitmap_get_hardware_format(bitmap, TRUE, TRUE);
 			profile_texture_end();
 			IDirect3DDevice8_SetTexture(global_d3d_device, stage, d3d_texture);
+			if (resident_kept)
+			{
+				/* (the check: the kept texture against the one found) */
+				halo_texture_bind_memo_checked++;
+				if (d3d_texture != bound[slot].texture || stand_in_used)
+					halo_texture_bind_memo_differed++;
+			}
 			/* (a stand-in is not remembered as the bitmap's texture) */
 			if (stand_in_used)
 				return TRUE;
@@ -2474,6 +2505,11 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 			bound[slot].block = bitmap->cache_block_index;
 			bound[slot].frame = render.frame_index;
 			bound[slot].texture = d3d_texture;
+			/* (h2_texture_stream_resident's answer: a cached bitmap with no
+			block bound by its own hardware format - the texture cache's
+			blocks give theirs) */
+			bound[slot].resident = d3d_texture && d3d_texture == (D3DBaseTexture *)bitmap->hardware_format &&
+				bitmap->cache_block_index == NONE && TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit */);
 		}
 #endif
 	}
