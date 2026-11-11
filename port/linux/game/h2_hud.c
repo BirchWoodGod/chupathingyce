@@ -202,6 +202,8 @@ static struct
 	struct bitmap_data *bitmaps[H2_HUD_LOADED_MAXIMUM];
 	unsigned long bytes;   /* (their pixels', DXT5) */
 } h2_hud_loaded;
+/* (h2_hud_tag's memo: bumped as the table above changes) */
+static unsigned long h2_hud_loaded_serial = 1;
 
 /* (the textures made for a level let go with it: the next level's are made afresh) */
 static void h2_hud_loaded_discard(void)
@@ -219,6 +221,7 @@ static void h2_hud_loaded_discard(void)
 	}
 	h2_hud_loaded.count = 0;
 	h2_hud_loaded.bytes = 0;
+	h2_hud_loaded_serial++;
 }
 
 /* (cache_files.c, as a map's tags go) the level's HUD textures let go with
@@ -248,8 +251,12 @@ static boolean h2_hud_read(struct h2_hud_reader *reader, void *out, unsigned lon
 	return TRUE;
 }
 
-/* a HUD image's tag: the made-at-load one named so, else the level's */
-static long h2_hud_tag(char const *name)
+/* (perf/vita-draw-cost) h2_hud_tag's answers kept: the made-at-load
+images' table (256-byte paths, each compare a cache line of its own) and the
+tags are the same until an image is made or let go, or the map changes; the
+HUD asks for its white texel's tag every string and widget. The made-at-load
+table's changes bump h2_hud_loaded_serial. HALO_HUD_TAG_MEMO=0 off (@set). */
+static long h2_hud_tag_lookup(char const *name)
 {
 	long k;
 
@@ -259,6 +266,45 @@ static long h2_hud_tag(char const *name)
 			return H2_HUD_LOADED_TAG + k;
 	}
 	return tag_loaded('bitm', name);
+}
+
+/* a HUD image's tag: the made-at-load one named so, else the level's */
+static long h2_hud_tag(char const *name)
+{
+	extern unsigned long halo_map_generation;
+	enum { H2_HUD_TAG_MEMO = 8, H2_HUD_TAG_MEMO_NAME = 96 };
+	static struct { char name[H2_HUD_TAG_MEMO_NAME]; unsigned long serial, generation; long tag; } memo[H2_HUD_TAG_MEMO];
+	static unsigned long memo_next;
+	char const *setting = HALO_ENV_ONCE("HALO_HUD_TAG_MEMO");
+	unsigned long k;
+	long tag;
+
+	if ((setting && atoi(setting) == 0) || strlen(name) >= H2_HUD_TAG_MEMO_NAME || halo_epoch_on_mutator())
+		return h2_hud_tag_lookup(name);
+	for (k = 0; k < H2_HUD_TAG_MEMO; k++)
+	{
+		if (memo[k].serial == h2_hud_loaded_serial && memo[k].generation == halo_map_generation && !strcmp(memo[k].name, name))
+		{
+			if (atoi(setting ? setting : "1") == 2)
+			{
+				/* (the check: the lookup made too) */
+				static unsigned long checked, differed;
+
+				if (h2_hud_tag_lookup(name) != memo[k].tag)
+					differed++;
+				if (!(++checked & 0x3fff))
+					platform_log("h2 hud: tag memo checked %lu, %lu different", checked, differed);
+			}
+			return memo[k].tag;
+		}
+	}
+	tag = h2_hud_tag_lookup(name);
+	k = memo_next++ % H2_HUD_TAG_MEMO;
+	strcpy(memo[k].name, name);
+	memo[k].serial = h2_hud_loaded_serial;
+	memo[k].generation = halo_map_generation;
+	memo[k].tag = tag;
+	return tag;
 }
 
 /* a HUD image's bitmap: a made-at-load one's, else the tag's first */
@@ -306,6 +352,7 @@ static boolean h2_hud_loaded_texture(void *context, char const *path, unsigned s
 	}
 	snprintf(h2_hud_loaded.paths[h2_hud_loaded.count], 256, "%s", path);
 	h2_hud_loaded.bitmaps[h2_hud_loaded.count++] = bitmap;
+	h2_hud_loaded_serial++;
 	h2_hud_loaded.bytes += size;
 	return TRUE;
 }
