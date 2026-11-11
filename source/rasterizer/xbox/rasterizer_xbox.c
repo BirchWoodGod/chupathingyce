@@ -2445,13 +2445,19 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 		through the streaming checks and the resident table - the same texture
 		each time. HALO_TEXTURE_BIND_MEMO=0 looks those up as before (@set),
 		=2 looks them up and compares (texture-bind check lines). */
-		static struct { const struct bitmap_data *bitmap; long block; long frame; D3DBaseTexture *texture; boolean resident; } bound[512];
+		/* (a resident texture is kept across frames too, for the map: it is
+		never loaded, evicted or moved while the map is loaded) */
+		extern unsigned long halo_map_generation;
+		static struct { const struct bitmap_data *bitmap; long block; long frame; D3DBaseTexture *texture; boolean resident;
+			unsigned long generation; } bound[512];
 		unsigned long slot = (((unsigned long)bitmap >> 4) ^ ((unsigned long)bitmap >> 13)) & 511UL;
 		int on_render = !halo_epoch_on_mutator();
 		int memo_mode = rasterizer_texture_bind_memo_mode();
 		boolean resident_kept = FALSE;
 
-		if (on_render && bound[slot].bitmap == bitmap && bound[slot].frame == render.frame_index &&
+		if (on_render && bound[slot].bitmap == bitmap &&
+			(bound[slot].frame == render.frame_index ||
+				(memo_mode && bound[slot].resident && bound[slot].generation == halo_map_generation)) &&
 			bound[slot].block == bitmap->cache_block_index &&
 			(bitmap->cache_block_index != NONE || !TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit, the private enum of bitmaps.c */) ||
 				(memo_mode && bound[slot].resident && (resident_kept = TRUE) && memo_mode != 2)))
@@ -2510,6 +2516,7 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 			blocks give theirs) */
 			bound[slot].resident = d3d_texture && d3d_texture == (D3DBaseTexture *)bitmap->hardware_format &&
 				bitmap->cache_block_index == NONE && TEST_FLAG(bitmap->flags, 7 /* _bitmap_cached_bit */);
+			bound[slot].generation = halo_map_generation;
 		}
 #endif
 	}
