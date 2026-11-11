@@ -14325,10 +14325,177 @@ void hs_update(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout) the garbage collection of syntax nodes deletes
+the nodes without the permanent bit (8): the console's and a script's
+runtime expressions. Its walk read every node of the array - Cairo
+Station's ~20 000 (400 KB, all of it out of the Vita's caches by then)
+every 16th tick, to delete none in play: ~6 ms on that one tick on the
+Vita. A node that survived a walk is permanent, and nothing clears that
+bit, so the nodes that can be garbage at a walk are the ones made since
+the last (data.c's new-datum watch reports each): those are tested, in
+their index order - the same deletions in the same order as the whole
+walk. Anything that changed the array without the watch (a new map, the
+array replaced or emptied, a game state read back: its datum counter or
+live count differs from what the watch last saw), or more new nodes than
+the list holds, and the whole walk is done again. HALO_HS_GC_TRACK=0 the
+whole walk always, 2 both (the tracked list checked against the walk:
+"hs gc check" lines). */
+#include "native_switch.h"
+#include "render_epoch.h"
+#define HS_GC_TRACKED_MAXIMUM 2048
+void halo_data_watch(int slot, struct data_array *data, void (*watch_new)(struct data_array *data, long index));
+static struct
+{
+	struct data_array *array; /* (the array the walk last ran over; NULL: walk it all) */
+	unsigned long map_generation;
+	short next_identifier, actual_count; /* (as the watch last left them) */
+	boolean overflow;
+	long count;
+	short indices[HS_GC_TRACKED_MAXIMUM];
+} hs_gc_tracked;
+static unsigned long hs_gc_census[6]; /* walks: whole, tracked; nodes read; tracked checks, differing */
+void platform_log(const char *format, ...);
+
+static void hs_gc_note_new(struct data_array *data, long index)
+{
+	short expected_identifier = (short)(hs_gc_tracked.next_identifier + 1);
+
+	if (data != hs_gc_tracked.array)
+		return;
+	if (!expected_identifier)
+		expected_identifier = (short)0x8000;
+	/* (a change the watch did not see since its last note - the array is not
+	as the list knows it: the next walk is a whole one) */
+	if (data->next_identifier != expected_identifier || data->actual_count != hs_gc_tracked.actual_count + 1)
+		hs_gc_tracked.overflow = TRUE;
+	if (hs_gc_tracked.count >= HS_GC_TRACKED_MAXIMUM)
+		hs_gc_tracked.overflow = TRUE;
+	else
+		hs_gc_tracked.indices[hs_gc_tracked.count++] = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(index);
+	/* (the datum counter went on by this new one only when the array was as
+	last seen: compared at the walk) */
+	hs_gc_tracked.next_identifier = data->next_identifier;
+	hs_gc_tracked.actual_count = data->actual_count;
+}
+
+static int hs_gc_short_compare(void const *a, void const *b)
+{
+	return (int)*(short const *)a - (int)*(short const *)b;
+}
+
+/* the nodes the whole walk would delete, in its order: from the tracked list
+(sorted, each once) when it may stand for the walk, else NONE */
+static long hs_gc_tracked_garbage(short *out, long maximum)
+{
+	struct data_array *data = hs_syntax_data;
+	long k, n = 0;
+
+	if (!data || hs_gc_tracked.array != data || hs_gc_tracked.overflow ||
+		hs_gc_tracked.map_generation != halo_map_generation ||
+		hs_gc_tracked.next_identifier != data->next_identifier || hs_gc_tracked.actual_count != data->actual_count)
+	{
+		return NONE;
+	}
+	qsort(hs_gc_tracked.indices, hs_gc_tracked.count, sizeof(short), hs_gc_short_compare);
+	for (k = 0; k < hs_gc_tracked.count; k++)
+	{
+		short absolute_index = hs_gc_tracked.indices[k];
+		struct datum_header const *header;
+
+		if (k > 0 && absolute_index == hs_gc_tracked.indices[k - 1])
+			continue;
+		if (absolute_index < 0 || absolute_index >= data->count)
+			continue;
+		header = (struct datum_header const *)((byte const *)data->data + data->size * absolute_index);
+		if (header->identifier && !halo_epoch_datum_hidden_from_caller(data, absolute_index) &&
+			!(((byte)((struct hs_syntax_node const *)header)->flags) & 8))
+		{
+			if (n >= maximum)
+				return NONE;
+			out[n++] = absolute_index;
+		}
+	}
+	return n;
+}
+
+/* after a walk (either kind): the array as it is now is what the list starts from */
+static void hs_gc_tracked_reset(void)
+{
+	hs_gc_tracked.array = hs_syntax_data;
+	hs_gc_tracked.map_generation = halo_map_generation;
+	hs_gc_tracked.overflow = FALSE;
+	hs_gc_tracked.count = 0;
+	if (hs_syntax_data)
+	{
+		hs_gc_tracked.next_identifier = hs_syntax_data->next_identifier;
+		hs_gc_tracked.actual_count = hs_syntax_data->actual_count;
+	}
+	halo_data_watch(0, hs_syntax_data, hs_gc_note_new);
+}
+#endif
+
 void hs_node_gc(
 	void)
 {
 	long syntax_node_index;
+#ifdef HALO_LINUX
+	static int mode = -1;
+	static unsigned long mode_seen;
+	static short garbage[HS_GC_TRACKED_MAXIMUM];
+	long garbage_count = NONE, k;
+
+	if (halo_native_switch("HALO_HS_GC_TRACK", &mode, &mode_seen))
+		hs_gc_tracked.array = NULL;
+	if (mode && hs_syntax_data)
+		garbage_count = hs_gc_tracked_garbage(garbage, HS_GC_TRACKED_MAXIMUM);
+	if (garbage_count != NONE && mode == 1)
+	{
+		hs_gc_census[1]++;
+		hs_gc_census[2] += hs_gc_tracked.count;
+		for (k = 0; k < garbage_count; k++)
+		{
+			struct datum_header const *header =
+				(struct datum_header const *)((byte const *)hs_syntax_data->data + hs_syntax_data->size * garbage[k]);
+
+			datum_delete(hs_syntax_data, DATUM_INDEX_NEW(garbage[k], header->identifier));
+		}
+		hs_gc_tracked_reset();
+		return;
+	}
+	hs_gc_census[0]++;
+	if (garbage_count != NONE)
+	{
+		/* (mode 2: the whole walk's deletions, compared with the list's) */
+		long walked = 0;
+		boolean differ = FALSE;
+
+		hs_gc_census[3]++;
+		hs_gc_census[5] += garbage_count;
+		for (syntax_node_index = data_next_index(hs_syntax_data, NONE);
+			syntax_node_index != NONE;
+			syntax_node_index = data_next_index(hs_syntax_data, syntax_node_index))
+		{
+			struct hs_syntax_node *syntax_node = (struct hs_syntax_node *)datum_get(hs_syntax_data, syntax_node_index);
+
+			if (!(((byte)syntax_node->flags) & 8))
+			{
+				if (walked >= garbage_count || garbage[walked] != (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(syntax_node_index))
+					differ = TRUE;
+				walked++;
+			}
+		}
+		if (differ || walked != garbage_count)
+		{
+			hs_gc_census[4]++;
+			platform_log("hs gc check: the tracked list (%ld) differs from the walk (%ld) at tick %ld", garbage_count, walked,
+				(long)game_time_get());
+		}
+	}
+	if ((hs_gc_census[0] + hs_gc_census[1]) % 64 == 0 && getenv("HALO_HS_GC_LOG"))
+		platform_log("hs gc: walks whole %lu, tracked %lu (tracked nodes read %lu); checks %lu (garbage nodes %lu), differ %lu",
+			hs_gc_census[0], hs_gc_census[1], hs_gc_census[2], hs_gc_census[3], hs_gc_census[5], hs_gc_census[4]);
+#endif
 
 	for (syntax_node_index = data_next_index(hs_syntax_data, NONE);
 		syntax_node_index != NONE;
@@ -14340,6 +14507,12 @@ void hs_node_gc(
 		if (!(((byte)syntax_node->flags) & 8))
 			datum_delete(hs_syntax_data, syntax_node_index);
 	}
+#ifdef HALO_LINUX
+	if (mode)
+		hs_gc_tracked_reset();
+	else
+		halo_data_watch(0, NULL, NULL);
+#endif
 	return;
 }
 

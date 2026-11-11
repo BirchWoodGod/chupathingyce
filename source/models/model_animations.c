@@ -891,6 +891,10 @@ static struct frame_memo_entry
 } frame_memo[FRAME_MEMO_SETS][FRAME_MEMO_WAYS];
 static struct real_orientation frame_memo_pool[FRAME_MEMO_POOL];
 static unsigned long frame_memo_clock, frame_memo_pool_head;
+/* (perf/vita-data-layout) the ring's length in use, HALO_ANIMATION_FRAME_MEMO_POOL=<orientations, 256..12288>
+(unset: all of it): the whole ring is 384 KB, about the Vita's L2 - a shorter one keeps the frames asked again
+within a tick and evicts less of the rest. Changing it forgets every entry (they answer the same either way) */
+static unsigned long frame_memo_pool_size = FRAME_MEMO_POOL;
 unsigned long frame_memo_census[4]; /* asked, answered from what was kept, compared, different */
 
 void animation_get_node_orientations(
@@ -905,6 +909,26 @@ void animation_get_node_orientations(
 	unsigned long slot;
 	short way, count;
 
+	{
+		static int pool_setting = -1;
+		static unsigned long pool_seen;
+
+		if (halo_native_switch("HALO_ANIMATION_FRAME_MEMO_POOL", &pool_setting, &pool_seen))
+		{
+			unsigned long size = pool_setting > 1 ? (unsigned long)pool_setting : FRAME_MEMO_POOL;
+
+			if (size < 256)
+				size = 256;
+			if (size > FRAME_MEMO_POOL)
+				size = FRAME_MEMO_POOL;
+			if (size != frame_memo_pool_size)
+			{
+				memset(frame_memo, 0, sizeof(frame_memo));
+				frame_memo_pool_head = 0;
+				frame_memo_pool_size = size;
+			}
+		}
+	}
 	halo_native_switch("HALO_ANIMATION_FRAME_MEMO", &mode, &mode_seen);
 	count = animation->node_count;
 	/* (the decode's own case: a base animation that fits the model, its frame there) */
@@ -927,7 +951,7 @@ void animation_get_node_orientations(
 	{
 		struct frame_memo_entry *candidate = &set[way];
 
-		if (candidate->valid && frame_memo_pool_head - candidate->pool_at > FRAME_MEMO_POOL - (unsigned long)count)
+		if (candidate->valid && frame_memo_pool_head - candidate->pool_at > frame_memo_pool_size - (unsigned long)count)
 			candidate->valid = FALSE;
 		if (candidate->valid && candidate->animation == animation && candidate->frame_index == frame_index &&
 			candidate->generation == halo_map_generation && candidate->compression == hs_model_animation_compression_enabled)
@@ -950,12 +974,12 @@ void animation_get_node_orientations(
 		{
 			animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
 			frame_memo_census[2]++;
-			if (memcmp(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations)) &&
+			if (memcmp(node_orientations, &frame_memo_pool[entry->pool_at % frame_memo_pool_size], count * sizeof(*node_orientations)) &&
 				frame_memo_census[3]++ < 8)
 				platform_log("animation frame memo: a kept frame differs (%lu of %lu compared)", frame_memo_census[3], frame_memo_census[2]);
 			return;
 		}
-		memcpy(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations));
+		memcpy(node_orientations, &frame_memo_pool[entry->pool_at % frame_memo_pool_size], count * sizeof(*node_orientations));
 		return;
 	}
 	animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
@@ -968,15 +992,15 @@ void animation_get_node_orientations(
 		frame_memo_pool_head = 0;
 	}
 	/* (contiguous in the ring: past its end, from its start) */
-	if (frame_memo_pool_head % FRAME_MEMO_POOL + (unsigned long)count > FRAME_MEMO_POOL)
-		frame_memo_pool_head += FRAME_MEMO_POOL - frame_memo_pool_head % FRAME_MEMO_POOL;
+	if (frame_memo_pool_head % frame_memo_pool_size + (unsigned long)count > frame_memo_pool_size)
+		frame_memo_pool_head += frame_memo_pool_size - frame_memo_pool_head % frame_memo_pool_size;
 	entry->pool_at = frame_memo_pool_head;
 	frame_memo_pool_head += (unsigned long)count;
 	entry->animation = animation;
 	entry->generation = halo_map_generation;
 	entry->frame_index = frame_index;
 	entry->compression = hs_model_animation_compression_enabled;
-	memcpy(&frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], node_orientations, count * sizeof(*node_orientations));
+	memcpy(&frame_memo_pool[entry->pool_at % frame_memo_pool_size], node_orientations, count * sizeof(*node_orientations));
 	entry->valid = TRUE;
 }
 

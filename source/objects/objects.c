@@ -410,6 +410,141 @@ static __inline void *object_get_and_verify_type_local(long object_index, unsign
 	object_get_and_verify_type_local((object_index), (valid_type_flags))
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout) the object iterators' type bitmaps: a bit a slot
+of the header array for each object type, set where a header of that type
+may be (a superset: a deleted object's bit stays until the next rebuild),
+and the slots made since the last rebuild whose type is not known yet in
+oit_any_bits. object_iterator_next skips to the next slot whose bit is set
+for one of its types and tests it exactly as before: the same objects in
+the same order, without reading the headers of the other types - Cairo
+Station's iterators (Halo 2's phantoms, the props, the players' update)
+walked ~2 000 headers 370 times a tick, the costliest walk of the tick in
+instructions. Kept by data.c's new-datum watch and the type's assignment
+(object_new); anything else that wrote the array (a game state read back, a
+new map, the array's datum counter not where the watch left it, game time
+going back) is found at the next iterator and the bitmaps rebuilt from the
+headers. Only the tick's thread alone uses them (not a speculating parallel
+tick's helpers). HALO_OBJECT_ITERATOR_BITS=0 the header walk as before, 2
+both (each answer compared: "object iterator bits check" lines). */
+#define OIT_WORDS (HALO_PORT_MAXIMUM_OBJECTS_PER_MAP / 32)
+static unsigned long oit_type_bits[NUMBER_OF_OBJECT_TYPES][OIT_WORDS];
+static unsigned long oit_any_bits[OIT_WORDS];
+static struct
+{
+	boolean valid;
+	struct data_array *array;
+	void *data;
+	unsigned long map_generation;
+	long game_time;
+	short next_identifier;
+} oit;
+static int oit_mode = -1;
+static unsigned long oit_mode_seen, oit_census[5]; /* rebuilds, fast answers, checks, differ, slots skipped */
+void halo_data_watch(int slot, struct data_array *data, void (*watch_new)(struct data_array *data, long index));
+
+static void oit_note_new(struct data_array *data, long index)
+{
+	short expected = (short)(oit.next_identifier + 1);
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(index);
+
+	if (!oit.valid || data != oit.array)
+		return;
+	if (!expected)
+		expected = (short)0x8000;
+	if (data->next_identifier != expected || absolute_index >= OIT_WORDS * 32)
+	{
+		oit.valid = FALSE;
+		return;
+	}
+	oit_any_bits[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+	oit.next_identifier = data->next_identifier;
+}
+
+/* object_new: the header's type is known */
+static void oit_note_type(long object_index, short type)
+{
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	if (oit.valid && type >= 0 && type < NUMBER_OF_OBJECT_TYPES && absolute_index < OIT_WORDS * 32)
+		oit_type_bits[type][absolute_index >> 5] |= 1UL << (absolute_index & 31);
+}
+
+/* whether the bitmaps stand for the array now (rebuilt when they do not); FALSE: walk the headers */
+static boolean oit_usable(void)
+{
+	struct data_array *data = object_header_data;
+	long now;
+
+	if (halo_native_switch("HALO_OBJECT_ITERATOR_BITS", &oit_mode, &oit_mode_seen))
+		oit.valid = FALSE;
+	if (!oit_mode || !data || data->maximum_count > OIT_WORDS * 32 || !halo_epoch_mutator_alone_inline() ||
+		halo_ptick_speculating)
+	{
+		return FALSE;
+	}
+	now = game_time_get();
+	if (!oit.valid || oit.array != data || oit.data != data->data || oit.map_generation != halo_map_generation ||
+		oit.next_identifier != data->next_identifier || now < oit.game_time)
+	{
+		struct object_header_datum const *header = (struct object_header_datum const *)data->data;
+		short i;
+
+		memset(oit_type_bits, 0, sizeof(oit_type_bits));
+		memset(oit_any_bits, 0, sizeof(oit_any_bits));
+		for (i = 0; i < data->count; i++, header++)
+		{
+			if (header->identifier)
+			{
+				if (header->type < NUMBER_OF_OBJECT_TYPES)
+					oit_type_bits[header->type][i >> 5] |= 1UL << (i & 31);
+				else
+					oit_any_bits[i >> 5] |= 1UL << (i & 31);
+			}
+		}
+		oit.valid = TRUE;
+		oit.array = data;
+		oit.data = data->data;
+		oit.map_generation = halo_map_generation;
+		oit.next_identifier = data->next_identifier;
+		halo_data_watch(1, data, oit_note_new);
+		oit_census[0]++;
+	}
+	oit.game_time = now;
+	return TRUE;
+}
+
+/* the first slot at or after absolute_index that may hold one of type_flags' types (count: none) */
+static short oit_next_candidate(unsigned long type_flags, short absolute_index, short count)
+{
+	long word = absolute_index >> 5;
+	long last_word = ((long)count + 31) >> 5;
+	unsigned long first_mask = ~0UL << (absolute_index & 31);
+
+	for (; word < last_word; word++, first_mask = ~0UL)
+	{
+		unsigned long bits = oit_any_bits[word];
+		unsigned long types = type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1);
+
+		while (types)
+		{
+			int type = __builtin_ctzl(types);
+
+			types &= types - 1;
+			bits |= oit_type_bits[type][word];
+		}
+		bits &= first_mask;
+		if (bits)
+		{
+			short found = (short)((word << 5) + __builtin_ctzl(bits));
+
+			return found < count ? found : count;
+		}
+	}
+	return count;
+}
+#endif
+
 void object_iterator_new(
 	struct object_iterator *iterator,
 	unsigned long type_flags,
@@ -445,6 +580,78 @@ void *object_iterator_next(
 	// The operation to get this header is inlined in the original code?
 	header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
 
+#ifdef HALO_LINUX
+	if (oit_usable())
+	{
+		short count = object_header_data->count;
+		short start = abs_index;
+		long check_index = NONE;
+
+		while (TRUE)
+		{
+			short next = oit_next_candidate(iterator->type_flags, abs_index, count);
+
+			oit_census[4] += next - abs_index;
+			abs_index = next;
+			if (abs_index >= count)
+				break;
+			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+			abs_index++;
+			if ((iterator->flags&header->flags)==iterator->flags &&
+				TEST_FLAG(iterator->type_flags, header->type) &&
+				OBJECT_HEADER_LIVE(header, abs_index - 1))
+			{
+				check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
+				result = header->datum;
+				break;
+			}
+		}
+		oit_census[1]++;
+		if (oit_mode != 2)
+		{
+			if (result)
+				iterator->index = check_index;
+			iterator->absolute_index = abs_index;
+			return result;
+		}
+		/* (mode 2: the walk below from the same start, compared) */
+		{
+			short fast_end = abs_index;
+			void *fast_result = result;
+
+			abs_index = start;
+			result = NULL;
+			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+			while (abs_index<object_header_data->count)
+			{
+				long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
+
+				if ((iterator->flags&header->flags)==iterator->flags &&
+					TEST_FLAG(iterator->type_flags, header->type) &&
+					OBJECT_HEADER_LIVE(header, abs_index - 1))
+				{
+					iterator->index = index;
+					result = header->datum;
+					break;
+				}
+				++header;
+			}
+			oit_census[2]++;
+			if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
+			{
+				oit_census[3]++;
+				if (oit_census[3] <= 8)
+					platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
+						(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
+			}
+			if ((oit_census[2] & 0xffff) == 0)
+				platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
+					oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
+			iterator->absolute_index = abs_index;
+			return result;
+		}
+	}
+#endif
 	while (abs_index<object_header_data->count)
 	{
 		long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
@@ -4766,6 +4973,9 @@ long object_new(
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
 
 			object_header->type = object_definition->object.type;
+#ifdef HALO_LINUX
+			oit_note_type(object_index, object_header->type);
+#endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
 			
