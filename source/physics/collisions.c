@@ -477,6 +477,155 @@ static void obstruction_memo_store(
 
 unsigned long obstruction_memo_hits, obstruction_memo_misses;
 
+/* (perf/vita-native-2) every other ray's structure test kept the same way
+(the AI's lines of sight, the bipeds' and projectiles' rays): the whole
+answer - met or not, t, the plane, surface, designator, flags, breakable
+surface and material, and the leaves passed through (32 at most kept) - for
+the same bsp flags, point and vector bits, while the bsp and the breakable
+surfaces' flags are as they were. Four-way sets; the tick's thread only, not
+while it speculates. HALO_STRUCTURE_RAY_MEMO=0 as before, 2 both and
+compared. */
+#define RAY_MEMO_WAYS 4
+#define RAY_MEMO_SETS 64
+#define RAY_MEMO_LEAVES 32
+static struct
+{
+	unsigned long generation, clock;
+	unsigned long structure_bsp_generation;
+	byte breakable_surface_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	struct
+	{
+		unsigned long generation, used;
+		unsigned long bsp_flags;
+		unsigned long point_vector[6];
+		boolean met;
+		real t;
+		real_plane3d const *plane;
+		long surface_index, plane_designator;
+		byte flags, breakable_surface_index;
+		short material_index;
+		long leaf_count;
+		long leaf_indices[RAY_MEMO_LEAVES];
+	} sets[RAY_MEMO_SETS][RAY_MEMO_WAYS];
+} ray_memo = { 1 };
+unsigned long ray_memo_census[4]; /* asked, answered from what was kept, compared, different */
+
+static boolean ray_memo_test_vector(
+	unsigned long bsp_flags,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	struct collision_bsp_test_vector_result *result)
+{
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	unsigned long words[6], hash;
+	byte const *flags = breakable_surface_flags_get();
+	long index;
+	short way, chosen;
+	boolean met;
+
+	halo_native_switch("HALO_STRUCTURE_RAY_MEMO", &mode, &mode_seen);
+	if (!mode || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	{
+		return collision_bsp_test_vector(bsp_flags, global_collision_bsp_get(), MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
+			flags, point, vector, REAL_MAX, result);
+	}
+	if (log_on < 0)
+		log_on = getenv("HALO_STRUCTURE_RAY_MEMO_LOG") != NULL;
+	if (ray_memo.structure_bsp_generation != halo_structure_bsp_generation ||
+		memcmp(ray_memo.breakable_surface_flags, flags, sizeof(ray_memo.breakable_surface_flags)))
+	{
+		ray_memo.generation++;
+		ray_memo.structure_bsp_generation = halo_structure_bsp_generation;
+		memcpy(ray_memo.breakable_surface_flags, flags, sizeof(ray_memo.breakable_surface_flags));
+	}
+	memcpy(&words[0], point, sizeof(real_point3d));
+	memcpy(&words[3], vector, sizeof(real_vector3d));
+	hash = bsp_flags;
+	for (index = 0; index < 6; index++)
+		hash = (hash ^ words[index]) * 16777619UL;
+	index = (long)((hash >> 8) % RAY_MEMO_SETS);
+	ray_memo_census[0]++;
+	if (log_on && (ray_memo_census[0] & 0xffff) == 0)
+		platform_log("structure ray memo: %lu asked, %lu answered from what was kept, %lu compared, %lu different",
+			ray_memo_census[0], ray_memo_census[1], ray_memo_census[2], ray_memo_census[3]);
+	chosen = 0;
+	for (way = 0; way < RAY_MEMO_WAYS; way++)
+	{
+		if (ray_memo.sets[index][way].generation == ray_memo.generation && ray_memo.sets[index][way].bsp_flags == bsp_flags &&
+			!memcmp(ray_memo.sets[index][way].point_vector, words, sizeof(words)))
+		{
+			break;
+		}
+		if (ray_memo.sets[index][way].generation != ray_memo.generation ?
+			ray_memo.sets[index][chosen].generation == ray_memo.generation :
+			(ray_memo.sets[index][chosen].generation == ray_memo.generation &&
+				ray_memo.sets[index][way].used < ray_memo.sets[index][chosen].used))
+		{
+			chosen = way;
+		}
+	}
+	if (way < RAY_MEMO_WAYS)
+	{
+		struct collision_bsp_test_vector_result kept;
+
+		kept.t = ray_memo.sets[index][way].t;
+		kept.plane = ray_memo.sets[index][way].plane;
+		kept.surface_index = ray_memo.sets[index][way].surface_index;
+		kept.plane_designator = ray_memo.sets[index][way].plane_designator;
+		kept.flags = ray_memo.sets[index][way].flags;
+		kept.breakable_surface_index = ray_memo.sets[index][way].breakable_surface_index;
+		kept.material_index = ray_memo.sets[index][way].material_index;
+		kept.leaf_count = ray_memo.sets[index][way].leaf_count;
+		ray_memo.sets[index][way].used = ++ray_memo.clock;
+		ray_memo_census[1]++;
+		if (mode == 2)
+		{
+			met = collision_bsp_test_vector(bsp_flags, global_collision_bsp_get(), MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
+				flags, point, vector, REAL_MAX, result);
+			ray_memo_census[2]++;
+			if ((met != ray_memo.sets[index][way].met || result->leaf_count != kept.leaf_count ||
+				memcmp(result->leaf_indices, ray_memo.sets[index][way].leaf_indices, kept.leaf_count * sizeof(long)) ||
+				(met && (memcmp(&result->t, &kept.t, sizeof(kept.t)) || result->plane != kept.plane ||
+					result->surface_index != kept.surface_index || result->plane_designator != kept.plane_designator ||
+					result->flags != kept.flags || result->breakable_surface_index != kept.breakable_surface_index ||
+					result->material_index != kept.material_index))) &&
+				ray_memo_census[3]++ < 8)
+			{
+				platform_log("structure ray memo: a kept answer differs (%lu of %lu compared)", ray_memo_census[3], ray_memo_census[2]);
+			}
+			return met;
+		}
+		*result = kept;
+		memcpy(result->leaf_indices, ray_memo.sets[index][way].leaf_indices, kept.leaf_count * sizeof(long));
+		return ray_memo.sets[index][way].met;
+	}
+	met = collision_bsp_test_vector(bsp_flags, global_collision_bsp_get(), MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
+		flags, point, vector, REAL_MAX, result);
+	if (result->leaf_count >= 0 && result->leaf_count <= RAY_MEMO_LEAVES)
+	{
+		ray_memo.sets[index][chosen].generation = ray_memo.generation;
+		ray_memo.sets[index][chosen].used = ++ray_memo.clock;
+		ray_memo.sets[index][chosen].bsp_flags = bsp_flags;
+		memcpy(ray_memo.sets[index][chosen].point_vector, words, sizeof(words));
+		ray_memo.sets[index][chosen].met = met;
+		ray_memo.sets[index][chosen].t = result->t;
+		ray_memo.sets[index][chosen].plane = result->plane;
+		ray_memo.sets[index][chosen].surface_index = result->surface_index;
+		ray_memo.sets[index][chosen].plane_designator = result->plane_designator;
+		ray_memo.sets[index][chosen].flags = result->flags;
+		ray_memo.sets[index][chosen].breakable_surface_index = result->breakable_surface_index;
+		ray_memo.sets[index][chosen].material_index = result->material_index;
+		ray_memo.sets[index][chosen].leaf_count = result->leaf_count;
+		memcpy(ray_memo.sets[index][chosen].leaf_indices, result->leaf_indices, result->leaf_count * sizeof(long));
+	}
+	else
+	{
+		ray_memo.sets[index][chosen].generation = 0;
+	}
+	return met;
+}
+
 /* (HALO_LINE_AB, collision_test_vector) the speed-ups off for the tick's
 line under way */
 int halo_line_ab_off;
@@ -607,6 +756,14 @@ boolean collision_test_vector(
 		}
 		else
 #endif
+#ifdef HALO_LINUX
+		if (ray_memo_test_vector(
+			bsp_flags,
+			point,
+			vector,
+			&bsp_result) &&
+			TEST_FLAG(flags, _collision_test_structure_bit))
+#else
 		if (collision_bsp_test_vector(
 			bsp_flags,
 			global_collision_bsp_get(),
@@ -617,6 +774,7 @@ boolean collision_test_vector(
 			REAL_MAX,
 			&bsp_result) &&
 			TEST_FLAG(flags, _collision_test_structure_bit))
+#endif
 		{
 			long material_type;
 

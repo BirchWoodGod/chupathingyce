@@ -25,6 +25,7 @@ objects_phases.h) */
 (object_bounds_cache.c) */
 #include "object_bounds_cache.h"
 #include "native_switch.h"
+#include "h2_render_only.h"
 #include <stdlib.h>
 void platform_log(const char *format, ...);
 #define OBJECT_STEP_BEGIN(phase) HALO_OBJECTS_PHASE_PUSH(phase)
@@ -3654,6 +3655,12 @@ void object_compute_node_matrices(
 
 		world_relative = FALSE;
 
+#ifdef HALO_LINUX
+		/* (perf/vita-native-2) an object not drawn: its render-only nodes'
+		keyframes not decoded, here to the interpolation (h2_render_only.c) */
+		h2_render_only_begin(object_index, object->definition_index);
+#endif
+		OBJECT_STEP_BEGIN(_objects_phase_nodes_anim);
 		if (object->object.animation.animation_graph_index!=NONE)
 		{
 			if (object->object.animation.state.index!=NONE)
@@ -3768,10 +3775,16 @@ void object_compute_node_matrices(
 		}
 
 
+		OBJECT_STEP_END();
+
 		if (object_definition->object.animation_graph.index!=NONE)
 		{
+			OBJECT_STEP_BEGIN(_objects_phase_nodes_prep);
 			object_type_preprocess_node_orientations(object_index, node_orientations);
+			OBJECT_STEP_END();
 		}
+
+		OBJECT_STEP_BEGIN(_objects_phase_nodes_tree);
 
 		if (object->object.animation.interpolation_frame_count>0)
 		{
@@ -3787,6 +3800,9 @@ void object_compute_node_matrices(
 				object->object.animation.interpolation_frame_index,
 				object->object.animation.interpolation_frame_count);
 		}
+#ifdef HALO_LINUX
+		h2_render_only_end();
+#endif
 
 		if (!world_relative)
 		{
@@ -4021,7 +4037,6 @@ void object_compute_node_matrices(
 				real_orientation *orientation = &node_orientations[node_stack_index];
 				short parent_node_index = node->parent_node_index;
 
-				matrix4x3_from_orientation(&object_nodes[node_stack_index], orientation);
 				match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2929, node->parent_node_index!=NONE);
 				/* port: a parent the model doesn't have is the root (a map's index) */
 				if (!VALID_INDEX(parent_node_index, model_node_count))
@@ -4029,9 +4044,11 @@ void object_compute_node_matrices(
 					object_model_nodes_error(object_definition->object.model.index, model);
 					parent_node_index = 0;
 				}
-				matrix4x3_multiply(
+				/* (perf/vita-native-2) matrix4x3_from_orientation then
+				matrix4x3_multiply, as one (the same bits) */
+				matrix4x3_multiply_orientation(
 					&object_nodes[parent_node_index],
-					&object_nodes[node_stack_index],
+					orientation,
 					&object_nodes[node_stack_index]);
 			}
 
@@ -4078,6 +4095,7 @@ void object_compute_node_matrices(
 				break;
 			}
 		}
+		OBJECT_STEP_END();
 	}
 	else
 	{

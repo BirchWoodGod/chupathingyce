@@ -602,6 +602,151 @@ boolean collision_model_test_pill(
 	return return_val;
 }
 
+#ifdef HALO_LINUX
+#include <string.h>
+#include "native_switch.h"
+#include "ptick.h"
+
+void platform_log(const char *format, ...);
+extern unsigned long halo_map_generation;
+
+/* (perf/vita-native-2) the objects' collision models' sphere tests kept:
+collision_bsp_test_sphere is a function of the bsp (tag data: its pointer
+and halo_map_generation), the panes broken (count and bits), the centre and
+the radius alone, so a test asked again with the same bits (a biped that
+stands where it stood beside a crate or a machine that did not move: the
+centre in the model's own space is the same bits) takes the answer the
+first one found. Short answers only; the tick's own thread, not while it
+speculates. HALO_COLLISION_MODEL_MEMO=0 as before, 2 both and compared. */
+#define MODEL_SPHERE_MEMO_WAYS 4
+#define MODEL_SPHERE_MEMO_SETS 64
+#define MODEL_SPHERE_MEMO_LIST 24
+#define MODEL_SPHERE_MEMO_PANE_BYTES 16
+struct model_sphere_memo_entry
+{
+	struct collision_bsp const *bsp;
+	unsigned long generation, used;
+	unsigned long center_bits[3], radius_bits;
+	short pane_count;
+	byte panes[MODEL_SPHERE_MEMO_PANE_BYTES];
+	boolean valid, found;
+	unsigned char surface_count, edge_count, vertex_count, leaf_count;
+	long surface_indices[MODEL_SPHERE_MEMO_LIST];
+	long edge_indices[MODEL_SPHERE_MEMO_LIST];
+	long vertex_indices[MODEL_SPHERE_MEMO_LIST];
+	long leaf_indices[MODEL_SPHERE_MEMO_LIST];
+};
+static struct model_sphere_memo_entry model_sphere_memo[MODEL_SPHERE_MEMO_SETS][MODEL_SPHERE_MEMO_WAYS];
+static unsigned long model_sphere_memo_clock;
+unsigned long model_sphere_memo_census[4]; /* asked, kept answers used, compared, different */
+
+static boolean model_sphere_memo_test(
+	struct collision_bsp const *bsp,
+	short pane_count,
+	byte const *pane_flags,
+	real_point3d const *center,
+	real radius,
+	struct collision_bsp_test_sphere_result *result)
+{
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	unsigned long center_bits[3], radius_bits, slot;
+	short pane_bytes = (short)((pane_count + 7) / 8), way;
+	struct model_sphere_memo_entry *set, *entry;
+	boolean found;
+
+	halo_native_switch("HALO_COLLISION_MODEL_MEMO", &mode, &mode_seen);
+	if (!mode || pane_bytes > MODEL_SPHERE_MEMO_PANE_BYTES || (pane_count && !pane_flags) ||
+		!halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	{
+		return collision_bsp_test_sphere(bsp, pane_count, pane_count ? pane_flags : NULL, center, radius, result);
+	}
+	if (log_on < 0)
+		log_on = getenv("HALO_COLLISION_MODEL_MEMO_LOG") != NULL;
+	memcpy(center_bits, center, sizeof(center_bits));
+	memcpy(&radius_bits, &radius, sizeof(radius_bits));
+	slot = ((unsigned long)(__SIZE_TYPE__)bsp >> 2) * 2654435761UL ^ center_bits[0] * 40503UL ^ center_bits[1] * 9973UL ^
+		center_bits[2] * 31337UL ^ radius_bits;
+	set = model_sphere_memo[(slot ^ (slot >> 16)) % MODEL_SPHERE_MEMO_SETS];
+	entry = &set[0];
+	for (way = 0; way < MODEL_SPHERE_MEMO_WAYS; way++)
+	{
+		struct model_sphere_memo_entry *candidate = &set[way];
+
+		if (candidate->valid && candidate->bsp == bsp && candidate->generation == halo_map_generation &&
+			!memcmp(candidate->center_bits, center_bits, sizeof(center_bits)) && candidate->radius_bits == radius_bits &&
+			candidate->pane_count == pane_count && (!pane_bytes || !memcmp(candidate->panes, pane_flags, pane_bytes)))
+		{
+			entry = candidate;
+			break;
+		}
+		if (!candidate->valid ? entry->valid : (entry->valid && candidate->used < entry->used))
+			entry = candidate;
+	}
+	entry->used = ++model_sphere_memo_clock;
+	model_sphere_memo_census[0]++;
+	if (log_on && (model_sphere_memo_census[0] & 0xffff) == 0)
+		platform_log("model sphere memo: %lu asked, %lu answered from what was kept, %lu compared, %lu different",
+			model_sphere_memo_census[0], model_sphere_memo_census[1], model_sphere_memo_census[2], model_sphere_memo_census[3]);
+	if (way < MODEL_SPHERE_MEMO_WAYS)
+	{
+		model_sphere_memo_census[1]++;
+		if (mode == 2)
+		{
+			found = collision_bsp_test_sphere(bsp, pane_count, pane_count ? pane_flags : NULL, center, radius, result);
+			model_sphere_memo_census[2]++;
+			if ((found != entry->found || result->surface_count != entry->surface_count || result->edge_count != entry->edge_count ||
+				result->vertex_count != entry->vertex_count || result->leaf_count != entry->leaf_count ||
+				memcmp(result->surface_indices, entry->surface_indices, entry->surface_count * sizeof(long)) ||
+				memcmp(result->edge_indices, entry->edge_indices, entry->edge_count * sizeof(long)) ||
+				memcmp(result->vertex_indices, entry->vertex_indices, entry->vertex_count * sizeof(long)) ||
+				memcmp(result->leaf_indices, entry->leaf_indices, entry->leaf_count * sizeof(long))) &&
+				model_sphere_memo_census[3]++ < 8)
+			{
+				platform_log("model sphere memo: a kept answer differs (%lu of %lu compared)", model_sphere_memo_census[3], model_sphere_memo_census[2]);
+			}
+			return found;
+		}
+		result->surface_count = entry->surface_count;
+		result->edge_count = entry->edge_count;
+		result->vertex_count = entry->vertex_count;
+		result->leaf_count = entry->leaf_count;
+		memcpy(result->surface_indices, entry->surface_indices, entry->surface_count * sizeof(long));
+		memcpy(result->edge_indices, entry->edge_indices, entry->edge_count * sizeof(long));
+		memcpy(result->vertex_indices, entry->vertex_indices, entry->vertex_count * sizeof(long));
+		memcpy(result->leaf_indices, entry->leaf_indices, entry->leaf_count * sizeof(long));
+		return entry->found;
+	}
+	found = collision_bsp_test_sphere(bsp, pane_count, pane_count ? pane_flags : NULL, center, radius, result);
+	entry->valid = FALSE;
+	if (result->surface_count >= 0 && result->surface_count <= MODEL_SPHERE_MEMO_LIST &&
+		result->edge_count >= 0 && result->edge_count <= MODEL_SPHERE_MEMO_LIST &&
+		result->vertex_count >= 0 && result->vertex_count <= MODEL_SPHERE_MEMO_LIST &&
+		result->leaf_count >= 0 && result->leaf_count <= MODEL_SPHERE_MEMO_LIST)
+	{
+		entry->bsp = bsp;
+		entry->generation = halo_map_generation;
+		memcpy(entry->center_bits, center_bits, sizeof(center_bits));
+		entry->radius_bits = radius_bits;
+		entry->pane_count = pane_count;
+		memset(entry->panes, 0, sizeof(entry->panes));
+		if (pane_bytes)
+			memcpy(entry->panes, pane_flags, pane_bytes);
+		entry->found = found;
+		entry->surface_count = (unsigned char)result->surface_count;
+		entry->edge_count = (unsigned char)result->edge_count;
+		entry->vertex_count = (unsigned char)result->vertex_count;
+		entry->leaf_count = (unsigned char)result->leaf_count;
+		memcpy(entry->surface_indices, result->surface_indices, result->surface_count * sizeof(long));
+		memcpy(entry->edge_indices, result->edge_indices, result->edge_count * sizeof(long));
+		memcpy(entry->vertex_indices, result->vertex_indices, result->vertex_count * sizeof(long));
+		memcpy(entry->leaf_indices, result->leaf_indices, result->leaf_count * sizeof(long));
+		entry->valid = TRUE;
+	}
+	return found;
+}
+#endif
+
 boolean collision_model_get_features_in_sphere(
 		const struct collision_model_instance *instance,
 		const real_point3d *center,
@@ -670,6 +815,15 @@ boolean collision_model_get_features_in_sphere(
 
 					scaled_radius = inverted_matrix.scale * radius;
 
+#ifdef HALO_LINUX
+					if (model_sphere_memo_test(
+						collision_bsp,
+						pane_count,
+						pane_flags,
+						&transformed_center,
+						scaled_radius,
+						&result))
+#else
 					if (collision_bsp_test_sphere(
 						collision_bsp,
 						pane_count,
@@ -677,6 +831,7 @@ boolean collision_model_get_features_in_sphere(
 						&transformed_center,
 						scaled_radius,
 						&result))
+#endif
 					{
 #ifdef HALO_LINUX
 						if (apart)

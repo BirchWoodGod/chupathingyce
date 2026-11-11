@@ -49,6 +49,7 @@ is used for. No Bungie text is kept here.
 #include "devices/device_definitions.h"
 #include "h2_bloom.h"
 #include "h2_cache.h"
+#include "h2_render_only.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
 #include "h2_ai.h"
@@ -4506,6 +4507,8 @@ when none is so named) */
 	/* the level's own map, open while it is played (its text, its
 	cinematics' animations) */
 	h2_scripts_runtime_cache_open();
+	/* (its models' render-only nodes: h2_render_only.c) */
+	h2_render_only_map_loaded(h2_scripts_cache());
 	/* (a campaign level's AI dialogue, read from that map: h2_dialogue.c) */
 	h2_dialogue_map_loaded(h2_scripts_globals.map_name);
 	/* (and what its walk over every model's and voice's tag inflated let go,

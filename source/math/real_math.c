@@ -2443,12 +2443,93 @@ void quaternion_to_angle_and_vector(
 	return;
 }
 
+#if defined(HALO_LINUX) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#include "native_switch.h"
+
+void platform_log(const char *format, ...);
+
+/* (perf/vita-native-2) HALO_NEON_QUAT: 1 (default) the blend below, 0 the
+scalar code, 2 both (the scalar answer kept, a difference counted) */
+static int quaternion_neon_mode = -1;
+static unsigned long quaternion_neon_mode_seen;
+static unsigned long quaternion_neon_census[2];
+
+/* quaternions_interpolate then quaternion_normalize, four lanes at a time:
+the products lane by lane as the scalar code's, the sums of four in its
+order (((a + b) + c) + d, from the lanes), the square root and the division
+the scalar unit's; NEON's multiplies and adds round each step (no fused
+multiply-add on the Cortex-A9), its flush to zero the scalar unit's too when
+FPSCR.FZ is set (matrix_math.c logs it) */
+static void quaternions_interpolate_and_normalize_neon(
+	real_quaternion const *q0,
+	real_quaternion const *q1,
+	real t,
+	real_quaternion *result)
+{
+	float32x4_t a = vld1q_f32(&q0->v.i);
+	float32x4_t b = vld1q_f32(&q1->v.i);
+	float32x4_t products = vmulq_f32(a, b);
+	real v = 1.f-t;
+	real dot = vgetq_lane_f32(products, 0) + vgetq_lane_f32(products, 1);
+	float32x4_t r, squares;
+	real magnitude_squared;
+
+	dot = dot + vgetq_lane_f32(products, 2);
+	dot = dot + vgetq_lane_f32(products, 3);
+	if (dot < 0.f)
+	{
+		t = -t;
+	}
+	r = vaddq_f32(vmulq_n_f32(a, v), vmulq_n_f32(b, t));
+	squares = vmulq_f32(r, r);
+	magnitude_squared = vgetq_lane_f32(squares, 0) + vgetq_lane_f32(squares, 1);
+	magnitude_squared = magnitude_squared + vgetq_lane_f32(squares, 2);
+	magnitude_squared = magnitude_squared + vgetq_lane_f32(squares, 3);
+	if (magnitude_squared > 0.f)
+	{
+		real one_over_magnitude = reciprocal_square_root(magnitude_squared);
+
+		vst1q_f32(&result->v.i, vmulq_n_f32(r, one_over_magnitude));
+	}
+	else
+	{
+		set_real_quaternion(result, 0.f, 0.f, 0.f, 1.f);
+	}
+}
+#endif
+
 void quaternions_interpolate_and_normalize(
 	real_quaternion const *q0,
 	real_quaternion const *q1,
 	real t,
 	real_quaternion *result)
 {
+#if defined(HALO_LINUX) && defined(__ARM_NEON)
+	halo_native_switch("HALO_NEON_QUAT", &quaternion_neon_mode, &quaternion_neon_mode_seen);
+	if (quaternion_neon_mode == 1)
+	{
+		quaternions_interpolate_and_normalize_neon(q0, q1, t, result);
+		return;
+	}
+	if (quaternion_neon_mode == 2)
+	{
+		real_quaternion neon_result;
+
+		quaternions_interpolate_and_normalize_neon(q0, q1, t, &neon_result);
+		quaternions_interpolate(q0, q1, t, result);
+		quaternion_normalize(result);
+		quaternion_neon_census[0]++;
+		if (memcmp(&neon_result, result, sizeof(neon_result)) && quaternion_neon_census[1]++ < 8)
+			platform_log("neon quaternion: a difference (%lu of %lu compared): scalar %08x %08x %08x %08x, neon %08x %08x %08x %08x",
+				quaternion_neon_census[1], quaternion_neon_census[0],
+				((unsigned const *)result)[0], ((unsigned const *)result)[1], ((unsigned const *)result)[2], ((unsigned const *)result)[3],
+				((unsigned const *)&neon_result)[0], ((unsigned const *)&neon_result)[1], ((unsigned const *)&neon_result)[2], ((unsigned const *)&neon_result)[3]);
+		if ((quaternion_neon_census[0] & 0x3ffff) == 0)
+			platform_log("neon quaternion: %lu compared, %lu different", quaternion_neon_census[0], quaternion_neon_census[1]);
+		return;
+	}
+#endif
 	quaternions_interpolate(q0, q1, t, result);
 	quaternion_normalize(result);
 	return;

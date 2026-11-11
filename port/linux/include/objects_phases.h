@@ -24,6 +24,8 @@ a light's reconnect) is taken out of the outer one. The phases:
 	functions	function values, exports and change colours
 	create		objects made and deleted (object_new, object_delete_recursive)
 	object		object_update's own (and objects_update's walks, as "loop")
+	anim, prep, tree	inside nodes (taken out of it): the animation's orientations and
+			overlays, the type's preprocess (aiming, blends), the matrix tree
 
 Hooks cost one byte test when the profile is off. Called on the tick thread
 only while objects_update runs; another thread's calls are not counted. */
@@ -43,6 +45,12 @@ enum
 	_objects_phase_damage,
 	_objects_phase_functions,
 	_objects_phase_create,
+	/* (perf/vita-native-2) inside nodes: the animation's orientations
+	(and the overlays), the type's preprocess (a unit's aiming and
+	blends), the matrix tree (interpolation and the products) */
+	_objects_phase_nodes_anim,
+	_objects_phase_nodes_prep,
+	_objects_phase_nodes_tree,
 	NUMBER_OF_OBJECTS_PHASES
 };
 

@@ -153,6 +153,15 @@ symbols in this file:
 #include "models/models.h"
 #include "models/model_definitions.h"
 #include "objects/objects.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+#include "h2_render_only.h"
+#include "native_switch.h"
+#define RENDER_ONLY_SKIPPED(node_index) \
+	(h2_render_only_skip_mask && (node_index) > 0 && (node_index) < 64 && \
+	(h2_render_only_skip_mask >> (node_index) & 1) && halo_epoch_mutator_alone_inline() && \
+	(h2_render_only_census[2]++, 1))
+#endif
 
 /* ---------- constants */
 
@@ -852,12 +861,135 @@ void animation_get_root_velocity(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/vita-native-2) a base animation's frame decoded once: the
+orientations animation_get_node_orientations gives are a function of the
+animation (its data: the pointer and halo_map_generation), the frame and
+whether compression is on, given a model it fits - so a frame asked again
+(71% of Cairo's: units playing the same animations, the root's lookups)
+takes a copy of what the first decode gave. Four-way sets; the tick's own
+thread; not kept while render-only nodes are skipped (h2_render_only.c).
+HALO_ANIMATION_FRAME_MEMO=0 as before, 2 both and compared. */
+#define FRAME_MEMO_WAYS 4
+#define FRAME_MEMO_SETS 128
+/* (the frames' orientations in a ring, each at its own length: 384 KB, ~300
+frames of Cairo's ~39 nodes; an entry's are good while the ring has not
+come round over them. Static: not the Vita's tight C heap) */
+#define FRAME_MEMO_POOL 12288
+static void animation_get_node_orientations_body(
+	struct model const *model,
+	struct animation const *animation,
+	short frame_index,
+	struct real_orientation *node_orientations);
+static struct frame_memo_entry
+{
+	struct animation const *animation;
+	unsigned long generation, used;
+	unsigned long pool_at; /* (its first orientation's place in all the ring has written) */
+	short frame_index;
+	boolean compression, valid;
+} frame_memo[FRAME_MEMO_SETS][FRAME_MEMO_WAYS];
+static struct real_orientation frame_memo_pool[FRAME_MEMO_POOL];
+static unsigned long frame_memo_clock, frame_memo_pool_head;
+unsigned long frame_memo_census[4]; /* asked, answered from what was kept, compared, different */
+
 void animation_get_node_orientations(
 	struct model const *model,
 	struct animation const *animation,
 	short frame_index,
 	struct real_orientation *node_orientations)
 {
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	struct frame_memo_entry *set, *entry;
+	unsigned long slot;
+	short way, count;
+
+	halo_native_switch("HALO_ANIMATION_FRAME_MEMO", &mode, &mode_seen);
+	count = animation->node_count;
+	/* (the decode's own case: a base animation that fits the model, its frame there) */
+	if (!mode || count <= 0 || count > MAXIMUM_NODES_PER_ANIMATION || !halo_epoch_mutator_alone_inline() ||
+		!(animation->type==_animation_base &&
+			(!model ||
+				((!animation->node_list_checksum || animation->node_list_checksum==model->node_list_checksum || !model->node_list_checksum) &&
+				model->nodes.count==animation->node_count)) &&
+			animation_frame_valid(animation, frame_index, TRUE)))
+	{
+		animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+		return;
+	}
+	if (log_on < 0)
+		log_on = getenv("HALO_ANIMATION_FRAME_MEMO_LOG") != NULL;
+	slot = ((unsigned long)(__SIZE_TYPE__)animation >> 2) * 2654435761UL ^ (unsigned long)(unsigned short)frame_index * 40503UL;
+	set = frame_memo[(slot ^ (slot >> 15)) % FRAME_MEMO_SETS];
+	entry = &set[0];
+	for (way = 0; way < FRAME_MEMO_WAYS; way++)
+	{
+		struct frame_memo_entry *candidate = &set[way];
+
+		if (candidate->valid && frame_memo_pool_head - candidate->pool_at > FRAME_MEMO_POOL - (unsigned long)count)
+			candidate->valid = FALSE;
+		if (candidate->valid && candidate->animation == animation && candidate->frame_index == frame_index &&
+			candidate->generation == halo_map_generation && candidate->compression == hs_model_animation_compression_enabled)
+		{
+			entry = candidate;
+			break;
+		}
+		if (!candidate->valid ? entry->valid : (entry->valid && candidate->used < entry->used))
+			entry = candidate;
+	}
+	entry->used = ++frame_memo_clock;
+	frame_memo_census[0]++;
+	if (log_on && (frame_memo_census[0] & 0xffff) == 0)
+		platform_log("animation frame memo: %lu asked, %lu answered from what was kept, %lu compared, %lu different",
+			frame_memo_census[0], frame_memo_census[1], frame_memo_census[2], frame_memo_census[3]);
+	if (way < FRAME_MEMO_WAYS)
+	{
+		frame_memo_census[1]++;
+		if (mode == 2)
+		{
+			animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+			frame_memo_census[2]++;
+			if (memcmp(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations)) &&
+				frame_memo_census[3]++ < 8)
+				platform_log("animation frame memo: a kept frame differs (%lu of %lu compared)", frame_memo_census[3], frame_memo_census[2]);
+			return;
+		}
+		memcpy(node_orientations, &frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], count * sizeof(*node_orientations));
+		return;
+	}
+	animation_get_node_orientations_body(model, animation, frame_index, node_orientations);
+	if (h2_render_only_skip_mask)
+		return;
+	/* (the ring's count kept far from the wrap of an unsigned long: all let go, from the start) */
+	if (frame_memo_pool_head > 0x40000000UL)
+	{
+		memset(frame_memo, 0, sizeof(frame_memo));
+		frame_memo_pool_head = 0;
+	}
+	/* (contiguous in the ring: past its end, from its start) */
+	if (frame_memo_pool_head % FRAME_MEMO_POOL + (unsigned long)count > FRAME_MEMO_POOL)
+		frame_memo_pool_head += FRAME_MEMO_POOL - frame_memo_pool_head % FRAME_MEMO_POOL;
+	entry->pool_at = frame_memo_pool_head;
+	frame_memo_pool_head += (unsigned long)count;
+	entry->animation = animation;
+	entry->generation = halo_map_generation;
+	entry->frame_index = frame_index;
+	entry->compression = hs_model_animation_compression_enabled;
+	memcpy(&frame_memo_pool[entry->pool_at % FRAME_MEMO_POOL], node_orientations, count * sizeof(*node_orientations));
+	entry->valid = TRUE;
+}
+
+static void animation_get_node_orientations_body(
+#else
+void animation_get_node_orientations(
+#endif
+	struct model const *model,
+	struct animation const *animation,
+	short frame_index,
+	struct real_orientation *node_orientations)
+{
+
 	/* port: and a node count the engine's arrays hold, and frame data inside
 	the animation's data (a map's counts and offsets; without a model, a
 	first-person weapon's, nothing else checked the count) */
@@ -1916,6 +2048,7 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 	struct aiming_frame_block *block;
 	unsigned long slot, rotation_flags = 0;
 	short node_index, rotation_index = 0;
+	unsigned long long skip_mask;
 
 	if (!aiming_keyframe_cache_mode() || !aiming_frame_blocks_on() || aiming_ab_off || !halo_epoch_mutator_alone_inline())
 		return NULL;
@@ -1931,6 +2064,9 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 		return block;
 	block->valid = 0;
 	memset(block->kept, 0, sizeof(block->kept));
+	/* (perf/vita-native-2) a block is every object's: decoded whole */
+	skip_mask = h2_render_only_skip_mask;
+	h2_render_only_skip_mask = 0;
 	for (node_index = 0; node_index<animation->node_count; node_index++)
 	{
 		if (!(node_index&(LONG_BITS-1)))
@@ -1940,7 +2076,10 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 			real_quaternion *rotation;
 
 			if (rotation_index >= AIMING_FRAME_ROTATIONS)
+			{
+				h2_render_only_skip_mask = skip_mask;
 				return NULL;
+			}
 			rotation = &block->rotation[rotation_index];
 			animation_get_keyframe_rotation(animation, (real)frame, rotation_index, node_index, rotation);
 			if (!(rotation->v.i == 0.0f && rotation->v.j == 0.0f && rotation->v.k == 0.0f && rotation->w == 1.0f))
@@ -1949,6 +2088,7 @@ static struct aiming_frame_block const *aiming_frame_block_get(
 		}
 		rotation_flags >>= 1;
 	}
+	h2_render_only_skip_mask = skip_mask;
 	block->animation = animation;
 	block->frame = frame;
 	block->generation = halo_map_generation;
@@ -1996,6 +2136,82 @@ static __inline void aiming_frame_rotation(
 the frame blocks off and on in turn, each way timed */
 static int aiming_ab_off;
 unsigned long long vita_host_time_us(void) __attribute__((weak));
+
+/* (perf/vita-native-2) the aiming screens' blends kept: what an aiming
+screen does to a node - the product of its four frames' rotations blended
+(quaternions_multiply'd onto the node's) and its translations' blend (added
+to the node's) - is a function of the animation, the bounds, the yaw and
+the pitch alone, so a screen asked again with the same bits (58% of them in
+Cairo's fights, a third at 0,0) applies what the first one worked out, in
+the same order with the same operations: the same bits. The tick's own
+thread only; one worked out while render-only nodes are skipped is not kept
+(h2_render_only.c). HALO_AIMING_MEMO=0 as before, 2 both and compared. */
+#define AIMING_MEMO_WAYS 4
+#define AIMING_MEMO_SETS 32
+#define AIMING_MEMO_ROTATIONS 40
+#define AIMING_MEMO_TRANSLATIONS 16
+struct aiming_memo_entry
+{
+	struct animation const *animation;
+	struct animation_aiming_screen_bounds const *bounds;
+	unsigned long generation;
+	unsigned long yaw_bits, pitch_bits;
+	unsigned long used;
+	short valid;
+	short reached; /* (1 the body's loop ran, 2 more than the entry holds) */
+	short rotation_count, translation_count;
+	unsigned char rotation_node[AIMING_MEMO_ROTATIONS];
+	unsigned char translation_node[AIMING_MEMO_TRANSLATIONS];
+	real_quaternion rotation[AIMING_MEMO_ROTATIONS];
+	real_vector3d translation[AIMING_MEMO_TRANSLATIONS];
+};
+/* (static, not the C heap's: the Vita's C heap is the tight one) */
+static struct aiming_memo_entry aiming_memo[AIMING_MEMO_SETS][AIMING_MEMO_WAYS];
+static unsigned long aiming_memo_clock;
+static struct aiming_memo_entry *aiming_memo_record;
+static unsigned long aiming_memo_census[4]; /* asked, kept answers used, compared, different */
+
+static int aiming_memo_mode(void)
+{
+	static int mode = -1;
+	static unsigned long seen;
+
+	halo_native_switch("HALO_AIMING_MEMO", &mode, &seen);
+	return mode;
+}
+
+static void aiming_memo_apply(
+	struct aiming_memo_entry const *entry,
+	struct real_orientation *node_orientations)
+{
+	short r = 0, t = 0;
+
+	/* (the body's order: a node's rotation, then its translation, node by node) */
+	while (r < entry->rotation_count || t < entry->translation_count)
+	{
+		short node = r < entry->rotation_count ? entry->rotation_node[r] : 0x7fff;
+
+		if (t < entry->translation_count && entry->translation_node[t] < node)
+			node = entry->translation_node[t];
+		if (r < entry->rotation_count && entry->rotation_node[r] == node)
+		{
+			struct real_orientation *orientation = &node_orientations[node];
+
+			quaternions_multiply(&entry->rotation[r], &orientation->rotation, &orientation->rotation);
+			r++;
+		}
+		if (t < entry->translation_count && entry->translation_node[t] == node)
+		{
+			struct real_orientation *orientation = &node_orientations[node];
+
+			orientation->translation.x += entry->translation[t].i;
+			orientation->translation.y += entry->translation[t].j;
+			orientation->translation.z += entry->translation[t].k;
+			t++;
+		}
+	}
+}
+
 static void aiming_screen_apply_body(
 	struct animation const *animation,
 	struct animation_aiming_screen_bounds const *aiming_screen_bounds,
@@ -2034,6 +2250,88 @@ void aiming_screen_apply(
 			platform_log("aiming A/B: blocks off %.2f us an aiming screen (%lu), on %.2f us (%lu)",
 				count[0] ? (double)spent[0] / count[0] : 0.0, count[0], count[1] ? (double)spent[1] / count[1] : 0.0, count[1]);
 		return;
+	}
+	{
+		int mode = aiming_memo_mode();
+
+		if (mode && animation->node_count <= MAXIMUM_NODES_PER_ANIMATION && halo_epoch_mutator_alone_inline())
+		{
+			unsigned long yaw_bits, pitch_bits, slot;
+			struct aiming_memo_entry *entry;
+
+			{
+				memcpy(&yaw_bits, &yaw, sizeof(yaw_bits));
+				memcpy(&pitch_bits, &pitch, sizeof(pitch_bits));
+				slot = ((unsigned long)(__SIZE_TYPE__)animation >> 2) * 2654435761UL ^ yaw_bits * 40503UL ^ pitch_bits * 9973UL;
+				{
+					struct aiming_memo_entry *set = aiming_memo[(slot ^ (slot >> 15)) % AIMING_MEMO_SETS];
+					short way;
+
+					/* (a set of four: the one asked with these, else the least lately used) */
+					entry = &set[0];
+					for (way = 0; way < AIMING_MEMO_WAYS; way++)
+					{
+						struct aiming_memo_entry *candidate = &set[way];
+
+						if (candidate->valid && candidate->animation == animation && candidate->yaw_bits == yaw_bits &&
+							candidate->pitch_bits == pitch_bits && candidate->bounds == aiming_screen_bounds)
+						{
+							entry = candidate;
+							break;
+						}
+						if (!candidate->valid ? entry->valid : (entry->valid && candidate->used < entry->used))
+							entry = candidate;
+					}
+				}
+				entry->used = ++aiming_memo_clock;
+				aiming_memo_census[0]++;
+				if ((aiming_memo_census[0] & 0x3fff) == 0 && getenv("HALO_AIMING_MEMO_LOG"))
+					platform_log("aiming memo: %lu asked, %lu answered from what was kept", aiming_memo_census[0], aiming_memo_census[1]);
+				if (entry->valid && entry->animation == animation && entry->bounds == aiming_screen_bounds &&
+					entry->generation == halo_map_generation && entry->yaw_bits == yaw_bits && entry->pitch_bits == pitch_bits)
+				{
+					aiming_memo_census[1]++;
+					if (mode == 2)
+					{
+						struct real_orientation kept[MAXIMUM_NODES_PER_ANIMATION];
+
+						memcpy(kept, node_orientations, animation->node_count * sizeof(*kept));
+						aiming_memo_apply(entry, kept);
+						aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+						aiming_memo_census[2]++;
+						if (memcmp(kept, node_orientations, animation->node_count * sizeof(*kept)) && aiming_memo_census[3]++ < 8)
+							platform_log("aiming memo: a kept blend differs (%lu of %lu compared)", aiming_memo_census[3], aiming_memo_census[2]);
+						if (aiming_memo_census[2] % 100000 == 0)
+							platform_log("aiming memo check: %lu compared, %lu different", aiming_memo_census[2], aiming_memo_census[3]);
+						return;
+					}
+					aiming_memo_apply(entry, node_orientations);
+					return;
+				}
+				if (h2_render_only_skip_mask)
+				{
+					aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+					return;
+				}
+				entry->valid = 0;
+				entry->reached = 0;
+				entry->rotation_count = entry->translation_count = 0;
+				aiming_memo_record = entry;
+				aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
+				aiming_memo_record = NULL;
+				/* (a screen that changed nothing - its frames not there - is worked out each time) */
+				if (entry->reached == 1)
+				{
+					entry->animation = animation;
+					entry->bounds = aiming_screen_bounds;
+					entry->generation = halo_map_generation;
+					entry->yaw_bits = yaw_bits;
+					entry->pitch_bits = pitch_bits;
+					entry->valid = 1;
+				}
+				return;
+			}
+		}
 	}
 	aiming_screen_apply_body(animation, aiming_screen_bounds, yaw, pitch, node_orientations);
 }
@@ -2181,6 +2479,10 @@ void aiming_screen_apply(
 	data11 = animation_get_frame_data(animation, frame_index11);
 	rotation_index = 0;
 	translation_index = 0;
+#ifdef HALO_LINUX
+	if (aiming_memo_record)
+		aiming_memo_record->reached = 1;
+#endif
 
 	for (node_index = 0; node_index<animation->node_count; node_index++)
 	{
@@ -2233,6 +2535,18 @@ void aiming_screen_apply(
 			quaternions_interpolate_and_normalize(&rotation00, &rotation10, yaw_fraction, &yaw_rotation0);
 			quaternions_interpolate_and_normalize(&rotation01, &rotation11, yaw_fraction, &yaw_rotation1);
 			quaternions_interpolate_and_normalize(&yaw_rotation0, &yaw_rotation1, pitch_fraction, &rotation);
+#ifdef HALO_LINUX
+			if (aiming_memo_record)
+			{
+				if (aiming_memo_record->rotation_count < AIMING_MEMO_ROTATIONS)
+				{
+					aiming_memo_record->rotation_node[aiming_memo_record->rotation_count] = (unsigned char)node_index;
+					aiming_memo_record->rotation[aiming_memo_record->rotation_count++] = rotation;
+				}
+				else
+					aiming_memo_record->reached = 2;
+			}
+#endif
 			quaternions_multiply(&rotation, &orientation->rotation, &orientation->rotation);
 		}
 		rotation_flags >>= 1;
@@ -2265,6 +2579,33 @@ void aiming_screen_apply(
 				data11 += sizeof(real_point3d);
 			}
 
+#ifdef HALO_LINUX
+			/* (the same sums, each worked out before it is added: kept by the memo above) */
+			{
+				real dx = (translation01.x*inverse_yaw_fraction+translation11.x*yaw_fraction)*pitch_fraction+
+					(translation00.x*inverse_yaw_fraction+translation10.x*yaw_fraction)*inverse_pitch_fraction;
+				real dy = (translation01.y*inverse_yaw_fraction+translation11.y*yaw_fraction)*pitch_fraction+
+					(translation00.y*inverse_yaw_fraction+translation10.y*yaw_fraction)*inverse_pitch_fraction;
+				real dz = (translation00.z*inverse_yaw_fraction+translation10.z*yaw_fraction)*inverse_pitch_fraction+
+					(translation01.z*inverse_yaw_fraction+translation11.z*yaw_fraction)*pitch_fraction;
+
+				if (aiming_memo_record)
+				{
+					if (aiming_memo_record->translation_count < AIMING_MEMO_TRANSLATIONS)
+					{
+						aiming_memo_record->translation_node[aiming_memo_record->translation_count] = (unsigned char)node_index;
+						aiming_memo_record->translation[aiming_memo_record->translation_count].i = dx;
+						aiming_memo_record->translation[aiming_memo_record->translation_count].j = dy;
+						aiming_memo_record->translation[aiming_memo_record->translation_count++].k = dz;
+					}
+					else
+						aiming_memo_record->reached = 2;
+				}
+				orientation->translation.x += dx;
+				orientation->translation.y += dy;
+				orientation->translation.z += dz;
+			}
+#else
 			orientation->translation.x +=
 				(translation01.x*inverse_yaw_fraction+translation11.x*yaw_fraction)*pitch_fraction+
 				(translation00.x*inverse_yaw_fraction+translation10.x*yaw_fraction)*inverse_pitch_fraction;
@@ -2274,6 +2615,7 @@ void aiming_screen_apply(
 			orientation->translation.z +=
 				(translation00.z*inverse_yaw_fraction+translation10.z*yaw_fraction)*inverse_pitch_fraction+
 				(translation01.z*inverse_yaw_fraction+translation11.z*yaw_fraction)*pitch_fraction;
+#endif
 		}
 		translation_flags >>= 1;
 	}
@@ -2458,6 +2800,16 @@ static void animation_get_keyframe_rotation(
 	short node_index,
 	real_quaternion *rotation)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		rotation->v.i = rotation->v.j = rotation->v.k = 0.0f;
+		rotation->w = 1.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	struct compressed_quaternion_6byte const *default_rotations;
@@ -2606,6 +2958,15 @@ static void animation_get_keyframe_translation(
 	short node_index,
 	real_point3d *translation)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		translation->x = translation->y = translation->z = 0.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	real_point3d const *default_translations;
@@ -2745,6 +3106,15 @@ static void animation_get_keyframe_scale(
 	short node_index,
 	real *scale)
 {
+#ifdef HALO_LINUX
+	/* (perf/vita-native-2) a render-only node of an object not drawn: not
+	decoded (h2_render_only.c; an identity, which no cache here keeps) */
+	if (RENDER_ONLY_SKIPPED(node_index))
+	{
+		*scale = 1.0f;
+		return;
+	}
+#endif
 	byte *data = tag_data_get_pointer(&animation->data, animation->compressed_data_offset, 0);
 	struct compressed_animation_header const *header = (struct compressed_animation_header const *)data;
 	real const *default_scales;
