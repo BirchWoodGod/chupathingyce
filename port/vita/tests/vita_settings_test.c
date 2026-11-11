@@ -6331,7 +6331,8 @@ int main(void)
 		"(All async, after a restart), battery saver in menus (On), faster shaders (On, after a restart), Halo 2 materials (Full)");
 	{
 		/* Halo 2 materials: Cheap in the environment and settings.txt at once,
-		live, the profile kept; settings.txt brings it back at the next start */
+		live; a profile row now (Performance sets Cheap), so by hand it makes the profile
+		Custom; settings.txt brings it back at the next start */
 		unsigned long generation = halo_settings_generation;
 
 		check(to_line("Halo 2 materials") && strstr(menu, "\n\x05" "Halo 2 maps: bumps and shine (Cheap: faster)\n") &&
@@ -6339,8 +6340,8 @@ int main(void)
 		press(VITA_BUTTON_RIGHT);
 		check(getenv("HALO_H2_MATERIALS") && !strcmp(getenv("HALO_H2_MATERIALS"), "cheap") &&
 			halo_settings_generation != generation && strstr(file_text(SETTINGS_FILE), "HALO_H2_MATERIALS=cheap\n") &&
-			!restart_pending && !strcmp(settings[0].names[settings[0].choice], "Balanced"),
-			"Halo 2 materials Cheap: in the environment and settings.txt, live, the profile kept");
+			!restart_pending && !strcmp(settings[0].names[settings[0].choice], "Custom"),
+			"Halo 2 materials Cheap: in the environment and settings.txt, live, the profile Custom (a profile row)");
 		setting_named("HALO_H2_MATERIALS")->choice = 0;
 		unsetenv("HALO_H2_MATERIALS");
 		vita_settings_load();
@@ -6349,6 +6350,7 @@ int main(void)
 		press(VITA_BUTTON_LEFT);
 		check(!strcmp(getenv("HALO_H2_MATERIALS"), "full") && strstr(file_text(SETTINGS_FILE), "HALO_H2_MATERIALS=full\n"),
 			"... and Full again");
+		check(!strcmp(settings[0].names[settings[0].choice], "Balanced"), "... and the profile Balanced again");
 		to_line("Scenery updates");
 	}
 	press(VITA_BUTTON_LEFT);
