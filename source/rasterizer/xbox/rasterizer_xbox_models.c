@@ -152,11 +152,11 @@ void halo_model_part_profile_report(unsigned long frames)
 {
 	if (model_part_profile_on > 0 && frames)
 	{
-		platform_log("texture binds (all passes, a frame): rasterizer_set_texture %.1f calls %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
-			(double)halo_texture_bind_counts[0] / frames, halo_texture_bind_us[0] / 1000.0 / frames,
-			model_part_profile_us[5] / 1000.0 / frames,
-			halo_texture_bind_us[1] / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
-			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] / 1000.0 / frames,
+		platform_log("texture binds (all passes, a frame; times from 1 bind in 16, x16): rasterizer_set_texture %.1f calls %.2f ms (model parts' %.2f) | by bitmap %.2f ms: %.1f bound already this frame, %.1f looked up (streamed path %.2f ms: %.1f resident outside the cache, %.1f other)",
+			(double)halo_texture_bind_counts[0] / frames, halo_texture_bind_us[0] * 16 / 1000.0 / frames,
+			model_part_profile_us[5] * 16 / 1000.0 / frames,
+			halo_texture_bind_us[1] * 16 / 1000.0 / frames, (double)halo_texture_bind_counts[1] / frames,
+			(double)halo_texture_bind_counts[2] / frames, halo_texture_bind_us[2] * 16 / 1000.0 / frames,
 			(double)halo_texture_bind_counts[3] / frames, (double)halo_texture_bind_counts[4] / frames);
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		{

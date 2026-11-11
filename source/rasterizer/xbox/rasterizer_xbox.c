@@ -2381,6 +2381,24 @@ unsigned char halo_texture_bind_profile;
 unsigned long long halo_texture_bind_us[3];
 unsigned long halo_texture_bind_counts[5];
 #define TEXTURE_BIND_PROFILE_ON() (halo_texture_bind_profile && halo_fine_render_on)
+/* (the times are taken for one top-level bind in 16, each clock read being
+a 0.7 us system call on the Vita - timing every bind measured mostly the
+clock; the report multiplies them by 16. The counts are every bind's.) */
+#define TEXTURE_BIND_SAMPLE 16
+static unsigned long texture_bind_sample_counter;
+static int texture_bind_depth;
+static boolean texture_bind_sampled;
+#define TEXTURE_BIND_TIMED() (TEXTURE_BIND_PROFILE_ON() && texture_bind_sampled)
+static void texture_bind_enter(void)
+{
+	if (!texture_bind_depth++)
+		texture_bind_sampled = ++texture_bind_sample_counter % TEXTURE_BIND_SAMPLE == 0;
+}
+static void texture_bind_leave(void)
+{
+	if (!--texture_bind_depth)
+		texture_bind_sampled = FALSE;
+}
 #endif
 
 static boolean rasterizer_set_texture_bitmap_data_inner(
@@ -2407,10 +2425,15 @@ boolean rasterizer_set_texture_bitmap_data(
 #ifdef HALO_LINUX
 	if (TEXTURE_BIND_PROFILE_ON())
 	{
-		unsigned long long from = halo_fine_render_now();
-		boolean result = rasterizer_set_texture_bitmap_data_inner(stage, bitmap);
+		unsigned long long from;
+		boolean result;
 
-		halo_texture_bind_us[1] += halo_fine_render_now() - from;
+		texture_bind_enter();
+		from = texture_bind_sampled ? halo_fine_render_now() : 0;
+		result = rasterizer_set_texture_bitmap_data_inner(stage, bitmap);
+		if (from)
+			halo_texture_bind_us[1] += halo_fine_render_now() - from;
+		texture_bind_leave();
 		return result;
 	}
 #endif
@@ -2476,14 +2499,13 @@ static boolean rasterizer_set_texture_bitmap_data_inner(
 		{
 			boolean stand_in_used = FALSE;
 
-			unsigned long long streamed_from = TEXTURE_BIND_PROFILE_ON() ? halo_fine_render_now() : 0;
+			unsigned long long streamed_from = TEXTURE_BIND_TIMED() ? halo_fine_render_now() : 0;
 
 			d3d_texture = rasterizer_texture_streamed(bitmap, &stand_in_used);
 			if (streamed_from)
-			{
 				halo_texture_bind_us[2] += halo_fine_render_now() - streamed_from;
+			if (TEXTURE_BIND_PROFILE_ON())
 				halo_texture_bind_counts[d3d_texture && bitmap->cache_block_index == NONE ? 3 : 4]++;
-			}
 			if (!d3d_texture)
 				d3d_texture = _texture_cache_bitmap_get_hardware_format(bitmap, TRUE, TRUE);
 			profile_texture_end();
@@ -2629,11 +2651,16 @@ union point2d *rasterizer_set_texture(
 #ifdef HALO_LINUX
 	if (TEXTURE_BIND_PROFILE_ON())
 	{
-		unsigned long long from = halo_fine_render_now();
-		union point2d *result = rasterizer_set_texture_inner(stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+		unsigned long long from;
+		union point2d *result;
 
-		halo_texture_bind_us[0] += halo_fine_render_now() - from;
+		texture_bind_enter();
+		from = texture_bind_sampled ? halo_fine_render_now() : 0;
+		result = rasterizer_set_texture_inner(stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+		if (from)
+			halo_texture_bind_us[0] += halo_fine_render_now() - from;
 		halo_texture_bind_counts[0]++;
+		texture_bind_leave();
 		return result;
 	}
 #endif

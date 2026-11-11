@@ -10629,6 +10629,137 @@ void WINAPI D3DDevice_SetVertexDataColor(INT reg, D3DCOLOR color)
 	set_attribute(reg, value[0], value[1], value[2], value[3]);
 }
 
+/* (perf/vita-draw-cost) screen quads' vertices for the immediate draw
+between Begin and End, all at once (rasterizer_xbox_dynavobgeom.c's
+several-quads draw: the HUD's stroke text, up to 128 quads - 768 vertices
+of three calls each, ~2300 calls a string): for each vertex of each quad,
+in the order corners names, what SetVertexDataColor(color_reg),
+SetVertexData2f(texcoord_reg, u, v) and SetVertexData2f(position_reg, x, y)
+would do - the registers set, and the vertex emitted from every register
+the draw reads (the others as they are) - written straight into the
+immediate buffer: the same floats in the same places. The vertices are 20
+bytes: x, y, u, v (floats), the colour (D3DCOLOR). 0 when it cannot be done
+so (the caller makes the calls): HALO_SCREEN_QUADS_BULK=0 always (@set);
+=2 does it both ways and compares the vertices (gpu stats line). */
+static unsigned long screen_bulk_quads, screen_bulk_checked, screen_bulk_differed;
+
+int halo_d3d_immediate_screen_quads(const void *vertices, long quad_count, const short *corners, int color_reg,
+	int texcoord_reg, int position_reg)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int mode = 1;
+	const unsigned char *bytes = vertices;
+	unsigned long floats = device.immediate_floats, needed, first = device.immediate_count, vertex_count, mask;
+	float *out;
+	long quad, corner;
+	int reg;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_SCREEN_QUADS_BULK");
+
+		settings_seen = halo_settings_generation;
+		mode = setting ? atoi(setting) : 1;
+	}
+	if (!mode || !device.immediate_active || position_reg != 0 || color_reg <= 0 || texcoord_reg <= 0 ||
+		color_reg >= XGPU_VERTEX_ATTRIBUTE_COUNT || texcoord_reg >= XGPU_VERTEX_ATTRIBUTE_COUNT ||
+		color_reg == texcoord_reg || quad_count <= 0)
+	{
+		return 0;
+	}
+	vertex_count = (unsigned long)quad_count * 6;
+	needed = first + vertex_count;
+	if (needed > device.immediate_capacity)
+	{
+		/* (grown as immediate_emit grows it: doubling from 256) */
+		unsigned long capacity = device.immediate_capacity ? device.immediate_capacity : 256;
+		float *grown;
+
+		while (capacity < needed)
+			capacity *= 2;
+		grown = realloc(device.immediate_vertices, capacity * XGPU_VERTEX_ATTRIBUTE_COUNT * 4 * sizeof(float));
+		if (!grown)
+			return 0;
+		device.immediate_vertices = grown;
+		device.immediate_capacity = capacity;
+	}
+	out = device.immediate_vertices + first * floats;
+	for (quad = 0; quad < quad_count; quad++)
+	{
+		for (corner = 0; corner < 6; corner++)
+		{
+			const unsigned char *vertex = bytes + ((size_t)quad * 4 + (size_t)corners[corner]) * 20;
+			float position[4], texcoord[4], color[4], *value;
+			DWORD packed_color;
+
+			memcpy(position, vertex, 2 * sizeof(float));
+			memcpy(texcoord, vertex + 8, 2 * sizeof(float));
+			memcpy(&packed_color, vertex + 16, sizeof(packed_color));
+			position[2] = texcoord[2] = 0.0f;
+			position[3] = texcoord[3] = 1.0f;
+			color_to_vec4(packed_color, color);
+			/* (the registers as the three calls leave them) */
+			value = device.vertex_uniforms[VITA_VM_ATTRIBUTES + color_reg];
+			if (memcmp(value, color, sizeof(color)))
+				memcpy(value, color, sizeof(color)), device.vertex_attributes_changed = TRUE;
+			value = device.vertex_uniforms[VITA_VM_ATTRIBUTES + texcoord_reg];
+			if (memcmp(value, texcoord, sizeof(texcoord)))
+				memcpy(value, texcoord, sizeof(texcoord)), device.vertex_attributes_changed = TRUE;
+			value = device.vertex_uniforms[VITA_VM_ATTRIBUTES + position_reg];
+			if (memcmp(value, position, sizeof(position)))
+				memcpy(value, position, sizeof(position)), device.vertex_attributes_changed = TRUE;
+			/* (immediate_emit's packing) */
+			for (mask = device.immediate_mask, reg = 0; mask; mask >>= 1, reg++)
+			{
+				if (mask & 1)
+				{
+					memcpy(out, device.vertex_uniforms[VITA_VM_ATTRIBUTES + reg], 4 * sizeof(float));
+					out += 4;
+				}
+			}
+		}
+	}
+	device.immediate_count = needed;
+	screen_bulk_quads += (unsigned long)quad_count;
+	if (mode == 2)
+	{
+		/* (the check: the calls made over the same vertices, from where the
+		registers were - the last vertex's values are what both leave) */
+		float *bulk = malloc(vertex_count * floats * sizeof(float));
+
+		if (bulk)
+		{
+			memcpy(bulk, device.immediate_vertices + first * floats, vertex_count * floats * sizeof(float));
+			device.immediate_count = first;
+			for (quad = 0; quad < quad_count; quad++)
+			{
+				for (corner = 0; corner < 6; corner++)
+				{
+					const unsigned char *vertex = bytes + ((size_t)quad * 4 + (size_t)corners[corner]) * 20;
+					float x, y, u, v;
+					DWORD packed_color;
+
+					memcpy(&x, vertex, 4), memcpy(&y, vertex + 4, 4), memcpy(&u, vertex + 8, 4), memcpy(&v, vertex + 12, 4);
+					memcpy(&packed_color, vertex + 16, 4);
+					D3DDevice_SetVertexDataColor(color_reg, packed_color);
+					D3DDevice_SetVertexData2f(texcoord_reg, u, v);
+					D3DDevice_SetVertexData2f(position_reg, x, y);
+				}
+			}
+			screen_bulk_checked++;
+			if (device.immediate_count != needed ||
+				memcmp(bulk, device.immediate_vertices + first * floats, vertex_count * floats * sizeof(float)))
+			{
+				if (screen_bulk_differed++ < 8)
+					platform_log("screen quads bulk check: %ld quads differ from the calls'", quad_count);
+			}
+			free(bulk);
+		}
+	}
+	return 1;
+}
+
 /* ---------- the movies
 
 bink_vita.c (and the harness's bink_null.c, HALO_TEST_MOVIE) write each
@@ -11261,8 +11392,10 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 
 			if (&h2_hud_text_cache_hits && &h2_hud_text_stats_us)
 			{
-				platform_log("Halo 2's HUD text a frame: %.1f strings from the kept quads, %.3f ms in the stroke font; checked %lu, %lu different",
-					h2_hud_text_cache_hits / 60.0, h2_hud_text_stats_us / 60000.0, h2_hud_text_cache_checked, h2_hud_text_cache_differed);
+				platform_log("Halo 2's HUD text a frame: %.1f strings from the kept quads, %.3f ms in the stroke font; checked %lu, %lu different; screen quads in bulk %.1f (checked %lu draws, %lu different)",
+					h2_hud_text_cache_hits / 60.0, h2_hud_text_stats_us / 60000.0, h2_hud_text_cache_checked, h2_hud_text_cache_differed,
+					screen_bulk_quads / 60.0, screen_bulk_checked, screen_bulk_differed);
+				screen_bulk_quads = 0;
 				h2_hud_text_cache_hits = 0;
 				h2_hud_text_stats_us = 0;
 			}
