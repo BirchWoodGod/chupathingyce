@@ -4436,19 +4436,52 @@ void vgxm_draw(const struct vgxm_draw *draw)
 
 /* ---------- precomputed draws (vita_gxm.h) */
 
-/* the bake memory: GPU-visible blocks of their own (uncached user RAM, as
-the rings), carved in 16-byte classes with a free list per class, so a bake
-made again after a texture moved takes the pieces of one freed. Freed
-pieces come back RING_COUNT presents later: the GPU may still read them */
-#define PRECOMPUTED_BLOCK_BYTES (1024u * 1024u)
-#define PRECOMPUTED_BLOCKS_MAX 16
+/* The bake memory: two pools of 64 KB blocks of user RAM - the GPU's
+pieces (fragment states, draws, fragment uniform copies: uncached, mapped,
+as the rings) and the bakes' own records (cached, the worker reads them at
+each replay) - carved in 16-byte classes with a free list per class, so a
+bake made again takes the pieces of one freed. Blocks are made only while
+the device's limit (vgxm_precomputed_limit: its budget, and the kernel's
+free memory above a floor) allows, and all given back at
+vgxm_precomputed_reset (a map unloaded). Freed pieces come back RING_COUNT
+presents later: the GPU may still read them.
+
+A bake holds ONE GXM draw; a replay whose indices differ from it (Halo
+CE's dynamic triangles move every frame) sets them on it when the GPU can
+no longer be reading it, else draws from a copy made in this frame's worker
+ring. The fragment uniform copies are shared between the bakes whose
+buffers are byte for byte the same (one material's variants). */
+#define PRECOMPUTED_BLOCK_BYTES (64u * 1024u)
+#define PRECOMPUTED_BLOCKS_MAX 64
 #define PRECOMPUTED_CLASS_BYTES 16u
-#define PRECOMPUTED_CLASSES 512
+#define PRECOMPUTED_CLASSES 64
 #define PRECOMPUTED_ALIGNMENT 16u
+#define PRECOMPUTED_UNIFORM_CHAINS 256
+#define PRECOMPUTED_RETIRED 128
 
 struct precomputed_piece
 {
 	struct precomputed_piece *next;
+};
+
+struct precomputed_pool
+{
+	struct block blocks[PRECOMPUTED_BLOCKS_MAX];
+	unsigned int block_count, bump_block;
+	unsigned long bump_offset;
+	struct precomputed_piece *classes[PRECOMPUTED_CLASSES];
+	unsigned long used;
+	int gpu;
+	const char *name;
+};
+
+/* a fragment uniform buffer's copy, shared by the bakes that have it */
+struct precomputed_uniforms
+{
+	unsigned long long hash;
+	void *memory;
+	unsigned short bytes, references;
+	struct precomputed_uniforms *next;
 };
 
 struct vgxm_precomputed
@@ -4456,27 +4489,17 @@ struct vgxm_precomputed
 	SceGxmVertexProgram *vertex_program;
 	SceGxmFragmentProgram *fragment_program;
 	unsigned long vertex_shader, fragment_shader;
-	/* the fragment state: textures and fragment uniform buffers, never
-	changed after the bake */
+	/* the fragment state: textures and fragment uniform buffers */
 	SceGxmPrecomputedFragmentState fragment_state;
 	void *fragment_memory;
-	unsigned long fragment_bytes;
-	/* the draw: one per ring, its indices set again when they moved (the
-	frame's dynamic triangles) while the GPU may read another ring's */
-	SceGxmPrecomputedDraw draws[RING_COUNT];
-	void *draw_memory[RING_COUNT];
-	const void *draw_indices[RING_COUNT];
-	unsigned long draw_index_count[RING_COUNT], draw_primitive[RING_COUNT];
-	unsigned long draw_bytes;
-	/* the vertex state (HALO_PRECOMPUTED_VSTATE): one per ring, its uniform
-	buffer pointers patched to the frame's snapshots */
-	SceGxmPrecomputedVertexState vertex_states[RING_COUNT];
-	void *vertex_memory[RING_COUNT];
-	const void *vertex_buffers[RING_COUNT][8];
-	unsigned long vertex_bytes;
-	/* the fragment uniform buffers, copied */
-	void *fragment_uniforms[2];
-	unsigned long fragment_uniform_bytes[2];
+	unsigned long fragment_bytes, draw_bytes;
+	/* the draw, and the indices set on it; used: drawn from at that present */
+	SceGxmPrecomputedDraw draw;
+	void *draw_memory;
+	const void *draw_indices;
+	unsigned long draw_index_count, draw_primitive, draw_used_at;
+	int draw_used;
+	struct precomputed_uniforms *uniforms[2];
 	unsigned long stream_count;
 	const void *streams[VGXM_STREAM_COUNT];
 	/* (the free list) */
@@ -4486,91 +4509,88 @@ struct vgxm_precomputed
 
 static struct
 {
-	struct block blocks[PRECOMPUTED_BLOCKS_MAX];
-	unsigned int block_count, blocks_wanted;
-	unsigned int bump_block;
-	unsigned long bump_offset;
-	struct precomputed_piece *classes[PRECOMPUTED_CLASSES];
-	unsigned long bytes_used, bytes_held, bakes, frees, failed;
+	struct precomputed_pool gpu, cpu;
+	/* the blocks' bytes allowed (vgxm_precomputed_limit) */
+	unsigned long limit;
+	unsigned long bakes, frees, failed, refused_limit;
 	/* the bakes freed, given back when their present is RING_COUNT behind */
 	struct vgxm_precomputed *freed;
-	unsigned long presents;
-	/* the context's precomputed states set (cleared before a plain draw) */
-	int vertex_state_set, fragment_state_set;
-	int vertex_state_on;
-	int settings_read;
-} precomputed;
-
-static void precomputed_settings(void)
-{
-	if (precomputed.settings_read)
-		return;
-	precomputed.settings_read = 1;
+	/* pieces retired (a bake's fragment state made again), likewise */
+	struct
 	{
-		/* HALO_PRECOMPUTED_MB: the bake memory, 1 MB blocks as needed (default
-		3); HALO_PRECOMPUTED_VSTATE=1: the vertex state precomputed too (the
-		uniform buffer pointers patched per replay) */
-		const char *mb = getenv("HALO_PRECOMPUTED_MB"), *vstate = getenv("HALO_PRECOMPUTED_VSTATE");
-		long blocks = mb && *mb ? atol(mb) : 3;
+		void *memory;
+		unsigned long bytes, at;
+	} retired[PRECOMPUTED_RETIRED];
+	unsigned int retired_count;
+	struct precomputed_uniforms *uniform_chains[PRECOMPUTED_UNIFORM_CHAINS];
+	unsigned long presents;
+	/* the context's precomputed fragment state set (cleared before a plain draw) */
+	int fragment_state_set;
+	/* (a replay's transient objects: the worker's, used at once) */
+	SceGxmPrecomputedFragmentState transient_fragment;
+	SceGxmPrecomputedDraw transient_draw;
+} precomputed = { .gpu = { .gpu = 1, .name = "precomputed draws" }, .cpu = { .gpu = 0, .name = "precomputed draws" } };
 
-		if (blocks < 1)
-			blocks = 1;
-		if (blocks > PRECOMPUTED_BLOCKS_MAX)
-			blocks = PRECOMPUTED_BLOCKS_MAX;
-		precomputed.blocks_wanted = (unsigned int)blocks;
-		precomputed.vertex_state_on = vstate && *vstate ? atoi(vstate) != 0 : 0;
-	}
+static unsigned long precomputed_blocks_bytes(void)
+{
+	return (unsigned long)(precomputed.gpu.block_count + precomputed.cpu.block_count) * PRECOMPUTED_BLOCK_BYTES;
 }
 
-static void *precomputed_alloc(unsigned long bytes)
+static void *precomputed_alloc(struct precomputed_pool *pool, unsigned long bytes)
 {
 	unsigned long class;
 
 	bytes = (bytes + PRECOMPUTED_CLASS_BYTES - 1) & ~(unsigned long)(PRECOMPUTED_CLASS_BYTES - 1);
 	if (!bytes)
 		bytes = PRECOMPUTED_CLASS_BYTES;
+	if (bytes > PRECOMPUTED_BLOCK_BYTES)
+		return NULL;
 	class = bytes / PRECOMPUTED_CLASS_BYTES;
-	if (class < PRECOMPUTED_CLASSES && precomputed.classes[class])
+	if (class < PRECOMPUTED_CLASSES && pool->classes[class])
 	{
-		struct precomputed_piece *piece = precomputed.classes[class];
+		struct precomputed_piece *piece = pool->classes[class];
 
-		precomputed.classes[class] = piece->next;
-		precomputed.bytes_held -= bytes;
-		precomputed.bytes_used += bytes;
+		pool->classes[class] = piece->next;
+		pool->used += bytes;
 		return piece;
 	}
 	for (;;)
 	{
-		if (precomputed.bump_block < precomputed.block_count)
+		if (pool->bump_block < pool->block_count)
 		{
-			struct block *block = &precomputed.blocks[precomputed.bump_block];
+			struct block *block = &pool->blocks[pool->bump_block];
 
-			if (precomputed.bump_offset + bytes <= block->size)
+			if (pool->bump_offset + bytes <= block->size)
 			{
-				void *memory = (unsigned char *)block->base + precomputed.bump_offset;
+				void *memory = (unsigned char *)block->base + pool->bump_offset;
 
-				precomputed.bump_offset += bytes;
-				precomputed.bytes_used += bytes;
+				pool->bump_offset += bytes;
+				pool->used += bytes;
 				return memory;
 			}
-			precomputed.bump_block++;
-			precomputed.bump_offset = 0;
+			pool->bump_block++;
+			pool->bump_offset = 0;
 			continue;
 		}
-		if (precomputed.block_count >= precomputed.blocks_wanted)
-			return NULL;
-		if (!block_allocate(&precomputed.blocks[precomputed.block_count], SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-			PRECOMPUTED_BLOCK_BYTES, 1, "precomputed draws"))
+		/* (a block more: within the limit, as the device has it) */
+		if (pool->block_count >= PRECOMPUTED_BLOCKS_MAX ||
+			precomputed_blocks_bytes() + PRECOMPUTED_BLOCK_BYTES > precomputed.limit)
 		{
-			/* (no more: the blocks wanted lowered to those there are) */
-			precomputed.blocks_wanted = precomputed.block_count;
+			precomputed.refused_limit++;
 			return NULL;
 		}
-		precomputed.block_count++;
+		if (!block_allocate(&pool->blocks[pool->block_count],
+			pool->gpu ? SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+			PRECOMPUTED_BLOCK_BYTES, pool->gpu, pool->name))
+		{
+			precomputed.refused_limit++;
+			return NULL;
+		}
+		pool->block_count++;
 	}
 }
 
-static void precomputed_release(void *memory, unsigned long bytes)
+static void precomputed_release(struct precomputed_pool *pool, void *memory, unsigned long bytes)
 {
 	unsigned long class;
 
@@ -4580,25 +4600,38 @@ static void precomputed_release(void *memory, unsigned long bytes)
 	if (!bytes)
 		bytes = PRECOMPUTED_CLASS_BYTES;
 	class = bytes / PRECOMPUTED_CLASS_BYTES;
-	precomputed.bytes_used -= bytes;
+	pool->used -= bytes;
 	if (class < PRECOMPUTED_CLASSES)
 	{
 		struct precomputed_piece *piece = memory;
 
-		piece->next = precomputed.classes[class];
-		precomputed.classes[class] = piece;
-		precomputed.bytes_held += bytes;
+		piece->next = pool->classes[class];
+		pool->classes[class] = piece;
 	}
 }
 
-/* the context's precomputed states off before a draw that is not one */
+/* (the GPU idle) every block given back */
+static void precomputed_pool_reset(struct precomputed_pool *pool)
+{
+	unsigned int index;
+
+	for (index = 0; index < pool->block_count; index++)
+	{
+		if (pool->gpu)
+			sceGxmUnmapMemory(pool->blocks[index].base);
+		sceKernelFreeMemBlock(pool->blocks[index].uid);
+	}
+	memset(pool->blocks, 0, sizeof(pool->blocks));
+	memset(pool->classes, 0, sizeof(pool->classes));
+	pool->block_count = 0;
+	pool->bump_block = 0;
+	pool->bump_offset = 0;
+	pool->used = 0;
+}
+
+/* the context's precomputed fragment state off before a draw that is not one */
 static void precomputed_states_clear(void)
 {
-	if (precomputed.vertex_state_set)
-	{
-		precomputed.vertex_state_set = 0;
-		sceGxmSetPrecomputedVertexState(gxm.context, NULL);
-	}
 	if (precomputed.fragment_state_set)
 	{
 		precomputed.fragment_state_set = 0;
@@ -4606,25 +4639,81 @@ static void precomputed_states_clear(void)
 	}
 }
 
-static void precomputed_pieces_release(struct vgxm_precomputed *baked)
+static unsigned long long precomputed_bytes_hash(const void *data, unsigned long bytes)
 {
-	unsigned int ring;
+	const unsigned long *words = data;
+	unsigned long long hash = 1469598103934665603ull;
 
-	precomputed_release(baked->fragment_memory, baked->fragment_bytes);
-	for (ring = 0; ring < RING_COUNT; ring++)
-	{
-		precomputed_release(baked->draw_memory[ring], baked->draw_bytes);
-		precomputed_release(baked->vertex_memory[ring], baked->vertex_bytes);
-	}
-	precomputed_release(baked->fragment_uniforms[0], baked->fragment_uniform_bytes[0]);
-	precomputed_release(baked->fragment_uniforms[1], baked->fragment_uniform_bytes[1]);
-	free(baked);
+	for (bytes /= 4; bytes; bytes--)
+		hash = (hash ^ *words++) * 1099511628211ull;
+	return hash;
 }
 
-/* (each present) the bakes freed long enough ago given back */
+/* a fragment uniform buffer's shared copy: the one with these bytes, or a new one */
+static struct precomputed_uniforms *precomputed_uniforms_take(const void *data, unsigned long bytes)
+{
+	unsigned long long hash = precomputed_bytes_hash(data, bytes);
+	struct precomputed_uniforms **chain = &precomputed.uniform_chains[(unsigned long)(hash ^ (hash >> 32)) % PRECOMPUTED_UNIFORM_CHAINS];
+	struct precomputed_uniforms *uniforms;
+
+	for (uniforms = *chain; uniforms; uniforms = uniforms->next)
+	{
+		if (uniforms->hash == hash && uniforms->bytes == bytes && uniforms->references < 0xffff &&
+			!memcmp(uniforms->memory, data, bytes))
+		{
+			uniforms->references++;
+			return uniforms;
+		}
+	}
+	if (!(uniforms = precomputed_alloc(&precomputed.cpu, sizeof(*uniforms))))
+		return NULL;
+	if (!(uniforms->memory = precomputed_alloc(&precomputed.gpu, bytes)))
+	{
+		precomputed_release(&precomputed.cpu, uniforms, sizeof(*uniforms));
+		return NULL;
+	}
+	memcpy(uniforms->memory, data, bytes);
+	uniforms->hash = hash;
+	uniforms->bytes = (unsigned short)bytes;
+	uniforms->references = 1;
+	uniforms->next = *chain;
+	*chain = uniforms;
+	return uniforms;
+}
+
+static void precomputed_uniforms_put(struct precomputed_uniforms *uniforms)
+{
+	struct precomputed_uniforms **link;
+
+	if (!uniforms || --uniforms->references)
+		return;
+	for (link = &precomputed.uniform_chains[(unsigned long)(uniforms->hash ^ (uniforms->hash >> 32)) % PRECOMPUTED_UNIFORM_CHAINS];
+		*link; link = &(*link)->next)
+	{
+		if (*link == uniforms)
+		{
+			*link = uniforms->next;
+			break;
+		}
+	}
+	precomputed_release(&precomputed.gpu, uniforms->memory, uniforms->bytes);
+	precomputed_release(&precomputed.cpu, uniforms, sizeof(*uniforms));
+}
+
+static void precomputed_pieces_release(struct vgxm_precomputed *baked)
+{
+	precomputed_release(&precomputed.gpu, baked->fragment_memory, baked->fragment_bytes);
+	precomputed_release(&precomputed.gpu, baked->draw_memory, baked->draw_bytes);
+	precomputed_uniforms_put(baked->uniforms[0]);
+	precomputed_uniforms_put(baked->uniforms[1]);
+	precomputed_release(&precomputed.cpu, baked, sizeof(*baked));
+}
+
+/* (each present of the worker) the bakes and pieces freed long enough ago given back */
 static void precomputed_frame_end(void)
 {
 	struct vgxm_precomputed **link = &precomputed.freed;
+	unsigned int index;
 
 	precomputed.presents++;
 	while (*link)
@@ -4639,36 +4728,62 @@ static void precomputed_frame_end(void)
 		else
 			link = &baked->next_free;
 	}
+	for (index = 0; index < precomputed.retired_count;)
+	{
+		if (precomputed.presents - precomputed.retired[index].at > RING_COUNT)
+		{
+			precomputed_release(&precomputed.gpu, precomputed.retired[index].memory, precomputed.retired[index].bytes);
+			precomputed.retired[index] = precomputed.retired[--precomputed.retired_count];
+		}
+		else
+			index++;
+	}
 }
 
-static int precomputed_vertex_state_make(struct vgxm_precomputed *baked, unsigned int ring)
+/* a fragment state of the program's: these textures by their sampler
+slots (as vgxm_draw binds them), the bake's uniform copies */
+static int precomputed_fragment_state_make(const struct vgxm_precomputed *baked, SceGxmPrecomputedFragmentState *state,
+	void *memory, const struct vgxm_texture *const *textures)
 {
-	int result;
+	const struct shader *fragment_shader = &gxm.shaders[baked->fragment_shader - 1];
+	unsigned int index;
+	int result = sceGxmPrecomputedFragmentStateInit(state, baked->fragment_program, memory);
 
-	if (!baked->vertex_memory[ring] && !(baked->vertex_memory[ring] = precomputed_alloc(baked->vertex_bytes)))
-		return 0;
-	result = sceGxmPrecomputedVertexStateInit(&baked->vertex_states[ring], baked->vertex_program, baked->vertex_memory[ring]);
+	for (index = 0; index < VGXM_TEXTURE_STAGES && result >= 0; index++)
+	{
+		int slot = fragment_shader->sampler_index[index];
+
+		if (slot < 0 || slot >= 16 || !textures[index])
+			continue;
+		result = sceGxmPrecomputedFragmentStateSetTexture(state, (unsigned int)slot, (const SceGxmTexture *)textures[index]);
+	}
+	for (index = 0; index < 2 && result >= 0; index++)
+	{
+		if (baked->uniforms[index])
+			result = sceGxmPrecomputedFragmentStateSetUniformBuffer(state, index, baked->uniforms[index]->memory);
+	}
 	if (result < 0)
 	{
 		static unsigned int logged;
 
 		if (logged++ < 4)
-			log_line("gxm: precomputed vertex state: 0x%08x", (unsigned)result);
+			log_line("gxm: precomputed fragment state: 0x%08x", (unsigned)result);
 		return 0;
 	}
-	memset(baked->vertex_buffers[ring], 0, sizeof(baked->vertex_buffers[ring]));
 	return 1;
 }
 
-static int precomputed_draw_make(struct vgxm_precomputed *baked, unsigned int ring)
+/* a draw of the vertex program's with the bake's streams, these indices */
+static int precomputed_draw_make(const struct vgxm_precomputed *baked, SceGxmPrecomputedDraw *draw, void *memory,
+	const struct vgxm_draw *indexed)
 {
-	int result;
+	int result = sceGxmPrecomputedDrawInit(draw, baked->vertex_program, memory);
 
-	if (!baked->draw_memory[ring] && !(baked->draw_memory[ring] = precomputed_alloc(baked->draw_bytes)))
-		return 0;
-	result = sceGxmPrecomputedDrawInit(&baked->draws[ring], baked->vertex_program, baked->draw_memory[ring]);
 	if (result >= 0)
-		result = sceGxmPrecomputedDrawSetAllVertexStreams(&baked->draws[ring], baked->streams);
+		result = sceGxmPrecomputedDrawSetAllVertexStreams(draw, baked->streams);
+	if (result >= 0 && indexed)
+		sceGxmPrecomputedDrawSetParams(draw, primitive_type(indexed->primitive), SCE_GXM_INDEX_FORMAT_U16,
+			indexed->indices, (unsigned int)indexed->index_count);
 	if (result < 0)
 	{
 		static unsigned int logged;
@@ -4677,31 +4792,26 @@ static int precomputed_draw_make(struct vgxm_precomputed *baked, unsigned int ri
 			log_line("gxm: precomputed draw: 0x%08x", (unsigned)result);
 		return 0;
 	}
-	baked->draw_indices[ring] = NULL;
-	baked->draw_index_count[ring] = 0;
-	baked->draw_primitive[ring] = ~0UL;
 	return 1;
 }
 
 struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
 {
 	struct vgxm_precomputed *baked;
-	const struct shader *fragment_shader;
-	unsigned int index, ring;
-	int result = 0;
+	unsigned int index;
 
-	precomputed_settings();
 	if (!gxm.ready || !draw->index_count || draw->visibility_index || draw->vertex_extra || !draw->fragment_shader ||
 		!draw->vertex_shader || draw->stream_count > VGXM_STREAM_COUNT)
 	{
 		precomputed.failed++;
 		return NULL;
 	}
-	if (!(baked = calloc(1, sizeof(*baked))))
+	if (!(baked = precomputed_alloc(&precomputed.cpu, sizeof(*baked))))
 	{
 		precomputed.failed++;
 		return NULL;
 	}
+	memset(baked, 0, sizeof(*baked));
 	draw_programs(draw, &baked->vertex_program, &baked->fragment_program);
 	if (!baked->vertex_program || !baked->fragment_program)
 		goto failed;
@@ -4710,78 +4820,70 @@ struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
 	baked->stream_count = draw->stream_count;
 	for (index = 0; index < draw->stream_count; index++)
 		baked->streams[index] = draw->streams[index];
-	/* the fragment uniform buffers: copies of this frame's */
+	/* the fragment uniform buffers: this frame's, shared copies */
 	for (index = 0; index < 2; index++)
 	{
-		unsigned long bytes = index == 0 ? 18 * 16 : 15 * 16;
-
-		if (!draw->fragment_uniforms[index])
-			continue;
-		baked->fragment_uniform_bytes[index] = bytes;
-		if (!(baked->fragment_uniforms[index] = precomputed_alloc(bytes)))
+		if (draw->fragment_uniforms[index] &&
+			!(baked->uniforms[index] = precomputed_uniforms_take(draw->fragment_uniforms[index], index == 0 ? 18 * 16 : 15 * 16)))
+		{
 			goto failed;
-		memcpy(baked->fragment_uniforms[index], draw->fragment_uniforms[index], bytes);
+		}
 	}
-	/* the fragment state: the program's textures by their sampler slots
-	(as vgxm_draw binds them), its uniform buffers the copies */
 	baked->fragment_bytes = sceGxmGetPrecomputedFragmentStateSize(baked->fragment_program);
-	if (!(baked->fragment_memory = precomputed_alloc(baked->fragment_bytes)))
-		goto failed;
-	result = sceGxmPrecomputedFragmentStateInit(&baked->fragment_state, baked->fragment_program, baked->fragment_memory);
-	if (result < 0)
-		goto failed;
-	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
-	for (index = 0; index < VGXM_TEXTURE_STAGES && result >= 0; index++)
-	{
-		int slot = fragment_shader->sampler_index[index];
-
-		if (slot < 0 || slot >= 16 || !draw->textures[index])
-			continue;
-		result = sceGxmPrecomputedFragmentStateSetTexture(&baked->fragment_state, (unsigned int)slot,
-			(const SceGxmTexture *)draw->textures[index]);
-	}
-	for (index = 0; index < 2 && result >= 0; index++)
-	{
-		if (baked->fragment_uniforms[index])
-			result = sceGxmPrecomputedFragmentStateSetUniformBuffer(&baked->fragment_state, index, baked->fragment_uniforms[index]);
-	}
-	if (result < 0)
-		goto failed;
-	/* the draws, one per ring; the vertex states likewise when on */
 	baked->draw_bytes = sceGxmGetPrecomputedDrawSize(baked->vertex_program);
-	baked->vertex_bytes = precomputed.vertex_state_on ? sceGxmGetPrecomputedVertexStateSize(baked->vertex_program) : 0;
-	for (ring = 0; ring < RING_COUNT; ring++)
+	if (!(baked->fragment_memory = precomputed_alloc(&precomputed.gpu, baked->fragment_bytes)) ||
+		!precomputed_fragment_state_make(baked, &baked->fragment_state, baked->fragment_memory, draw->textures) ||
+		!(baked->draw_memory = precomputed_alloc(&precomputed.gpu, baked->draw_bytes)) ||
+		!precomputed_draw_make(baked, &baked->draw, baked->draw_memory, NULL))
 	{
-		if (!precomputed_draw_make(baked, ring))
-			goto failed;
-		if (precomputed.vertex_state_on && !precomputed_vertex_state_make(baked, ring))
-			goto failed;
+		goto failed;
 	}
 	precomputed.bakes++;
 	return baked;
 failed:
-	{
-		static unsigned int logged;
-
-		if (result < 0 && logged++ < 4)
-			log_line("gxm: cannot bake a draw: 0x%08x", (unsigned)result);
-	}
 	precomputed.failed++;
 	precomputed_pieces_release(baked);
 	return NULL;
 }
 
-void vgxm_precomputed_draw(const struct vgxm_precomputed *baked_const, const struct vgxm_draw *draw)
+int vgxm_precomputed_retexture(struct vgxm_precomputed *baked, const struct vgxm_texture *const *textures)
 {
-	/* (the ring copies are this frame's to write: the bake is the caller's
-	while alive, so the const is the interface's) */
+	SceGxmPrecomputedFragmentState state;
+	void *memory;
+
+	if (!baked || precomputed.retired_count >= PRECOMPUTED_RETIRED ||
+		!(memory = precomputed_alloc(&precomputed.gpu, baked->fragment_bytes)))
+	{
+		return 0;
+	}
+	if (!precomputed_fragment_state_make(baked, &state, memory, textures))
+	{
+		precomputed_release(&precomputed.gpu, memory, baked->fragment_bytes);
+		return 0;
+	}
+	/* (the old one may still be read by the GPU: given back later) */
+	precomputed.retired[precomputed.retired_count].memory = baked->fragment_memory;
+	precomputed.retired[precomputed.retired_count].bytes = baked->fragment_bytes;
+	precomputed.retired[precomputed.retired_count].at = precomputed.presents;
+	precomputed.retired_count++;
+	baked->fragment_memory = memory;
+	baked->fragment_state = state;
+	return 1;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked_const, const struct vgxm_draw *draw,
+	const struct vgxm_texture *const *textures)
+{
+	/* (the draw's indices are the bake's to set while alive: the const is
+	the interface's) */
 	struct vgxm_precomputed *baked = (struct vgxm_precomputed *)baked_const;
-	unsigned int ring;
+	SceGxmPrecomputedDraw *precomputed_draw = &baked->draw;
+	static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+	unsigned int chunk;
 	int result;
 
 	if (!gxm.ready || !draw->index_count || !baked || !scene_ensure_sampling())
 		return;
-	ring = gxm.worker_ring_index;
 	if (!shadow.valid)
 		shadow_invalidate();
 	if (shadow.vertex_program != baked->vertex_program)
@@ -4794,69 +4896,61 @@ void vgxm_precomputed_draw(const struct vgxm_precomputed *baked_const, const str
 		shadow.fragment_program = baked->fragment_program;
 		sceGxmSetFragmentProgram(gxm.context, baked->fragment_program);
 	}
-	if (baked->vertex_memory[ring])
+	for (chunk = 0; chunk < 6; chunk++)
 	{
-		/* the vertex state: the chunk and vm pointers of this frame patched
-		where they moved since this ring's copy was last drawn */
-		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
-		const void **set = baked->vertex_buffers[ring];
-		unsigned int chunk;
-
-		for (chunk = 0; chunk < 6; chunk++)
+		if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
 		{
-			const void *pointer = draw->vertex_chunks[chunk];
+			shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
+			sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
+		}
+	}
+	if (shadow.vertex_uniforms != draw->vertex_uniforms)
+	{
+		shadow.vertex_uniforms = draw->vertex_uniforms;
+		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
+	}
+	if (textures)
+	{
+		/* (other textures than the bake's: a fragment state of this
+		frame's, in the worker ring) */
+		void *memory = vgxm_worker_alloc(baked->fragment_bytes, PRECOMPUTED_ALIGNMENT);
 
-			if (pointer && set[chunk_buffer[chunk]] != pointer)
-			{
-				set[chunk_buffer[chunk]] = pointer;
-				sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], chunk_buffer[chunk], pointer);
-			}
-		}
-		if (draw->vertex_uniforms && set[1] != draw->vertex_uniforms)
-		{
-			set[1] = draw->vertex_uniforms;
-			sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], 1, draw->vertex_uniforms);
-		}
-		sceGxmSetPrecomputedVertexState(gxm.context, &baked->vertex_states[ring]);
-		precomputed.vertex_state_set = 1;
+		if (!memory || !precomputed_fragment_state_make(baked, &precomputed.transient_fragment, memory, textures))
+			return;
+		sceGxmSetPrecomputedFragmentState(gxm.context, &precomputed.transient_fragment);
 	}
 	else
-	{
-		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
-		unsigned int chunk;
-
-		if (precomputed.vertex_state_set)
-		{
-			precomputed.vertex_state_set = 0;
-			sceGxmSetPrecomputedVertexState(gxm.context, NULL);
-		}
-		for (chunk = 0; chunk < 6; chunk++)
-		{
-			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
-			{
-				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
-				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
-			}
-		}
-		if (shadow.vertex_uniforms != draw->vertex_uniforms)
-		{
-			shadow.vertex_uniforms = draw->vertex_uniforms;
-			sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
-		}
-	}
-	sceGxmSetPrecomputedFragmentState(gxm.context, &baked->fragment_state);
+		sceGxmSetPrecomputedFragmentState(gxm.context, &baked->fragment_state);
 	precomputed.fragment_state_set = 1;
 	context_states_apply(draw);
-	if (baked->draw_indices[ring] != draw->indices || baked->draw_index_count[ring] != draw->index_count ||
-		baked->draw_primitive[ring] != draw->primitive)
+	if (baked->draw_indices != draw->indices || baked->draw_index_count != draw->index_count ||
+		baked->draw_primitive != draw->primitive)
 	{
-		baked->draw_indices[ring] = draw->indices;
-		baked->draw_index_count[ring] = draw->index_count;
-		baked->draw_primitive[ring] = draw->primitive;
-		sceGxmPrecomputedDrawSetParams(&baked->draws[ring], primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16,
-			draw->indices, (unsigned int)draw->index_count);
+		if (!baked->draw_used || precomputed.presents - baked->draw_used_at > RING_COUNT)
+		{
+			/* (the GPU is done with the bake's draw: its indices set) */
+			baked->draw_indices = draw->indices;
+			baked->draw_index_count = draw->index_count;
+			baked->draw_primitive = draw->primitive;
+			sceGxmPrecomputedDrawSetParams(&baked->draw, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16,
+				draw->indices, (unsigned int)draw->index_count);
+		}
+		else
+		{
+			/* (it may be reading it: a draw of this frame's, in the worker ring) */
+			void *memory = vgxm_worker_alloc(baked->draw_bytes, PRECOMPUTED_ALIGNMENT);
+
+			if (!memory || !precomputed_draw_make(baked, &precomputed.transient_draw, memory, draw))
+				return;
+			precomputed_draw = &precomputed.transient_draw;
+		}
 	}
-	result = sceGxmDrawPrecomputed(gxm.context, &baked->draws[ring]);
+	if (precomputed_draw == &baked->draw)
+	{
+		baked->draw_used = 1;
+		baked->draw_used_at = precomputed.presents;
+	}
+	result = sceGxmDrawPrecomputed(gxm.context, precomputed_draw);
 	if (result < 0)
 	{
 		static unsigned int logged;
@@ -4879,32 +4973,30 @@ void vgxm_precomputed_free(struct vgxm_precomputed *baked)
 
 void vgxm_precomputed_reset(void)
 {
-	/* (the caller has the worker and the GPU idle: the freed given back
-	now, the blocks kept for the next bakes) */
-	while (precomputed.freed)
-	{
-		struct vgxm_precomputed *baked = precomputed.freed;
+	/* (the caller has the worker and the GPU idle: every block given back) */
+	precomputed.freed = NULL;
+	precomputed.retired_count = 0;
+	memset(precomputed.uniform_chains, 0, sizeof(precomputed.uniform_chains));
+	precomputed_pool_reset(&precomputed.gpu);
+	precomputed_pool_reset(&precomputed.cpu);
+	precomputed.bakes = precomputed.frees = 0;
+}
 
-		precomputed.freed = baked->next_free;
-		precomputed_pieces_release(baked);
-	}
-	memset(precomputed.classes, 0, sizeof(precomputed.classes));
-	precomputed.bump_block = 0;
-	precomputed.bump_offset = 0;
-	precomputed.bytes_used = 0;
-	precomputed.bytes_held = 0;
+void vgxm_precomputed_limit(unsigned long bytes)
+{
+	precomputed.limit = bytes;
 }
 
 const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
 {
-	return baked && index >= 0 && index < 2 ? baked->fragment_uniforms[index] : NULL;
+	return baked && index >= 0 && index < 2 && baked->uniforms[index] ? baked->uniforms[index]->memory : NULL;
 }
 
 unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
 {
 	if (bakes)
 		*bakes = precomputed.bakes - precomputed.frees;
-	return precomputed.bytes_used + precomputed.bytes_held;
+	return precomputed_blocks_bytes();
 }
 
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])

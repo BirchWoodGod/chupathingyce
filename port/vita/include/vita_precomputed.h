@@ -59,4 +59,17 @@ int halo_precomputed_last_outcome(void);
 buffers reuse the addresses */
 void halo_precomputed_structure_bsp_switched(void);
 
+/* (rasterizer_xbox.c) the texture binds of a plain hooked draw: noted while
+its region is open (halo_precomputed_noting), learned per material at its
+end, made again at each replay (rasterizer_precomputed_rebind, the game's) -
+the game's texture cache's touches and loads, which the tick reads back, are
+then a replay's as they are the plain draw's. A cache call outside a noted
+bind (halo_precomputed_bind_unnoted) refuses the material. kind 0:
+rasterizer_set_texture (type, usage, definition, sequence); 1:
+rasterizer_set_texture_bitmap_data (definition = the bitmap) */
+int halo_precomputed_noting(void);
+void halo_precomputed_bind_note(int kind, int stage, int type, int usage, long definition, int sequence);
+void halo_precomputed_bind_unnoted(void);
+void rasterizer_precomputed_rebind(int kind, int stage, int type, int usage, long definition, int sequence);
+
 #endif

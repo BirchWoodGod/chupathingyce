@@ -2434,10 +2434,33 @@ static int rasterizer_texture_bind_memo_mode(
 }
 #endif
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, precomputed draws: rasterizer_vita_precomputed.c) 1 while a hooked
+draw's plain region is open on the render's thread: its texture binds - the
+game's texture cache's LRU touches and loads, which the tick reads back (a
+decal is made only if its bitmap is in, a light looks at its lightmap's) -
+are noted for the material, and a replay makes them again
+(rasterizer_precomputed_rebind); 2 inside a noted bind */
+int rasterizer_precomputed_noting;
+void halo_precomputed_bind_note(int kind, int stage, int type, int usage, long definition, int sequence);
+#endif
+
 boolean rasterizer_set_texture_bitmap_data(
 	short stage,
 	struct bitmap_data const *bitmap)
 {
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (rasterizer_precomputed_noting == 1 && !halo_epoch_on_mutator())
+	{
+		boolean result;
+
+		halo_precomputed_bind_note(1, stage, 0, 0, (long)(size_t)bitmap, 0);
+		rasterizer_precomputed_noting = 2;
+		result = rasterizer_set_texture_bitmap_data(stage, bitmap);
+		rasterizer_precomputed_noting = 1;
+		return result;
+	}
+#endif
 #ifdef HALO_LINUX
 	if (TEXTURE_BIND_PROFILE_ON())
 	{
@@ -2718,6 +2741,18 @@ union point2d *rasterizer_set_texture(
 	long bitmap_definition_index,
 	short bitmap_sequence_index)
 {
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (rasterizer_precomputed_noting == 1 && !halo_epoch_on_mutator())
+	{
+		union point2d *result;
+
+		halo_precomputed_bind_note(0, stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+		rasterizer_precomputed_noting = 2;
+		result = rasterizer_set_texture(stage, type, usage, bitmap_definition_index, bitmap_sequence_index);
+		rasterizer_precomputed_noting = 1;
+		return result;
+	}
+#endif
 #ifdef HALO_LINUX
 	extern unsigned long halo_map_generation;
 	int fast_mode = rasterizer_texture_bind_memo_mode();
@@ -4936,5 +4971,18 @@ void rasterizer_texture_camera_debug_draw(
 	global_d3d_texture_render_secondary = texture;
 	rasterizer_texture_camera_debug_size[0] = rasterizer_texture_camera_debug_size[1] = 0;
 	return;
+}
+#endif
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+/* (port, precomputed draws: port/vita/platform/d3d8_gxm_precomputed.inc) a
+bind a material's plain draw made, made again by its replay: the texture
+cache sees each replayed draw as it sees the draw it stands for */
+void rasterizer_precomputed_rebind(int kind, int stage, int type, int usage, long definition, int sequence)
+{
+	if (kind == 0)
+		rasterizer_set_texture((short)stage, (short)type, (short)usage, definition, (short)sequence);
+	else
+		rasterizer_set_texture_bitmap_data((short)stage, (struct bitmap_data const *)(size_t)definition);
 }
 #endif
