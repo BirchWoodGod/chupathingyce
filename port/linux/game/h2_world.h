@@ -110,6 +110,9 @@ room (the BSP's collision_bsp element pointed at it), so that the check
 checks it as the BSP's own; FALSE if it cannot be */
 boolean h2_world_structure_bsp_read(struct scenario_structure_bsp_reference const *reference, void *bsp_base,
 	unsigned long file_size, unsigned long room_size);
+/* whether the last BSP's world read failed for want of memory (its map's
+pieces, the builder's blocks refused), not for its map */
+boolean h2_world_memory_short(void);
 
 /* a level with no world of its own (built with HALO_H2_WORLD_FROM_MAP):
 its world read from the map whatever HALO_H2_NATIVE_BSP says */

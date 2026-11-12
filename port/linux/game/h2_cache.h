@@ -323,6 +323,9 @@ void h2_cache_segment_budget(
 asked (a segment not made): the reads give NULL alike for a damaged map */
 boolean h2_cache_memory_failed(
 	struct h2_cache *cache);
+/* (port) the segments every open has not made for want of memory, all told
+(h2_world.c: a BSP's world refused for memory, said so) */
+unsigned long h2_cache_memory_failures_count(void);
 
 /* (port) the bytes its inflated segments hold, its shared maps' too */
 unsigned long h2_cache_segment_bytes(

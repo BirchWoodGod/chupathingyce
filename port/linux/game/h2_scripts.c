@@ -4076,6 +4076,25 @@ static void h2_scripts_runtime_cache_close(void)
 	runtime_cache = NULL;
 }
 
+/* (scenario.c, a structure BSP switch in the play, before the old BSP is let
+go) the pieces the level's map's open holds - up to its 8 MB budget, the C
+heap's - let go: the next BSP's world is read from the map with what the
+play left, and the dev Vita's Cairo switch found the C heap at 1.3 MB free
+(Nov 11). The scripts read them again as they need them. The open is the
+tick's own (the scripts', the cinematics', the AI's): a switch runs on the
+tick's thread (a script's switch_bsp) or between ticks (the main loop's) */
+void h2_scripts_structure_bsp_switching(void)
+{
+	unsigned long held;
+
+	if (!runtime_cache)
+		return;
+	held = h2_cache_segment_bytes(runtime_cache);
+	h2_cache_trim(runtime_cache);
+	platform_log("h2 scripts: the level's map: %lu KB of its pieces let go for the structure bsp switch (%lu KB kept)",
+		held / 1024, h2_cache_segment_bytes(runtime_cache) / 1024);
+}
+
 H2_ALIGN static void h2_scripts_runtime_cache_open(void)
 {
 	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;

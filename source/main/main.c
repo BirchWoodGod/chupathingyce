@@ -729,6 +729,11 @@ static void main_frame_rate_debug(
 
 static void main_new_map(
 	struct game_options *options);
+#ifdef HALO_LINUX
+/* (scenario.c; NULL once a failed structure bsp switch left none - read
+raw: global_structure_bsp_get asserts it is there) */
+extern struct structure_bsp *global_structure_bsp;
+#endif
 extern void scripted_camera_set(
 	word camera_point_index0,
 	word camera_point_index1,
@@ -11235,7 +11240,13 @@ void main_loop(
 				fades to black first (port/linux/game/menu_backdrop.c) */
 				int menu_backdrop_leave_hold(void);
 
-				if (!menu_backdrop_leave_hold())
+				/* (a game a failed structure bsp switch left with no bsp
+				leaves at once, no fade: Halo 2 "must abort game"
+				(main_switch_structure_bsp); its frames held for the fade
+				ran the game on in a bsp that is not there) */
+				boolean structure_bsp_lost = game_in_progress() && !main_globals.main_menu_scenario_loaded && !global_structure_bsp;
+
+				if (structure_bsp_lost || !menu_backdrop_leave_hold())
 #endif
 				main_menu_load();
 			}
@@ -11384,6 +11395,17 @@ void main_loop(
 #endif
 				terminal_update();
 
+#ifdef HALO_LINUX
+				/* (port: a game a failed structure bsp switch left with no bsp
+				- the main menu loaded at the next frame's top, above - runs
+				and draws nothing more: player control's aim assist looked the
+				camera's leaf up in the missing bsp (the dev Vita's Cairo, Nov
+				11: data abort in bsp3d_test_point), the view points' capture
+				its camera's (the harness: global_structure_bsp_get's assert)) */
+				if (!global_structure_bsp)
+					render_frame = FALSE;
+				else
+#endif
 				if (!console_update() || main_globals.connection!=_game_connection_local)
 				{
 #ifdef HALO_LINUX
@@ -11453,7 +11475,7 @@ void main_loop(
 					/* (port: a failed structure bsp switch left none, the
 					main menu on its way: nothing drawn or moved in it -
 					game_time.c) */
-					if (!global_structure_bsp_get())
+					if (!global_structure_bsp)
 					{
 						render_frame = FALSE;
 						simulate = FALSE;
