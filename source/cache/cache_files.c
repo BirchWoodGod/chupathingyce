@@ -2573,9 +2573,10 @@ boolean scenario_structure_bsp_load(
 	if (!custom_edition_cache_tags_loaded() &&
 		!h2_world_structure_bsp_read(reference, (byte *)reference->base_address, (unsigned long)reference->file_size, world_room))
 	{
-		error(_error_silent, "cache: structure BSP %ld: its world could not be read from its Halo 2 map; refusing it",
-			(long)reference->structure_bsp.index);
-		halo_map_load_refused(cache_files_loaded_map, "its Halo 2 map cannot be read");
+		error(_error_silent, "cache: structure BSP %ld: its world could not be read from its Halo 2 map%s; refusing it",
+			(long)reference->structure_bsp.index, h2_world_memory_short() ? " (out of memory)" : "");
+		halo_map_load_refused(cache_files_loaded_map, h2_world_memory_short() ? "out of memory: restart the game" :
+			"its Halo 2 map cannot be read");
 		cache_file_globals.structure_bsp_header = NULL;
 		return FALSE;
 	}

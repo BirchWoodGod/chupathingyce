@@ -1855,6 +1855,9 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 #endif
 }
 
+/* (h2_world_memory_short) the last world read failed for want of memory */
+static boolean world_memory_short;
+
 /* a BSP's world read from the map (world_load_body), its memory - the map's
 inflated pieces, the BSP's made parts - the builder's heap's (user RAM,
 h2_build_heap.h), not the C heap's: during the play (a level's first BSP
@@ -1866,12 +1869,76 @@ H2_ALIGN static void world_load(char const *maps_directory, char const *name, lo
 	unsigned long room_size)
 {
 	boolean heap = !h2_build_heap_active();
+	unsigned long cache_failures = h2_cache_memory_failures_count();
 
 	if (heap)
 		h2_build_heap_begin();
 	world_load_body(maps_directory, name, bsp, room, room_size);
+	/* (its map's pieces or the builder's blocks refused: said as out of
+	memory, not as a damaged map - a switch the play's memory could not
+	hold, the dev Vita's Cairo at Quality, Nov 11) */
+	world_memory_short = !h2_world.loaded && (h2_cache_memory_failures_count() != cache_failures ||
+		(heap && (h2_build_heap_failed(NULL) || h2_build_heap_refused_large())));
 	if (heap)
 		h2_build_heap_end();
+}
+
+boolean h2_world_memory_short(void)
+{
+	return world_memory_short;
+}
+
+#ifdef HALO_VITA
+void vita_host_user_ram_census(char *line, unsigned long size);
+#endif
+
+void h2_scripts_structure_bsp_switching(void);
+boolean h2_menu_level_textures_release(void);
+unsigned long platform_contiguous_side_usage(unsigned long *blocks);
+
+/* (scenario.c) a structure BSP refused for memory at a switch: what the play
+can do without for a moment let go before it is tried again - the level's
+pause menu textures (made again as the level plays on), the scripts' map
+pieces (read again as needed); said with what it gave. The shader
+compiler's heap cannot be: its compiler is never released (vita_gxm.c: a
+release then a compile faulted). The bytes let go (0: nothing) */
+unsigned long h2_world_switch_reclaim(void)
+{
+	unsigned long side_before = platform_contiguous_side_usage(NULL), side_after;
+	unsigned long heap_before = 0, heap_after = 0, capacity = 0, side_freed, heap_freed;
+	boolean menu;
+
+	platform_heap_usage(&heap_before, &capacity);
+	h2_scripts_structure_bsp_switching();
+	menu = h2_menu_level_textures_release();
+	side_after = platform_contiguous_side_usage(NULL);
+	platform_heap_usage(&heap_after, &capacity);
+	side_freed = side_before > side_after ? side_before - side_after : 0;
+	heap_freed = heap_before > heap_after ? heap_before - heap_after : 0;
+	platform_log("bsp switch: memory let go to try again: the pause menu's textures %s (%lu KB of side blocks), the C heap %lu KB",
+		menu ? "let go (made again as the level plays on)" : "kept", side_freed / 1024, heap_freed / 1024);
+	return side_freed + heap_freed ? side_freed + heap_freed : (unsigned long)menu;
+}
+
+/* (scenario.c) a structure BSP switch's memory as it begins and ends: the C
+heap, the builder's heap, the level's map's pieces the scripts' open holds
+and, on the Vita, the user RAM's census - what a switch the play's memory
+could not hold had (the dev Vita's Cairo at Quality, Nov 11) */
+void h2_world_switch_memory_log(char const *when)
+{
+	unsigned long heap_in_use = 0, heap_capacity = 0, build_in_use = 0, build_peak = 0, build_blocks = 0;
+	struct h2_cache *scripts = h2_scripts_cache();
+	char line[1024];
+
+	platform_heap_usage(&heap_in_use, &heap_capacity);
+	h2_build_heap_figures(&build_in_use, &build_peak, &build_blocks);
+	line[0] = 0;
+#ifdef HALO_VITA
+	vita_host_user_ram_census(line, sizeof(line));
+#endif
+	platform_log("bsp switch memory (%s): C heap %lu KB in use of %lu KB; the builder's heap %lu KB in %lu KB of blocks; the scripts' "
+		"map pieces %lu KB%s%s", when, heap_in_use / 1024, heap_capacity / 1024, build_in_use / 1024, build_blocks / 1024,
+		scripts ? h2_cache_segment_bytes(scripts) / 1024 : 0UL, line[0] ? "; " : "", line);
 }
 
 /* the maps folder the levels resolve in, and the level whose world was read

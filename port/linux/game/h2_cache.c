@@ -1031,6 +1031,15 @@ H2_ALIGN static unsigned char *segment_used(struct h2_cache *cache, long i)
 	return cache->segments[i].data;
 }
 
+/* (h2_cache_memory_failures_count) the segments not made for want of memory,
+every open's, all told */
+static unsigned long h2_cache_memory_failures;
+
+unsigned long h2_cache_memory_failures_count(void)
+{
+	return __atomic_load_n(&h2_cache_memory_failures, __ATOMIC_RELAXED);
+}
+
 H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long offset, unsigned long size)
 {
 	long i;
@@ -1096,6 +1105,7 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 		if (!grown)
 		{
 			cache->memory_failed = TRUE;
+			__atomic_add_fetch(&h2_cache_memory_failures, 1, __ATOMIC_RELAXED);
 			return NULL;
 		}
 		cache->segments = grown;
@@ -1135,6 +1145,7 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 	if (!segment->data)
 	{
 		cache->memory_failed = TRUE;
+		__atomic_add_fetch(&h2_cache_memory_failures, 1, __ATOMIC_RELAXED);
 		return NULL;
 	}
 	for (at = start; at < end; )

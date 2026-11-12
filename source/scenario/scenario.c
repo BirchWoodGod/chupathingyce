@@ -1184,6 +1184,26 @@ long scenario_fog_region_get_fog_index(
 	return NONE;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+/* (tests) HALO_BSP_SWITCH_REFUSE=<n>: the next n structure bsp loads of a
+switch in a game refused, as with no memory for them: 1 the new bsp (the old
+one loaded again, the game plays on), 2 the old one too (no bsp: the game
+ends at the main menu) - a dev Vita's Cairo at Quality, tried on the PC */
+static boolean scenario_switch_test_refused(
+	void)
+{
+	static long left = -2;
+
+	if (left == -2)
+		left = getenv("HALO_BSP_SWITCH_REFUSE") ? atol(getenv("HALO_BSP_SWITCH_REFUSE")) : 0;
+	if (left <= 0)
+		return FALSE;
+	left--;
+	platform_log("bsp switch: a load refused for the test (HALO_BSP_SWITCH_REFUSE, %ld more)", left);
+	return TRUE;
+}
+#endif
+
 boolean scenario_switch_structure_bsp(
 	short structure_bsp_index)
 {
@@ -1194,6 +1214,13 @@ boolean scenario_switch_structure_bsp(
 	struct scenario_structure_bsp_reference *reference;
 	/* port: (the bsp loaded before, loaded again if the new one is refused) */
 	short old_structure_bsp_index = NONE;
+#ifdef HALO_LINUX
+	/* port: (and the one asked for, for the log) */
+	short asked_structure_bsp_index = structure_bsp_index;
+	/* (tests: a refusal HALO_BSP_SWITCH_REFUSE made, taken as one for memory) */
+	boolean test_memory_short = FALSE;
+	boolean h2_world_memory_short(void);
+#endif
 
 	/* port: and one the per-bsp arrays hold (MAXIMUM_STRUCTURE_BSPS_PER_SCENARIO:
 	breakable_surfaces.c's; a map's count. The retail scenarios have at most
@@ -1235,6 +1262,17 @@ boolean scenario_switch_structure_bsp(
 		unsigned long switch_started_ms = system_milliseconds();
 		short objects_before = object_header_data ? object_header_data->actual_count : 0;
 		short switch_from = global_structure_bsp_index;
+		/* (port) its memory as it begins and ends: a switch in the play the
+		memory could not hold, seen (h2_world_load.inc) */
+		void h2_world_switch_memory_log(char const *when);
+
+		void h2_scripts_structure_bsp_switching(void);
+
+		if (global_structure_bsp_index != NONE)
+		{
+			h2_world_switch_memory_log("begun");
+			h2_scripts_structure_bsp_switching();
+		}
 #endif
 		main_stop_time();
 		collision_log_enable(FALSE);
@@ -1252,6 +1290,16 @@ boolean scenario_switch_structure_bsp(
 				struct scenario_structure_bsp_reference));
 			scenario_globals->structure_bsp_index = NONE;
 			global_structure_bsp_index = NONE;
+#ifdef HALO_LINUX
+			{
+				/* (port: the old bsp's packed and flat collision copies -
+				2 MB of Cairo's BSP 0 - let go before the next one is read:
+				collision_bsp.c) */
+				void collision_bsp_packed_structure_bsp_released(void);
+
+				collision_bsp_packed_structure_bsp_released();
+			}
+#endif
 		}
 
 		/* port: and a bsp whose counts the game's fixed arrays can't hold
@@ -1265,6 +1313,44 @@ boolean scenario_switch_structure_bsp(
 			scenario_structure_bsp_unload(reference);
 			loaded = FALSE;
 		}
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+		if (loaded && had_old_structure_bsp && scenario_switch_test_refused())
+		{
+			scenario_structure_bsp_unload(reference);
+			loaded = FALSE;
+			test_memory_short = TRUE;
+		}
+#endif
+#ifdef HALO_LINUX
+		/* port: a bsp refused for memory at a switch in the play: what can
+		be let go for a moment let go (h2_world_switch_reclaim), and it is
+		tried once more before the old one is loaded again - a player
+		thrown out of the mission is the last resort */
+		if (!loaded && had_old_structure_bsp && (h2_world_memory_short() || test_memory_short))
+		{
+			unsigned long h2_world_switch_reclaim(void);
+
+			if (h2_world_switch_reclaim())
+			{
+				loaded = scenario_structure_bsp_load(reference);
+				if (loaded &&
+					!structure_bsp_port_verify(structure_bsp_definition_get(reference->structure_bsp.index)))
+				{
+					scenario_structure_bsp_unload(reference);
+					loaded = FALSE;
+				}
+#if !defined(HALO_RELEASE)
+				if (loaded && scenario_switch_test_refused())
+				{
+					scenario_structure_bsp_unload(reference);
+					loaded = FALSE;
+				}
+#endif
+				platform_log("bsp switch: structure bsp #%d tried again: %s", (int)structure_bsp_index, loaded ? "loaded" :
+					"refused again");
+			}
+		}
+#endif
 		/* port: a bsp refused (by its checks: cache_files.c) after the old
 		one was let go of leaves the game with none, where the old one's
 		pointers lead into what was read in its place: the old one is loaded
@@ -1297,9 +1383,26 @@ boolean scenario_switch_structure_bsp(
 					scenario_structure_bsp_unload(reference);
 					loaded = FALSE;
 				}
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+				if (loaded && scenario_switch_test_refused())
+				{
+					scenario_structure_bsp_unload(reference);
+					loaded = FALSE;
+				}
+#endif
 			}
 			if (!loaded && had_old_structure_bsp)
+			{
+#ifdef HALO_LINUX
+				/* (said plainly: what follows is the main menu, no tick nor
+				frame more of this game - game.c, game_time.c, main.c - as
+				Halo 2's main_switch_structure_bsp "must abort game") */
+				platform_log("bsp switch: neither structure bsp #%d nor the old #%d could be loaded%s: the game ends, "
+					"back to the main menu", (int)asked_structure_bsp_index, (int)old_structure_bsp_index,
+					h2_world_memory_short() || test_memory_short ? " (OUT OF MEMORY)" : "");
+#endif
 				main_goto_main_menu();
+			}
 		}
 
 		if (loaded)
@@ -1359,6 +1462,8 @@ boolean scenario_switch_structure_bsp(
 		main_start_time();
 #ifdef HALO_LINUX
 		halo_load_profile_add(_halo_load_switch_bsp, switch_started, 0);
+		if (switch_from != NONE)
+			h2_world_switch_memory_log(loaded ? "done" : "REFUSED");
 		platform_log("bsp switch: %d to %d (%s) on the game thread %lu ms, objects %d to %d", (int)switch_from, (int)global_structure_bsp_index,
 			loaded ? "loaded" : "REFUSED", system_milliseconds() - switch_started_ms, (int)objects_before,
 			(int)(object_header_data ? object_header_data->actual_count : 0));

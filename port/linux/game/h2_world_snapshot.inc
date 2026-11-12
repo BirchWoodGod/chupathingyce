@@ -317,13 +317,41 @@ static boolean world_snapshot_read(struct world_snapshot_reader *r, void *to, un
 and the geometry block apart are the GPU's: the desktop's mapped buffers
 refuse the kernel's copy - "0 of 1048576 bytes", runs/snapC3): through a
 scratch block, copied in */
+/* (world_snapshot_scratch_make) the scratch block's bytes */
+static unsigned long world_snapshot_scratch_bytes = WORLD_SNAPSHOT_CHUNK;
+
+/* the scratch block: 1 MB, else less - a switch in the play finds the C heap
+with little left in one piece (the dev Vita's Cairo at Quality, Nov 11: 1.3
+MB free, BSP 0's snapshot "no scratch block", so the old BSP was not loaded
+again after the new one was refused); the bounce reads in its size, 64 KB
+at the least */
+static unsigned char *world_snapshot_scratch_make(void)
+{
+	unsigned long bytes;
+
+	for (bytes = WORLD_SNAPSHOT_CHUNK; bytes >= WORLD_SNAPSHOT_CHUNK / 16; bytes /= 2)
+	{
+		unsigned char *scratch = malloc(bytes);
+
+		if (scratch)
+		{
+			if (bytes != WORLD_SNAPSHOT_CHUNK)
+				platform_log("h2 world: the snapshot's scratch block %lu KB (the C heap had no %d KB in one piece)", bytes / 1024,
+					(int)(WORLD_SNAPSHOT_CHUNK / 1024));
+			world_snapshot_scratch_bytes = bytes;
+			return scratch;
+		}
+	}
+	return NULL;
+}
+
 static boolean world_snapshot_read_bounce(struct world_snapshot_reader *r, void *to, unsigned long count, unsigned char *scratch)
 {
 	unsigned char *at = to;
 
 	while (count)
 	{
-		unsigned long piece = MIN(count, WORLD_SNAPSHOT_CHUNK);
+		unsigned long piece = MIN(count, world_snapshot_scratch_bytes);
 
 		if (!world_snapshot_read(r, scratch, piece))
 			return FALSE;
@@ -476,7 +504,7 @@ static boolean world_snapshot_restore(char const *maps_directory, char const *na
 	sees the CPU's copies, not the kernel's: the bridge drew with its walls
 	black, cut10-runs/v3k/runs/testA); the hardware reads what the CPU wrote
 	either way */
-	if (!why && !scratch && !(scratch = malloc(WORLD_SNAPSHOT_CHUNK)))
+	if (!why && !scratch && !(scratch = world_snapshot_scratch_make()))
 		why = "no scratch block";
 	if (!why && !world_snapshot_read_bounce(&r, room, h.room_used, scratch))
 		why = "the room could not be read";
@@ -488,7 +516,7 @@ static boolean world_snapshot_restore(char const *maps_directory, char const *na
 		else
 		{
 			h2_world.apart_size = h.apart_size;
-			if (!scratch && !(scratch = malloc(WORLD_SNAPSHOT_CHUNK)))
+			if (!scratch && !(scratch = world_snapshot_scratch_make()))
 				why = "no scratch block";
 			else if (!world_snapshot_read_bounce(&r, h2_world.apart, h.apart_size, scratch))
 				why = "its geometry apart from the tag cache could not be read";
@@ -522,7 +550,7 @@ static boolean world_snapshot_restore(char const *maps_directory, char const *na
 
 		if (!texels)
 			why = "no side block for an atlas";
-		else if (!scratch && !(scratch = malloc(WORLD_SNAPSHOT_CHUNK)))
+		else if (!scratch && !(scratch = world_snapshot_scratch_make()))
 			why = "no scratch block";
 		else if (!world_snapshot_read_bounce(&r, texels, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes, scratch))
 			why = "an atlas could not be read";

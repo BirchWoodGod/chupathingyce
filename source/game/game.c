@@ -503,6 +503,11 @@ static void tick_phase_report(void)
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (scenario.c: NULL once a failed structure bsp switch left none) */
+extern struct structure_bsp *global_structure_bsp;
+#endif
+
 void game_tick(
 	void)
 {
@@ -610,6 +615,17 @@ void game_tick(
 		hs_update();
 #ifdef HALO_LINUX
 	tick_phase_end(7, "hs_update");
+	/* port: a script's switch_bsp that failed, the old bsp not loaded again
+	either, left no bsp: the rest of this tick - the objects' collision, the
+	players' and the HUD's - is not run in it (game_time.c runs no tick more;
+	the main menu is on its way: Halo 2's "must abort game") */
+	if (!global_structure_bsp)
+	{
+		profile_exit(game_update_section);
+		collision_log_end_period();
+		profile_tick_end();
+		return;
+	}
 #endif
 #ifdef HALO_LINUX
 	tick_phase_begin();
