@@ -3407,6 +3407,11 @@ struct render_command
 	const void *texture_entry[D3DTSS_MAXSTAGES];
 	const struct vgxm_texture *texture_source[D3DTSS_MAXSTAGES];
 	BOOL texture_unbakeable;
+	/* (and the source's control words as bound, and which stages' entries
+	were settled then: vita_texture_entry_settled) */
+	unsigned long texture_bound_control[D3DTSS_MAXSTAGES][4];
+	unsigned char texture_settled;
+	BOOL texture_unsettled;
 	struct nv2a_pixel_shader_key key;
 	DWORD texture_header[D3DTSS_MAXSTAGES][5];
 	BOOL texture_present[D3DTSS_MAXSTAGES];
@@ -5783,6 +5788,8 @@ static void expand_record(const struct render_record *record, struct render_comm
 	command->custom = record->draw.custom;
 	command->precomputed = record->draw.precomputed;
 	command->texture_unbakeable = FALSE;
+	command->texture_settled = 0;
+	command->texture_unsettled = FALSE;
 	memset(command->texture_entry, 0, sizeof(command->texture_entry));
 	memset(command->texture_source, 0, sizeof(command->texture_source));
 	draw->attribute_count = attributes;

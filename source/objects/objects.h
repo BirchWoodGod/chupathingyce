@@ -647,24 +647,75 @@ int halo_thread_object_marks_read(void);
 #define halo_thread_object_marks_active (halo_thread_object_marks_threads && halo_thread_object_marks_read())
 #endif
 
+/* (perf/vita-data-layout-2) the object marker's stamps beside the objects:
+a marker session (object_marker_begin..end: the AI's perception refresh,
+the collision queries' object walks, the sound's obstruction, the render)
+stamps each object it visits with the session's number and skips those
+stamped already. The stamp was each object's magic_number, the second word
+of its datum: a write into every visited object's datum (a dirty line on
+the Vita) and, where the walk needs nothing else of that line (the AI's
+timeslice refresh reads the child and sibling links, lines further on),
+a miss of its own. object_mark_stamps keeps them by the object's absolute
+index instead (32 KB, read and written by the tick's sessions only: the
+marker lock's): the same answers, as each object's stamp is set where its
+magic_number was (object_new: unstamped; a game state read back: the
+saved ones copied in). The magic numbers are left as they were
+(HALO_TICK_HASH_MASK leaves them out: scratch, not simulation).
+HALO_OBJECT_MARKS=0 the magic numbers as before, 1 the stamps (default),
+2 both written and each answer compared ("object marks check" lines).
+Changed between sessions only (object_marker_begin), the stamps or the
+magic numbers brought up to date from the other. */
+extern int object_marks_mode;
+extern long object_mark_stamps[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP];
+boolean object_mark_both(long object_index, struct object_datum *object, boolean set);
+void object_marks_after_load(void);
+
+/* TRUE: not stamped by this session yet - now stamped (the tick's session,
+not a helper thread's; object the object's datum) */
+static __inline__ boolean object_mark_stamp(long object_index, struct object_datum *object)
+{
+	if (__builtin_expect(object_marks_mode == 1, 1))
+	{
+		long *stamp = &object_mark_stamps[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)];
+
+		if (*stamp == global_object_marker)
+			return FALSE;
+		*stamp = global_object_marker;
+		return TRUE;
+	}
+	if (!object_marks_mode)
+	{
+		if (object->object.magic_number == global_object_marker)
+			return FALSE;
+		object->object.magic_number = global_object_marker;
+		return TRUE;
+	}
+	return object_mark_both(object_index, object, TRUE);
+}
+
+/* the session's stamp on it (TRUE) or not, as object_mark_stamp reads it */
+static __inline__ boolean object_mark_stamped(long object_index, struct object_datum const *object)
+{
+	if (__builtin_expect(object_marks_mode == 1, 1))
+		return object_mark_stamps[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)] == global_object_marker;
+	if (!object_marks_mode)
+		return object->object.magic_number == global_object_marker;
+	return !object_mark_both(object_index, (struct object_datum *)object, FALSE);
+}
+
 /* object_mark_function, inline (the collision queries' object walks) */
 static __inline__ boolean object_mark_inline(long object_index)
 {
-	struct object_datum *object;
-
 	/* (perf/parallel-tick-2) a helper thread's marks are its own
 	(objects.c object_mark_function) */
 	{
 		if (halo_thread_object_marks_active)
 			return object_mark_function(object_index);
 	}
-	object = object_get(object_index);
-	if (object->object.magic_number != global_object_marker)
-	{
-		object->object.magic_number = global_object_marker;
-		return TRUE;
-	}
-	return FALSE;
+	/* (the datum looked up only where its magic number is read) */
+	if (__builtin_expect(object_marks_mode == 1, 1))
+		return object_mark_stamp(object_index, NULL);
+	return object_mark_stamp(object_index, object_get(object_index));
 }
 #endif
 

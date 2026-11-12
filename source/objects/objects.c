@@ -1291,6 +1291,87 @@ static __attribute__((noinline)) boolean thread_object_marker_begin(void)
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout-2) the marker's stamps beside the objects (objects.h) */
+int object_marks_mode;
+long object_mark_stamps[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP];
+static unsigned long object_marks_census[3]; /* answers compared, differ, copies */
+
+/* the live objects' stamps from their magic numbers (to_stamps), or back */
+static void object_marks_copy(boolean to_stamps)
+{
+	short absolute_index;
+
+	if (!object_header_data)
+		return;
+	for (absolute_index = 0; absolute_index < object_header_data->count &&
+		absolute_index < HALO_PORT_MAXIMUM_OBJECTS_PER_MAP; absolute_index++)
+	{
+		struct object_header_datum *header = (struct object_header_datum *)
+			((char *)object_header_data->data + object_header_data->size * absolute_index);
+
+		if (!header->identifier || !header->datum)
+			continue;
+		if (to_stamps)
+			object_mark_stamps[absolute_index] = header->datum->object.magic_number;
+		else
+			header->datum->object.magic_number = object_mark_stamps[absolute_index];
+	}
+	object_marks_census[2]++;
+}
+
+/* (object_marker_begin, between sessions) a new HALO_OBJECT_MARKS: what
+the new mode reads brought up to date from what the old one wrote */
+static void object_marks_set_mode(int mode)
+{
+	int old = object_marks_mode;
+
+	if (mode == old)
+		return;
+	if (old == 0)
+		object_marks_copy(TRUE);
+	else if (old == 1)
+		object_marks_copy(FALSE);
+	object_marks_mode = mode;
+}
+
+/* (game_state.c, after a game state is read back) the objects' magic
+numbers are the saved ones: the stamps made the same */
+void object_marks_after_load(void)
+{
+	if (object_marks_mode)
+		object_marks_copy(TRUE);
+}
+
+/* (HALO_OBJECT_MARKS=2) both stamps written (set) or read, the answers
+compared: the magic number's given */
+boolean object_mark_both(long object_index, struct object_datum *object, boolean set)
+{
+	long *stamp = &object_mark_stamps[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)];
+	boolean by_magic = object->object.magic_number != global_object_marker;
+	boolean by_stamp = *stamp != global_object_marker;
+
+	object_marks_census[0]++;
+	if (by_magic != by_stamp && ++object_marks_census[1] <= 8)
+	{
+		platform_log("object marks check: object %08lx differs (magic %ld, stamp %ld, marker %ld) at tick %ld",
+			(unsigned long)object_index, (long)object->object.magic_number, *stamp, global_object_marker,
+			(long)game_time_get());
+	}
+	if ((object_marks_census[0] & 0xfffff) == 0)
+	{
+		platform_log("object marks check: %lu answers compared, %lu differ, %lu copies", object_marks_census[0],
+			object_marks_census[1], object_marks_census[2]);
+	}
+	if (set)
+	{
+		object->object.magic_number = global_object_marker;
+		*stamp = global_object_marker;
+	}
+	return by_magic;
+}
+#endif
+
 void object_marker_begin(
 	void)
 {
@@ -1301,6 +1382,16 @@ void object_marker_begin(
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3503, !object_globals->object_marker_initialized);
 
+#ifdef HALO_LINUX
+	/* (between sessions: HALO_OBJECT_MARKS changed - objects.h) */
+	{
+		static int mode = -1;
+		static unsigned long mode_seen;
+
+		if (halo_native_switch("HALO_OBJECT_MARKS", &mode, &mode_seen))
+			object_marks_set_mode(mode > 2 ? 1 : mode);
+	}
+#endif
 	++global_object_marker;
 	object_globals->object_marker_initialized = TRUE;
 
@@ -1395,7 +1486,11 @@ boolean object_unmarked_function(
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3526, object_globals->object_marker_initialized);
 
+#ifdef HALO_LINUX
+	result = !object_mark_stamped(object_index, object);
+#else
 	result = object->object.magic_number!=global_object_marker;
+#endif
 	
 	return result;
 }
@@ -1549,6 +1644,9 @@ boolean object_mark_function(
 #endif
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 3543, object_globals->object_marker_initialized);
 
+#ifdef HALO_LINUX
+	result = object_mark_stamp(object_index, object);
+#else
 	if (object->object.magic_number!=global_object_marker)
 	{
 		object->object.magic_number = global_object_marker;
@@ -1558,6 +1656,7 @@ boolean object_mark_function(
 	{
 		result = FALSE;
 	}
+#endif
 
 	return result;
 }
@@ -3935,6 +4034,40 @@ static signed char const (*model_node_links_get(struct model const *model, long 
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout-2 probe, HALO_PB_NODE_PREFETCH=n nodes, default 0
+off) the object's node matrices are written whole every update - ~1.5-2.6 KB
+a biped, cold since the last tick (callgrind with the Vita's caches: the
+writes' misses are the node matrices' largest stall). The first n nodes'
+matrices and orientations asked for (for writing) before the animation is
+decoded, and in the tree's walk each node's matrix n nodes on: hints only,
+nothing read or written (callgrind cannot see them: the train measures) */
+static int node_prefetch_nodes;
+
+static __inline void node_prefetch_settings(void)
+{
+	static unsigned long seen = ~0UL;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_PB_NODE_PREFETCH");
+
+		seen = halo_settings_generation;
+		node_prefetch_nodes = setting ? atoi(setting) : 0;
+		if (node_prefetch_nodes < 0)
+			node_prefetch_nodes = 0;
+		if (node_prefetch_nodes > 16)
+			node_prefetch_nodes = 16;
+	}
+}
+
+static __inline void node_prefetch_matrix(real_matrix4x3 const *matrix)
+{
+	__builtin_prefetch(matrix, 1);
+	__builtin_prefetch((char const *)(matrix + 1) - 1, 1);
+}
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -3982,6 +4115,20 @@ void object_compute_node_matrices(
 		struct model *model = model_definition_get(object_definition->object.model.index);
 		/* port: the nodes node_stack and the orientations hold (a map's count) */
 		short model_node_count = (short)MIN(model->nodes.count, MAXIMUM_NODES_PER_MODEL);
+#ifdef HALO_LINUX
+		/* (the probe above: the first nodes' blocks while the animation decodes) */
+		node_prefetch_settings();
+		if (node_prefetch_nodes > 0)
+		{
+			short k;
+
+			for (k = 0; k < node_prefetch_nodes && k < model_node_count; k++)
+			{
+				node_prefetch_matrix(&object_nodes[k]);
+				__builtin_prefetch(&node_orientations[k], 1);
+			}
+		}
+#endif
 
 		if (object->object.parent_object_index==NONE)
 		{
@@ -4196,6 +4343,9 @@ void object_compute_node_matrices(
 			short node_stack_index = node_stack[node_index++];
 			short next_sibling_node_index;
 #ifdef HALO_LINUX
+			/* (the probe above: n nodes on - the tree's order is nearly the nodes') */
+			if (node_prefetch_nodes > 0 && node_stack_index + node_prefetch_nodes < model_node_count)
+				node_prefetch_matrix(&object_nodes[node_stack_index + node_prefetch_nodes]);
 			/* (the node's three links: the packed copy's, or the tag's) */
 			/* (the tag node's address only - not read under packed links; kept non-NULL so a
 			merged reader of node-> still gets the right values) */
@@ -5200,6 +5350,10 @@ long object_new(
 			object_header->cluster_index = NONE;
 
 			object->object.magic_number = global_object_marker-1;
+#ifdef HALO_LINUX
+			/* (its stamp beside it too: objects.h object_mark_stamp) */
+			object_mark_stamps[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)] = global_object_marker-1;
+#endif
 			object->object.umbrella_shield_object_index = NONE;
 			object->object.first_cluster_reference_index = NONE;
 			object->object.animation.state.index = NONE;

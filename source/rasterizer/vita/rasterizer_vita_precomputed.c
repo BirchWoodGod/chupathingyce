@@ -13,6 +13,8 @@ rasterizer_xbox_draw_primitives.c on the Vita and the gxm-null harness.
 #include "../../../port/vita/include/vita_precomputed.h"
 
 static unsigned long precomputed_last_pass;
+/* (rasterizer_xbox.c) the plain region's texture binds noted */
+extern int rasterizer_precomputed_noting;
 
 unsigned long long rasterizer_precomputed_key(unsigned long pass, void const *shader, long bitmap_index,
 	void const *vertex_buffer, unsigned long extra)
@@ -42,6 +44,7 @@ boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean
 	D3DIndexBuffer *index_buffer;
 	unsigned short const *indices;
 
+	rasterizer_precomputed_noting = 0;
 	if (!halo_precomputed_mode())
 		return FALSE;
 	/* (what the plain draw tests, before it draws: a draw it would refuse
@@ -109,6 +112,8 @@ boolean rasterizer_precomputed_dynamic_triangles(unsigned long long key, boolean
 		if (log_from && calls > log_from && calls < log_from + 400)
 			platform_log("precomputed miss %d: pass %lu key %016llx vb %p ib %p first %ld count %ld volatile %d", halo_precomputed_last_outcome(),
 				precomputed_last_pass, key, (void *)vertex_buffer0, (void *)index_buffer, first_triangle_index, triangle_count, volatile_draw);
+		/* (the plain draw's texture binds noted, for its replays to make) */
+		rasterizer_precomputed_noting = halo_precomputed_noting();
 		return FALSE;
 	}
 replay:
@@ -127,5 +132,6 @@ replay:
 /* (the end of a hooked draw function, on its plain path) */
 void rasterizer_precomputed_draw_done(void)
 {
+	rasterizer_precomputed_noting = 0;
 	halo_precomputed_done();
 }

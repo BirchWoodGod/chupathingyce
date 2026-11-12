@@ -359,6 +359,15 @@ void game_state_call_after_load_procs(
 	game_state_after_load_proc *proc = after_load_procs;
 	long i;
 
+#ifdef HALO_LINUX
+	/* (perf/vita-data-layout-2) the object marker's stamps from the objects
+	read back (objects.c) */
+	{
+		extern void object_marks_after_load(void);
+
+		object_marks_after_load();
+	}
+#endif
 	for (i =NUMBEROF(after_load_procs); i>0; i--, proc++)
 	{
 		(*proc)();

@@ -1141,9 +1141,9 @@ boolean collision_test_vector(
 							}
 							else
 							{
-								if (object->object.magic_number == global_object_marker)
+								/* (the stamp beside it: objects.h) */
+								if (!object_mark_stamp(object_index, object))
 									continue;
-								object->object.magic_number = global_object_marker;
 							}
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
@@ -1867,9 +1867,9 @@ boolean collision_get_features_in_sphere(
 							}
 							else
 							{
-								if (object->object.magic_number == global_object_marker)
+								/* (the stamp beside it: objects.h) */
+								if (!object_mark_stamp(object_index, object))
 									continue;
-								object->object.magic_number = global_object_marker;
 							}
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
