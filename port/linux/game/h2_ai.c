@@ -4867,8 +4867,18 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			{
 				continue;
 			}
+			/* (a location placed again makes a new vehicle, its old one -
+			taken by a player, flown away - left as it is, and the new one is
+			the location's (ai_vehicle_get_from_starting_location): the H2EK
+			tag test, 04a's ledge_banshees_01/left placed, its Banshee moved
+			out of vol_stuck_10, placed again: a second Banshee in the volume,
+			the lookup the new one. Kept to one, 04a's always_get_banshee_02
+			found the player's Banshee out of the volume for good and placed
+			the other side's again every few seconds: 232 times a run.
+			HALO_H2_OLD_VEHICLE_PLACE=1: one a location, as before) */
 			if (s->location_objects[k] != NONE && object_try_and_get(s->location_objects[k]) &&
-				object_get(s->location_objects[k])->definition_index == s->location_vehicles[k])
+				object_get(s->location_objects[k])->definition_index == s->location_vehicles[k] &&
+				getenv("HALO_H2_OLD_VEHICLE_PLACE"))
 			{
 				continue;
 			}
