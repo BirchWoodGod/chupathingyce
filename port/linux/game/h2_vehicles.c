@@ -3482,8 +3482,9 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			free(d);
 	}
 	/* (the scripts' damage effects - Halo 2's value type damage, 34 -: a
-	campaign level's, its jpt!s alone) */
-	if (!build->multiplayer)
+	campaign level's, its jpt!s alone; HALO_H2_NO_SCRIPT_DAMAGE=1: none, as
+	before) */
+	if (!build->multiplayer && !getenv("HALO_H2_NO_SCRIPT_DAMAGE"))
 	{
 		long tags[32], count = h2_scripts_constant_tags(build->cache, 34, tags, 32), t;
 		struct h2_cache_tag d;
