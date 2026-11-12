@@ -26,6 +26,7 @@ a light's reconnect) is taken out of the outer one. The phases:
 	object		object_update's own (and objects_update's walks, as "loop")
 	anim, prep, tree	inside nodes (taken out of it): the animation's orientations and
 			overlays, the type's preprocess (aiming, blends), the matrix tree
+	rnodes		inside tree: which Halo 2 render-only nodes it leaves to the render
 
 Hooks cost one byte test when the profile is off. Called on the tick thread
 only while objects_update runs; another thread's calls are not counted. */
@@ -51,6 +52,9 @@ enum
 	_objects_phase_nodes_anim,
 	_objects_phase_nodes_prep,
 	_objects_phase_nodes_tree,
+	/* (perf/h2-render-nodes) inside tree: the render-only nodes' choice
+	(h2_render_nodes_begin) */
+	_objects_phase_nodes_rnodes,
 	NUMBER_OF_OBJECTS_PHASES
 };
 
