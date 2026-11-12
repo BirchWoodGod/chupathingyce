@@ -1366,3 +1366,30 @@ boolean game_engine_king_read_network_state(
 	}
 	return TRUE;
 }
+
+/* port: the hill a player stands in as player_inside_hill reads it, for the
+bots (port/linux/game/bots.c bots_hill_ground): its heights and whether a
+place's x and y are inside its outline. FALSE where there is no hill */
+boolean game_engine_king_port_hill_heights(
+	real *bottom,
+	real *top)
+{
+	if (king_globals.hill_point_count <= 0)
+		return FALSE;
+	*bottom = king_globals.hill_bottom;
+	*top = king_globals.hill_top;
+	return TRUE;
+}
+
+boolean game_engine_king_port_inside_outline(
+	real x,
+	real y)
+{
+	real_point2d point;
+
+	if (king_globals.hill_point_count <= 0)
+		return FALSE;
+	point.x = x;
+	point.y = y;
+	return convex_hull2d_test_point(king_globals.hill_point_count, king_globals.convex_hull, &point, 0.0f);
+}

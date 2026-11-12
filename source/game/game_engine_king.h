@@ -70,6 +70,15 @@ void render_dynamic_quad(
 	real u_scale,
 	real v_scale);
 
+/* port: the current hill's heights and outline (the bots' place in it) */
+boolean game_engine_king_port_hill_heights(
+	real *bottom,
+	real *top);
+
+boolean game_engine_king_port_inside_outline(
+	real x,
+	real y);
+
 /* ---------- globals */
 
 extern struct game_engine king_engine;
