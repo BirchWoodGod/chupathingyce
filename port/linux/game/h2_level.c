@@ -11130,24 +11130,32 @@ H2_ALIGN static unsigned long model_plan_part(struct region *r, unsigned long ro
 level, super low first, the pixels its object's sphere spans from which a
 level is drawn): Halo 2 draws L1 past "reduce to L1", L2 past "reduce to
 L2"..., so this engine's level k (Halo 2's L(k+1)) nearer than "reduce to
-Lk" - the pixels a sphere of the model's radius spans there in this
-engine's stock view (457 a world unit at a unit's depth, h2_biped.c's
-model_cutoffs_halo2: the bipeds' own), each at least the coarser's; a
-distance 0 (Halo 2 reduces to that level at any distance): never. The
-least (super low) 0: drawn at every size, as before. render_model scales
-an object's pixels by this radius over its sphere's ('h2lr' in the model
-tag), so a level is drawn nearer than Halo 2's distance whatever the
-object's sphere */
-#define MODEL_LEVEL_PIXELS_PER_UNIT 457.0f
+Lk", scaled as the H2EK's tag test draws them - by the object's size on
+screen, not its distance alone: its Warthog (hlmt "reduce to L3" 20 wu)
+drew its L3 cab from between 28.0 and 28.5 wu at the tag test's own view
+(79.7 degrees wide, 16:9), its finer one again at 31 wu through a narrower
+view and its L3 at 24 wu through a wider one (h2lod2-runs/NOTES.md). The
+same share of the screen in this engine's view (its 480 lines 48.1 degrees
+high: 538 pixels a world unit at a unit's depth) is 1.49 times the tag's
+distance: 361 pixels a world unit (HALO_H2_OBJECT_LOD_UNIT=<pixels>, a
+test's; the bipeds' model_cutoffs_halo2 has 457: 1.18 times). Each at least
+the coarser's; a distance 0 (Halo 2 reduces to that level at any distance):
+never. The least (super low) 0: drawn at every size, as before.
+render_model scales an object's pixels by this radius over its sphere's
+('h2lr' in the model tag), so a level switches at the same share of the
+screen whatever the object's sphere */
+#define MODEL_LEVEL_PIXELS_PER_UNIT 361.0f
 H2_ALIGN static void model_level_cutoffs(struct model_made const *model, float cutoffs[5])
 {
+	char const *setting = getenv("HALO_H2_OBJECT_LOD_UNIT");
+	float unit = setting && atof(setting) > 1.0 ? (float)atof(setting) : MODEL_LEVEL_PIXELS_PER_UNIT;
 	int k;
 
 	cutoffs[0] = 0.0f;
 	for (k = 1; k < 5; k++)
 	{
 		float distance = model->h2_reduce[k - 1];
-		float pixels = distance > 0.0f ? MODEL_LEVEL_PIXELS_PER_UNIT * 2.0f * model->radius / distance : 1e30f;
+		float pixels = distance > 0.0f ? unit * 2.0f * model->radius / distance : 1e30f;
 
 		cutoffs[k] = pixels > cutoffs[k - 1] ? pixels : cutoffs[k - 1];
 	}
