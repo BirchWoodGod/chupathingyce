@@ -54,6 +54,10 @@ symbols in this file:
 #include "ai_communication.h"
 #include "props.h"
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
 void h2_range_stat(long actor_index, char const *key, long value);
 #define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
@@ -318,7 +322,7 @@ action_guard_setup_from_fleeing(
 		/* port: Halo 2's retreat ends in a cower where its flee got to
 		(action_flee.c): cowering, at least its forced cower, at most its
 		cower timeout */
-		if (flee_state->h2_retreat)
+		if (flee_state->h2_retreat && h2_player_physics_level())
 		{
 			/* (the cower's own timers from its start, 0x1aded0: the forced
 			cower and the cower timeout, the character's retreat bounds) */
@@ -651,7 +655,9 @@ action_guard_update(
 	struct guard_state_data *state_data = &actor->state.action_data.guard;
 
 #ifdef HALO_LINUX
-	if (state_data->h2_cower)
+	/* (Halo 2 levels only: on a Halo CE level these bytes of the action state union are whatever
+	the actor's earlier action left there - reading them changed Halo CE's fights, 56a0902df) */
+	if (state_data->h2_cower && h2_player_physics_level())
 	{
 		action_guard_h2_cower_update(actor_index, state_data);
 		if (state_data->cower)
