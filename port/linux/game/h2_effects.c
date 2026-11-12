@@ -4009,6 +4009,7 @@ H2_ALIGN static short h2fx_debris_for(struct build *build, long crate)
 	(void)made;
 	snprintf(d->name, sizeof(d->name), "%s", name);
 	h2w_model_begin(&d->model);
+	d->model.levels = TRUE;
 	if (!h2w_model_add(build, &d->model, render, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE) ||
 		!h2w_model_finish(build, &d->model))
 	{

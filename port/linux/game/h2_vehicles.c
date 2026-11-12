@@ -2805,6 +2805,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	v->gun2_projectile = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	h2w_model_begin(&v->model);
+	v->model.levels = TRUE;
 	/* (its regions kept, each with its damage states - h2_vehicle_wrecks.c
 	sets them - its turret drawn in each of its hull's) */
 	v->model.regioned = !getenv("HALO_H2_NO_VEHICLE_REGIONS");
@@ -3458,6 +3459,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			continue;
 		snprintf(d->name, sizeof(d->name), "%s", debris_name);
 		h2w_model_begin(&d->model);
+		d->model.levels = TRUE;
 		if (h2w_model_add(build, &d->model, tag, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE) && h2w_model_finish(build, &d->model))
 		{
 			struct model_made const *made = &build->models[d->model.model];

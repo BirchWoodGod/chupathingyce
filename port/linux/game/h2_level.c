@@ -567,6 +567,10 @@ struct model_part_made
 	/* (a model of regions, model_made's regions) its region and
 	permutation; MODEL_PERMUTATION_ALL: every permutation of its region */
 	unsigned char region, permutation;
+	/* (perf/h2-object-lods) the detail levels it is drawn at, this
+	engine's (bit 0 super low .. bit 4 super high: Halo 2's L1..L4 and its
+	finest, model_made's h2_reduce); 0: every level */
+	unsigned char levels;
 	/* (the Vita tier) its vertices and strip in the spill file, there
 	(models_spill), the strip right after the vertices */
 	boolean spilled;
@@ -612,6 +616,12 @@ struct model_made
 	begin fade distances, world units, 0 none: written in the model tag's
 	unused words (H2_MODEL_DISTANCES_*, render_objects.c) */
 	float h2_disappear, h2_begin_fade;
+	/* (perf/h2-object-lods: a vehicle's, a weapon's, a scenery's... made
+	at Halo 2's own levels of detail, its parts' levels) its Halo 2 model's
+	(hlmt 0x34..0x40) "reduce to L1".."reduce to L4" distances, world
+	units - this engine's level k drawn nearer than h2_reduce[k - 1]
+	(model_level_cutoffs) -; 0: none (one level) */
+	float h2_reduce[4];
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -10973,17 +10983,6 @@ H2_ALIGN static unsigned long region_block(struct region *r, unsigned long field
 	return offset;
 }
 
-/* (a model of regions) the first geometry of its region r: the
-permutations of the regions before it each have one */
-H2_ALIGN static long model_regions_first_geometry(struct model_made const *model, long r)
-{
-	long i, g = 0;
-
-	for (i = 0; i < r; i++)
-		g += model->regions->permutation_count[i];
-	return g;
-}
-
 /* (a model of regions) whether part k is drawn in permutation p of its
 region */
 H2_ALIGN static boolean model_regions_part_in(struct model_made const *model, long k, long r, long p)
@@ -10993,33 +10992,165 @@ H2_ALIGN static boolean model_regions_part_in(struct model_made const *model, lo
 	return part->region == r && (part->permutation == MODEL_PERMUTATION_ALL || part->permutation == p);
 }
 
-/* (a model of regions, written by model_regions_write) the parts entry
-of part k's copy-th geometry (a part in every permutation has one in each,
-the rest one); 0 past them */
-H2_ALIGN static unsigned long model_regions_part(struct region *r, unsigned long root, struct model_made const *model, long k, long copy)
+/* (perf/h2-object-lods) a model's geometries: each region's permutations'
+(a model without regions: one region, one permutation), each with one for
+every distinct set of parts its detail levels draw, its finest first.
+Without levels (no part's levels set) one each, as before: a permutation's
+its region's first plus its index */
+struct model_level_plan
 {
-	struct model_part_made const *part = &model->parts[k];
-	long p, g, slot = 0, j;
+	long count;
+	/* by region, permutation and level (0 super low .. 4 super high) */
+	short geometry[MODEL_MAXIMUM_REGIONS][MODEL_MAXIMUM_PERMUTATIONS][5];
+	/* each geometry's region, permutation and a level drawing it */
+	unsigned char region[MODEL_MAXIMUM_REGIONS * MODEL_MAXIMUM_PERMUTATIONS * 5];
+	unsigned char permutation[MODEL_MAXIMUM_REGIONS * MODEL_MAXIMUM_PERMUTATIONS * 5];
+	unsigned char level[MODEL_MAXIMUM_REGIONS * MODEL_MAXIMUM_PERMUTATIONS * 5];
+	/* each part's place in each geometry (geometry * part_count + part), -1 none */
+	short *slot;
+};
+
+/* whether part k is drawn in permutation p of region i at level c */
+H2_ALIGN static boolean model_plan_part_in(struct model_made const *model, long k, long i, long p, int c)
+{
+	unsigned char levels = model->parts[k].levels;
+
+	return (!model->regions || model_regions_part_in(model, k, i, p)) && (!levels || (levels & (1 << c)));
+}
+
+H2_ALIGN static void model_level_plan_free(struct model_level_plan *plan)
+{
+	if (plan)
+		free(plan->slot);
+	free(plan);
+}
+
+/* the plan of model's geometries; NULL out of memory */
+H2_ALIGN static struct model_level_plan *model_level_plan_make(struct model_made const *model)
+{
+	struct model_level_plan *plan = calloc(1, sizeof(*plan));
+	long region_count = model->regions ? model->regions->count : 1, i, p, k, g;
+	short *filled;
+
+	if (!plan)
+		return NULL;
+	for (i = 0; i < region_count; i++)
+	{
+		long permutation_count = model->regions ? model->regions->permutation_count[i] : 1;
+
+		for (p = 0; p < permutation_count; p++)
+		{
+			int c, d;
+
+			for (c = 4; c >= 0; c--)
+			{
+				/* (a finer level's geometry when it draws the same parts) */
+				for (d = 4; d > c; d--)
+				{
+					for (k = 0; k < model->part_count && model_plan_part_in(model, k, i, p, c) == model_plan_part_in(model, k, i, p, d); k++)
+						;
+					if (k == model->part_count)
+						break;
+				}
+				if (d > c)
+				{
+					plan->geometry[i][p][c] = plan->geometry[i][p][d];
+					continue;
+				}
+				g = plan->count++;
+				plan->geometry[i][p][c] = (short)g;
+				plan->region[g] = (unsigned char)i;
+				plan->permutation[g] = (unsigned char)p;
+				plan->level[g] = (unsigned char)c;
+			}
+		}
+	}
+	plan->slot = malloc((unsigned long)(plan->count * model->part_count + 1) * sizeof(short));
+	filled = calloc((unsigned long)plan->count + 1, sizeof(short));
+	if (!plan->slot || !filled)
+	{
+		free(filled);
+		model_level_plan_free(plan);
+		return NULL;
+	}
+	for (g = 0; g < plan->count; g++)
+	{
+		for (k = 0; k < model->part_count; k++)
+			plan->slot[g * model->part_count + k] = model_plan_part_in(model, k, plan->region[g], plan->permutation[g], plan->level[g]) ?
+				filled[g]++ : -1;
+	}
+	free(filled);
+	return plan;
+}
+
+/* how many parts geometry g draws */
+H2_ALIGN static long model_level_plan_parts(struct model_made const *model, struct model_level_plan const *plan, long g)
+{
+	long k, count = 0;
+
+	for (k = 0; k < model->part_count; k++)
+		count += plan->slot[g * model->part_count + k] >= 0;
+	return count;
+}
+
+/* whether its levels draw different parts (more geometries than permutations) */
+H2_ALIGN static boolean model_level_plan_leveled(struct model_made const *model, struct model_level_plan const *plan)
+{
+	long i, total = 0;
+
+	if (!model->regions)
+		return plan->count > 1;
+	for (i = 0; i < model->regions->count; i++)
+		total += model->regions->permutation_count[i];
+	return plan->count > total;
+}
+
+/* the parts entry of part k's copy-th geometry (written by
+model_regions_write or model_made_write: their blocks in place); 0 past
+them */
+H2_ALIGN static unsigned long model_plan_part(struct region *r, unsigned long root, struct model_made const *model,
+	struct model_level_plan const *plan, long k, long copy)
+{
+	long g;
 	unsigned long geometries, parts;
 
-	if (part->permutation == MODEL_PERMUTATION_ALL)
+	for (g = 0; g < plan->count; g++)
 	{
-		if (copy >= model->regions->permutation_count[part->region])
-			return 0;
-		p = copy;
+		if (plan->slot[g * model->part_count + k] >= 0 && !copy--)
+		{
+			geometries = read32(region_at(r, root + 0xD0 + 4)) - r->link;
+			parts = read32(region_at(r, geometries + 0x30 * g + 0x24 + 4)) - r->link;
+			return parts + 0x68 * (unsigned long)plan->slot[g * model->part_count + k];
+		}
 	}
-	else
+	return 0;
+}
+
+/* (perf/h2-object-lods) its levels' cutoffs, this engine's (models.c: by
+level, super low first, the pixels its object's sphere spans from which a
+level is drawn): Halo 2 draws L1 past "reduce to L1", L2 past "reduce to
+L2"..., so this engine's level k (Halo 2's L(k+1)) nearer than "reduce to
+Lk" - the pixels a sphere of the model's radius spans there in this
+engine's stock view (457 a world unit at a unit's depth, h2_biped.c's
+model_cutoffs_halo2: the bipeds' own), each at least the coarser's; a
+distance 0 (Halo 2 reduces to that level at any distance): never. The
+least (super low) 0: drawn at every size, as before. render_model scales
+an object's pixels by this radius over its sphere's ('h2lr' in the model
+tag), so a level is drawn nearer than Halo 2's distance whatever the
+object's sphere */
+#define MODEL_LEVEL_PIXELS_PER_UNIT 457.0f
+H2_ALIGN static void model_level_cutoffs(struct model_made const *model, float cutoffs[5])
+{
+	int k;
+
+	cutoffs[0] = 0.0f;
+	for (k = 1; k < 5; k++)
 	{
-		if (copy)
-			return 0;
-		p = part->permutation;
+		float distance = model->h2_reduce[k - 1];
+		float pixels = distance > 0.0f ? MODEL_LEVEL_PIXELS_PER_UNIT * 2.0f * model->radius / distance : 1e30f;
+
+		cutoffs[k] = pixels > cutoffs[k - 1] ? pixels : cutoffs[k - 1];
 	}
-	g = model_regions_first_geometry(model, part->region) + p;
-	for (j = 0; j < k; j++)
-		slot += model_regions_part_in(model, j, part->region, p);
-	geometries = read32(region_at(r, root + 0xD0 + 4)) - r->link;
-	parts = read32(region_at(r, geometries + 0x30 * g + 0x24 + 4)) - r->link;
-	return parts + 0x68 * slot;
 }
 
 /* (a model of regions) its regions (their block at region, an offset of
@@ -11165,26 +11296,25 @@ H2_ALIGN static void model_markers_write(struct build *build, struct region *r, 
 	write32(region_at(r, root + 0xAC), (unsigned long)written);
 }
 
-H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root, unsigned long region, struct model_made const *model)
+H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root, unsigned long region, struct model_made const *model,
+	struct model_level_plan const *plan)
 {
 	struct model_regions_made const *regions = model->regions;
-	long i, p, k, total = 0;
+	long i, p, k, g;
 	unsigned long geometry;
 
-	for (i = 0; i < regions->count; i++)
-		total += regions->permutation_count[i];
-	geometry = region_block(r, root + 0xD0, total, 0x30);
+	geometry = region_block(r, root + 0xD0, plan->count, 0x30);
 	for (i = 0; i < regions->count && !r->b.failed; i++)
 	{
 		unsigned long o = region + 0x4C * i, permutations;
 		double sum[3] = { 0.0, 0.0, 0.0 }, weight = 0.0;
 		float center[3] = { 0.0f, 0.0f, 0.0f }, radius = 0.0f;
-		long g = model_regions_first_geometry(model, i);
 
 		memcpy(region_at(r, o), regions->names[i], strlen(regions->names[i]) + 1);
+		/* (its first permutation's parts at its finest level) */
 		for (k = 0; k < model->part_count; k++)
 		{
-			if (model_regions_part_in(model, k, i, 0))
+			if (model_plan_part_in(model, k, i, 0, 4))
 			{
 				int c;
 
@@ -11202,7 +11332,7 @@ H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root
 		{
 			long n;
 
-			if (!model_regions_part_in(model, k, i, 0))
+			if (!model_plan_part_in(model, k, i, 0, 4))
 				continue;
 			for (n = 0; n < model->parts[k].vertex_count; n++)
 			{
@@ -11220,18 +11350,17 @@ H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root
 		for (p = 0; p < regions->permutation_count[i] && !r->b.failed; p++)
 		{
 			unsigned long e = permutations + 0x58 * p;
-			long count = 0, c;
+			long c;
 
 			memcpy(region_at(r, e), regions->permutation_names[i][p], strlen(regions->permutation_names[i][p]) + 1);
 			/* (a damage state: never one an object starts with) */
 			write32(region_at(r, e + 0x20), p ? 1UL : 0UL);
 			for (c = 0; c < 5; c++)
-				write16(region_at(r, e + 0x40 + 2 * c), (short)(g + p));
-			for (k = 0; k < model->part_count; k++)
-				count += model_regions_part_in(model, k, i, p);
-			region_block(r, geometry + 0x30 * (g + p) + 0x24, count, 0x68);
+				write16(region_at(r, e + 0x40 + 2 * c), plan->geometry[i][p][c]);
 		}
 	}
+	for (g = 0; g < plan->count && !r->b.failed; g++)
+		region_block(r, geometry + 0x30 * g + 0x24, model_level_plan_parts(model, plan, g), 0x68);
 	return !r->b.failed;
 }
 
@@ -15076,6 +15205,72 @@ H2_ALIGN static long model_lod(void)
 	return lod;
 }
 
+/* (perf/h2-object-lods) HALO_H2_OBJECT_LODS=0: vehicles', weapons',
+equipment's, sceneries' and devices' models made at one level, their
+finest, as before (a test's; read as a level is made); 1 (default): at
+Halo 2's own levels of detail, model_level_sections */
+H2_ALIGN static boolean model_levels_wanted(void)
+{
+	return h2_level_switch("HALO_H2_OBJECT_LODS", TRUE);
+}
+
+/* a Halo 2 render model's model's (the hlmt of its name that draws it)
+"reduce to L1".."reduce to L5" distances (hlmt 0x34..0x44, world units -
+Halo 2 draws L1 past the first, L2 past the second...); FALSE: none */
+H2_ALIGN static boolean model_reduce_distances(struct h2_cache *cache, long render_model, float reduce[5])
+{
+	struct h2_cache_tag t;
+	long hlmt = render_model != NONE ? h2_cache_tag_find(cache, 'hlmt', h2_cache_tag_name(cache, render_model)) : NONE;
+	unsigned char const *d;
+	int k;
+
+	if (hlmt == NONE || !h2_cache_tag_get(cache, hlmt, &t) || t.size < 0x48 || h2_cache_reference(cache, t.address) != render_model ||
+		!(d = h2_cache_at(cache, t.address + 0x34, 20)))
+	{
+		return FALSE;
+	}
+	for (k = 0; k < 5; k++)
+	{
+		reduce[k] = readf(d + 4 * k);
+		if (!(reduce[k] >= 0.0f && reduce[k] < 100000.0f))
+			return FALSE;
+	}
+	return reduce[0] > 0.0f;
+}
+
+/* the sections of a render model permutation (its L1..L6 section indices
+at 4..0xE) this engine's levels draw: its finest (level 4) the one at
+finest (as before); level k < 4, drawn farther than the object's "reduce to
+L(k+1)" (object_reduce[k]), the level Halo 2 draws this model at just past
+that distance by its own distances (reduce: the object's own - its L(k+1) -,
+or a piece's, a turret on a vehicle: the finest it draws in that band) -
+each the next finer one it has when it has none there. Without distances
+(the object's or its own): every level the finest */
+H2_ALIGN static void model_level_sections(struct h2_cache *cache, unsigned long permutation, long finest, float const object_reduce[4],
+	float const reduce[5], boolean have_reduce, short sections[5])
+{
+	unsigned char const *p = h2_cache_at(cache, permutation + 4, 12);
+	int k;
+
+	sections[4] = p ? read16(p + 2 * finest) : -1;
+	for (k = 0; k < 4; k++)
+	{
+		long level;
+
+		sections[k] = sections[4];
+		if (!p || !have_reduce || !(object_reduce[0] > 0.0f) || !model_levels_wanted())
+			continue;
+		/* (Halo 2 past distance x: L1 past reduce[0], L2 past reduce[1]...,
+		L6 nearer than all) */
+		for (level = 0; level < 5 && !(reduce[level] <= object_reduce[k]); level++)
+			;
+		for (; level < finest && read16(p + 2 * level) < 0; level++)
+			;
+		if (level < finest && read16(p + 2 * level) >= 0)
+			sections[k] = read16(p + 2 * level);
+	}
+}
+
 /* a render model permutation's section at that detail (its L1..L6 section
 indices at 4..0xE), the next higher one that it has */
 H2_ALIGN static short model_lod_section(struct h2_cache *cache, unsigned long permutation)
@@ -15164,28 +15359,88 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 	saved_count = build->material_count;
 	build->material_shader = shaders;
 	build->material_count = material_count;
-	for (i = 0; i < region_count; i++)
+	/* (perf/h2-object-lods) each region's sections at this engine's levels
+	(model_level_sections: its finest model_lod's, as before) and the
+	levels each section is drawn at; its finest sections added first, in
+	the regions' order as before, then the coarser */
 	{
-		long permutation_count;
-		unsigned long permutations;
-		short section;
-		struct section s;
+		float reduce[5];
+		boolean have_reduce = model_reduce_distances(cache, tag, reduce);
+		short (*level_sections)[5] = calloc((unsigned long)region_count + 1, sizeof(*level_sections));
+		unsigned char *masks = calloc((unsigned long)section_count + 1, 1);
+		int pass, c;
 
-		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
-			continue;
-		section = model_lod_section(cache, permutations +
-			0x10 * (unsigned long)variant_permutation_index(cache, variant, regions + 0x10 * i, permutations, permutation_count, 0x10));
-		if (section < 0 || section >= section_count || done[section])
-			continue;
-		done[section] = 1;
-		if (!section_read(build, sections + 0x5C * section + 0x10, &s))
-			continue;
-		s.prt = prt_read(build, t.address, section, s.vertex_count, &model.prt_basis, &model.prt_basis_count);
-		if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
-			platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(cache, tag), section, s.vertex_count);
-		if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
-			model_add_section(build, &s, &model);
-		section_free(&s);
+		if (have_reduce)
+			memcpy(model.h2_reduce, reduce, sizeof(model.h2_reduce));
+		for (i = 0; level_sections && masks && i < region_count; i++)
+		{
+			long permutation_count;
+			unsigned long permutations, permutation;
+
+			for (c = 0; c < 5; c++)
+				level_sections[i][c] = -1;
+			if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
+				continue;
+			permutation = permutations +
+				0x10 * (unsigned long)variant_permutation_index(cache, variant, regions + 0x10 * i, permutations, permutation_count, 0x10);
+			model_level_sections(cache, permutation, model_lod() - 1, reduce, reduce, have_reduce, level_sections[i]);
+			level_sections[i][4] = model_lod_section(cache, permutation);
+			for (c = 0; c < 5; c++)
+			{
+				if (level_sections[i][c] < 0 || level_sections[i][c] >= section_count)
+					level_sections[i][c] = level_sections[i][4];
+				if (level_sections[i][c] >= 0 && level_sections[i][c] < section_count)
+					masks[level_sections[i][c]] |= (unsigned char)(1 << c);
+			}
+		}
+		for (pass = 0; level_sections && masks && pass < 2; pass++)
+		{
+			/* (a PRT model - its vertices' own transfer, prt_read: the first
+			of Halo 2's PRT levels alone, its finest sections' - at one
+			level, its finest, as before) */
+			if (pass && model.prt_vertices)
+			{
+				long k;
+
+				for (k = 0; k < model.part_count; k++)
+					model.parts[k].levels = 0;
+				break;
+			}
+			for (i = 0; i < region_count; i++)
+			{
+				for (c = 4; c >= (pass ? 0 : 4); c--)
+				{
+					short section = level_sections[i][c];
+					struct section s;
+					float radius = model.radius, extent[6];
+					long before = model.part_count, k;
+
+					if (section < 0 || section >= section_count || done[section])
+						continue;
+					done[section] = 1;
+					if (!section_read(build, sections + 0x5C * section + 0x10, &s))
+						continue;
+					memcpy(extent, model.extent, sizeof(extent));
+					s.prt = prt_read(build, t.address, section, s.vertex_count, &model.prt_basis, &model.prt_basis_count);
+					if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
+						platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(cache, tag), section, s.vertex_count);
+					if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
+						model_add_section(build, &s, &model);
+					section_free(&s);
+					/* (its levels; a coarser level's alone leaves the model's
+					bounds its finest's: the object's sphere and place as before) */
+					for (k = before; k < model.part_count; k++)
+						model.parts[k].levels = masks[section] == 0x1F ? 0 : masks[section];
+					if (!(masks[section] & 0x10))
+					{
+						model.radius = radius;
+						memcpy(model.extent, extent, sizeof(extent));
+					}
+				}
+			}
+		}
+		free(level_sections);
+		free(masks);
 	}
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
@@ -21907,7 +22162,8 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	long k;
 	short unique_shaders[MAXIMUM_MODEL_SHADER_ENTRIES];
 	long unique_count = 0, entry;
-	unsigned long root = region_alloc(r, 0xE8), node, region, permutation, geometry, parts, shaders;
+	unsigned long root = region_alloc(r, 0xE8), node, region, permutation, geometry, shaders;
+	struct model_level_plan *plan = NULL;
 
 	writef(region_at(r, root + 0x30), model->scale);
 	writef(region_at(r, root + 0x34), model->scale);
@@ -21987,24 +22243,60 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		}
 	}
 	model_markers_write(build, r, root, model);
+	/* (its geometries: a permutation's, or one for each distinct set of
+	parts its levels draw - perf/h2-object-lods) */
+	if (!(plan = model_level_plan_make(model)))
+	{
+		build_fail(build, "out of memory");
+		return 0;
+	}
 	if (model->regions)
 	{
-		if (!model_regions_write(r, root, region, model))
+		if (!model_regions_write(r, root, region, model, plan))
+		{
+			model_level_plan_free(plan);
 			return 0;
-		geometry = 0;
-		parts = 0;
+		}
 	}
 	else
 	{
+		long g, c;
+
 		memcpy(region_at(r, region), "base", 5);
 		permutation = region_block(r, region + 0x40, 1, 0x58);
 		if (r->b.failed)
+		{
+			model_level_plan_free(plan);
 			return 0;
+		}
 		memcpy(region_at(r, permutation), "base", 5);
-		geometry = region_block(r, root + 0xD0, 1, 0x30);
+		for (c = 0; c < 5; c++)
+			write16(region_at(r, permutation + 0x40 + 2 * c), plan->geometry[0][0][c]);
+		geometry = region_block(r, root + 0xD0, plan->count, 0x30);
+		for (g = 0; g < plan->count && !r->b.failed; g++)
+			region_block(r, geometry + 0x30 * g + 0x24, model_level_plan_parts(model, plan, g), 0x68);
 		if (r->b.failed)
+		{
+			model_level_plan_free(plan);
 			return 0;
-		parts = region_block(r, geometry + 0x24, model->part_count, 0x68);
+		}
+	}
+	/* (a model of levels: their cutoffs, and the radius they were made
+	for - 'h2lr' at 0x94, render_model's) */
+	if (model_level_plan_leveled(model, plan) && model->radius > 0.0f)
+	{
+		float cutoffs[5];
+
+		model_level_cutoffs(model, cutoffs);
+		for (k = 0; k < 5; k++)
+			writef(region_at(r, root + 0x08 + 4 * k), cutoffs[k]);
+		write32(region_at(r, root + 0x94), 0x68326C72UL); /* 'h2lr' */
+		writef(region_at(r, root + 0x98), model->radius);
+		if (getenv("HALO_H2_DEBUG_LODS"))
+			platform_log("h2 lods: model %ld (%s): %ld parts, %ld geometries, radius %.3f, reduce %.1f %.1f %.1f %.1f, cutoffs %.1f %.1f %.1f %.1f",
+				i, model->h2_render_model_plus1 ? h2_cache_tag_name(build->cache, model->h2_render_model_plus1 - 1) : "-",
+				model->part_count, plan->count, model->radius, model->h2_reduce[0], model->h2_reduce[1], model->h2_reduce[2],
+				model->h2_reduce[3], cutoffs[1], cutoffs[2], cutoffs[3], cutoffs[4]);
 	}
 	/* (the model's shaders: one entry each, its parts their index -
 	this engine's models have 32 at most (MAXIMUM_SHADERS_PER_MODEL);
@@ -22036,7 +22328,10 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		long vb = w->vertex_first + w->next, ib = w->index_first + w->next, c;
 
 		if (r->b.failed)
+		{
+			model_level_plan_free(plan);
 			return 0;
+		}
 		w->next++;
 		memcpy(region_at(r, vertices), part->vertices, part->vertex_bytes);
 		memcpy(region_at(r, strip), part->strip, part->strip_bytes);
@@ -22072,7 +22367,10 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 			;
 		if (entry == unique_count)
 			entry = 0;
-		o = region_at(r, model->regions ? model_regions_part(r, root, model, k, 0) : parts + 0x68 * k);
+		/* (a part in no geometry: its buffers alone) */
+		if (!model_plan_part(r, root, model, plan, k, 0))
+			continue;
+		o = region_at(r, model_plan_part(r, root, model, plan, k, 0));
 		write16(o + 0x04, (short)entry);
 		o[6] = 0xFF;
 		o[7] = 0xFF;
@@ -22087,14 +22385,13 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		write32(o + 0x58, (unsigned long)part->vertex_count);
 		write32(o + 0x60, r->link + vertices);
 		write32(o + 0x64, r->link + w->vertex_table + 12 * vb);
-		/* (a part in every permutation of its region: the same in
-		each of their geometries) */
-		if (model->regions)
+		/* (a part in every permutation of its region, or at several
+		levels: the same in each of their geometries) */
 		{
 			unsigned long other;
 			long copy;
 
-			for (copy = 1; (other = model_regions_part(r, root, model, k, copy)) != 0; copy++)
+			for (copy = 1; (other = model_plan_part(r, root, model, plan, k, copy)) != 0; copy++)
 				memcpy(region_at(r, other), o, 0x68);
 		}
 		/* (a PRT model - Halo 2's prt_ templates: lit by its BSP's
@@ -22121,6 +22418,7 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		model->parts[k].vertices = NULL;
 		model->parts[k].strip = NULL;
 	}
+	model_level_plan_free(plan);
 	return root;
 }
 
