@@ -1828,7 +1828,8 @@ boolean actor_action_can_stop_guarding(
 #ifdef HALO_LINUX
 		/* port: Halo 2's cower is not left before its forced cower time
 		(0x1adff0; action_guard.c) */
-		if (actor->state.action_data.guard.h2_cower && actor->state.action_data.guard.h2_cower_forced_ticks > 0)
+		if (h2_player_physics_level() && actor->state.action_data.guard.h2_cower &&
+			actor->state.action_data.guard.h2_cower_forced_ticks > 0)
 			return FALSE;
 #endif
 		return (boolean)(actor->state.combat_status >=
@@ -1966,7 +1967,14 @@ boolean actor_action_handle_surprise(
 			animation = _actor_animation_surprise_front;
 		}
 
-		RANGE_STAT(actor_index, "surprise", actor_move_animation_impulse(actor_index, animation, &direction) ? animation : -animation);
+		{
+			/* (the impulse is played in every build: RANGE_STAT's argument is not evaluated in release and Vita
+			builds, so the surprise reaction never played there, 56a0902df) */
+			boolean impulse_played = actor_move_animation_impulse(actor_index, animation, &direction);
+
+			RANGE_STAT(actor_index, "surprise", impulse_played ? animation : -animation);
+			(void)impulse_played;
+		}
 
 		{
 			long unit_index = NONE;
@@ -2400,10 +2408,25 @@ void actor_action_change(
 	if (global_action_functions[new_action_type].data_size > 0 &&
 		new_action_data)
 	{
+		unsigned long data_size = global_action_functions[new_action_type].data_size;
+
+#ifdef HALO_LINUX
+		/* port: flee's and guard's Halo 2 fields (after Bungie's 48 and 68 bytes, 56a0902df) are copied on Halo 2
+		levels alone; on a Halo CE level the copy is Bungie's, so the union's bytes past it stay what the actor's
+		earlier action left there, as Halo CE's own actions expect (copying the callers' locals' extra fields put
+		zeros - or, with uninitialised locals on the Vita, garbage - there and changed Halo CE's fights) */
+		if (!h2_player_physics_level())
+		{
+			if (new_action_type == _actor_action_flee && data_size > 48u)
+				data_size = 48u;
+			else if (new_action_type == _actor_action_guard && data_size > 68u)
+				data_size = 68u;
+		}
+#endif
 		csmemcpy(
 			&actor->state.action_data,
 			new_action_data,
-			global_action_functions[new_action_type].data_size);
+			data_size);
 	}
 
 	actor->state.action = new_action_type;
