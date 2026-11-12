@@ -123,11 +123,13 @@ static void test_cache_files(void)
 	result = vshc_file_check(file, length, &new_build, hash, &found, &found_size);
 	CHECK(result == VSHC_OK && found == file + VSHC_HEADER_SIZE && found_size == size, "a good file is used (%s)",
 		vshc_result_name(result));
-	/* made by the build before (another generator id), or with other settings */
+	/* made by the build before (another generator id: used, it is the
+	program of this very Cg), or with other settings (not used) */
 	free(file);
 	file = cache_file(&old_build, hash, program, size);
-	CHECK(vshc_file_check(file, length, &new_build, hash, &found, &found_size) == VSHC_OTHER_GENERATOR,
-		"a file of a build with another generator is not used");
+	result = vshc_file_check(file, length, &new_build, hash, &found, &found_size);
+	CHECK(result == VSHC_OK && found == file + VSHC_HEADER_SIZE && found_size == size,
+		"a file of a build with another generator is used: matched by its Cg (%s)", vshc_result_name(result));
 	free(file);
 	file = cache_file(&other_settings, hash, program, size);
 	CHECK(vshc_file_check(file, length, &new_build, hash, &found, &found_size) == VSHC_OTHER_COMPILE,
@@ -158,17 +160,22 @@ static void test_cache_files(void)
 		free(longer);
 	}
 	{
-		size_t index, used = 0, bad_checksum = 0;
+		size_t index, used = 0, used_generator = 0, bad_checksum = 0;
 
 		for (index = 0; index < length; index++)
 		{
 			file[index] ^= 0x01;
 			result = vshc_file_check(file, length, &new_build, hash, &found, &found_size);
-			used += result == VSHC_OK;
+			/* (the generator id, header bytes 16-23, is for the log only) */
+			if (index >= 16 && index < 24)
+				used_generator += result == VSHC_OK;
+			else
+				used += result == VSHC_OK;
 			bad_checksum += result == VSHC_BAD_CHECKSUM;
 			file[index] ^= 0x01;
 		}
 		CHECK(used == 0, "%zu files with one byte changed are used", used);
+		CHECK(used_generator == 8, "a changed generator id is used (%zu of 8)", used_generator);
 		CHECK(bad_checksum >= size, "a changed program byte fails the checksum (%zu of %u)", bad_checksum, size);
 	}
 	/* zeroed program bytes (a card's clusters never written) */
@@ -203,6 +210,20 @@ static void test_id_file(void)
 	CHECK(!vshc_id_matches(text, strlen(text) - 1, &ids), "a cut id file does not");
 	CHECK(!vshc_id_matches("", 0, &ids), "no id file (a cache from before the ids) does not");
 	CHECK(!vshc_id_matches("HCEVSHC1 0 0\n", 13, &ids), "an older id file does not");
+	/* compatible: the same compile id, any generator (the cache is kept) */
+	{
+		struct vshc_ids other_compile = { ids.compile_id ^ 1, ids.generator_id };
+		char other_text[64];
+
+		CHECK(vshc_id_compatible(text, strlen(text), &ids), "this build's id file is compatible");
+		CHECK(vshc_id_compatible(text, strlen(text), &other), "another generator's id file is compatible");
+		vshc_id_text(other_text, sizeof(other_text), &other_compile);
+		CHECK(!vshc_id_compatible(other_text, strlen(other_text), &ids), "another compile id's is not");
+		CHECK(!vshc_id_compatible(text, strlen(text) - 1, &ids), "a cut id file is not");
+		CHECK(!vshc_id_compatible("", 0, &ids), "no id file is not");
+		CHECK(!vshc_id_compatible("HCEVSHC1 0 0\n", 13, &ids), "an older id file is not");
+		CHECK(!vshc_id_compatible(text, 64, &ids), "a long one is not");
+	}
 
 	/* the only files the cache removes */
 	CHECK(vshc_cache_file_name("0123456789abcdef.gxp"), "a cache file");
@@ -547,8 +568,11 @@ static void test_sweep(const char *root)
 	struct test_fs state = { 0, 0, 0, 0 };
 	struct vshc_fs fs = { &state, fs_rename, fs_make_directory, fs_remove, fs_remove_directory, fs_write_text,
 		fs_exists, fs_read_head, fs_list };
-	struct vshc_ids old_build = { 0x5555555555555555ULL, 0x1111111111111111ULL };
+	/* (another compile id: what the in-place sweep removes; another
+	generator with this compile id is kept, matched by its Cg) */
+	struct vshc_ids old_build = { 0x6666666666666666ULL, 0x1111111111111111ULL };
 	struct vshc_ids new_build = { 0x5555555555555555ULL, 0x2222222222222222ULL };
+	struct vshc_ids other_generator = { 0x5555555555555555ULL, 0x3333333333333333ULL };
 	struct vshc_sweep_counts counts;
 	unsigned long removed, folders;
 	char cache[512], path[600], old1[512], old2[512];
@@ -629,6 +653,7 @@ static void test_sweep(const char *root)
 	rmdir(cache);
 	plant(cache, &old_build, 0, 40);
 	plant(cache, &new_build, 2000, 7);
+	plant(cache, &other_generator, 3000, 3);
 	snprintf(path, sizeof(path), "%s/" VSHC_ID_FILE_NAME, cache);
 	fs_write_text(NULL, path, "HCEVSHC2 5555555555555555 2222222222222222\n");
 	snprintf(path, sizeof(path), "%s/fedcba9876543210.tmp", cache);
@@ -645,8 +670,9 @@ static void test_sweep(const char *root)
 	pace_budget = 100000;
 	CHECK(vshc_sweep(&fs, root, "shaders", &new_build, pace_limited, NULL, &counts) && counts.removed == 31,
 		"the in-place sweep finishes (%lu removed)", counts.removed);
-	CHECK(count_entries(cache) == 9 && !vshc_sweep_pending(&fs, root, "shaders"),
-		"this build's 7 programs, its id file and the file being written stay (%lu)", count_entries(cache));
+	CHECK(count_entries(cache) == 12 && !vshc_sweep_pending(&fs, root, "shaders"),
+		"this build's 7 programs, another generator's 3, its id file and the file being written stay (%lu)",
+		count_entries(cache));
 }
 
 static int run_sweep(const char *root)

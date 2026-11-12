@@ -566,7 +566,8 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         posix_extra = " ".join(flag for flag in extra_cflags if not flag.startswith("-flto"))
         objects: List[Path] = []
 
-        def add_object(source: Path, cflags: str, posix: bool = False, obj: Optional[Path] = None) -> None:
+        def add_object(source: Path, cflags: str, posix: bool = False, obj: Optional[Path] = None,
+                       implicit: Sequence[Path] = ()) -> None:
             if obj is None:
                 obj = obj_dir / source.with_suffix(".o")
             objects.append(obj)
@@ -577,7 +578,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                 # (the SDK declarations are system headers, which the depfile
                 # leaves out)
                 implicit=[*xdk_headers(), prefix_header, semantics_header, platform_semantics_header,
-                          *implicit_inputs],
+                          *implicit_inputs, *implicit],
                 variables={"cflags": f"{cflags} {posix_extra if posix else extra}"},
             )
 
@@ -666,8 +667,13 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
             for source in sorted((PORT_DIR.parent / "vita" / "platform").glob("*.c")):
                 if source.name not in ("vita_pad.c", "vita_memory_watch.c", "bink_vita.c"):
                     add_object(source, gxm_null_cflags)
+            # (the memory card's shader cache, simulated: the Vita's own
+            # checks, port/vita/host/vita_shader_cache.c, and the build's
+            # generator id, which tools/vita_build.py's rule writes)
+            generator_header = Path("build/vita/gen/vita_shader_generator_id.h")
             for source in sorted((PORT_DIR.parent / "vita" / "null").glob("*.c")):
-                add_object(source, gxm_null_cflags)
+                add_object(source, f"{gxm_null_cflags} -I{generator_header.parent}", implicit=[generator_header])
+            add_object(PORT_DIR.parent / "vita" / "host" / "vita_shader_cache.c", gxm_null_cflags)
         for source in sorted(platform_dir.glob("*.c")):
             if gxm_null and source.name in gl_sources:
                 continue
