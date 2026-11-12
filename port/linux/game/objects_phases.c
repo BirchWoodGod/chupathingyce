@@ -128,8 +128,73 @@ void halo_objects_phases_unwind(int mark)
 		pop();
 }
 
+
+/* (perf/vita-data-layout, HALO_PB_LATENCY=1) once, at the first objects
+update: the tick thread's dependent-load latency over tables of 8 KB..4 MB
+(one pointer a 32-byte line, a random cycle), "memory latency" lines: the
+L1 / L2 / DRAM costs the planB stall model is calibrated with. Nothing of
+the game is read or written; the table is freed at once. */
+static void latency_probe(void)
+{
+	static const unsigned long sizes[] = { 8192, 16384, 65536, 262144, 524288, 1048576, 4194304 };
+	char line[512];
+	int n = 0;
+	unsigned i;
+	unsigned char *table = (unsigned char *)malloc(4194304 + 64);
+
+	line[0] = 0;
+	if (!table)
+		return;
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+	{
+		unsigned long lines = sizes[i] / 32, k, loads = 400000;
+		unsigned long *order = (unsigned long *)malloc(lines * sizeof(unsigned long));
+		unsigned long seed = 12345;
+		void **p;
+		unsigned long long start, took;
+
+		if (!order)
+			break;
+		for (k = 0; k < lines; k++)
+			order[k] = k;
+		for (k = lines - 1; k > 0; k--)
+		{
+			unsigned long j, t;
+
+			seed = seed * 1103515245UL + 12345UL;
+			j = (seed >> 8) % (k + 1);
+			t = order[k]; order[k] = order[j]; order[j] = t;
+		}
+		for (k = 0; k < lines; k++)
+			*(void **)(table + order[k] * 32) = table + order[(k + 1) % lines] * 32;
+		free(order);
+		p = (void **)(table + 0);
+		for (k = 0; k < lines; k++)
+			p = (void **)*p;
+		start = halo_fine_tick_now();
+		for (k = 0; k < loads; k++)
+			p = (void **)*p;
+		took = halo_fine_tick_now() - start;
+		APPEND(" %luK %.1f", sizes[i] / 1024, p ? 1000.0 * (double)took / (double)loads : 0.0);
+	}
+	free(table);
+	platform_log("memory latency (ns a dependent load, table size): %s", line);
+}
+
 void halo_objects_phases_begin(void)
 {
+	{
+		static int latency_done;
+
+		if (!latency_done)
+		{
+			const char *setting = getenv("HALO_PB_LATENCY");
+
+			latency_done = 1;
+			if (setting && atoi(setting))
+				latency_probe();
+		}
+	}
 	if (enabled < 0)
 	{
 		const char *setting = getenv("HALO_TICK_PROFILE");
