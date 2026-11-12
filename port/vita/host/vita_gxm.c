@@ -1077,7 +1077,8 @@ game's own allocations failed (its bitmaps' rebuilds, the menus' tag check:
 "this map file is damaged") and it crashed.
 
 So the compiler has a heap of its own: TLSF (port/third_party/tlsf) in a
-memory block of user RAM (HALO_SHADER_HEAP_MB, 6 by default: 10 until
+memory block (video memory first since Nov 11 2026, below; HALO_SHADER_HEAP_MB,
+6 by default: 10 until
 1.2.0 insider.5, when user RAM ran out in a long Custom Edition mission
 with the heap's peak at 1.2 MB; 6 still holds the 6 MB one program asked
 for at once), made at the
@@ -1104,26 +1105,29 @@ extern unsigned int _newlib_heap_size_user;
 #define SHADER_HEAP_DEFAULT_MB 6
 #define SHADER_HEAP_C_RESERVE (8u * 1024 * 1024)
 #define SHADER_HEAP_HEADER 8
-/* (the video memory a CDRAM heap must leave free) */
+/* (the video memory a CDRAM heap must leave free; the user RAM a user RAM
+heap must: a Halo 2 BSP switch in play wants ~12 MB of it, cairoq Nov 11) */
 #define SHADER_HEAP_CDRAM_FLOOR (16ul * 1024 * 1024)
+#define SHADER_HEAP_USER_FLOOR (12ul * 1024 * 1024)
 
 /* Nov 11 2026 (the train's first launch after an update, dev Vita): in a
 Cairo Station fight user RAM had 3 MB free, so the block above could not be
 made, and the compiler then took the C heap with no reserve at all - its
 first compile kept 4.4 MB there, the C heap reached 49.1 of 49.2 MB and Jolt
-stopped the game for 1728 bytes. So: when user RAM has no room, the heap is
-a block of video memory (CDRAM, ~60 MB free in that fight; the CPU reads it
-uncached, slower, which only the compiler's thread pays) while that leaves
-SHADER_HEAP_CDRAM_FLOOR free; and with neither, the compiler gets the C heap
+stopped the game for 1728 bytes; and where the block was made in user RAM
+mid-level, Cairo's BSP switches were refused for want of the ~12 MB of user
+RAM they gather in (cairoq, Nov 11). The block is never given back (the
+compiler cannot be released). So the heap is a block of video memory
+(CDRAM, ~60 MB free in that fight; the CPU reaches it uncached, slower,
+which only the compiler's background thread pays) while that leaves
+SHADER_HEAP_CDRAM_FLOOR free; else user RAM while that leaves
+SHADER_HEAP_USER_FLOOR free; and with neither, the compiler gets the C heap
 only while the C heap keeps SHADER_HEAP_C_RESERVE free, as a heap that is
 full borrows - else the allocation is refused and that program does not
 compile (its surfaces missing), never the game's own allocations. The
 compiles of a first launch are also done in the loading screen
-(vgxm_shader_prepare), not in the fight; a heap first made while a level
-loads is put in CDRAM first, so the compiler does not take 6 MB of the user
-RAM the level goes on to fill (the block is never given back: the compiler
-cannot be released). HALO_SHADER_HEAP_WHERE=cdram or =user: that one first,
-always (the other if it has no room). */
+(vgxm_shader_prepare), not in the fight. HALO_SHADER_HEAP_WHERE=user: user
+RAM first (with no floor), CDRAM if it has no room. */
 /* (vgxm_shader_loading) a level is loading */
 static volatile int shader_level_loading;
 
@@ -1245,7 +1249,8 @@ static void shader_heap_make(void)
 	long megabytes = setting ? atol(setting) : SHADER_HEAP_DEFAULT_MB;
 	void *base = NULL;
 	const char *where = getenv("HALO_SHADER_HEAP_WHERE");
-	int user_result = 0, cdram_first = where ? !strcmp(where, "cdram") : shader_level_loading;
+	int user_result = 0, cdram_first = !(where && !strcmp(where, "user"));
+	unsigned long user_free = 0;
 
 	if (shader_heap.heap || megabytes <= 0)
 		return;
@@ -1254,7 +1259,14 @@ static void shader_heap_make(void)
 	shader_heap.block = -1;
 	if (cdram_first)
 		shader_heap_make_cdram();
-	if (!shader_heap.heap)
+	/* (user RAM after CDRAM only while it keeps its floor for the level) */
+	if (!shader_heap.heap && cdram_first)
+	{
+		user_free = vita_host_free_user_bytes();
+		if (user_free < shader_heap.size + SHADER_HEAP_USER_FLOOR)
+			user_result = -1;
+	}
+	if (!shader_heap.heap && user_result == 0)
 	{
 		shader_heap.block = sceKernelAllocMemBlock("shader compiler heap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
 			shader_heap.size, NULL);
@@ -1274,17 +1286,17 @@ static void shader_heap_make(void)
 	if (!shader_heap.heap)
 	{
 		if (shader_heap.told++ < 4)
-			log_line("gxm: no room for the shader compiler's %ld MB heap (user RAM 0x%08x, video memory %lu KB free, "
-				"0x%08x): it may borrow from the C heap only while that keeps %u KB free", megabytes, (unsigned)user_result,
-				shader_heap.cdram_free / 1024, (unsigned)shader_heap.cdram_result, SHADER_HEAP_C_RESERVE / 1024);
+			log_line("gxm: no room for the shader compiler's %ld MB heap (video memory %lu KB free, 0x%08x; user RAM %lu KB free, "
+				"0x%08x): it may borrow from the C heap only while that keeps %u KB free", megabytes, shader_heap.cdram_free / 1024,
+				(unsigned)shader_heap.cdram_result, user_free / 1024, (unsigned)user_result, SHADER_HEAP_C_RESERVE / 1024);
 		shader_heap.block = -1;
 		shader_heap.size = 0;
 		return;
 	}
 	shader_heap.in_use = shader_heap.peak = 0;
-	log_line("gxm: the shader compiler's %ld MB heap is in %s (%s)", megabytes, shader_heap.cdram ? "video memory (CDRAM)" : "user RAM",
-		where ? "HALO_SHADER_HEAP_WHERE" : shader_heap.cdram ? (cdram_first ? "made while a level loads" : "user RAM had no room") :
-		cdram_first ? "video memory had no room" : "made in play");
+	log_line("gxm: the shader compiler's %ld MB heap is in %s (%s; %s)", megabytes, shader_heap.cdram ? "video memory (CDRAM)" : "user RAM",
+		shader_heap.cdram ? (cdram_first ? "first choice" : "user RAM had no room") : cdram_first ? "video memory had no room" :
+		"HALO_SHADER_HEAP_WHERE=user", shader_level_loading ? "made while a level loads" : "made in play");
 }
 
 /* (the logs) the compiler heap's line */
