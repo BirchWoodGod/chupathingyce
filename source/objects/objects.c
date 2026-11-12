@@ -4183,7 +4183,9 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
 		left to the render (h2_render_nodes.c) */
-		deferred_nodes = h2_render_nodes_begin(object_index, object->definition_index, &render_nodes_compute);
+		OBJECT_STEP_BEGIN(_objects_phase_nodes_rnodes);
+		deferred_nodes = h2_render_nodes_begin(object_index, object, &render_nodes_compute);
+		OBJECT_STEP_END();
 #endif
 #ifdef HALO_LINUX
 		signed char const (*node_links)[3] = model_node_links_get(model, object_definition->object.model.index, model_node_count);
@@ -4505,10 +4507,11 @@ void object_compute_node_matrices(
 	/* port: a Halo 2 level's cinematics pose the objects they animate
 	(port/linux/game/h2_cinematics.c) */
 	{
-		extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count);
+		extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count,
+			struct h2_render_nodes_compute *render_nodes);
 
 		h2_cinematics_node_matrices(object_index, object_nodes,
-			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
+			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)), &render_nodes_compute);
 	}
 	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
 	tree made them, before any postprocess (h2_render_nodes.c) */
