@@ -162,6 +162,19 @@ static long limp_noodle_vector_test_count;
 static struct limp_noodle_sphere_test limp_noodle_sphere_tests[LIMP_NOODLE_REMEMBERED_TESTS];
 static long limp_noodle_sphere_test_count;
 
+/* (perf/grunt-tick) the remembered tests' arguments compared word by word:
+the same bits as the byte compare (csmemcmp, a call each: 1.36M of them in
+Cairo's fight window, ~10% of a relaxation's instructions) */
+static __inline boolean limp_noodle_same_point(
+	void const *a,
+	void const *b)
+{
+	unsigned int const *x = (unsigned int const *)a;
+	unsigned int const *y = (unsigned int const *)b;
+
+	return x[0] == y[0] && x[1] == y[1] && x[2] == y[2];
+}
+
 static boolean limp_noodle_test_vector(
 	unsigned long flags,
 	real_point3d const *point,
@@ -178,8 +191,8 @@ static boolean limp_noodle_test_vector(
 
 		if (test->flags == flags &&
 			test->ignore_object_index == ignore_object_index &&
-			!memcmp(&test->point, point, sizeof(test->point)) &&
-			!memcmp(&test->vector, vector, sizeof(test->vector)))
+			limp_noodle_same_point(&test->point, point) &&
+			limp_noodle_same_point(&test->vector, vector))
 		{
 			*collision = test->collision;
 			return test->hit;
@@ -214,8 +227,8 @@ static boolean limp_noodle_test_sphere(
 	{
 		struct limp_noodle_sphere_test const *test = &limp_noodle_sphere_tests[test_index];
 
-		if (!memcmp(&test->center, center, sizeof(test->center)) &&
-			!memcmp(&test->radius, &radius, sizeof(test->radius)))
+		if (limp_noodle_same_point(&test->center, center) &&
+			*(unsigned int const *)&test->radius == *(unsigned int const *)&radius)
 		{
 			return test->hit;
 		}

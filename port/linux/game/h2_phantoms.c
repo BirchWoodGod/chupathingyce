@@ -1042,6 +1042,66 @@ void h2_phantoms_tick(
 		}
 		bounds_slack = 1.0 + 0.002 * largest;
 	}
+	/* (perf/grunt-tick) the volumes that can act this tick sorted by their
+	middle's x, for each object only those its x is within reach of: Cairo's
+	Grunt fight asked ~215 objects each of its ~23 volumes a tick (the box
+	around them all holds the fight) and ~6% passed the loop's first test,
+	each axis apart by more than the reach. An object's candidates are the
+	volumes whose x is within the largest such reach of its own, widened by
+	the box's slack over the float rounding (each passed over would be by
+	that test), taken in the loop's order: the same volumes in the same order
+	act on it. An object whose x is not a number, or a tick with a volume
+	whose middle or radius is not one, asks every volume as before.
+	(HALO_PHANTOM_SORTED=0: every volume asked; 2: every volume asked, and
+	each one passing that test checked to be among the candidates) */
+	static int sorted_on = -1;
+	static unsigned long sorted_seen, sorted_checked, sorted_missed;
+	short sorted_owner[PHANTOM_OBJECTS_MAXIMUM + PHANTOM_PLACEMENTS_MAXIMUM];
+	double sorted_x[PHANTOM_OBJECTS_MAXIMUM + PHANTOM_PLACEMENTS_MAXIMUM];
+	short sorted_count = 0;
+	double sorted_radius = 0.0;
+	boolean sorted_usable = FALSE;
+
+	halo_native_switch("HALO_PHANTOM_SORTED", &sorted_on, &sorted_seen); /* (native_switch.h) */
+	if (sorted_on && frames_on)
+	{
+		sorted_usable = TRUE;
+		for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
+		{
+			struct phantom_frame const *owner;
+			short at;
+
+			if (o < h2_phantoms.object_count)
+			{
+				if (!owner_present[o])
+					continue;
+				owner = &owner_frames[o];
+			}
+			else
+			{
+				if (!h2_phantoms.placement_static[o - h2_phantoms.object_count])
+					continue;
+				owner = &h2_phantoms.placements[o - h2_phantoms.object_count];
+			}
+			if (!(owner->radius >= 0.f) || !(owner->middle.x == owner->middle.x) ||
+				!(owner->middle.y == owner->middle.y) || !(owner->middle.z == owner->middle.z))
+			{
+				sorted_usable = FALSE;
+				break;
+			}
+			if ((double)owner->radius > sorted_radius)
+				sorted_radius = (double)owner->radius;
+			/* (an insertion: a few dozen) */
+			for (at = sorted_count; at > 0 && sorted_x[at - 1] > (double)owner->middle.x; at--)
+			{
+				sorted_x[at] = sorted_x[at - 1];
+				sorted_owner[at] = sorted_owner[at - 1];
+			}
+			sorted_x[at] = (double)owner->middle.x;
+			sorted_owner[at] = o;
+			sorted_count++;
+		}
+	}
 	object_iterator_new(&iterator, _object_mask_unit | _object_mask_item, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -1076,13 +1136,57 @@ void h2_phantoms_tick(
 		velocity.i = object->object.translational_velocity.i * TICKS_PER_SECOND;
 		velocity.j = object->object.translational_velocity.j * TICKS_PER_SECOND;
 		velocity.k = object->object.translational_velocity.k * TICKS_PER_SECOND;
-		for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
+		{
+		/* (HALO_PHANTOM_SORTED, above) the volumes to ask, in the loop's order */
+		short order[PHANTOM_OBJECTS_MAXIMUM + PHANTOM_PLACEMENTS_MAXIMUM];
+		boolean candidate[PHANTOM_OBJECTS_MAXIMUM + PHANTOM_PLACEMENTS_MAXIMUM];
+		short order_count = 0, k;
+		boolean use_candidates = sorted_usable && middle.x == middle.x && object->object.bounding_sphere_radius >= 0.f;
+
+		if (use_candidates)
+		{
+			double reach_x = (sorted_radius + (double)object->object.bounding_sphere_radius + 8.0) * 1.001 + 0.01 + bounds_slack;
+			double low = (double)middle.x - reach_x, high = (double)middle.x + reach_x;
+			short first = 0, last = sorted_count, c;
+
+			while (first < last)
+			{
+				short half = (short)((first + last) / 2);
+
+				if (sorted_x[half] < low)
+					first = (short)(half + 1);
+				else
+					last = half;
+			}
+			csmemset(candidate, 0, sizeof(candidate));
+			for (c = first; c < sorted_count && sorted_x[c] <= high; c++)
+				candidate[sorted_owner[c]] = TRUE;
+			if (sorted_on == 2)
+				use_candidates = FALSE;
+			else
+			{
+				for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
+				{
+					if (candidate[o])
+						order[order_count++] = o;
+				}
+			}
+			if (sorted_on == 2)
+				sorted_checked++;
+		}
+		if (!use_candidates)
+		{
+			for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
+				order[order_count++] = o;
+		}
+		for (k = 0; k < order_count; k++)
 		{
 			struct phantom_frame frame;
 			struct phantom_frame const *owner = &frame;
 			struct phantom_kind const *kind;
 			short s;
 
+			o = order[k];
 			/* (the level's objects, then the placements none is at) */
 			if (o < h2_phantoms.object_count && frames_on)
 			{
@@ -1120,6 +1224,13 @@ void h2_phantoms_tick(
 					fabs(owner->middle.z - middle.z) > apart))
 				{
 					continue;
+				}
+				if (sorted_on == 2 && sorted_usable && middle.x == middle.x && object->object.bounding_sphere_radius >= 0.f &&
+					!candidate[o])
+				{
+					sorted_missed++;
+					platform_log("h2 phantoms: HALO_PHANTOM_SORTED=2: volume %d passes the first test but is not a candidate (%lu missed, %lu objects checked)",
+						(int)o, sorted_missed, sorted_checked);
 				}
 				if (distance3d(&owner->middle, &middle) > reach_apart)
 					continue;
@@ -1168,6 +1279,7 @@ void h2_phantoms_tick(
 				}
 			}
 		}
+		}
 		if (!in)
 			continue;
 		/* (gravity undone: the game's own, a tick's, given back) */
@@ -1186,4 +1298,6 @@ void h2_phantoms_tick(
 	}
 	memcpy(h2_phantoms.riders, riders, sizeof(riders[0]) * rider_count);
 	h2_phantoms.rider_count = rider_count;
+	if (sorted_on == 2 && sorted_checked && (game_time_get() % 900) == 0)
+		platform_log("h2 phantoms: HALO_PHANTOM_SORTED=2: %lu objects checked, %lu volumes missed", sorted_checked, sorted_missed);
 }
