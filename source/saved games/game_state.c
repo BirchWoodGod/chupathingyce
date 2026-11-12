@@ -368,6 +368,16 @@ void game_state_call_after_load_procs(
 		object_marks_after_load();
 	}
 #endif
+#ifdef HALO_LINUX
+	/* (perf/grunt-tick) the collision walks' copy of the objects' spheres
+	made again from the loaded objects (object_bounds_cache.c) */
+	{
+		extern void object_bounds_cache_refill(void);
+
+		object_bounds_cache_refill();
+	}
+#endif
+
 	for (i =NUMBEROF(after_load_procs); i>0; i--, proc++)
 	{
 		(*proc)();
