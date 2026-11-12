@@ -1224,6 +1224,12 @@ static struct
 	boolean ramps_opened;
 	long ramps_open_count;
 	long ramps_cursor;
+	/* port (perf/zanzibar-performance-30): each walkable surface's middle and
+	reach as bots_paths_walkable_surface makes them (x y z, reach; reach -2
+	not made yet, -1 no surface), made once as an object is first looked at
+	for being in the way (bots_paths_close_object) */
+	float (*surface_spheres)[4];
+	long surface_sphere_count;
 } bots_paths;
 
 /* the helper thread */
@@ -2503,6 +2509,9 @@ static void bots_paths_release(void)
 	bots_paths.ramps_opened = FALSE;
 	bots_paths.ramps_open_count = 0;
 	bots_paths.ramps_cursor = 0;
+	free(bots_paths.surface_spheres);
+	bots_paths.surface_spheres = NULL;
+	bots_paths.surface_sphere_count = 0;
 }
 
 /* port: the ramps a biped walks up (bots_nav.c), opened to the bots'
@@ -2600,6 +2609,41 @@ static boolean bots_surface_blocked(long object_index, real_point3d const *corne
 	return bots_surface_blocked_at(object_index, corners, corner_count, middle, heights, NUMBEROF(heights), 1.6f);
 }
 
+/* port (perf/zanzibar-performance-30): a line of the in-the-way tests
+below meets the object first. One that misses the object's bounding sphere
+is answered FALSE without the collision test: object_test_vector
+(collisions.c) reports an object only past fast_vector_intersects_sphere on
+these same values (the line, the object's own sphere), whatever else the
+line meets. The same answers, without the structure walk and the other
+objects' tests (Zanzibar's crane, wheel and parapets took 10-130 ms each on
+the Vita, the 15-bot game's worst hitches). HALO_BOT_SPHERE_SKIP=0 tests
+every line, as before */
+static long bots_way_rays, bots_way_skipped;
+
+static boolean bots_line_meets_object(unsigned long flags, real_point3d const *start, real_vector3d const *vector,
+	long object_index, struct collision_result *collision)
+{
+	static int skip = -1;
+	struct object_datum const *object;
+
+	if (skip < 0)
+	{
+		char const *setting = getenv("HALO_BOT_SPHERE_SKIP");
+
+		skip = setting && *setting ? atoi(setting) != 0 : 1;
+	}
+	bots_way_rays++;
+	if (skip && (object = (struct object_datum const *)object_try_and_get(object_index)) != NULL &&
+		!fast_vector_intersects_sphere(start, vector, &object->object.bounding_sphere_center,
+			object->object.bounding_sphere_radius))
+	{
+		bots_way_skipped++;
+		return FALSE;
+	}
+	return collision_test_vector(flags, start, vector, NONE, collision) && collision->type == _collision_result_object &&
+		collision->object_index == object_index;
+}
+
 /* port: the same, at the heights given, with the object this high above
 the middle at most */
 static boolean bots_surface_blocked_at(long object_index, real_point3d const *corners, long corner_count,
@@ -2614,8 +2658,7 @@ static boolean bots_surface_blocked_at(long object_index, real_point3d const *co
 	long height, corner;
 
 	start.z += 0.05f;
-	if (collision_test_vector(flags, &start, &up, NONE, &collision) && collision.type == _collision_result_object &&
-		collision.object_index == object_index)
+	if (bots_line_meets_object(flags, &start, &up, object_index, &collision))
 	{
 		bots_blocked_why = -1;
 		return TRUE;
@@ -2640,8 +2683,7 @@ static boolean bots_surface_blocked_at(long object_index, real_point3d const *co
 			vector.i *= past;
 			vector.j *= past;
 			vector.k *= past;
-			if (collision_test_vector(flags, &start, &vector, NONE, &collision) &&
-				collision.type == _collision_result_object && collision.object_index == object_index)
+			if (bots_line_meets_object(flags, &start, &vector, object_index, &collision))
 			{
 				bots_blocked_why = height * 100 + corner;
 				bots_blocked_t = collision.t;
@@ -2985,8 +3027,7 @@ static boolean bots_surface_passable(long surface_index, long object_index, real
 							vector.i = q.x - p.x;
 							vector.j = q.y - p.y;
 							vector.k = q.z - p.z;
-							clear = !(collision_test_vector(flags, &start, &vector, NONE, &collision) &&
-								collision.type == _collision_result_object && collision.object_index == object_index);
+							clear = !bots_line_meets_object(flags, &start, &vector, object_index, &collision);
 						}
 					}
 					if (clear)
@@ -3003,8 +3044,7 @@ static boolean bots_surface_passable(long surface_index, long object_index, real
 							start.x = p.x + (q.x - p.x) * 0.5f * (real)end;
 							start.y = p.y + (q.y - p.y) * 0.5f * (real)end;
 							start.z = p.z + (q.z - p.z) * 0.5f * (real)end + 0.05f;
-							clear = !(collision_test_vector(flags, &start, &up, NONE, &collision) &&
-								collision.type == _collision_result_object && collision.object_index == object_index);
+							clear = !bots_line_meets_object(flags, &start, &up, object_index, &collision);
 						}
 					}
 					if (clear)
@@ -3016,6 +3056,73 @@ static boolean bots_surface_passable(long surface_index, long object_index, real
 	return FALSE;
 }
 
+/* port (perf/zanzibar-performance-30): whether a surface may be in an
+object's way: walkable and its middle near enough the object's sphere - the
+first two of bots_paths_close_object's tests, on the middle and reach made
+once (the same values: bots_paths_walkable_surface's, kept). Every
+surface's corners were walked for each object looked at, a few ms each on
+the Vita. HALO_BOT_SPHERE_SKIP=0 (or no room for the table) as before */
+static boolean bots_paths_surface_near(struct collision_bsp const *bsp, long surface_index,
+	real_point3d const *center, real radius)
+{
+	real_point3d corners[BOTS_SURFACE_CORNERS], middle;
+	real reach;
+	long corner_count;
+	float *sphere;
+
+	if (!bots_paths.surface_spheres || surface_index >= bots_paths.surface_sphere_count)
+		return TRUE;
+	if (surface_index >= bots_paths.structure.pathfinding_surfaces.count ||
+		!TEST_FLAG(bots_paths.walkable[surface_index], BOTS_PATHFINDING_WALKABLE_BIT))
+	{
+		return FALSE;
+	}
+	sphere = bots_paths.surface_spheres[surface_index];
+	if (sphere[3] == -2.0f)
+	{
+		if (bots_paths_walkable_surface(bsp, surface_index, corners, &corner_count, &middle, &reach))
+		{
+			sphere[0] = middle.x;
+			sphere[1] = middle.y;
+			sphere[2] = middle.z;
+			sphere[3] = reach;
+		}
+		else
+			sphere[3] = -1.0f;
+	}
+	if (sphere[3] < 0.0f)
+		return FALSE;
+	middle.x = sphere[0];
+	middle.y = sphere[1];
+	middle.z = sphere[2];
+	return bots_distance3d(&middle, center) < radius + sphere[3] + 0.5f;
+}
+
+static void bots_paths_surface_spheres_make(struct collision_bsp const *bsp)
+{
+	static int skip = -1;
+	long count = bsp->surfaces.count, index;
+
+	if (bots_paths.surface_spheres)
+		return;
+	if (skip < 0)
+	{
+		char const *setting = getenv("HALO_BOT_SPHERE_SKIP");
+
+		skip = setting && *setting ? atoi(setting) != 0 : 1;
+	}
+	if (!skip || count <= 0)
+		return;
+	bots_paths.surface_spheres = (float (*)[4])malloc((size_t)count * sizeof(*bots_paths.surface_spheres));
+	if (!bots_paths.surface_spheres)
+		return;
+	for (index = 0; index < count; index++)
+		bots_paths.surface_spheres[index][3] = -2.0f;
+	bots_paths.surface_sphere_count = count;
+	platform_log("bots: the walkable surfaces' middles kept for the in-the-way tests: %ld surfaces, %ld KB", count,
+		(long)((size_t)count * sizeof(*bots_paths.surface_spheres) / 1024));
+}
+
 /* the walkable surfaces an object stands across closed to the bots' searches */
 static void bots_paths_close_object(long object_index, char const *why, boolean by_footprint)
 {
@@ -3023,18 +3130,22 @@ static void bots_paths_close_object(long object_index, char const *why, boolean 
 	struct collision_bsp const *bsp;
 	unsigned long long started = vita_host_time_us();
 	long surface_index, closed = 0;
+	long rays_before = bots_way_rays, skipped_before = bots_way_skipped;
 
 	if (bots_paths.learned_count >= (long)NUMBEROF(bots_paths.learned) || !bots_paths_copy())
 		return;
 	bots_paths.learned[bots_paths.learned_count++] = object_index;
 	bsp = TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp);
+	bots_paths_surface_spheres_make(bsp);
 	for (surface_index = 0; surface_index < bsp->surfaces.count; surface_index++)
 	{
 		real_point3d corners[BOTS_SURFACE_CORNERS], middle;
 		real reach;
 		long corner_count;
 
-		if (bots_paths_walkable_surface(bsp, surface_index, corners, &corner_count, &middle, &reach) &&
+		if (bots_paths_surface_near(bsp, surface_index, &object->object.bounding_sphere_center,
+				object->object.bounding_sphere_radius) &&
+			bots_paths_walkable_surface(bsp, surface_index, corners, &corner_count, &middle, &reach) &&
 			bots_distance3d(&middle, &object->object.bounding_sphere_center) <
 				object->object.bounding_sphere_radius + reach + 0.5f &&
 			bots_surface_blocked(object_index, corners, corner_count, &middle) &&
@@ -3053,10 +3164,10 @@ static void bots_paths_close_object(long object_index, char const *why, boolean 
 	bots_paths.closed_count += closed;
 	if (closed)
 		path_pathfinding_surfaces_generation++;
-	platform_log("bots: %s %s at (%.1f %.1f %.1f): %ld walkable surfaces closed (%.1f ms)", why,
+	platform_log("bots: %s %s at (%.1f %.1f %.1f): %ld walkable surfaces closed (%.1f ms; %ld lines, %ld passed by the sphere)", why,
 		tag_get_name(object->definition_index), object->object.bounding_sphere_center.x,
 		object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z, closed,
-		(double)(vita_host_time_us() - started) / 1000.0);
+		(double)(vita_host_time_us() - started) / 1000.0, bots_way_rays - rays_before, bots_way_skipped - skipped_before);
 }
 
 /* port: a vehicle stuck with the level before it (a bank a biped walks up,
