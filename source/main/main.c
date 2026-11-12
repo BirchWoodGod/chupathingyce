@@ -10015,7 +10015,8 @@ static void main_test_autoplay(
 	/* (the campaign auto-run, Halo 2 levels: a step to a later encounter's
 	volume - eN_ - while an earlier one's thread - eM_, M < N - still sleeps
 	on its squads is held, the earlier fight's waited squads killed instead,
-	for five minutes of game time per encounter at most: 03a's once-a-minute move went to
+	for ten minutes of game time per encounter at most (03a's e1 in REAL: 7.5 minutes of
+	waves and the Phantom drop before the Pelican wakes e2), released after 90 s with no beat: 03a's once-a-minute move went to
 	tv_e3_main_begin0 while the rooftop's waves still came, the Pelican never
 	came for e1_cov_inf4_1 and the Hunters (e2) were never woken) */
 	if (main_h2run_mode && scripts[best])
@@ -10077,7 +10078,7 @@ static void main_test_autoplay(
 			from now) */
 			if (e >= 0 && e < 100 && holds[e] > game_time_get())
 				holds[e] = MAX(game_time_get(), 1);
-			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 300 * 30) && !quiet_too_long)
+			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 600 * 30) && !quiet_too_long)
 				earliest = e;
 		}
 		if (wanted >= 0 && earliest < wanted && h2_scripts_level())
