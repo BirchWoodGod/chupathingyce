@@ -6846,7 +6846,7 @@ void objects_update(
 			long pending_index;
 			short pending_type;
 
-			if (halo_ptick_pending_root(i, &pending_index, &pending_type))
+			if (halo_ptick_lookahead_on && halo_ptick_pending_root(i, &pending_index, &pending_type))
 			{
 				/* (Halo 2's object sleep: begin ran at the speculation; a rerun
 				does it again inside; the decision at this, its serial point) */

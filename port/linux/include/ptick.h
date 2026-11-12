@@ -195,6 +195,8 @@ loop takes it as it would have found it at that root's speculation (the run may
 have deactivated it; a lower root's serial change to it dropped the item) -
 nonzero with the root's index and type. A helper's item under way on it is
 waited for first */
+/* nonzero while the look-ahead may hold pending roots (halo_ptick_pending_root answers 0 otherwise) */
+extern int halo_ptick_lookahead_on;
 int halo_ptick_pending_root(long absolute_index, long *object_index, short *type);
 /* (objects.c) a garbage object met by a speculative run: counted by the run (nonzero), added
 at its commit; zero when the caller counts as before */

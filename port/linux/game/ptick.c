@@ -490,6 +490,8 @@ static volatile int items_lock;
 static struct ptick_item dry_item;
 static unsigned next_item_id;
 static int lookahead;
+/* (ptick.h) lookahead as the object loop sees it: its per-slot test inline, no call */
+int halo_ptick_lookahead_on;
 static long scan_absolute_index;
 static unsigned long update_serial;
 
@@ -3129,6 +3131,7 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	if (halo_ptick_mode() != 2)
 	{
 		lookahead = 0;
+		halo_ptick_lookahead_on = 0;
 		helpers_on = 0;
 		halo_ptick_speculating = 0;
 		halo_ptick_logging = 0;
@@ -3158,6 +3161,7 @@ void halo_ptick_objects_update_begin(int allow_lookahead,
 	}
 	if (!tables_ensure())
 		lookahead = 0;
+	halo_ptick_lookahead_on = lookahead;
 	thread_register(0);
 	thread_tables_ensure(committer());
 	for (k = 0; k < thread_count; k++)
