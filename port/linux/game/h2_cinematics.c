@@ -40,6 +40,7 @@ camera's forward and its z axis to its up.
 #include "tag_files/tag_groups.h"
 #include "devices/devices.h"
 #include "physics/collisions.h"
+#include "h2_render_nodes.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -3282,22 +3283,11 @@ H2_ALIGN static void face_pose_matrices(struct face const *face, struct emotion 
 	}
 }
 
-/* (perf/h2-render-nodes, h2_render_nodes.c) whether h2_cinematics_node_matrices
-below poses this object's matrices now: a cutscene's animation on it, or a
-face speaking or an emotion (its matrices then left whole in the tick) */
-boolean h2_cinematics_poses_object(long object_index)
-{
-	long i;
-
-	for (i = 0; i < h2_cine.object_count; i++)
-	{
-		if (h2_cine.objects[i].object_index == object_index && h2_cine.objects[i].node_map)
-			return TRUE;
-	}
-	return (h2_faces.count && face_of(object_index)) || (h2_emotions.count && emotion_of(object_index));
-}
-
-void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count)
+/* (render_nodes: perf/h2-render-nodes - the compute whose Halo 2 render-only
+matrices the tick left to the render, h2_render_nodes.c; NULL: none) an
+object this poses has them made first, here: they are posed over */
+void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count,
+	struct h2_render_nodes_compute *render_nodes)
 {
 	struct object_animation *a = NULL;
 	struct face const *face;
@@ -3321,9 +3311,15 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		face = h2_faces.count ? face_of(object_index) : NULL;
 		emotion = h2_emotions.count ? emotion_of(object_index) : NULL;
 		if (face || emotion)
+		{
+			if (render_nodes)
+				h2_render_nodes_make_whole(object_index, render_nodes, matrices);
 			face_pose_matrices(face, emotion, object_index, matrices, matrix_count);
+		}
 		return;
 	}
+	if (render_nodes)
+		h2_render_nodes_make_whole(object_index, render_nodes, matrices);
 	if (!(object = object_try_and_get(object_index)) ||
 		object_definition_get(object->definition_index)->object.model.index == NONE)
 	{

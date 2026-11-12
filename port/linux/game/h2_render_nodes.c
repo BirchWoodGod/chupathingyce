@@ -23,11 +23,15 @@ geometry or a pathfinding sphere - and less any node with such a node below
 it: what is left is whole subtrees (a hand's fingers, the face under the
 head), each hanging from a parent the tick makes.
 
-The tick (objects.c): an object not posed by a cinematic or a speaking face
-(h2_cinematics.c poses those over the matrices), not dead, with no ragdoll,
-skips the deferred subtrees in its node tree, then keeps those subtrees'
-parents' matrices as the tree made them (before the unit's IK moves a hand:
-a finger hangs from the hand as the tree had it, as before). Its deferred
+The tick (objects.c): an object not dead and with no ragdoll skips the
+deferred subtrees in its node tree, then keeps those subtrees' parents'
+matrices as the tree made them (before the unit's IK moves a hand: a finger
+hangs from the hand as the tree had it, as before). One a cutscene, a
+speaking face or an emotion poses (h2_cinematics_node_matrices, right after
+the tree) has them made there first and is not deferred that compute
+(h2_render_nodes_make_whole: no second walk of the cutscene's objects per
+compute - its entries stay listed after a cutscene, and each is a cache miss
+on the Vita). Its deferred
 nodes' live matrices are then stale; nothing of the tick reads them (the
 proof: the tick hash with those matrices left out, IDENTICAL between
 HALO_H2_RENDER_NODES 0 and 1, and with them poisoned, 3). A tick reader of
@@ -70,7 +74,6 @@ readers). HALO_H2_RENDER_NODES_LOG=1: each definition's deferred nodes.
 #include <string.h>
 
 void platform_log(const char *format, ...);
-extern boolean h2_cinematics_poses_object(long object_index);
 extern boolean ragdolls_object_ragdolled(long object_index);
 
 #define RENDER_NODES_DEFINITIONS 256
@@ -115,7 +118,7 @@ static short slots_free_count;
 
 static struct
 {
-	unsigned long computes, deferred_computes, nodes_deferred, completes, refused_slot;
+	unsigned long computes, deferred_computes, nodes_deferred, completes, refused_slot, posed;
 	unsigned long fills, filled_nodes, live_fills;
 	unsigned long checked, different;
 } census;
@@ -412,9 +415,9 @@ static struct render_nodes_slot *slot_new(long object_index, short definition)
 	return slot;
 }
 
-unsigned long long h2_render_nodes_begin(long object_index, long definition_index, struct h2_render_nodes_compute *compute)
+unsigned long long h2_render_nodes_begin(long object_index, struct object_datum const *object,
+	struct h2_render_nodes_compute *compute)
 {
-	struct object_datum *object;
 	int mode;
 	short d;
 
@@ -423,7 +426,7 @@ unsigned long long h2_render_nodes_begin(long object_index, long definition_inde
 	if (!definition_count)
 		return 0;
 	mode = h2_render_nodes_mode();
-	if (!mode || (d = definition_find(definition_index)) == NONE)
+	if (!mode || (d = definition_find(object->definition_index)) == NONE)
 	{
 		if (slot_get(object_index) && halo_epoch_mutator_alone_inline())
 			slot_release(object_index);
@@ -432,11 +435,10 @@ unsigned long long h2_render_nodes_begin(long object_index, long definition_inde
 		return 0;
 	}
 	census.computes++;
-	object = object_get(object_index);
-	/* (not when anything poses the matrices after the tree, or reads every
-	node of them: a cinematic or a speaking face, a dead body, a ragdoll) */
-	if (TEST_FLAG(object->object.flags, _object_dead_bit) || ragdolls_object_ragdolled(object_index) ||
-		h2_cinematics_poses_object(object_index))
+	/* (not when anything reads every node of them: a dead body, a ragdoll;
+	what poses them after the tree - a cutscene, a speaking face - makes
+	them whole first, h2_render_nodes_make_whole) */
+	if (TEST_FLAG(object->object.flags, _object_dead_bit) || ragdolls_object_ragdolled(object_index))
 	{
 		if (slot_get(object_index))
 			slot_get(object_index)->deferred = 0;
@@ -498,10 +500,35 @@ void h2_render_nodes_end(long object_index, struct h2_render_nodes_compute const
 	if (census.computes % 20000 == 0 && getenv("HALO_H2_RENDER_NODES_LOG"))
 	{
 		platform_log("h2 render nodes: %lu computes of objects with deferrable nodes, %lu deferred (%lu nodes), %lu completed "
-			"by the tick, %lu no slot; render: %lu fills (%lu nodes), %lu live; check %lu compared, %lu different",
-			census.computes, census.deferred_computes, census.nodes_deferred, census.completes, census.refused_slot,
+			"by the tick, %lu posed by cinematics/faces, %lu no slot; render: %lu fills (%lu nodes), %lu live; check %lu compared, "
+			"%lu different",
+			census.computes, census.deferred_computes, census.nodes_deferred, census.completes, census.posed, census.refused_slot,
 			census.fills, census.filled_nodes, census.live_fills, census.checked, census.different);
 	}
+}
+
+static void fill(struct render_nodes_definition const *d, real_matrix4x3 *matrices, real_orientation const *orientations,
+	short orientation_stride_all, real_matrix4x3 const *kept, int check);
+
+void h2_render_nodes_make_whole(long object_index, struct h2_render_nodes_compute *compute, real_matrix4x3 *matrices)
+{
+	struct render_nodes_definition const *d;
+	struct render_nodes_slot *slot;
+	struct object_datum *object;
+
+	if (compute->definition == NONE)
+		return;
+	d = &definitions[compute->definition];
+	object = object_get(object_index);
+	/* (the tree's parents, before any postprocess: what it would have made;
+	the check: the tree made them, compared) */
+	fill(d, matrices, (real_orientation const *)object_header_block_get(object_index, &object->object.node_orientations),
+		TRUE, NULL, h2_render_nodes_mode() == 2);
+	census.posed++;
+	compute->definition = NONE;
+	compute->mask = 0;
+	if ((slot = slot_get(object_index)) != NULL)
+		slot->deferred = 0;
 }
 
 /* the deferred matrices made from the parents' and the orientations: into
@@ -514,7 +541,7 @@ static void fill(struct render_nodes_definition const *d, real_matrix4x3 *matric
 	for (k = 0; k < d->order_count; k++)
 	{
 		short n = d->order[k];
-		real_matrix4x3 const *parent = d->parent_kept[k] == NONE ? &matrices[d->parent[k]] : &kept[d->parent_kept[k]];
+		real_matrix4x3 const *parent = d->parent_kept[k] == NONE || !kept ? &matrices[d->parent[k]] : &kept[d->parent_kept[k]];
 		real_orientation const *orientation = orientation_stride_all ? &orientations[n] : &orientations[k];
 
 		if (check)

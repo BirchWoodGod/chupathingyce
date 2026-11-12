@@ -17,11 +17,19 @@ struct h2_render_nodes_compute
 	short definition;
 	unsigned long long mask;
 };
-unsigned long long h2_render_nodes_begin(long object_index, long definition_index, struct h2_render_nodes_compute *compute);
+struct object_datum;
+unsigned long long h2_render_nodes_begin(long object_index, struct object_datum const *object,
+	struct h2_render_nodes_compute *compute);
 /* ... and after them (the cinematics' poses included, before any
 postprocess): what the render needs kept (the deferred subtrees' parents) */
 void h2_render_nodes_end(long object_index, struct h2_render_nodes_compute const *compute,
 	struct real_matrix4x3 const *matrices);
+
+/* (h2_cinematics.c) about to pose the computed object's matrices (a cutscene,
+a speaking face, an emotion): its deferred ones made now, as the tree would
+have, and this compute not deferred */
+void h2_render_nodes_make_whole(long object_index, struct h2_render_nodes_compute *compute,
+	struct real_matrix4x3 *matrices);
 
 /* (render_interpolation.c) a capture: the object's deferred nodes now (0:
 none), with their orientations and their parents' matrices copied to
