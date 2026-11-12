@@ -365,12 +365,48 @@ struct props_kind
 	real inertia_tensor[9];
 };
 
+/* (perf/vita-data-layout-2) what every tick's walks over all the props read
+(ragdolls_props_tick's, the vehicles' and units' passage, the Jolt tick, the
+render's moving test) first, in the prop's first 32 bytes - a Vita cache
+line, each prop on its own lines (aligned): Cairo's 86 props were walked
+5-6 times a tick, each walk on another line of a ~1 KB prop (its particle
+shape first), ~3 lines a prop a tick missed (callgrind, the Vita's caches).
+The same fields, the same values: only where they sit in the struct (a
+static of this file, not the game state) */
 struct props_prop
 {
 	long object_index;
 	long definition_index;
 	short kind;
 	short state;
+	/* (HALO_PHYSICS_ENGINE=jolt) its body, NONE none (where it was put
+	last: jolt_position, below) */
+	int jolt_body;
+	/* the network: moved this tick; ever moved; ticks since it came to rest
+	(NONE: not resting); a client: the tick its copy was last moved
+	(client_moved_time, below) */
+	long rest_ticks;
+	/* let through by vehicles this many ticks more (_object_no_collisions_bit
+	set: every machine decides it alike, from the vehicles near) */
+	short passable_ticks;
+	short passable_age;
+	/* riding a conveyor: its motion (belt, below), world units a tick (ticks
+	until the belt under it is looked at again, asleep); made by a script, by
+	its name (it falls as far as it falls) */
+	short belt_check_ticks;
+	boolean moved;
+	boolean ever_moved;
+	boolean riding;
+	/* settled as the map began (each is woken once to come to rest where
+	the level put it: Halo 2's Havok settles its crates as a map loads -
+	the owner's MCC frames show pallets flat and tires lying where the
+	scenario has them tilted or a little above the ground); awake settling
+	as the map began: not carried - a crate the level placed on a belt
+	stays, as Havok's resting bodies do, till knocked */
+	boolean settled;
+	boolean settling;
+	boolean made_by_name;
+	/* (the rest: past the first line) */
 	short particle_count;
 	short still_ticks;
 	long awake_ticks;
@@ -407,41 +443,21 @@ struct props_prop
 	/* where the level placed it (lost: put back) */
 	real_point3d placed;
 	real_vector3d placed_forward, placed_up;
-	/* the network: moved this tick; ever moved; ticks since it came to rest
-	(NONE: not resting); a client: the tick its copy was last moved */
-	boolean moved;
-	boolean ever_moved;
-	long rest_ticks;
+	/* (the network's: rest_ticks, above) */
 	long client_moved_time;
-	/* let through by vehicles this many ticks more (_object_no_collisions_bit
-	set: every machine decides it alike, from the vehicles near) */
-	short passable_ticks;
-	short passable_age;
 	/* (Jolt: a round one's radius and half length, in the object's units;
 	its collision model's bounds) */
 	real round_radius, round_half;
 	real low[3], high[3];
-	/* (HALO_PHYSICS_ENGINE=jolt) its body, NONE none; where it was put
-	last, to see another's moves (a test's put, the network's) */
-	int jolt_body;
+	/* (Jolt) where its body was put last, to see another's moves (a test's
+	put, the network's) */
 	real_point3d jolt_position;
 	real_vector3d jolt_forward, jolt_up;
-	/* settled as the map began (each is woken once to come to rest where
-	the level put it: Halo 2's Havok settles its crates as a map loads -
-	the owner's MCC frames show pallets flat and tires lying where the
-	scenario has them tilted or a little above the ground) */
-	boolean settled;
-	/* riding a conveyor: its motion, world units a tick (ticks until the
-	belt under it is looked at again, asleep); made by a script, by its
-	name (it falls as far as it falls) */
-	boolean riding;
+	/* (riding a conveyor: above) */
 	real_vector3d belt;
-	short belt_check_ticks;
-	boolean made_by_name;
-	/* (awake settling as the map began: not carried - a crate the level
-	placed on a belt stays, as Havok's resting bodies do, till knocked) */
-	boolean settling;
-};
+} __attribute__((aligned(32)));
+
+typedef char props_prop_first_line_assert[offsetof(struct props_prop, made_by_name) < 32 ? 1 : -1];
 
 /* one prop's place on the wire (36 bytes); a named prop's name, + 1 (0:
 none): one a Halo 2 level's scripts make (Colossus's cans, Elongation's
