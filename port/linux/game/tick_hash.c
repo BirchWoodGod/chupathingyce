@@ -223,6 +223,7 @@ static int state = -1;
 static FILE *file, *allocations;
 static int named;
 static long dump_tick = -1;
+static long dump_every;
 static const char *path;
 
 static unsigned long long hash_words(unsigned long long hash, const unsigned int *words, unsigned long count)
@@ -349,6 +350,10 @@ void halo_tick_hash_after_tick(void)
 		}
 		if (dump)
 			dump_tick = atol(dump);
+		/* (HALO_TICK_HASH_DUMP_EVERY=<ticks>: every so many game ticks too -
+		fix/mcc-tag-cache-base's tag pointer census) */
+		if (getenv("HALO_TICK_HASH_DUMP_EVERY"))
+			dump_every = atol(getenv("HALO_TICK_HASH_DUMP_EVERY"));
 	}
 	if (!state)
 		return;
@@ -493,7 +498,7 @@ void halo_tick_hash_after_tick(void)
 			}
 		}
 	}
-	if (time == dump_tick)
+	if (time == dump_tick || (dump_every > 0 && time > 0 && time % dump_every == 0))
 	{
 		char name[512];
 		FILE *out;

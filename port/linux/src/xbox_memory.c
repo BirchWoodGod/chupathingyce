@@ -257,12 +257,17 @@ void *halo_custom_edition_tag_cache_acquire(unsigned long bytes)
 		in the tick hash on MCC's maps - and a saved game would point into a
 		tag cache that is no longer there. Anywhere else when it is taken. */
 		void *result = MAP_FAILED;
+		/* (debug) HALO_CE_TAG_CACHE_AT=<hex address>: there instead, as the
+		Vita's memory block moves - the campaign save's tag pointer rebase
+		(game_state.c) tested on the PC */
+		unsigned long wanted = getenv("HALO_CE_TAG_CACHE_AT") ?
+			strtoul(getenv("HALO_CE_TAG_CACHE_AT"), NULL, 16) & ~0xFFFFUL : CUSTOM_EDITION_TAG_CACHE_ADDRESS;
 
-		if (bytes <= CUSTOM_EDITION_TAG_CACHE_BYTES_UPGRADED)
+		if (bytes <= CUSTOM_EDITION_TAG_CACHE_BYTES_UPGRADED || wanted != CUSTOM_EDITION_TAG_CACHE_ADDRESS)
 		{
-			result = mmap((void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS, bytes, PROT_READ | PROT_WRITE,
+			result = mmap((void *)wanted, bytes, PROT_READ | PROT_WRITE,
 				MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-			if (result != MAP_FAILED && result != (void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS)
+			if (result != MAP_FAILED && result != (void *)wanted)
 			{
 				munmap(result, bytes);
 				result = MAP_FAILED;
