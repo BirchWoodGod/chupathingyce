@@ -913,7 +913,9 @@ static void precomputed_record_tag(struct render_record *record, const WORD *ind
 		unsigned long index = 0;
 		const struct precomputed_material *material = slot->material;
 
-		if (!material || pc.write_count != material->constant_write_count || pc.pending_overflow)
+		/* (check mode logs no writes: the registers the material's writes
+		set, as the draw has them now, against the material's values) */
+		if (!material)
 			failed = 1;
 		for (write = 0; material && write < material->constant_write_count; write++)
 		{
