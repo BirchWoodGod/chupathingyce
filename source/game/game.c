@@ -1079,6 +1079,7 @@ boolean h2_loading_reveal_begin(void);
 static boolean game_loading_screen_level_in;
 void h2_loading_prepare(char const *map_name);
 boolean game_loading_screen_h2_begin(char const *map_name);
+static void game_loading_screen_shaders_wait(void);
 void game_loading_screen_h2_hooks(boolean on);
 void game_loading_screen_h2_wait(void);
 #endif
@@ -1112,6 +1113,12 @@ boolean game_load(
 		game_globals->map_loaded = TRUE;
 	}
 #ifdef HALO_LINUX
+	/* port: (the Vita's Direct3D device, d3d8_gxm.c) the programs of the
+	level's the VPK lacks, compiled since its load began, waited for with
+	the loading screen still up (up to 45 s; one still compiling then is
+	taken by its first draw) - not compiled in its first fight */
+	if (game_globals->map_loaded)
+		game_loading_screen_shaders_wait();
 	/* port: a Custom Edition map's loading screen, up from its tags' load
 	through its first structure BSP's (custom_edition_cache.c); Halo 2's
 	kept over the level's first frames (h2_loading.c's reveal) */
@@ -1433,6 +1440,40 @@ static void game_loading_screen_h2_tick(
 	real progress = h2_load_progress();
 
 	game_loading_screen_frame(progress >= 0.0f ? progress : game_globals->loading_progress);
+}
+
+/* (port/vita/platform/d3d8_gxm.c; absent from the OpenGL build) the
+loading screen's compiles still under way */
+unsigned long d3d8_gxm_level_shaders_pending(void) __attribute__((weak));
+void vita_host_sleep_us(unsigned long microseconds) __attribute__((weak));
+
+/* (game_load) the loading screen's compiles waited for, its frames drawn */
+static void game_loading_screen_shaders_wait(
+	void)
+{
+	unsigned long long until = tick_now() + 45000000ULL;
+
+	if (!d3d8_gxm_level_shaders_pending)
+	{
+		return;
+	}
+	while (d3d8_gxm_level_shaders_pending() && tick_now() < until)
+	{
+		if (game_loading_screen.active && game_loading_screen.h2)
+		{
+			game_loading_screen_h2_tick();
+		}
+		else
+		{
+			game_loading_screen_frame(game_globals->loading_progress);
+		}
+		if (vita_host_sleep_us)
+		{
+			vita_host_sleep_us(5000);
+		}
+	}
+
+	return;
 }
 
 /* (h2_level.c, a Halo 2 level's load begun) where its progress starts: the

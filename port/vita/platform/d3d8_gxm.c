@@ -2602,8 +2602,8 @@ and its inputs' masks - in <d:\shader_keys>\<level>.keys, and at the level's
 next load they are turned into Cg again (by this build's generators, so an
 update's new Cg is what is compiled) and every program neither shipped nor
 on the card is compiled while the level loads (vgxm_shader_prepare), waited
-for before play begins (up to SHADER_KEYS_WAIT_US; one still compiling then
-is taken by its first draw as before). A key only says what to compile
+for before the loading screen comes down (game.c, up to 45 s; one still
+compiling then is taken by its first draw as before). A key only says what to compile
 ahead: a draw is matched to its program by its own Cg's hash, so a stale or
 unused key costs a compile and nothing else. The file: a header (magic,
 version, the pixel key's size), then entries (kind, payload bytes, FNV-1a
@@ -2611,7 +2611,6 @@ version, the pixel key's size), then entries (kind, payload bytes, FNV-1a
 that fails a check ends the read. HALO_SHADER_KEYS=0: none kept or read. */
 #define SHADER_KEYS_MAGIC 0x314b5348UL /* 'HSK1' */
 #define SHADER_KEYS_VERSION 1
-#define SHADER_KEYS_WAIT_US (45ull * 1000 * 1000)
 #define SHADER_KEYS_MAXIMUM 4096
 #define SHADER_KEYS_INSTRUCTIONS_MAXIMUM 1024
 
@@ -2816,6 +2815,13 @@ static void shader_keys_note_fragment_body(const char *body, const char *source)
 		shader_keys_note(2, body, strlen(body) + 1, source);
 }
 
+/* (game.c, before the loading screen comes down) the loading screen's
+compiles still under way */
+unsigned long d3d8_gxm_level_shaders_pending(void)
+{
+	return shader_keys_on() ? vgxm_shader_prepare_wait(0) : 0;
+}
+
 /* (main.c, the game thread) a level's load begun (loading nonzero; its
 keys read and their programs prepared) or ended (the compiles waited for) */
 void d3d8_gxm_level_shaders(const char *map_name, int loading)
@@ -2830,16 +2836,16 @@ void d3d8_gxm_level_shaders(const char *map_name, int loading)
 		return;
 	if (!loading)
 	{
-		unsigned long long waited_from = vita_host_time_us();
-		unsigned long left = queued ? vgxm_shader_prepare_wait(SHADER_KEYS_WAIT_US) : 0;
+		/* (waited for by game.c with the loading screen up: what is left
+		now is taken by its first draw) */
+		unsigned long left = queued ? vgxm_shader_prepare_wait(0) : 0;
 		char sources[300];
 
 		vgxm_shader_loading(0);
 		vgxm_shader_sources(sources, sizeof(sources));
 		platform_log("level shaders: %s: %lu keys (%lu unreadable): %lu programs there already, %lu compiled in the loading "
-			"screen (waited %llu ms at its end; %lu still compiling), %lu cannot be had; %s", shader_keys.level, entries, bad,
-			ready, queued - left, (vita_host_time_us() - waited_from) / 1000, left, refused, sources);
-		(void)begun_us;
+			"screen (%llu ms after the load began; %lu still compiling), %lu cannot be had; %s", shader_keys.level, entries, bad,
+			ready, queued - left, (vita_host_time_us() - begun_us) / 1000, left, refused, sources);
 		return;
 	}
 	begun_us = vita_host_time_us();
