@@ -38,6 +38,21 @@ unsigned long vgxm_shader_request(const char *source, int fragment);
 /* a program shipped in the VPK's pack or kept in the memory card's cache,
 never compiled (the native renderer's: vita_native.h); 0 for neither */
 unsigned long vgxm_shader_shipped(const char *source, int fragment);
+/* nonzero if the program for the source is in the VPK's pack */
+int vgxm_shader_in_pack(const char *source, int fragment);
+/* (the loading screen: d3d8_gxm.c's level shader keys) the program for the
+source made ready ahead of its first draw: 0 it is there already (registered,
+shipped, or in the memory card's cache), 1 it is being compiled (in the
+background; its first draw then finds it done), -1 it cannot be had */
+int vgxm_shader_prepare(const char *source, int fragment);
+/* waits up to timeout_us for the compiles vgxm_shader_prepare began; the
+count still under way */
+unsigned long vgxm_shader_prepare_wait(unsigned long long timeout_us);
+/* (the logs) whether a level is loading: a compile outside a load is
+counted as one during play */
+void vgxm_shader_loading(int loading);
+/* (the logs) where this session's programs came from, as text */
+void vgxm_shader_sources(char *text, unsigned long size);
 
 /* ---------- memory */
 

@@ -1709,6 +1709,8 @@ short main_get_window_count(
 
 #ifdef HALO_LINUX
 static void main_checkpoint_log_new_map(void);
+/* (port/vita/platform/d3d8_gxm.c; absent from the OpenGL build) */
+void d3d8_gxm_level_shaders(char const *map_name, int loading) __attribute__((weak));
 /* (main_new_map) the last map's load failed */
 static boolean main_new_map_failed;
 /* (HALO_TEST_COMMANDS' "M" commands) the maps loaded */
@@ -1727,6 +1729,11 @@ static void main_new_map(
 	input_flush();
 #ifdef HALO_LINUX
 	platform_log("new map: loading");
+	/* port: (the Vita's Direct3D device, d3d8_gxm.c) the programs this
+	level drew before that the VPK lacks, compiled while it loads rather
+	than at their first draw in play */
+	if (d3d8_gxm_level_shaders)
+		d3d8_gxm_level_shaders(options->map_name, 1);
 	main_checkpoint_log_new_map();
 	game_load_started = halo_load_profile_now();
 #ifndef HALO_RELEASE
@@ -1836,6 +1843,8 @@ static void main_new_map(
 	game_initial_pulse();
 #ifdef HALO_LINUX
 	platform_log("new map: ready");
+	if (d3d8_gxm_level_shaders)
+		d3d8_gxm_level_shaders(options->map_name, 0);
 	platform_memory_log("loaded", options->map_name);
 	main_test_maps_loaded++;
 #endif

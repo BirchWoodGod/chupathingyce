@@ -2616,6 +2616,377 @@ static void dump_shader(const char *source, const char *kind, unsigned long id)
 	}
 }
 
+/* ---------- the levels' shader keys (the loading screen's compiles)
+
+A program the VPK's pack lacks is compiled on the device the first time a
+draw needs it, and kept on the memory card. When that card cache does not
+hold it - a first launch, or a Cg the generators now write differently after
+an update - the compile came in the middle of play: in Cairo Station's first
+fight on Nov 11 2026 (the train build, dev Vita), with the level's memory
+all taken, the compiler found no room for its heap and the game ran out of
+memory. So each level keeps the generator's inputs of the programs it drew
+that the pack lacks - a pixel shader's key, a vertex program's instructions
+and its inputs' masks - in <d:\shader_keys>\<level>.keys, and at the level's
+next load they are turned into Cg again (by this build's generators, so an
+update's new Cg is what is compiled) and every program neither shipped nor
+on the card is compiled while the level loads (vgxm_shader_prepare), waited
+for before the loading screen comes down (game.c, up to 45 s; one still
+compiling then is taken by its first draw as before). A key only says what to compile
+ahead: a draw is matched to its program by its own Cg's hash, so a stale or
+unused key costs a compile and nothing else. The file: a header (magic,
+version, the pixel key's size), then entries (kind, payload bytes, FNV-1a
+32 of the payload, the payload), appended as programs are first drawn; one
+that fails a check ends the read. HALO_SHADER_KEYS=0: none kept or read. */
+#define SHADER_KEYS_MAGIC 0x314b5348UL /* 'HSK1' */
+#define SHADER_KEYS_VERSION 1
+#define SHADER_KEYS_MAXIMUM 4096
+#define SHADER_KEYS_INSTRUCTIONS_MAXIMUM 1024
+
+/* the generators' scratch is static (nv2a_psh_cg.c): one Cg made at a
+time, the worker's and the loading screen's */
+static pthread_mutex_t shader_generator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static char *pixel_shader_cg(const struct nv2a_pixel_shader_key *key)
+{
+	char *source;
+
+	pthread_mutex_lock(&shader_generator_lock);
+	source = nv2a_pixel_shader_to_cg(key);
+	pthread_mutex_unlock(&shader_generator_lock);
+	return source;
+}
+
+static char *vertex_shader_cg(const DWORD *instructions, unsigned long instruction_count, unsigned long provided_mask,
+	unsigned long packed_mask, unsigned long color_mask)
+{
+	char *source;
+
+	pthread_mutex_lock(&shader_generator_lock);
+	source = nv2a_vertex_shader_to_cg(instructions, instruction_count, provided_mask, packed_mask, color_mask);
+	pthread_mutex_unlock(&shader_generator_lock);
+	return source;
+}
+
+struct shader_keys_header
+{
+	unsigned int magic, version, pixel_key_size, reserved;
+};
+
+struct shader_keys_entry
+{
+	/* 0 a vertex program (masks, count, instructions), 1 a pixel shader's
+	key, 2 a custom fragment program's body (its text, NUL-ended), 3 a
+	custom vertex program (as 0, then its body's text, NUL-ended) */
+	unsigned int kind, bytes, sum;
+};
+
+/* (port/linux/src/msvc_crt.c: the guest's, an Xbox path translated) */
+int _mkdir(const char *path);
+
+/* (the custom programs' Cg, below) */
+static char *custom_fragment_source(const char *body);
+static char *custom_vertex_source(const struct vertex_shader_object *program, const char *body,
+	unsigned long provided_mask, unsigned long packed_mask, unsigned long color_mask);
+#define SHADER_KEYS_BODY_MAXIMUM (64ul * 1024)
+
+static struct
+{
+	pthread_mutex_t lock;
+	int enabled, active;
+	char level[64], path[512];
+	unsigned long long *hashes;
+	unsigned long count, capacity;
+	unsigned long written;
+} shader_keys = { PTHREAD_MUTEX_INITIALIZER, -1 };
+
+static unsigned int shader_keys_sum(const void *data, unsigned long size)
+{
+	const unsigned char *bytes = data;
+	unsigned int sum = 2166136261U;
+
+	while (size--)
+		sum = (sum ^ *bytes++) * 16777619U;
+	return sum;
+}
+
+static unsigned long long shader_keys_hash(unsigned int kind, const void *data, unsigned long size)
+{
+	const unsigned char *bytes = data;
+	unsigned long long hash = 14695981039346656037ULL ^ kind;
+
+	while (size--)
+		hash = (hash ^ *bytes++) * 1099511628211ULL;
+	return hash;
+}
+
+static int shader_keys_on(void)
+{
+	if (shader_keys.enabled < 0)
+	{
+		const char *setting = getenv("HALO_SHADER_KEYS");
+
+		shader_keys.enabled = !setting || atoi(setting) != 0;
+	}
+	return shader_keys.enabled;
+}
+
+/* (lock held) nonzero if the hash is the level's already; else it is added */
+static int shader_keys_known(unsigned long long hash)
+{
+	unsigned long index;
+
+	for (index = 0; index < shader_keys.count; index++)
+		if (shader_keys.hashes[index] == hash)
+			return 1;
+	if (shader_keys.count >= SHADER_KEYS_MAXIMUM)
+		return 1;
+	if (shader_keys.count == shader_keys.capacity)
+	{
+		unsigned long capacity = shader_keys.capacity ? shader_keys.capacity * 2 : 64;
+		unsigned long long *grown = realloc(shader_keys.hashes, capacity * sizeof(*grown));
+
+		if (!grown)
+			return 1;
+		shader_keys.hashes = grown;
+		shader_keys.capacity = capacity;
+	}
+	shader_keys.hashes[shader_keys.count++] = hash;
+	return 0;
+}
+
+/* the Cg's hash, as the set holds it (another basis than the keys': the
+two kinds of hash share the set) */
+static unsigned long long shader_keys_cg_hash(const char *source, int fragment)
+{
+	unsigned long long hash = 0x9e3779b97f4a7c15ULL ^ (unsigned long long)fragment;
+
+	while (*source)
+		hash = (hash ^ (unsigned char)*source++) * 1099511628211ULL;
+	return hash;
+}
+
+/* (the worker) a program the pack lacks, first drawn: its generator inputs
+kept as the level's, once a program (many keys make the same Cg: Cairo's
+447 keys, 97 programs) */
+static void shader_keys_note(unsigned int kind, const void *payload, unsigned long bytes, const char *source)
+{
+	unsigned long long hash, cg_hash;
+	FILE *file;
+
+	if (!shader_keys.active)
+		return;
+	hash = shader_keys_hash(kind, payload, bytes);
+	cg_hash = shader_keys_cg_hash(source, kind == 1 || kind == 2);
+	pthread_mutex_lock(&shader_keys.lock);
+	if (!shader_keys.active || shader_keys_known(hash) || shader_keys_known(cg_hash))
+	{
+		pthread_mutex_unlock(&shader_keys.lock);
+		return;
+	}
+	file = fopen(shader_keys.path, "ab");
+	if (file)
+	{
+		struct shader_keys_entry entry;
+		int ok = 1;
+
+		if (ftell(file) == 0)
+		{
+			struct shader_keys_header header = { SHADER_KEYS_MAGIC, SHADER_KEYS_VERSION,
+				(unsigned int)sizeof(struct nv2a_pixel_shader_key), 0 };
+
+			ok = fwrite(&header, sizeof(header), 1, file) == 1;
+		}
+		entry.kind = kind;
+		entry.bytes = (unsigned int)bytes;
+		entry.sum = shader_keys_sum(payload, bytes);
+		ok = ok && fwrite(&entry, sizeof(entry), 1, file) == 1 && fwrite(payload, 1, bytes, file) == bytes;
+		if (fclose(file) == 0 && ok)
+			shader_keys.written++;
+	}
+	pthread_mutex_unlock(&shader_keys.lock);
+}
+
+static void shader_keys_note_pixel(const struct nv2a_pixel_shader_key *key, const char *source)
+{
+	if (shader_keys.active && !vgxm_shader_in_pack(source, 1))
+		shader_keys_note(1, key, sizeof(*key), source);
+}
+
+/* a vertex program (body NULL), or a custom one with its body */
+static void shader_keys_note_vertex(const DWORD *instructions, unsigned long instruction_count, unsigned long provided_mask,
+	unsigned long packed_mask, unsigned long color_mask, const char *body, const char *source)
+{
+	unsigned int *payload;
+	unsigned long bytes, body_bytes = body ? strlen(body) + 1 : 0;
+
+	if (!shader_keys.active || !instructions || instruction_count > SHADER_KEYS_INSTRUCTIONS_MAXIMUM ||
+		body_bytes > SHADER_KEYS_BODY_MAXIMUM || vgxm_shader_in_pack(source, 0))
+		return;
+	bytes = 4 * sizeof(unsigned int) + instruction_count * 4 * sizeof(DWORD) + body_bytes;
+	payload = malloc(bytes);
+	if (!payload)
+		return;
+	payload[0] = (unsigned int)provided_mask;
+	payload[1] = (unsigned int)packed_mask;
+	payload[2] = (unsigned int)color_mask;
+	payload[3] = (unsigned int)instruction_count;
+	memcpy(payload + 4, instructions, instruction_count * 4 * sizeof(DWORD));
+	if (body)
+		memcpy((unsigned char *)(payload + 4) + instruction_count * 4 * sizeof(DWORD), body, body_bytes);
+	shader_keys_note(body ? 3 : 0, payload, bytes, source);
+	free(payload);
+}
+
+static void shader_keys_note_fragment_body(const char *body, const char *source)
+{
+	if (shader_keys.active && strlen(body) < SHADER_KEYS_BODY_MAXIMUM && !vgxm_shader_in_pack(source, 1))
+		shader_keys_note(2, body, strlen(body) + 1, source);
+}
+
+/* (game.c, before the loading screen comes down) the loading screen's
+compiles still under way */
+unsigned long d3d8_gxm_level_shaders_pending(void)
+{
+	return shader_keys_on() ? vgxm_shader_prepare_wait(0) : 0;
+}
+
+/* (main.c, the game thread) a level's load begun (loading nonzero; its
+keys read and their programs prepared) or ended (the compiles waited for) */
+void d3d8_gxm_level_shaders(const char *map_name, int loading)
+{
+	static unsigned long long begun_us;
+	static unsigned long entries, ready, queued, refused, bad;
+	char xbox_path[160];
+	const char *name;
+	FILE *file;
+
+	if (!shader_keys_on() || !map_name)
+		return;
+	if (!loading)
+	{
+		/* (waited for by game.c with the loading screen up: what is left
+		now is taken by its first draw) */
+		unsigned long left = queued ? vgxm_shader_prepare_wait(0) : 0;
+		char sources[300];
+
+		vgxm_shader_loading(0);
+		vgxm_shader_sources(sources, sizeof(sources));
+		platform_log("level shaders: %s: %lu keys (%lu unreadable): %lu programs there already, %lu compiled in the loading "
+			"screen (%llu ms after the load began; %lu still compiling), %lu cannot be had; %s", shader_keys.level, entries, bad,
+			ready, queued - left, (vita_host_time_us() - begun_us) / 1000, left, refused, sources);
+		return;
+	}
+	begun_us = vita_host_time_us();
+	entries = ready = queued = refused = bad = 0;
+	vgxm_shader_loading(1);
+	name = strrchr(map_name, '\\');
+	name = name ? name + 1 : map_name;
+	if (strrchr(name, '/'))
+		name = strrchr(name, '/') + 1;
+	pthread_mutex_lock(&shader_keys.lock);
+	shader_keys.active = 0;
+	shader_keys.count = 0;
+	snprintf(shader_keys.level, sizeof(shader_keys.level), "%s", name);
+	/* (the folder through the guest's CRT, which translates the Xbox path;
+	the file through the host's, translated here) */
+	_mkdir("d:\\shader_keys");
+	snprintf(xbox_path, sizeof(xbox_path), "d:\\shader_keys\\%s.keys", shader_keys.level);
+	platform_translate_path(xbox_path, shader_keys.path, sizeof(shader_keys.path));
+	file = fopen(shader_keys.path, "rb");
+	if (file)
+	{
+		struct shader_keys_header header;
+
+		if (fread(&header, sizeof(header), 1, file) != 1 || header.magic != SHADER_KEYS_MAGIC ||
+			header.version != SHADER_KEYS_VERSION || header.pixel_key_size != sizeof(struct nv2a_pixel_shader_key))
+		{
+			/* (another format: started again) */
+			fclose(file);
+			file = NULL;
+			remove(shader_keys.path);
+			bad++;
+		}
+	}
+	while (file)
+	{
+		struct shader_keys_entry entry;
+		unsigned int *payload;
+		char *source = NULL;
+		int fragment;
+
+		if (fread(&entry, sizeof(entry), 1, file) != 1)
+			break;
+		if (entry.kind > 3 || entry.bytes < 2 ||
+			entry.bytes > 4 * sizeof(unsigned int) + SHADER_KEYS_INSTRUCTIONS_MAXIMUM * 4 * sizeof(DWORD) + SHADER_KEYS_BODY_MAXIMUM ||
+			(entry.kind == 1 && entry.bytes != sizeof(struct nv2a_pixel_shader_key)) ||
+			((entry.kind == 0 || entry.kind == 3) && entry.bytes < 4 * sizeof(unsigned int)) || !(payload = malloc(entry.bytes)))
+		{
+			bad++;
+			break;
+		}
+		if (fread(payload, 1, entry.bytes, file) != entry.bytes || shader_keys_sum(payload, entry.bytes) != entry.sum ||
+			((entry.kind == 0 || entry.kind == 3) && payload[3] > SHADER_KEYS_INSTRUCTIONS_MAXIMUM) ||
+			(entry.kind == 0 && entry.bytes != 4 * sizeof(unsigned int) + payload[3] * 4 * sizeof(DWORD)) ||
+			(entry.kind == 3 && entry.bytes <= 4 * sizeof(unsigned int) + payload[3] * 4 * sizeof(DWORD)) ||
+			((entry.kind == 2 || entry.kind == 3) && ((unsigned char *)payload)[entry.bytes - 1] != 0))
+		{
+			free(payload);
+			bad++;
+			break;
+		}
+		entries++;
+		if (shader_keys_known(shader_keys_hash(entry.kind, payload, entry.bytes)))
+		{
+			free(payload);
+			continue;
+		}
+		fragment = entry.kind == 1 || entry.kind == 2;
+		if (entry.kind == 1)
+		{
+			struct nv2a_pixel_shader_key key;
+
+			memcpy(&key, payload, sizeof(key));
+			source = pixel_shader_cg(&key);
+		}
+		else if (entry.kind == 2)
+			source = custom_fragment_source((const char *)payload);
+		else if (entry.kind == 3)
+		{
+			struct vertex_shader_object program;
+
+			memset(&program, 0, sizeof(program));
+			program.instructions = (DWORD *)(payload + 4);
+			program.instruction_count = payload[3];
+			source = custom_vertex_source(&program, (const char *)(payload + 4) + payload[3] * 4 * sizeof(DWORD), payload[0],
+				payload[1], payload[2]);
+		}
+		else
+			source = vertex_shader_cg((const DWORD *)(payload + 4), payload[3], payload[0], payload[1], payload[2]);
+		free(payload);
+		/* (one key a program: another key of the same Cg is not kept again) */
+		if (source && shader_keys_known(shader_keys_cg_hash(source, fragment)))
+		{
+			free(source);
+			continue;
+		}
+		switch (source ? vgxm_shader_prepare(source, fragment) : -1)
+		{
+		case 0: ready++; break;
+		case 1: queued++; break;
+		default: refused++; break;
+		}
+		free(source);
+	}
+	if (file)
+		fclose(file);
+	shader_keys.active = 1;
+	pthread_mutex_unlock(&shader_keys.lock);
+	if (entries || bad)
+		platform_log("level shaders: %s: %lu keys read in %llu ms: %lu programs there already, %lu being compiled while it loads, "
+			"%lu cannot be had%s", shader_keys.level, entries, (vita_host_time_us() - begun_us) / 1000, ready, queued, refused,
+			bad ? " (the file's end unreadable)" : "");
+}
+
 /* a variant's program, asked for again while it compiles in the background
 (vgxm_shader_request); its Cg is freed once there is an answer */
 static void vertex_variant_resolve(struct vertex_shader_object *program, struct vertex_variant *variant)
@@ -2663,8 +3034,10 @@ static unsigned long vertex_shader_get(struct vertex_shader_object *program, uns
 	variant->provided_mask = provided_mask;
 	variant->packed_mask = packed_mask;
 	variant->color_mask = color_mask;
-	source = nv2a_vertex_shader_to_cg(program->instructions, program->instruction_count, provided_mask, packed_mask,
-		color_mask);
+	source = vertex_shader_cg(program->instructions, program->instruction_count, provided_mask, packed_mask, color_mask);
+	if (source)
+		shader_keys_note_vertex(program->instructions, program->instruction_count, provided_mask, packed_mask, color_mask,
+			NULL, source);
 	variant->pending_source = source;
 	vertex_variant_resolve(program, variant);
 	variant->next = program->variants;
@@ -2741,7 +3114,9 @@ static unsigned long fragment_shader_get(const struct nv2a_pixel_shader_key *key
 	entry->last_used = fragment_clock;
 	entry->hash = hash;
 	entry->key = *key;
-	source = nv2a_pixel_shader_to_cg(key);
+	source = pixel_shader_cg(key);
+	if (source)
+		shader_keys_note_pixel(key, source);
 	/* (dumped before the compile: a program the compiler never returns
 	from can then still be read) */
 	if (debug_settings_dump())
@@ -4799,7 +5174,9 @@ static unsigned long custom_fragment_shader(const char *body)
 		custom_fragment_programs[index].source = custom_fragment_source(body);
 		if (!custom_fragment_programs[index].source)
 			custom_fragment_programs[index].failed = 1;
-		else if (debug_settings_dump())
+		else
+			shader_keys_note_fragment_body(body, custom_fragment_programs[index].source);
+		if (custom_fragment_programs[index].source && debug_settings_dump())
 			dump_shader(custom_fragment_programs[index].source, "custom_ps",
 				hash_words(custom_fragment_programs[index].source, strlen(custom_fragment_programs[index].source) & ~3UL));
 	}
@@ -4840,8 +5217,7 @@ static char *custom_vertex_source(const struct vertex_shader_object *program, co
 		"\tout_t3 = float4(0.0, 0.0, 0.0, 0.0);\n"
 		"\tout_fog = 0.0;\n"
 		"\t{\n%s\t}\n";
-	char *own = nv2a_vertex_shader_to_cg(program->instructions, program->instruction_count, provided_mask, packed_mask,
-		color_mask);
+	char *own = vertex_shader_cg(program->instructions, program->instruction_count, provided_mask, packed_mask, color_mask);
 	char *at_position, *from, *to, *source;
 	size_t size;
 
@@ -4912,7 +5288,10 @@ static unsigned long custom_vertex_shader(const struct vertex_shader_object *pro
 		custom_vertex_programs[index].source = custom_vertex_source(program, body, provided_mask, packed_mask, color_mask);
 		if (!custom_vertex_programs[index].source)
 			custom_vertex_programs[index].failed = 1;
-		else if (debug_settings_dump())
+		else
+			shader_keys_note_vertex(program->instructions, program->instruction_count, provided_mask, packed_mask, color_mask,
+				body, custom_vertex_programs[index].source);
+		if (custom_vertex_programs[index].source && debug_settings_dump())
 			dump_shader(custom_vertex_programs[index].source, "custom_vs",
 				hash_words(custom_vertex_programs[index].source, strlen(custom_vertex_programs[index].source) & ~3UL));
 	}
@@ -5017,7 +5396,7 @@ static void stage_dump_draw(struct render_command *command, float texture_scale[
 		stage_dump_printf("\n");
 		return;
 	}
-	source = nv2a_pixel_shader_to_cg(key);
+	source = pixel_shader_cg(key);
 	stage_dump_printf("\n program %08lx\n", stage_dump_program(source));
 	free(source);
 }

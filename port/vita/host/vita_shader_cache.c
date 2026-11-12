@@ -106,8 +106,9 @@ enum vshc_result vshc_header_check(const unsigned char *header, size_t file_size
 		return VSHC_NOT_OURS;
 	if (read64(header + 8) != ids->compile_id)
 		return VSHC_OTHER_COMPILE;
-	if (read64(header + 16) != ids->generator_id)
-		return VSHC_OTHER_GENERATOR;
+	/* (the generator id at header + 16 is not checked: a program is bound to
+	its exact Cg by the hash below and to its bytes by the checksum, so a build
+	whose Cg generators changed still uses every program whose Cg did not) */
 	if (read64(header + 24) != hash)
 		return VSHC_OTHER_SOURCE;
 	size = read32(header + 32);
@@ -158,6 +159,24 @@ int vshc_id_matches(const char *contents, size_t size, const struct vshc_ids *id
 
 	vshc_id_text(text, sizeof(text), ids);
 	return size == strlen(text) && !memcmp(contents, text, size);
+}
+
+int vshc_id_compatible(const char *contents, size_t size, const struct vshc_ids *ids)
+{
+	char text[64], copy[64];
+	unsigned long long compile_id = 0, generator_id = 0;
+	int consumed = 0;
+
+	if (size >= sizeof(copy))
+		return 0;
+	memcpy(copy, contents, size);
+	copy[size] = 0;
+	snprintf(text, sizeof(text), "%s %%16llx %%16llx\n%%n", VSHC_MAGIC);
+	if (sscanf(copy, text, &compile_id, &generator_id, &consumed) != 2 || (size_t)consumed != size)
+		return 0;
+	/* (the same text vshc_id_text writes, so a damaged file is not taken) */
+	vshc_id_text(text, sizeof(text), &(struct vshc_ids){ compile_id, generator_id });
+	return !strcmp(text, copy) && compile_id == ids->compile_id;
 }
 
 int vshc_cache_file_name(const char *name)
@@ -303,7 +322,7 @@ static int sweep_folder(const struct vshc_fs *fs, const char *folder, const stru
 		if (in_place)
 		{
 			unsigned char header[VSHC_HEADER_SIZE];
-			uint64_t compile_id, generator_id;
+			uint64_t compile_id;
 
 			/* this build's id file and files being written stay, and a
 			program this build wrote */
@@ -313,8 +332,8 @@ static int sweep_folder(const struct vshc_fs *fs, const char *folder, const stru
 				!memcmp(header, VSHC_MAGIC, 8))
 			{
 				memcpy(&compile_id, header + 8, 8);
-				memcpy(&generator_id, header + 16, 8);
-				if (compile_id == ids->compile_id && generator_id == ids->generator_id)
+				/* (any generator's: programs are matched by their Cg) */
+				if (compile_id == ids->compile_id)
 					continue;
 			}
 		}
