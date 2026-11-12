@@ -1390,6 +1390,86 @@ static real structure_render_far_specular(void);
 set from its own draw function, so the check's recorders walk it as it */
 static boolean world_pass_specular;
 
+/* (structure_render_world_pass) the pass is the fog pass */
+static boolean world_pass_fog;
+
+/* (perf/zanzibar-performance-30) the fog pass leaves out the world's ranges
+it would draw nothing over: wholly nearer along the view than the
+atmospheric fog's start, and wholly above the fog plane with the camera
+above it too (or no planar fog). There the pass's vertex program puts its
+atmospheric coordinate at or below 0 and its planar depth coordinate at or
+below 0 (fog_constants, rasterizer_xbox.c: (depth - start) / range, the
+depth under the plane / the plane's depth), both density textures read at
+their clamped first texel - no fog: alpha 0, failing the alpha test
+(GREATER 0), the framebuffer left as it was. On the far side of a quarter
+unit from either edge. Zanzibar's gate view: its fog pass covers as much
+of the screen as the lightmap pass, 16.8k triangles. HALO_H2_FOG_NEAR=0:
+every range in view drawn, as before (re-read at @set) */
+extern struct rasterizer_window_begin_parameters global_window_parameters;
+static struct
+{
+	boolean on;
+	real_vector3d forward;
+	real depth_limit;
+	boolean planar;
+	real_plane3d plane;
+	unsigned long ranges, left_out, frames;
+} world_fog_near;
+
+static void world_fog_near_set(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = 1;
+	struct render_fog const *fog = &global_window_parameters.fog;
+	real camera_side;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_FOG_NEAR");
+
+		seen = halo_settings_generation;
+		mode = setting && *setting ? atoi(setting) : 1;
+	}
+	world_fog_near.on = FALSE;
+	if (!mode || !world_pass_fog || render.camera.mirrored)
+		return;
+	world_fog_near.forward = global_window_parameters.camera.forward;
+	world_fog_near.depth_limit = fog->atmospheric_minimum_distance - 0.25f +
+		(global_window_parameters.camera.position.x * world_fog_near.forward.i +
+		global_window_parameters.camera.position.y * world_fog_near.forward.j +
+		global_window_parameters.camera.position.z * world_fog_near.forward.k);
+	world_fog_near.planar = fog->planar_maximum_density > 0.0f;
+	world_fog_near.plane = fog->plane;
+	if (world_fog_near.planar)
+	{
+		camera_side = fog->plane.n.i * global_window_parameters.camera.position.x +
+			fog->plane.n.j * global_window_parameters.camera.position.y +
+			fog->plane.n.k * global_window_parameters.camera.position.z - fog->plane.d;
+		/* (the camera under the plane: the planar fog drawn everywhere) */
+		if (!(camera_side > 0.25f))
+			return;
+	}
+	world_fog_near.on = TRUE;
+}
+
+/* a range the fog pass draws nothing over (world_fog_near_set) */
+static boolean world_fog_near_range(struct h2_world_range const *range)
+{
+	real depth = range->center[0] * world_fog_near.forward.i + range->center[1] * world_fog_near.forward.j +
+		range->center[2] * world_fog_near.forward.k + range->radius;
+
+	if (!(depth <= world_fog_near.depth_limit))
+		return FALSE;
+	if (world_fog_near.planar &&
+		!(range->center[0] * world_fog_near.plane.n.i + range->center[1] * world_fog_near.plane.n.j +
+			range->center[2] * world_fog_near.plane.n.k - world_fog_near.plane.d - range->radius > 0.25f))
+	{
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* (perf/vita-draw-cost-2) a range in view the pass draws from: the walk's
 per-pass tests - a light's reach (the filter) and the far specular trim
 (structure_render_far_specular, the specular lightmap pass only) */
@@ -1397,6 +1477,15 @@ static boolean world_pass_live_range_kept(struct h2_world_range const *range, re
 {
 	if (!structure_render_world_range_in_filter(range))
 		return FALSE;
+	if (world_fog_near.on)
+	{
+		world_fog_near.ranges++;
+		if (world_fog_near_range(range))
+		{
+			world_fog_near.left_out++;
+			return FALSE;
+		}
+	}
 	if (far_specular > 0.0f)
 	{
 		real dx = range->center[0] - render.camera.position.x;
@@ -1541,7 +1630,21 @@ static void structure_render_world_pass_live(
 	/* (a range test of the pass's own: a light's reach, or the far
 	specular trim) */
 	real far_specular = world_pass_specular ? structure_render_far_specular() : 0.0f;
-	boolean filter = structure_render_world_filter.on || far_specular > 0.0f;
+	boolean filter;
+
+	world_fog_near_set();
+	filter = structure_render_world_filter.on || far_specular > 0.0f || world_fog_near.on;
+	if (world_pass_fog && ++world_fog_near.frames >= 300)
+	{
+		static int report = -1;
+
+		if (report < 0)
+			report = getenv("HALO_RENDER_PROFILE") && atoi(getenv("HALO_RENDER_PROFILE"));
+		if (report)
+			platform_log("h2 fog near: %.1f ranges a fog pass looked at, %.1f left out (nearer than the fog, above its plane)",
+				world_fog_near.ranges / 300.0, world_fog_near.left_out / 300.0);
+		world_fog_near.ranges = world_fog_near.left_out = world_fog_near.frames = 0;
+	}
 
 	for (atlas = -1; atlas < atlases; atlas++)
 	{
@@ -1741,6 +1844,7 @@ static void structure_render_world_pass(
 		unsigned long geometry_flags))
 {
 	world_pass_specular = draw_triangles == rasterizer_environment_specular_lightmap_draw;
+	world_pass_fog = draw_triangles == rasterizer_environment_fog_draw;
 	if (world_pass_live_mode() == 2)
 	{
 		static unsigned long checks, differ, filtered;
