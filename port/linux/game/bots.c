@@ -253,6 +253,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 #include "cseries.h"
 #include "game/game.h"
 #include "game/game_engine.h"
+#include "game/game_engine_king.h"
 #include "game/players.h"
 #include "objects/objects.h"
 #include "units/units.h"
@@ -7127,17 +7128,26 @@ static long bots_hill_ground(struct bots_bot const *bot, real_point3d const *pos
 	real_point3d *ground)
 {
 	static real const radii[] = { 1.2f, 1.6f, 2.0f };
+	/* (past those, a place inside the hill's outline alone) */
+	static real const outer_radii[] = { 2.5f, 3.0f, 3.5f };
 	long surface_index = bots_surface_below(middle, ground), radius, turn, now = game_time_get();
 	real start = (real)(bot - bots_globals.bots) * 0.785398f;
 	real_point3d standing;
 	long standing_surface;
+	real bottom, top;
+	boolean heights = game_engine_king_port_hill_heights(&bottom, &top);
+	/* (the ground under the middle is the hill's floor only between the
+	hill's heights, where a player on it is in the hill (player_inside_hill):
+	Uplift's first hill is a ring of floor about a hole, its middle over the
+	room 1.5 below it, where the bots stood holding nothing) */
+	boolean in_hill = surface_index != NONE && (!heights || (ground->z >= bottom - 0.5f && ground->z <= top));
 	/* (the hill's floor: under its middle, else its middle's height) */
-	real level = surface_index != NONE ? ground->z : middle->z;
+	real level = in_hill ? ground->z : middle->z;
 
 	if (!h2_rules_level())
 		return surface_index;
 	standing_surface = bots_surface_below(position, &standing);
-	if (surface_index != NONE && bots_room_to_stand(ground) &&
+	if (in_hill && bots_room_to_stand(ground) &&
 		(standing_surface == NONE || bots_nav_reachable(standing_surface, surface_index, now)))
 	{
 		return surface_index;
@@ -7153,6 +7163,27 @@ static long bots_hill_ground(struct bots_bot const *bot, real_point3d const *pos
 
 			if (below_surface != NONE && fabs(below.z - level) < 0.6f && bots_nav_region(below_surface) != NONE &&
 				bots_room_to_stand(&below) &&
+				(standing_surface == NONE || bots_nav_reachable(standing_surface, below_surface, now)))
+			{
+				*ground = below;
+				return below_surface;
+			}
+		}
+	}
+	for (radius = 0; heights && radius < (long)NUMBEROF(outer_radii); radius++)
+	{
+		for (turn = 0; turn < 8; turn++)
+		{
+			real angle = start + (real)turn * 0.785398f;
+			real_point3d point = { middle->x + outer_radii[radius] * (real)cos(angle), middle->y + outer_radii[radius] * (real)sin(angle), middle->z };
+			real_point3d below;
+			long below_surface;
+
+			if (!game_engine_king_port_inside_outline(point.x, point.y))
+				continue;
+			below_surface = bots_surface_below(&point, &below);
+			if (below_surface != NONE && fabs(below.z - level) < 0.6f && below.z >= bottom - 0.5f && below.z <= top &&
+				bots_nav_region(below_surface) != NONE && bots_room_to_stand(&below) &&
 				(standing_surface == NONE || bots_nav_reachable(standing_surface, below_surface, now)))
 			{
 				*ground = below;
