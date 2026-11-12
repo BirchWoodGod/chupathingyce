@@ -434,6 +434,14 @@ void game_state_dispose_from_old_map(
 void game_state_save(
 	void)
 {
+#ifdef HALO_LINUX
+	/* (perf/h2-render-nodes) the matrices the tick left to the render made
+	in the game state first: a saved game as it was (h2_render_nodes.c) */
+	{
+		extern void h2_render_nodes_complete_all(void);
+		h2_render_nodes_complete_all();
+	}
+#endif
 	game_state_call_before_save_procs();
 
 	main_stop_time();
@@ -699,6 +707,10 @@ void game_state_save_core(
 	const char *name)
 {
 #ifdef HALO_LINUX
+	{
+		extern void h2_render_nodes_complete_all(void);
+		h2_render_nodes_complete_all();
+	}
 	/* the whole of the native builds' larger game state */
 	if (game_state_write_core(name, game_state_globals.base_address, GAME_STATE_SIZE))
 #else

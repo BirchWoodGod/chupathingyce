@@ -157,6 +157,7 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "ptick.h"
 
 #include "ragdolls.h"
+#include "h2_render_nodes.h"
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
 #include "h2_ragdoll_rules.h"
@@ -1229,6 +1230,9 @@ static boolean ragdoll_build(
 			limp_radius = graph->limp_body_node_collision_radius;
 		}
 	}
+	/* (perf/h2-render-nodes) its matrices whole: the render-only ones its
+	last compute left to the render, made now (h2_render_nodes.c) */
+	h2_render_nodes_complete(object_index);
 	live = (real_matrix4x3 const *)object_header_block_get(object_index, &object->object.node_matrices);
 	model_get_node_matrices(model, ragdoll_bind, NULL, NULL, NULL);
 
@@ -3964,6 +3968,15 @@ void ragdolls_tick(
 }
 
 /* ---------- the render's poses */
+
+/* (h2_render_nodes.c) a body with a ragdoll of its own: O(1), for every
+biped's node compute (ragdolls_object_has_pose's props part walks the
+swinging props: a biped is never one) */
+boolean ragdolls_object_ragdolled(
+	long object_index)
+{
+	return ragdoll_of_object(object_index) != NULL;
+}
 
 boolean ragdolls_object_has_pose(
 	long object_index)

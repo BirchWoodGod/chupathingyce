@@ -3343,6 +3343,21 @@ H2_ALIGN static void face_pose_matrices(struct face const *face, struct emotion 
 	}
 }
 
+/* (perf/h2-render-nodes, h2_render_nodes.c) whether h2_cinematics_node_matrices
+below poses this object's matrices now: a cutscene's animation on it, or a
+face speaking or an emotion (its matrices then left whole in the tick) */
+boolean h2_cinematics_poses_object(long object_index)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index && h2_cine.objects[i].node_map)
+			return TRUE;
+	}
+	return (h2_faces.count && face_of(object_index)) || (h2_emotions.count && emotion_of(object_index));
+}
+
 void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count)
 {
 	struct object_animation *a = NULL;
