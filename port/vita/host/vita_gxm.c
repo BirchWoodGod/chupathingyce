@@ -730,6 +730,8 @@ static int draw_stalls_on(void)
 	return on;
 }
 
+static void shader_heap_reserve(void);
+
 int vgxm_initialize(void *arena, unsigned long arena_size)
 {
 	SceGxmInitializeParams initialize;
@@ -767,6 +769,8 @@ int vgxm_initialize(void *arena, unsigned long arena_size)
 	}
 	gxm.notification = sceGxmGetNotificationRegion();
 	*gxm.notification = 0;
+	/* (the shader compiler's heap before any other video memory is taken) */
+	shader_heap_reserve();
 
 	/* (perf/h2-render-cost) HALO_GXM_VDM_RING_KB, HALO_GXM_VERTEX_RING_KB,
 	HALO_GXM_FRAGMENT_RING_KB: the immediate context's rings (default the SDK's
@@ -1096,8 +1100,8 @@ SceLibKernel's mspace alike), which ends the process on the hardware, and
 the compile after a release faulted in Oct 2's test. A program compiled is
 kept on the memory card (cache_write_file), so a session compiles each one
 once and the next session not at all. Without a block in user RAM, the
-heap is a block of video memory; without either, the C heap only while it
-keeps its reserve (below). Allocations carry their size in front (8 bytes)
+heap is a block of video memory; without either, no compile at all (Nov 12,
+shader_heap_reserve). Allocations carry their size in front (8 bytes)
 for the heap's figures. */
 /* newlib's fixed C heap (vita_main.c) */
 extern unsigned int _newlib_heap_size_user;
@@ -1121,15 +1125,18 @@ compiler cannot be released). So the heap is a block of video memory
 (CDRAM, ~60 MB free in that fight; the CPU reaches it uncached, slower,
 which only the compiler's background thread pays) while that leaves
 SHADER_HEAP_CDRAM_FLOOR free; else user RAM while that leaves
-SHADER_HEAP_USER_FLOOR free; and with neither, the compiler gets the C heap
-only while the C heap keeps SHADER_HEAP_C_RESERVE free, as a heap that is
-full borrows - else the allocation is refused and that program does not
+SHADER_HEAP_USER_FLOOR free; and with neither, nothing is compiled (since
+Nov 12; it is made at start-up, shader_heap_reserve). A heap that is full
+borrows from the C heap only while that keeps SHADER_HEAP_C_RESERVE free -
+else the allocation is refused and that program does not
 compile (its surfaces missing), never the game's own allocations. The
 compiles of a first launch are also done in the loading screen
 (vgxm_shader_prepare), not in the fight. HALO_SHADER_HEAP_WHERE=user: user
 RAM first (with no floor), CDRAM if it has no room. */
 /* (vgxm_shader_loading) a level is loading */
 static volatile int shader_level_loading;
+/* (the log) shader_heap_reserve is making the heap */
+static int shader_heap_at_start;
 
 static struct
 {
@@ -1161,19 +1168,11 @@ static void *shader_heap_malloc(unsigned int size)
 {
 	unsigned char *block;
 
+	/* (no block: compile() never starts the compiler then) */
 	if (!shader_heap.heap)
 	{
-		/* (no block: the C heap's, while it keeps its reserve) */
-		void *borrowed = NULL;
-
-		if (size < SHADER_HEAP_C_RESERVE &&
-			(unsigned long)mallinfo().uordblks + size + SHADER_HEAP_C_RESERVE <= _newlib_heap_size_user)
-			borrowed = malloc(size);
-		if (!borrowed)
-			shader_heap.refused = 1;
-		else
-			shader_heap.borrowed++;
-		return borrowed;
+		shader_heap.refused = 1;
+		return NULL;
 	}
 	block = size <= 0x7fffffffU - SHADER_HEAP_HEADER ? tlsf_malloc(shader_heap.heap, size + SHADER_HEAP_HEADER) : NULL;
 	if (!block)
@@ -1240,6 +1239,8 @@ static void shader_heap_make_cdram(void)
 	}
 	shader_heap.base = base;
 	shader_heap.cdram = 1;
+	/* (the model of free CDRAM counts it: vgxm_memory.h memory_model_free) */
+	memory_bytes[_memory_other] += ALIGN(shader_heap.size, 256 * 1024);
 }
 
 /* the heap's block, if there is none yet */
@@ -1287,8 +1288,8 @@ static void shader_heap_make(void)
 	{
 		if (shader_heap.told++ < 4)
 			log_line("gxm: no room for the shader compiler's %ld MB heap (video memory %lu KB free, 0x%08x; user RAM %lu KB free, "
-				"0x%08x): it may borrow from the C heap only while that keeps %u KB free", megabytes, shader_heap.cdram_free / 1024,
-				(unsigned)shader_heap.cdram_result, user_free / 1024, (unsigned)user_result, SHADER_HEAP_C_RESERVE / 1024);
+				"0x%08x): nothing is compiled without it", megabytes, shader_heap.cdram_free / 1024,
+				(unsigned)shader_heap.cdram_result, user_free / 1024, (unsigned)user_result);
 		shader_heap.block = -1;
 		shader_heap.size = 0;
 		return;
@@ -1296,7 +1297,8 @@ static void shader_heap_make(void)
 	shader_heap.in_use = shader_heap.peak = 0;
 	log_line("gxm: the shader compiler's %ld MB heap is in %s (%s; %s)", megabytes, shader_heap.cdram ? "video memory (CDRAM)" : "user RAM",
 		shader_heap.cdram ? (cdram_first ? "first choice" : "user RAM had no room") : cdram_first ? "video memory had no room" :
-		"HALO_SHADER_HEAP_WHERE=user", shader_level_loading ? "made while a level loads" : "made in play");
+		"HALO_SHADER_HEAP_WHERE=user", shader_heap_at_start ? "made at start-up" : shader_level_loading ? "made while a level loads" :
+		"made in play");
 }
 
 /* (the logs) the compiler heap's line */
@@ -1348,11 +1350,56 @@ static void shader_miss_keep(uint64_t hash, const char *source, int fragment)
 	}
 }
 
+static const char *const shacccg_paths[] = {
+	"ur0:data/libshacccg.suprx", "ux0:data/libshacccg.suprx", "ux0:data/xita/libshacccg.suprx",
+};
+
+/* HALO_SHADER_COMPILER=0 (debug): as a Vita without the module */
+static int shacccg_turned_off(void)
+{
+	return getenv("HALO_SHADER_COMPILER") && atoi(getenv("HALO_SHADER_COMPILER")) == 0;
+}
+
+/* Nov 12 2026: the compiler's heap is made at start-up (vgxm_initialize,
+before the display, the texture pool and the targets take video memory) on a
+Vita with the compiler, not at the first compile. Until then it was made
+by compile() AFTER shacccg_start, whose own calls (the default allocator
+set, then the callback list and the version string) already allocate - the
+"2 borrowed from the C heap" of every first compile's line. Those went to
+the C heap only while it kept SHADER_HEAP_C_RESERVE free: in a Cairo fight
+on a warm memory card (no compile in the loading screens, the first one in
+play, C heap 1.2-5 MB free; the train's 20261112-000110, -001553, -023520)
+they were refused, and SceShaccCg does not survive a refusal there: it
+aborts (prefetch abort at SceLibKernel+0x1746, its return in SceShaccCg, the
+"shader compiler" thread; its version line never logged). The block was
+never even tried - video memory had 29 MB free. 8fbac896f, which refused
+every allocation made without the block, so refused those two at every
+boot (the ui map's first compiles, train-6, 20261112-093922: the same
+abort). Now the heap exists before the module is started, and compile()
+refuses (logged, the program not drawn this session) rather than start or
+enter the compiler without it. */
+static void shader_heap_reserve(void)
+{
+	unsigned int index;
+
+	if (shacccg_turned_off())
+		return;
+	for (index = 0; index < sizeof(shacccg_paths) / sizeof(shacccg_paths[0]); index++)
+	{
+		SceIoStat stat;
+
+		if (sceIoGetstat(shacccg_paths[index], &stat) >= 0)
+		{
+			shader_heap_at_start = 1;
+			shader_heap_make();
+			shader_heap_at_start = 0;
+			return;
+		}
+	}
+}
+
 static int shacccg_start(void)
 {
-	static const char *const paths[] = {
-		"ur0:data/libshacccg.suprx", "ux0:data/libshacccg.suprx", "ux0:data/xita/libshacccg.suprx",
-	};
 	unsigned int index;
 
 	if (gxm.shacccg_ready)
@@ -1361,18 +1408,18 @@ static int shacccg_start(void)
 	/* (debug) HALO_SHADER_COMPILER=0: as a Vita without the module - only the
 	shipped and cached programs draw (Vita3K, whose compiler is always there,
 	then shows what a Vita without libshacccg.suprx misses) */
-	if (getenv("HALO_SHADER_COMPILER") && atoi(getenv("HALO_SHADER_COMPILER")) == 0)
+	if (shacccg_turned_off())
 	{
 		log_line("gxm: HALO_SHADER_COMPILER=0: shaders cannot be compiled");
 		return 0;
 	}
-	for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++)
+	for (index = 0; index < sizeof(shacccg_paths) / sizeof(shacccg_paths[0]); index++)
 	{
 		SceIoStat stat;
 
-		if (sceIoGetstat(paths[index], &stat) < 0)
+		if (sceIoGetstat(shacccg_paths[index], &stat) < 0)
 			continue;
-		if (sceKernelLoadStartModule(paths[index], 0, NULL, 0, NULL, NULL) >= 0)
+		if (sceKernelLoadStartModule(shacccg_paths[index], 0, NULL, 0, NULL, NULL) >= 0)
 		{
 			/* (its own heap: shader_heap) */
 			sceShaccCgSetDefaultAllocator(shader_heap_malloc, shader_heap_free);
@@ -1431,15 +1478,27 @@ static void shader_source_count(volatile unsigned long *counter)
 static SceGxmProgram *compile_once(const char *source, int fragment);
 
 /* a malloc'd GXP program for the source (the C heap's, not the compiler's),
-or NULL */
+or NULL. The compiler is never started or entered without its heap (made at
+start-up, shader_heap_reserve; tried again here if that found no room): with
+none, the compile is refused - logged, the program's surfaces not drawn
+this session - never the C heap */
 static SceGxmProgram *compile(const char *source, int fragment)
 {
+	static unsigned long refused_no_heap;
 	SceGxmProgram *program = NULL;
 	long heap_before = mallinfo().uordblks;
 
+	shader_heap_make();
+	if (!shader_heap.heap)
+	{
+		refused_no_heap++;
+		if (refused_no_heap <= 8 || refused_no_heap % 50 == 0)
+			log_line("gxm: a %s program not compiled: the shader compiler has no heap (%lu refused so far)",
+				fragment ? "fragment" : "vertex", refused_no_heap);
+		return NULL;
+	}
 	if (!shacccg_start())
 		return NULL;
-	shader_heap_make();
 	shader_heap.refused = 0;
 	program = compile_once(source, fragment);
 	shader_heap.compiles++;
