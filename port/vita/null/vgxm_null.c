@@ -35,6 +35,10 @@ their Cg; they are never compiled.
 #endif
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
+
+#include "vita_shader_cache.h"
+#include "vita_shader_generator_id.h"
 
 /* ---------- the host */
 
@@ -502,6 +506,248 @@ static void shader_collect(const char *source, int fragment)
 	}
 }
 
+/* (the port's sys/stat.h is the guest's, without it) */
+extern int mkdir(const char *path, unsigned int mode);
+
+/* ---------- the memory card's shader cache, simulated
+
+HALO_NULL_SHADER_CACHE=<folder>: the folder plays the Vita's memory card
+cache (vita_gxm.c), with its own checks (port/vita/host/vita_shader_cache.c)
+and this build's generator id (HALO_NULL_GENERATOR_ID=<hex> stands in for
+another build's). A program not on the "card" is "compiled" - its file made
+of a GXP-shaped header and its Cg - and written; one there is read and
+checked as the Vita checks it. At start-up the card's id file is compared
+as shader_cache_check does: another compile id puts the folder aside,
+another generator id keeps it. The log counts where programs came from and
+the compiles outside a level's load (d3d8_gxm_level_shaders), so the cache's
+keys and the loading screen's compiles are proven on the PC. */
+static struct
+{
+	int checked;
+	const char *folder;
+	struct vshc_ids ids;
+	unsigned long from_card, compiled, compiled_in_play, refused, prepare_asked, prepare_compiled;
+	int loading;
+	pthread_mutex_t lock;
+} card = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static int card_rename(void *context, const char *from, const char *to) { (void)context; return rename(from, to); }
+static int card_mkdir(void *context, const char *path) { (void)context; return mkdir(path, 0777); }
+static int card_remove(void *context, const char *path) { (void)context; return remove(path); }
+static int card_rmdir(void *context, const char *path) { (void)context; return rmdir(path); }
+static int card_exists(void *context, const char *path) { (void)context; return access(path, F_OK) == 0; }
+
+static int card_write_text(void *context, const char *path, const char *text)
+{
+	FILE *file = fopen(path, "wb");
+	int ok;
+
+	(void)context;
+	if (!file)
+		return -1;
+	ok = fwrite(text, 1, strlen(text), file) == strlen(text);
+	return fclose(file) == 0 && ok ? 0 : -1;
+}
+
+static int card_read_head(void *context, const char *path, void *buffer, unsigned int size)
+{
+	FILE *file = fopen(path, "rb");
+	size_t count;
+
+	(void)context;
+	if (!file)
+		return -1;
+	count = fread(buffer, 1, size, file);
+	fclose(file);
+	return (int)count;
+}
+
+static int card_list(void *context, const char *path, void (*each)(void *argument, const char *name), void *argument)
+{
+	DIR *directory = opendir(path);
+	struct dirent *entry;
+
+	(void)context;
+	if (!directory)
+		return -1;
+	while ((entry = readdir(directory)) != NULL)
+		if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))
+			each(argument, entry->d_name);
+	closedir(directory);
+	return 0;
+}
+
+static const struct vshc_fs card_fs = { NULL, card_rename, card_mkdir, card_remove, card_rmdir, card_write_text, card_exists,
+	card_read_head, card_list };
+
+/* (lock held) the folder, its id file checked at the first program */
+static const char *card_folder(void)
+{
+	char id_path[1100], contents[64], text[64], parent[1024];
+	const char *setting, *slash;
+	FILE *file;
+	size_t length = 0;
+	int index = 0;
+
+	if (card.checked)
+		return card.folder;
+	card.checked = 1;
+	setting = getenv("HALO_NULL_SHADER_CACHE");
+	if (!setting || !*setting)
+		return NULL;
+	card.folder = setting;
+	card.ids.compile_id = vshc_compile_id("gxm-null: programs simulated");
+	card.ids.generator_id = getenv("HALO_NULL_GENERATOR_ID") ? strtoull(getenv("HALO_NULL_GENERATOR_ID"), NULL, 16) :
+		VSHC_GENERATOR_ID;
+	platform_log("gxm-null: shader ids: compile %016llx, generator %016llx (the card: %s)",
+		(unsigned long long)card.ids.compile_id, (unsigned long long)card.ids.generator_id, card.folder);
+	snprintf(id_path, sizeof(id_path), "%s/" VSHC_ID_FILE_NAME, card.folder);
+	if (mkdir(card.folder, 0777) != 0 && (file = fopen(id_path, "rb")) != NULL)
+	{
+		length = fread(contents, 1, sizeof(contents) - 1, file);
+		fclose(file);
+		contents[length] = 0;
+		if (vshc_id_matches(contents, length, &card.ids))
+			return card.folder;
+		if (length && vshc_id_compatible(contents, length, &card.ids))
+			platform_log("gxm: shader cache kept: written by a build with other Cg generator sources (%.*s): its programs "
+				"are matched by their Cg, every unchanged one used as it is", (int)strcspn(contents, "\r\n"), contents);
+		else
+		{
+			slash = strrchr(card.folder, '/');
+			snprintf(parent, sizeof(parent), "%.*s", slash ? (int)(slash - card.folder) : 1, slash ? card.folder : ".");
+			vshc_retire(&card_fs, parent, slash ? slash + 1 : card.folder, &index);
+			platform_log("gxm: shader cache made by another build (%.*s): moved aside to .old-%d",
+				(int)strcspn(contents, "\r\n"), contents, index);
+		}
+	}
+	vshc_id_text(text, sizeof(text), &card.ids);
+	card_write_text(NULL, id_path, text);
+	return card.folder;
+}
+
+/* (lock held) 1 the program is on the card (checked as the Vita checks a
+file), 0 it was "compiled" and written there now, -1 no card */
+static int card_program(const char *source, int fragment, int prepared)
+{
+	const char *folder = card_folder();
+	uint64_t hash;
+	char path[1100], temporary[1110];
+	FILE *file;
+	unsigned char *data, header[VSHC_HEADER_SIZE];
+	size_t size, program_size;
+	const void *program;
+	uint32_t length;
+
+	if (!folder)
+		return -1;
+	hash = vshc_source_hash(source, fragment);
+	/* (HALO_NULL_CG_SALT=<text>: as if the generators wrote every Cg
+	differently - an update whose generator changed its output) */
+	if (getenv("HALO_NULL_CG_SALT") && *getenv("HALO_NULL_CG_SALT"))
+		hash ^= vshc_source_hash(getenv("HALO_NULL_CG_SALT"), 0);
+	snprintf(path, sizeof(path), "%s/%016llx.gxp", folder, (unsigned long long)hash);
+	if ((file = fopen(path, "rb")) != NULL)
+	{
+		fseek(file, 0, SEEK_END);
+		size = (size_t)ftell(file);
+		fseek(file, 0, SEEK_SET);
+		data = malloc(size + 1);
+		if (data && fread(data, 1, size, file) == size)
+		{
+			enum vshc_result result = vshc_file_check(data, size, &card.ids, hash, &program, &length);
+
+			fclose(file);
+			free(data);
+			if (result == VSHC_OK)
+				return 1;
+			platform_log("gxm: shader cache %016llx %s (%lu bytes), removed", (unsigned long long)hash, vshc_result_name(result),
+				(unsigned long)size);
+			remove(path);
+		}
+		else
+		{
+			fclose(file);
+			free(data);
+		}
+	}
+	/* the "compile": a whole GXP-shaped program holding the Cg */
+	program_size = (16 + strlen(source) + 15) & ~(size_t)15;
+	data = calloc(1, program_size);
+	if (!data)
+		return -1;
+	memcpy(data, "GXP\0", 4);
+	length = (uint32_t)program_size;
+	memcpy(data + 8, &length, 4);
+	memcpy(data + 16, source, strlen(source));
+	vshc_header_make(header, &card.ids, hash, data, length);
+	snprintf(temporary, sizeof(temporary), "%s/%016llx.tmp", folder, (unsigned long long)hash);
+	if ((file = fopen(temporary, "wb")) != NULL)
+	{
+		int ok = fwrite(header, 1, sizeof(header), file) == sizeof(header) && fwrite(data, 1, program_size, file) == program_size;
+
+		if (fclose(file) == 0 && ok)
+			rename(temporary, path);
+		else
+			remove(temporary);
+	}
+	free(data);
+	card.compiled++;
+	if (prepared)
+		card.prepare_compiled++;
+	else if (!card.loading)
+	{
+		card.compiled_in_play++;
+	{
+		char first[100];
+		const char *body = strstr(source, "main(");
+
+		snprintf(first, sizeof(first), "%s", body ? body : source);
+		first[strcspn(first, "\n")] = 0;
+		platform_log("gxm-null: shader %016llx compiled during play (not on the card): %s program, %lu bytes of Cg: %s",
+			(unsigned long long)hash, fragment ? "fragment" : "vertex", (unsigned long)strlen(source), first);
+	}
+	}
+	return 0;
+}
+
+int vgxm_shader_in_pack(const char *source, int fragment)
+{
+	/* (the harness has no pack) */
+	(void)source;
+	(void)fragment;
+	return 0;
+}
+
+int vgxm_shader_prepare(const char *source, int fragment)
+{
+	int result;
+
+	pthread_mutex_lock(&card.lock);
+	card.prepare_asked++;
+	result = card_program(source, fragment, 1);
+	pthread_mutex_unlock(&card.lock);
+	return result < 0 ? 0 : result == 1 ? 0 : 1;
+}
+
+unsigned long vgxm_shader_prepare_wait(unsigned long long timeout_us)
+{
+	(void)timeout_us;
+	return 0;
+}
+
+void vgxm_shader_loading(int loading)
+{
+	card.loading = loading;
+}
+
+void vgxm_shader_sources(char *text, unsigned long size)
+{
+	snprintf(text, size, "programs: 0 shipped, %lu from the memory card's cache, %lu compiled (%lu of the compiles during play), "
+		"%lu not had; the loading screens asked for %lu, compiled %lu", card.from_card, card.compiled, card.compiled_in_play,
+		card.refused, card.prepare_asked, card.prepare_compiled);
+}
+
 unsigned long vgxm_shader_get(const char *source, int fragment)
 {
 	unsigned long long hash = source_hash(source, fragment);
@@ -512,6 +758,10 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 			return index + 1;
 	if (null.shader_count >= MAXIMUM_SHADERS)
 		return 0;
+	pthread_mutex_lock(&card.lock);
+	if (card_program(source, fragment, 0) == 1)
+		card.from_card++;
+	pthread_mutex_unlock(&card.lock);
 	shader_collect(source, fragment);
 	null.shader_hashes[null.shader_count] = hash;
 	return ++null.shader_count;
@@ -1736,6 +1986,106 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		draw_hash_add(draw);
 }
 
+/* ---------- precomputed draws (vita_gxm.h): the draw kept as it was
+issued - its programs, attributes, streams, textures (by value: the
+device's sampled copies are reused) and fragment uniforms (copied: the
+worker's are per frame) - and the replay hashed as the draw it stands for,
+the live fields from the caller's */
+struct vgxm_precomputed
+{
+	struct vgxm_draw draw;
+	struct vgxm_texture textures[VGXM_TEXTURE_STAGES];
+	unsigned char fragment_uniforms[2][18 * 16];
+};
+
+static unsigned long precomputed_bakes, precomputed_frees;
+
+struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
+{
+	struct vgxm_precomputed *baked;
+	unsigned int index;
+
+	if (!null.ready || !draw->index_count || draw->visibility_index || draw->vertex_extra || !draw->fragment_shader ||
+		!draw->vertex_shader)
+	{
+		return NULL;
+	}
+	if (!(baked = calloc(1, sizeof(*baked))))
+		return NULL;
+	baked->draw = *draw;
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+	{
+		if (draw->textures[index])
+		{
+			baked->textures[index] = *draw->textures[index];
+			baked->draw.textures[index] = &baked->textures[index];
+		}
+	}
+	for (index = 0; index < 2; index++)
+	{
+		unsigned long bytes = index == 0 ? 18 * 16 : 15 * 16;
+
+		if (draw->fragment_uniforms[index])
+		{
+			memcpy(baked->fragment_uniforms[index], draw->fragment_uniforms[index], bytes);
+			baked->draw.fragment_uniforms[index] = baked->fragment_uniforms[index];
+		}
+	}
+	precomputed_bakes++;
+	return baked;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw)
+{
+	struct vgxm_draw replay;
+	unsigned int index;
+
+	if (!null.ready || !draw->index_count || !baked)
+		return;
+	/* the live fields over the bake's draw */
+	replay = *draw;
+	replay.attribute_count = baked->draw.attribute_count;
+	replay.stream_count = baked->draw.stream_count;
+	memcpy(replay.attributes, baked->draw.attributes, sizeof(replay.attributes));
+	memcpy(replay.streams, baked->draw.streams, sizeof(replay.streams));
+	memcpy(replay.strides, baked->draw.strides, sizeof(replay.strides));
+	replay.vertex_shader = baked->draw.vertex_shader;
+	replay.fragment_shader = baked->draw.fragment_shader;
+	replay.vertex_extra = NULL;
+	for (index = 0; index < 2; index++)
+		replay.fragment_uniforms[index] = baked->draw.fragment_uniforms[index];
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+		replay.textures[index] = baked->draw.textures[index];
+	replay.vertex_input_mask = baked->draw.vertex_input_mask;
+	replay.vertex_program_hash = baked->draw.vertex_program_hash;
+	vgxm_draw(&replay);
+}
+
+void vgxm_precomputed_free(struct vgxm_precomputed *baked)
+{
+	if (baked)
+	{
+		free(baked);
+		precomputed_frees++;
+	}
+}
+
+void vgxm_precomputed_reset(void)
+{
+}
+
+const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
+{
+	return baked && index >= 0 && index < 2 ? baked->draw.fragment_uniforms[index] : NULL;
+}
+
+unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
+{
+	if (bakes)
+		*bakes = precomputed_bakes - precomputed_frees;
+	return (precomputed_bakes - precomputed_frees) * sizeof(struct vgxm_precomputed);
+}
+
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])
 {
 	null.clears++;
@@ -1870,6 +2220,17 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 		if (draw_hash_on == 4)
 			draw_hash ^= draw_hash_targets_sum();
 		platform_log("draw hash: present %lu draws %llu hash %016llx", null.presents, draw_hash_draws, draw_hash);
+		{
+			/* HALO_DRAW_HASH_FRAME=1: the hash starts again at each present, so
+			two runs that differ by a frame somewhere (a menu frame more before
+			the level) still compare frame by frame after it */
+			static int per_frame = -1;
+
+			if (per_frame < 0)
+				per_frame = getenv("HALO_DRAW_HASH_FRAME") && atoi(getenv("HALO_DRAW_HASH_FRAME"));
+			if (per_frame)
+				draw_hash = 1469598103934665603ull;
+		}
 		if (draw_hash_parts < 0)
 			draw_hash_parts = getenv("HALO_DRAW_HASH_PARTS") && atoi(getenv("HALO_DRAW_HASH_PARTS"));
 		if (draw_hash_parts)

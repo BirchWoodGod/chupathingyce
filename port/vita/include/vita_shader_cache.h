@@ -14,11 +14,18 @@ say what else made it:
   compile id is never used.
 - the generator id: a hash, taken at build time, of the sources that write
   the Cg (tools/vita_shader_generator_id.py: nv2a_psh_cg.c, nv2a_vsh_cg.c,
-  vita_xgpu.h). The memory card's cache is emptied when it changes (issue
-  #28: a cache an older build left was used by a newer one). The pack is
-  matched by the compile id only: each of its programs is bound to the exact
-  Cg it was compiled from (the hash) and to its bytes (a checksum), so a
-  generator change only leaves some of its programs unasked for.
+  vita_xgpu.h). Written in the files and the id file for the log only.
+  Neither the memory card's cache nor the pack is matched by it: each program
+  is bound to the exact Cg it was compiled from (the hash, checked against
+  the file's name) and to its bytes (a checksum), which is what issue #28
+  needed (a file was taken on its GXP magic alone: an older build's, another
+  Cg's or a damaged program). Until Nov 2026 the card's cache was emptied
+  whenever the generator id changed; the train build of Nov 11 changed a
+  comment in vita_xgpu.h, every program was compiled again at its first
+  launch, and the compiler, finding no user RAM for its heap in Cairo
+  Station, filled the C heap (Jolt out of memory). Now an update keeps every
+  program whose Cg is unchanged; a Cg the generators now write differently
+  is another hash, compiled once. Only another compile id empties it.
 
 Cache file <hash>.gxp: a 40-byte header ("HCEVSHC2", compile id, generator
 id, the Cg's hash, the program's size and FNV-1a 32 checksum), then the GXP
@@ -49,7 +56,7 @@ enum vshc_result
 	VSHC_SHORT,         /* shorter than a header, or than the size it gives */
 	VSHC_NOT_OURS,      /* no magic: an older build's raw program, or not a cache file */
 	VSHC_OTHER_COMPILE, /* made with other compiler settings */
-	VSHC_OTHER_GENERATOR, /* made by a build with other Cg generator sources */
+	VSHC_OTHER_GENERATOR, /* (no longer returned: programs are matched by their Cg) */
 	VSHC_OTHER_SOURCE,  /* the program of another Cg than its name says */
 	VSHC_BAD_SIZE,      /* the file's size is not the header's */
 	VSHC_BAD_CHECKSUM,  /* the program's bytes are not the ones written */
@@ -90,6 +97,9 @@ enum vshc_result vshc_file_check(const void *data, size_t size, const struct vsh
 void vshc_id_text(char *text, size_t size, const struct vshc_ids *ids);
 /* nonzero if the id file's contents (not NUL-terminated) are the ids' */
 int vshc_id_matches(const char *contents, size_t size, const struct vshc_ids *ids);
+/* nonzero if the id file's contents name the ids' compile id (any
+generator id): the cache's programs are this build's to use */
+int vshc_id_compatible(const char *contents, size_t size, const struct vshc_ids *ids);
 /* nonzero if a file name is one the cache writes (<16 hex>.gxp or .tmp) or
 the id file: the only files the cache ever removes */
 int vshc_cache_file_name(const char *name);
@@ -105,8 +115,8 @@ game is up and while it reads no files (vita_gxm.c, vshc_sweep): only the
 names the cache writes (vshc_cache_file_name), then the folder if that left
 it empty, so a folder holding anything else stays. If the rename fails, the
 files stay where they are, the folder is marked (VSHC_SWEEP_FILE_NAME) and
-swept in place: a program file is removed only if its header is not this
-build's (cache_read refuses such a file anyway). An interrupted clean-up
+swept in place: a program file is removed only if its header has another
+compile id (cache_read refuses such a file anyway). An interrupted clean-up
 goes on at the next start. The file system is reached through vshc_fs, so
 the desktop test runs all of this on a folder of its own. */
 

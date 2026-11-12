@@ -6,6 +6,7 @@ ticks run in those frames. A measurement aid for the Vita port spike. */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* (platform.h's; stderr on Linux, the log on the Vita) */
 void platform_log(const char *format, ...);
@@ -50,6 +51,57 @@ static int frame_timing_every = -1;
 static unsigned long long frame_timing_mark[_frame_timing_event_count];
 static unsigned long long frame_timing_sum[4], frame_timing_max_frame;
 static unsigned long frame_timing_frames, frame_timing_ticks_start, frame_timing_ticks_last;
+/* (train: the report's frames one by one - their length and when each ended,
+for the "frame-pace" line: the 95th/99th percentile frame (the 5% / 1% low)
+and the worst whole second of the report's span. Measurement only) */
+#define FRAME_PACE_KEEP 4096
+static unsigned int frame_pace_us[FRAME_PACE_KEEP];
+static unsigned long long frame_pace_end[FRAME_PACE_KEEP];
+static unsigned long frame_pace_count;
+
+static int frame_pace_compare(const void *a, const void *b)
+{
+	unsigned int x = *(const unsigned int *)a, y = *(const unsigned int *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+static void frame_pace_report(unsigned long game_ticks)
+{
+	static unsigned int sorted[FRAME_PACE_KEEP];
+	unsigned long n = frame_pace_count < FRAME_PACE_KEEP ? frame_pace_count : FRAME_PACE_KEEP, i, j, worst = 0;
+	unsigned long long first_start, worst_end = 0;
+	int whole = 0;
+
+	if (!n)
+		return;
+	memcpy(sorted, frame_pace_us, n * sizeof(sorted[0]));
+	qsort(sorted, n, sizeof(sorted[0]), frame_pace_compare);
+	/* (the fewest frames ending within any whole second of the span) */
+	first_start = frame_pace_end[0] - (unsigned long long)frame_pace_us[0] * 1000ull;
+	for (i = 0, j = 0; j < n; j++)
+	{
+		while (frame_pace_end[j] - frame_pace_end[i] >= 1000000000ull)
+			i++;
+		if (frame_pace_end[j] - first_start < 1000000000ull)
+			continue;
+		if (!whole || j - i + 1 < worst)
+		{
+			worst = j - i + 1;
+			worst_end = frame_pace_end[j];
+		}
+		whole = 1;
+	}
+	{
+		unsigned int p95 = sorted[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1];
+		unsigned int p99 = sorted[(n * 99) / 100 < n ? (n * 99) / 100 : n - 1];
+
+		platform_log("frame-pace: game tick %lu frames %lu | p95 frame %.2f ms (5%% low %.1f fps) p99 %.2f ms (1%% low %.1f fps) | "
+			"worst 1 s %lu frames%s (ending %.1f s into the span)", game_ticks, n, p95 / 1000.0, 1e6 / (double)(p95 ? p95 : 1),
+			p99 / 1000.0, 1e6 / (double)(p99 ? p99 : 1), whole ? worst : n, whole ? "" : " (span under 1 s)",
+			whole ? (double)(worst_end - first_start) / 1e9 : 0.0);
+	}
+}
 
 static unsigned long long frame_timing_now(void)
 {
@@ -162,6 +214,12 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 	if (frame_timing_mark[_frame_timing_present_end])
 		frame_timing_sum[2] += frame_timing_mark[_frame_timing_present_end] - frame_timing_mark[_frame_timing_present_start];
 	frame_timing_sum[3] += frame;
+	if (frame_pace_count < FRAME_PACE_KEEP)
+	{
+		frame_pace_us[frame_pace_count] = (unsigned int)(frame / 1000ull);
+		frame_pace_end[frame_pace_count] = frame_timing_mark[_frame_timing_frame_end];
+	}
+	frame_pace_count++;
 	if (frame > frame_timing_max_frame)
 		frame_timing_max_frame = frame;
 	if (game_ticks < frame_timing_ticks_start)
@@ -195,6 +253,8 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 			interpolation_frames ? "on" : "off",
 			interpolation_frames ? (two_a_tick_frames * 2 >= interpolation_frames ? ", two frames a tick" : ", one frame a tick") : "",
 			worker_part);
+		frame_pace_report(game_ticks);
+		frame_pace_count = 0;
 		presented_frames = between_frames = paused_frames = interpolation_frames = two_a_tick_frames = 0;
 		/* (the texture caches' counts, the gxm builds' only, and the
 		objects in the game, with the same rhythm) */

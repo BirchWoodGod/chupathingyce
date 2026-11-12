@@ -1217,6 +1217,16 @@ boolean scenario_switch_structure_bsp(
 		lens flares, decals or object updates) - the switch waits until
 		the frame is drawn */
 		halo_tick_wait_for_render();
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		{
+			/* (port) the precomputed draws of the bsp going: their slots are
+			dropped on the render's thread before it draws the new one
+			(vita_precomputed.h) */
+			extern void halo_precomputed_structure_bsp_switched(void);
+
+			halo_precomputed_structure_bsp_switched();
+		}
+#endif
 		{
 		unsigned long long switch_started = halo_load_profile_now();
 		/* (the log's: how long the switch took the game thread, and the objects and
@@ -1353,6 +1363,15 @@ boolean scenario_switch_structure_bsp(
 			loaded ? "loaded" : "REFUSED", system_milliseconds() - switch_started_ms, (int)objects_before,
 			(int)(object_header_data ? object_header_data->actual_count : 0));
 		}
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		{
+			/* (port) and again now that the new bsp is in (the render may have
+			baked draws meanwhile, before the load relocated memory) */
+			extern void halo_precomputed_structure_bsp_switched(void);
+
+			halo_precomputed_structure_bsp_switched();
+		}
+#endif
 #endif
 	}
 

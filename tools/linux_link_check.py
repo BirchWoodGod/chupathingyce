@@ -43,6 +43,11 @@ RUNTIME_WEAK_REFERENCES = {
     # Jolt's step in the timing report, weak on purpose: frame_timing.c calls
     # it only when a --jolt build defines it (physics_jolt.cpp)
     "halo_jolt_timing_report",
+    # the Vita's Direct3D device's level shader keys, weak on purpose:
+    # main.c and game.c call them only when d3d8_gxm.c is linked (the Vita
+    # and the gxm-null harness), not in the OpenGL build
+    "d3d8_gxm_level_shaders",
+    "d3d8_gxm_level_shaders_pending",
 }
 
 

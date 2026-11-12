@@ -70,8 +70,31 @@ first asks for it (vgxm_display_buffering) */
 #define PATCHER_BUFFER_SIZE (6 * 1024 * 1024)
 #define PATCHER_USSE_SIZE (4 * 1024 * 1024)
 #define SHADER_PARENT HALO_VITA_DATA_DIRECTORY
-#define SHADER_NAME "shaders"
-#define SHADER_DIRECTORY SHADER_PARENT "/" SHADER_NAME
+/* (tests) HALO_SHADER_CACHE_NAME=<name>: the memory card's cache in another
+folder beside it - a cold cache without touching the player's. Named
+shaders.old-<n>, the next start's clean-up (shader_sweep_start) removes it */
+static const char *shader_cache_name(void)
+{
+	static const char *name;
+
+	if (!name)
+	{
+		const char *setting = getenv("HALO_SHADER_CACHE_NAME");
+
+		name = setting && *setting && !strchr(setting, '/') && strlen(setting) < 40 ? setting : "shaders";
+	}
+	return name;
+}
+#define SHADER_NAME shader_cache_name()
+static const char *shader_directory(void)
+{
+	static char path[128];
+
+	if (!path[0])
+		snprintf(path, sizeof(path), "%s/%s", SHADER_PARENT, SHADER_NAME);
+	return path;
+}
+#define SHADER_DIRECTORY shader_directory()
 /* the GPU's cores, each counting a visibility test's samples into its own
 part of the buffer (sceGxmSetVisibilityBuffer's stride per core) */
 #define VISIBILITY_CORES 4
@@ -1054,7 +1077,8 @@ game's own allocations failed (its bitmaps' rebuilds, the menus' tag check:
 "this map file is damaged") and it crashed.
 
 So the compiler has a heap of its own: TLSF (port/third_party/tlsf) in a
-memory block of user RAM (HALO_SHADER_HEAP_MB, 6 by default: 10 until
+memory block (video memory first since Nov 11 2026, below; HALO_SHADER_HEAP_MB,
+6 by default: 10 until
 1.2.0 insider.5, when user RAM ran out in a long Custom Edition mission
 with the heap's peak at 1.2 MB; 6 still holds the 6 MB one program asked
 for at once), made at the
@@ -1071,8 +1095,9 @@ called sceClibAbort (Vita3K, Oct 8 2026, with this heap and with
 SceLibKernel's mspace alike), which ends the process on the hardware, and
 the compile after a release faulted in Oct 2's test. A program compiled is
 kept on the memory card (cache_write_file), so a session compiles each one
-once and the next session not at all. Without the block (no room), the C
-heap is used as before. Allocations carry their size in front (8 bytes)
+once and the next session not at all. Without a block in user RAM, the
+heap is a block of video memory; without either, the C heap only while it
+keeps its reserve (below). Allocations carry their size in front (8 bytes)
 for the heap's figures. */
 /* newlib's fixed C heap (vita_main.c) */
 extern unsigned int _newlib_heap_size_user;
@@ -1080,12 +1105,42 @@ extern unsigned int _newlib_heap_size_user;
 #define SHADER_HEAP_DEFAULT_MB 6
 #define SHADER_HEAP_C_RESERVE (8u * 1024 * 1024)
 #define SHADER_HEAP_HEADER 8
+/* (the video memory a CDRAM heap must leave free; the user RAM a user RAM
+heap must: a Halo 2 BSP switch in play wants ~12 MB of it, cairoq Nov 11) */
+#define SHADER_HEAP_CDRAM_FLOOR (16ul * 1024 * 1024)
+#define SHADER_HEAP_USER_FLOOR (12ul * 1024 * 1024)
+
+/* Nov 11 2026 (the train's first launch after an update, dev Vita): in a
+Cairo Station fight user RAM had 3 MB free, so the block above could not be
+made, and the compiler then took the C heap with no reserve at all - its
+first compile kept 4.4 MB there, the C heap reached 49.1 of 49.2 MB and Jolt
+stopped the game for 1728 bytes; and where the block was made in user RAM
+mid-level, Cairo's BSP switches were refused for want of the ~12 MB of user
+RAM they gather in (cairoq, Nov 11). The block is never given back (the
+compiler cannot be released). So the heap is a block of video memory
+(CDRAM, ~60 MB free in that fight; the CPU reaches it uncached, slower,
+which only the compiler's background thread pays) while that leaves
+SHADER_HEAP_CDRAM_FLOOR free; else user RAM while that leaves
+SHADER_HEAP_USER_FLOOR free; and with neither, the compiler gets the C heap
+only while the C heap keeps SHADER_HEAP_C_RESERVE free, as a heap that is
+full borrows - else the allocation is refused and that program does not
+compile (its surfaces missing), never the game's own allocations. The
+compiles of a first launch are also done in the loading screen
+(vgxm_shader_prepare), not in the fight. HALO_SHADER_HEAP_WHERE=user: user
+RAM first (with no floor), CDRAM if it has no room. */
+/* (vgxm_shader_loading) a level is loading */
+static volatile int shader_level_loading;
 
 static struct
 {
 	SceUID block;
 	unsigned char *base;
 	unsigned long size;
+	/* the block's memory: 0 user RAM, 1 CDRAM */
+	int cdram;
+	/* (the log) a failed make said at most 4 times; the CDRAM try's figures */
+	int told, cdram_result;
+	unsigned long cdram_free;
 	tlsf_t heap;
 	/* bytes given out (with their headers) now and at most */
 	unsigned long in_use, peak;
@@ -1107,7 +1162,19 @@ static void *shader_heap_malloc(unsigned int size)
 	unsigned char *block;
 
 	if (!shader_heap.heap)
-		return malloc(size);
+	{
+		/* (no block: the C heap's, while it keeps its reserve) */
+		void *borrowed = NULL;
+
+		if (size < SHADER_HEAP_C_RESERVE &&
+			(unsigned long)mallinfo().uordblks + size + SHADER_HEAP_C_RESERVE <= _newlib_heap_size_user)
+			borrowed = malloc(size);
+		if (!borrowed)
+			shader_heap.refused = 1;
+		else
+			shader_heap.borrowed++;
+		return borrowed;
+	}
 	block = size <= 0x7fffffffU - SHADER_HEAP_HEADER ? tlsf_malloc(shader_heap.heap, size + SHADER_HEAP_HEADER) : NULL;
 	if (!block)
 	{
@@ -1148,32 +1215,88 @@ static void shader_heap_free(void *pointer)
 	tlsf_free(shader_heap.heap, block);
 }
 
+/* (shader_heap_make) the heap in a block of video memory, if that leaves
+SHADER_HEAP_CDRAM_FLOOR free */
+static void shader_heap_make_cdram(void)
+{
+	void *base = NULL;
+
+	shader_heap.block = -1;
+	shader_heap.cdram_result = 0;
+	shader_heap.cdram_free = memory_cdram_free();
+	if (shader_heap.cdram_free < shader_heap.size + SHADER_HEAP_CDRAM_FLOOR)
+		return;
+	shader_heap.block = sceKernelAllocMemBlock("shader compiler heap (CDRAM)", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+		ALIGN(shader_heap.size, 256 * 1024), NULL);
+	shader_heap.cdram_result = shader_heap.block;
+	if (shader_heap.block >= 0 && sceKernelGetMemBlockBase(shader_heap.block, &base) >= 0 && base)
+		shader_heap.heap = tlsf_create_with_pool(base, shader_heap.size);
+	if (!shader_heap.heap)
+	{
+		if (shader_heap.block >= 0)
+			sceKernelFreeMemBlock(shader_heap.block);
+		shader_heap.block = -1;
+		return;
+	}
+	shader_heap.base = base;
+	shader_heap.cdram = 1;
+}
+
 /* the heap's block, if there is none yet */
 static void shader_heap_make(void)
 {
 	const char *setting = getenv("HALO_SHADER_HEAP_MB");
 	long megabytes = setting ? atol(setting) : SHADER_HEAP_DEFAULT_MB;
 	void *base = NULL;
+	const char *where = getenv("HALO_SHADER_HEAP_WHERE");
+	int user_result = 0, cdram_first = !(where && !strcmp(where, "user"));
+	unsigned long user_free = 0;
 
 	if (shader_heap.heap || megabytes <= 0)
 		return;
 	shader_heap.size = (unsigned long)megabytes * 1024 * 1024;
-	shader_heap.block = sceKernelAllocMemBlock("shader compiler heap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
-		shader_heap.size, NULL);
-	if (shader_heap.block >= 0 && sceKernelGetMemBlockBase(shader_heap.block, &base) >= 0 && base)
-		shader_heap.heap = tlsf_create_with_pool(base, shader_heap.size);
+	shader_heap.cdram = 0;
+	shader_heap.block = -1;
+	if (cdram_first)
+		shader_heap_make_cdram();
+	/* (user RAM after CDRAM only while it keeps its floor for the level) */
+	if (!shader_heap.heap && cdram_first)
+	{
+		user_free = vita_host_free_user_bytes();
+		if (user_free < shader_heap.size + SHADER_HEAP_USER_FLOOR)
+			user_result = -1;
+	}
+	if (!shader_heap.heap && user_result == 0)
+	{
+		shader_heap.block = sceKernelAllocMemBlock("shader compiler heap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+			shader_heap.size, NULL);
+		user_result = shader_heap.block;
+		if (shader_heap.block >= 0 && sceKernelGetMemBlockBase(shader_heap.block, &base) >= 0 && base)
+			shader_heap.heap = tlsf_create_with_pool(base, shader_heap.size);
+		if (!shader_heap.heap && shader_heap.block >= 0)
+			sceKernelFreeMemBlock(shader_heap.block);
+		if (shader_heap.heap)
+			shader_heap.base = base;
+		else
+			shader_heap.block = -1;
+	}
+	/* (no user RAM: video memory, while enough of it stays free) */
+	if (!shader_heap.heap && !cdram_first)
+		shader_heap_make_cdram();
 	if (!shader_heap.heap)
 	{
-		log_line("gxm: no room for the shader compiler's %ld MB heap (0x%08x): it compiles in the C heap",
-			megabytes, (unsigned)shader_heap.block);
-		if (shader_heap.block >= 0)
-			sceKernelFreeMemBlock(shader_heap.block);
+		if (shader_heap.told++ < 4)
+			log_line("gxm: no room for the shader compiler's %ld MB heap (video memory %lu KB free, 0x%08x; user RAM %lu KB free, "
+				"0x%08x): it may borrow from the C heap only while that keeps %u KB free", megabytes, shader_heap.cdram_free / 1024,
+				(unsigned)shader_heap.cdram_result, user_free / 1024, (unsigned)user_result, SHADER_HEAP_C_RESERVE / 1024);
 		shader_heap.block = -1;
 		shader_heap.size = 0;
 		return;
 	}
-	shader_heap.base = base;
 	shader_heap.in_use = shader_heap.peak = 0;
+	log_line("gxm: the shader compiler's %ld MB heap is in %s (%s; %s)", megabytes, shader_heap.cdram ? "video memory (CDRAM)" : "user RAM",
+		shader_heap.cdram ? (cdram_first ? "first choice" : "user RAM had no room") : cdram_first ? "video memory had no room" :
+		"HALO_SHADER_HEAP_WHERE=user", shader_level_loading ? "made while a level loads" : "made in play");
 }
 
 /* (the logs) the compiler heap's line */
@@ -1183,6 +1306,8 @@ static void shader_heap_describe(char *text, size_t size)
 		snprintf(text, size, "shader compiler heap %lu KB in use (peak %lu KB) of %lu KB after %lu compiles, %lu borrowed from the C heap, %lu found no room",
 			shader_heap.in_use / 1024, shader_heap.peak / 1024, shader_heap.size / 1024, shader_heap.compiles,
 			shader_heap.borrowed, shader_heap.exhausted);
+	if (shader_heap.heap && shader_heap.cdram)
+		snprintf(text + strlen(text), size - strlen(text), " (in CDRAM)");
 	else
 		snprintf(text, size, "shader compiler heap not made");
 }
@@ -1290,6 +1415,19 @@ static void shader_ids_make(void)
 /* (the logs) the C heap's bytes the compiles left behind, all told */
 static volatile long compile_heap_kept;
 
+/* (the logs) where this session's programs came from: the shipped pack, the
+memory card's cache (an earlier session's compiles - after an update, the
+programs whose Cg did not change), compiled here, or not had at all */
+static volatile unsigned long shader_from_pack, shader_from_card, shader_compiled, shader_not_had;
+/* (the logs) compiles outside a level's load (vgxm_shader_loading), and the
+loading screen's preparations (vgxm_shader_prepare) */
+static volatile unsigned long shader_compiled_in_play, shader_prepare_asked, shader_prepare_queued;
+
+static void shader_source_count(volatile unsigned long *counter)
+{
+	__atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
+}
+
 static SceGxmProgram *compile_once(const char *source, int fragment);
 
 /* a malloc'd GXP program for the source (the C heap's, not the compiler's),
@@ -1346,7 +1484,7 @@ static SceGxmProgram *compile_once(const char *source, int fragment)
 			/* (the heaps: a compile that fails for want of memory says
 			"fatal internal error") */
 			struct mallinfo heap = mallinfo();
-			char compiler_heap[160];
+			char compiler_heap[180];
 
 			shader_heap_describe(compiler_heap, sizeof(compiler_heap));
 			log_line("gxm: a %s program does not compile (%s%s; C heap %d KB in use, %d KB free of %d KB)",
@@ -1384,7 +1522,7 @@ static SceGxmProgram *cache_read(uint64_t hash)
 	uint32_t size = 0;
 	enum vshc_result result;
 
-	snprintf(path, sizeof(path), SHADER_DIRECTORY "/%016llx.gxp", (unsigned long long)hash);
+	snprintf(path, sizeof(path), "%s/%016llx.gxp", SHADER_DIRECTORY, (unsigned long long)hash);
 	if (sceIoGetstat(path, &stat) < 0 || stat.st_size <= 0)
 		return NULL;
 	file = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -1510,13 +1648,15 @@ v1.1.0). The old folder is removed later, in the background
 well (cache_read), so a file of another build is never used either way. */
 static void shader_cache_check(void)
 {
-	static const char id_path[] = SHADER_DIRECTORY "/" VSHC_ID_FILE_NAME;
+	char id_path[160], temporary_path[170];
 	char contents[64], text[64], old_ids[64];
 	SceUID file;
 	int length = 0, created, index = 0;
 	unsigned long long before = sceKernelGetProcessTimeWide();
 	enum vshc_retire_result result = VSHC_RETIRE_RENAMED;
 
+	snprintf(id_path, sizeof(id_path), "%s/" VSHC_ID_FILE_NAME, SHADER_DIRECTORY);
+	snprintf(temporary_path, sizeof(temporary_path), "%s.tmp", id_path);
 	created = sceIoMkdir(SHADER_DIRECTORY, 0777) >= 0;
 	if (!created && (file = sceIoOpen(id_path, SCE_O_RDONLY, 0)) >= 0)
 	{
@@ -1527,8 +1667,20 @@ static void shader_cache_check(void)
 	}
 	if (!created && vshc_id_matches(contents, (size_t)length, &shader_ids))
 		return;
+	/* (another generator id, the same compile id: an update whose Cg
+	generators' sources changed. Its programs stay: each is matched by the
+	hash of its exact Cg, so a Cg the generators now write differently is
+	simply another file, and every unchanged one is used as it is) */
+	if (!created && length > 0 && vshc_id_compatible(contents, (size_t)length, &shader_ids))
+	{
+		contents[length] = 0;
+		log_line("gxm: shader cache kept: written by a build with other Cg generator sources (%.*s; this build %016llx "
+			"%016llx): its programs are matched by their Cg, every unchanged one used as it is (%.1f ms)",
+			(int)strcspn(contents, "\r\n"), contents, (unsigned long long)shader_ids.compile_id,
+			(unsigned long long)shader_ids.generator_id, (sceKernelGetProcessTimeWide() - before) / 1000.0);
+	}
 	/* (a folder just made is empty: nothing to put aside) */
-	if (!created)
+	else if (!created)
 	{
 		result = vshc_retire(&memory_card, SHADER_PARENT, SHADER_NAME, &index);
 		contents[length] = 0;
@@ -1541,11 +1693,10 @@ static void shader_cache_check(void)
 				"the folder cannot be renamed or marked: its old files stay (each refused when read)",
 			(sceKernelGetProcessTimeWide() - before) / 1000.0);
 		if (result == VSHC_RETIRE_RENAMED)
-			log_line("gxm: old shader cache now " SHADER_DIRECTORY VSHC_OLD_FOLDER_SUFFIX "%d", index);
+			log_line("gxm: old shader cache now %s" VSHC_OLD_FOLDER_SUFFIX "%d", SHADER_DIRECTORY, index);
 	}
 	vshc_id_text(text, sizeof(text), &shader_ids);
-	if ((file = sceIoOpen(SHADER_DIRECTORY "/" VSHC_ID_FILE_NAME ".tmp", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC,
-		0666)) >= 0)
+	if ((file = sceIoOpen(temporary_path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666)) >= 0)
 	{
 		int written = sceIoWrite(file, text, strlen(text));
 
@@ -1553,10 +1704,10 @@ static void shader_cache_check(void)
 		if (written == (int)strlen(text))
 		{
 			sceIoRemove(id_path);
-			sceIoRename(SHADER_DIRECTORY "/" VSHC_ID_FILE_NAME ".tmp", id_path);
+			sceIoRename(temporary_path, id_path);
 		}
 		else
-			sceIoRemove(SHADER_DIRECTORY "/" VSHC_ID_FILE_NAME ".tmp");
+			sceIoRemove(temporary_path);
 	}
 }
 
@@ -1674,8 +1825,8 @@ static void cache_write_file(uint64_t hash, const SceGxmProgram *program)
 
 	/* written under another name and renamed into place, so a reader
 	never sees a partial file */
-	snprintf(path, sizeof(path), SHADER_DIRECTORY "/%016llx.gxp", (unsigned long long)hash);
-	snprintf(temporary, sizeof(temporary), SHADER_DIRECTORY "/%016llx.tmp", (unsigned long long)hash);
+	snprintf(path, sizeof(path), "%s/%016llx.gxp", SHADER_DIRECTORY, (unsigned long long)hash);
+	snprintf(temporary, sizeof(temporary), "%s/%016llx.tmp", SHADER_DIRECTORY, (unsigned long long)hash);
 	vshc_header_make(header, &shader_ids, hash, program, size);
 	file = sceIoOpen(temporary, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
 	if (file < 0)
@@ -1933,22 +2084,28 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 	before = sceKernelGetProcessTimeWide();
 	shader_pack_open();
 	program = shader_pack_find(hash);
-	if (!program)
-		program = cache_read(hash);
+	if (program)
+		shader_source_count(&shader_from_pack);
+	else if ((program = cache_read(hash)) != NULL)
+		shader_source_count(&shader_from_card);
 	if (!program)
 	{
 		unsigned long long compile_from = sceKernelGetProcessTimeWide();
 
 		vgxm_shader_load_us += compile_from - before;
+		if (!shader_level_loading)
+			shader_source_count(&shader_compiled_in_play);
 		program = compile(source, fragment);
 		before = sceKernelGetProcessTimeWide();
 		vgxm_compile_us += before - compile_from;
 		vgxm_compiles++;
 		if (!program)
 		{
+			shader_source_count(&shader_not_had);
 			shader_failed_add(hash);
 			return 0;
 		}
+		shader_source_count(&shader_compiled);
 		cache_write(hash, program);
 	}
 	id = shader_register(hash, fragment, program);
@@ -1978,6 +2135,8 @@ struct shader_job
 	/* 0 queued, 1 being compiled, 2 done (program NULL: it does not compile) */
 	volatile int state;
 	int from_cache;
+	/* queued by vgxm_shader_prepare (the loading screen), not by a draw */
+	int prepared;
 	unsigned long long queued_us, done_us, compile_us;
 };
 
@@ -2022,6 +2181,8 @@ static void shader_compiler_thread(void *unused)
 		job->from_cache = program != NULL;
 		if (!program)
 		{
+			if (!shader_level_loading)
+				shader_source_count(&shader_compiled_in_play);
 			program = compile(job->source, job->fragment);
 			/* A compile that fails on the fourth core (Fourth core helpers:
 			All async) is tried once more on cores 0-2, and the compiler
@@ -2093,8 +2254,10 @@ unsigned long vgxm_shader_shipped(const char *source, int fragment)
 	shader_collect(hash, source, fragment);
 	shader_pack_open();
 	program = shader_pack_find(hash);
-	if (!program)
-		program = cache_read(hash);
+	if (program)
+		shader_source_count(&shader_from_pack);
+	else if ((program = cache_read(hash)) != NULL)
+		shader_source_count(&shader_from_card);
 	return program ? shader_register(hash, fragment, program) : 0;
 }
 
@@ -2130,6 +2293,7 @@ unsigned long vgxm_shader_request(const char *source, int fragment)
 		sceKernelSignalSema(shader_async.lock, 1);
 		before = sceKernelGetProcessTimeWide();
 		program = job->program;
+		shader_source_count(job->from_cache ? &shader_from_card : program ? &shader_compiled : &shader_not_had);
 		if (!job->from_cache)
 		{
 			vgxm_compiles_background++;
@@ -2152,6 +2316,7 @@ unsigned long vgxm_shader_request(const char *source, int fragment)
 	shader_pack_open();
 	if ((program = shader_pack_find(hash)) != NULL)
 	{
+		shader_source_count(&shader_from_pack);
 		id = shader_register(hash, fragment, program);
 		vgxm_shader_load_us += sceKernelGetProcessTimeWide() - before;
 		vgxm_shader_loads++;
@@ -2175,6 +2340,119 @@ unsigned long vgxm_shader_request(const char *source, int fragment)
 	sceKernelSignalSema(shader_async.lock, 1);
 	sceKernelSignalSema(shader_async.ready, 1);
 	return VGXM_SHADER_PENDING;
+}
+
+int vgxm_shader_in_pack(const char *source, int fragment)
+{
+	shader_pack_open();
+	return shader_pack_find(source_hash(source, fragment)) != NULL;
+}
+
+/* The loading screen's compiles (d3d8_gxm.c's level shader keys: what a
+level drew before, beyond the pack). Called on the game thread while a level
+loads: a program neither shipped nor on the memory card is queued for the
+compiler thread as a draw's would be, so it compiles while the level loads
+and its first draw takes it from the finished job (vgxm_shader_request) -
+instead of a compile in the fight, with the level's memory all taken. */
+int vgxm_shader_prepare(const char *source, int fragment)
+{
+	uint64_t hash;
+	struct shader_job *job;
+	char path[128];
+	SceIoStat stat;
+
+	if (!source || !shader_async_enabled())
+		return -1;
+	shader_source_count(&shader_prepare_asked);
+	hash = source_hash(source, fragment);
+	if (shader_failed(hash))
+		return -1;
+	if (shader_pack.opened && shader_pack_find(hash))
+		return 0;
+	snprintf(path, sizeof(path), "%s/%016llx.gxp", SHADER_DIRECTORY, (unsigned long long)hash);
+	if (sceIoGetstat(path, &stat) >= 0 && stat.st_size > VSHC_HEADER_SIZE)
+		return 0;
+	sceKernelWaitSema(shader_async.lock, 1, NULL);
+	for (job = shader_async.jobs; job; job = job->next)
+		if (job->hash == hash)
+			break;
+	sceKernelSignalSema(shader_async.lock, 1);
+	if (job)
+		return __atomic_load_n(&job->state, __ATOMIC_ACQUIRE) == 2 ? 0 : 1;
+	job = calloc(1, sizeof(*job));
+	if (!job || !(job->source = strdup(source)))
+	{
+		free(job);
+		return -1;
+	}
+	job->hash = hash;
+	job->fragment = fragment;
+	job->prepared = 1;
+	job->queued_us = sceKernelGetProcessTimeWide();
+	sceKernelWaitSema(shader_async.lock, 1, NULL);
+	job->next = shader_async.jobs;
+	shader_async.jobs = job;
+	shader_async.queued++;
+	sceKernelSignalSema(shader_async.lock, 1);
+	sceKernelSignalSema(shader_async.ready, 1);
+	shader_source_count(&shader_prepare_queued);
+	return 1;
+}
+
+unsigned long vgxm_shader_prepare_wait(unsigned long long timeout_us)
+{
+	unsigned long long from = sceKernelGetProcessTimeWide();
+	unsigned long left;
+
+	if (!shader_async.enabled)
+		return 0;
+	for (;;)
+	{
+		struct shader_job *job;
+
+		left = 0;
+		sceKernelWaitSema(shader_async.lock, 1, NULL);
+		for (job = shader_async.jobs; job; job = job->next)
+			if (job->prepared && __atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != 2)
+				left++;
+		sceKernelSignalSema(shader_async.lock, 1);
+		if (!left || sceKernelGetProcessTimeWide() - from >= timeout_us)
+			return left;
+		sceKernelDelayThread(10000);
+	}
+}
+
+void vgxm_shader_loading(int loading)
+{
+	/* (a level's load begun: the jobs the last load prepared that no draw
+	took - programs of the level's that it did not draw this time - let go;
+	their programs are on the memory card) */
+	if (loading && shader_async.enabled)
+	{
+		struct shader_job *job, **link;
+
+		sceKernelWaitSema(shader_async.lock, 1, NULL);
+		for (link = &shader_async.jobs; (job = *link) != NULL;)
+		{
+			if (job->prepared && __atomic_load_n(&job->state, __ATOMIC_ACQUIRE) == 2)
+			{
+				*link = job->next;
+				free(job->program);
+				free(job);
+				continue;
+			}
+			link = &job->next;
+		}
+		sceKernelSignalSema(shader_async.lock, 1);
+	}
+	shader_level_loading = loading;
+}
+
+void vgxm_shader_sources(char *text, unsigned long size)
+{
+	snprintf(text, size, "programs: %lu shipped, %lu from the memory card's cache, %lu compiled (%lu of the compiles during play), "
+		"%lu not had; the loading screens asked for %lu, compiled %lu", shader_from_pack, shader_from_card, shader_compiled,
+		shader_compiled_in_play, shader_not_had, shader_prepare_asked, shader_prepare_queued);
 }
 
 /* HALO_SHADER_PRECOMPILE=<directory> (start-up): every <hash>.vp.cg and
@@ -3856,25 +4134,25 @@ static void cell_place(float viewport[6], long clip[4])
 	clip[3] += (long)cell->cell_y;
 }
 
-void vgxm_draw(const struct vgxm_draw *draw)
+static void precomputed_states_clear(void);
+
+/* the draw's GXM programs: the vertex program for its shader and vertex
+layout, the fragment program for its shader and blend; NULL when one cannot
+be linked */
+static void draw_programs(const struct vgxm_draw *draw, SceGxmVertexProgram **vertex_program,
+	SceGxmFragmentProgram **fragment_program)
 {
 	struct vertex_program_key key;
-	SceGxmVertexProgram *vertex_program;
-	SceGxmFragmentProgram *fragment_program;
 	SceGxmBlendInfo blend;
 	const SceGxmBlendInfo *blend_info = NULL;
-	const struct shader *fragment_shader;
-	unsigned int index;
 
-	if (!gxm.ready || !draw->index_count || !scene_ensure_sampling())
-		return;
 	memset(&key, 0, sizeof(key));
 	key.shader = draw->vertex_shader;
 	key.attribute_count = draw->attribute_count;
 	memcpy(key.attributes, draw->attributes, sizeof(key.attributes[0]) * draw->attribute_count);
 	key.stream_count = draw->stream_count;
 	memcpy(key.strides, draw->strides, sizeof(key.strides[0]) * draw->stream_count);
-	vertex_program = vertex_program_get(&key);
+	*vertex_program = vertex_program_get(&key);
 	if (draw->blend || color_mask(draw->color_write) != SCE_GXM_COLOR_MASK_ALL)
 	{
 		memset(&blend, 0, sizeof(blend));
@@ -3907,76 +4185,13 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		}
 		blend_info = &blend;
 	}
-	fragment_program = fragment_program_get(draw->fragment_shader, draw->vertex_shader, blend_info);
-	if (!vertex_program || !fragment_program)
-		return;
-	if (!shadow.valid)
-		shadow_invalidate();
-	if (shadow.vertex_program != vertex_program)
-	{
-		shadow.vertex_program = vertex_program;
-		sceGxmSetVertexProgram(gxm.context, vertex_program);
-	}
-	if (shadow.fragment_program != fragment_program)
-	{
-		shadow.fragment_program = fragment_program;
-		sceGxmSetFragmentProgram(gxm.context, fragment_program);
-	}
-	for (index = 0; index < draw->stream_count; index++)
-	{
-		if (shadow.streams[index] != draw->streams[index])
-		{
-			shadow.streams[index] = draw->streams[index];
-			sceGxmSetVertexStream(gxm.context, index, draw->streams[index]);
-		}
-	}
-	{
-		/* the constant chunks' BUFFER indices (vita_xgpu.h VITA_VC_BUFFER) */
-		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
-		unsigned int chunk;
+	*fragment_program = fragment_program_get(draw->fragment_shader, draw->vertex_shader, blend_info);
+}
 
-		for (chunk = 0; chunk < 6; chunk++)
-		{
-			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
-			{
-				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
-				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
-			}
-		}
-	}
-	if (shadow.vertex_uniforms != draw->vertex_uniforms)
-	{
-		shadow.vertex_uniforms = draw->vertex_uniforms;
-		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
-	}
-	/* (a custom program pair's values: read by its vertex program alone,
-	set each time) */
-	if (draw->vertex_extra)
-		sceGxmSetVertexUniformBuffer(gxm.context, 7, draw->vertex_extra);
-	for (index = 0; index < 2; index++)
-	{
-		if (shadow.fragment_uniforms[index] != draw->fragment_uniforms[index])
-		{
-			shadow.fragment_uniforms[index] = draw->fragment_uniforms[index];
-			sceGxmSetFragmentUniformBuffer(gxm.context, index, draw->fragment_uniforms[index]);
-		}
-	}
-	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
-	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
-	{
-		int slot = fragment_shader->sampler_index[index];
-
-		if (slot < 0 || slot >= 16 || !draw->textures[index])
-			continue;
-		/* (the device declares a sampler only for a stage with a texture) */
-		if (!shadow.texture_set[slot] || memcmp(shadow.textures[slot], draw->textures[index]->control, 16))
-		{
-			memcpy(shadow.textures[slot], draw->textures[index]->control, 16);
-			shadow.texture_set[slot] = 1;
-			sceGxmSetFragmentTexture(gxm.context, (unsigned int)slot, (const SceGxmTexture *)draw->textures[index]);
-		}
-	}
-
+/* the fixed-function states, the viewport and the clip of a draw into the
+context, each when it differs from the last set (vgxm_draw and the
+precomputed replay alike) */
+static void context_states_apply(const struct vgxm_draw *draw)
 	{
 		/* (the interface on the display has no depth buffer: no depth or
 		stencil test there, vgxm_interface_begin) */
@@ -4087,6 +4302,88 @@ void vgxm_draw(const struct vgxm_draw *draw)
 			}
 		}
 	}
+
+void vgxm_draw(const struct vgxm_draw *draw)
+{
+	SceGxmVertexProgram *vertex_program;
+	SceGxmFragmentProgram *fragment_program;
+	const struct shader *fragment_shader;
+	unsigned int index;
+
+	if (!gxm.ready || !draw->index_count || !scene_ensure_sampling())
+		return;
+	draw_programs(draw, &vertex_program, &fragment_program);
+	if (!vertex_program || !fragment_program)
+		return;
+	precomputed_states_clear();
+	if (!shadow.valid)
+		shadow_invalidate();
+	if (shadow.vertex_program != vertex_program)
+	{
+		shadow.vertex_program = vertex_program;
+		sceGxmSetVertexProgram(gxm.context, vertex_program);
+	}
+	if (shadow.fragment_program != fragment_program)
+	{
+		shadow.fragment_program = fragment_program;
+		sceGxmSetFragmentProgram(gxm.context, fragment_program);
+	}
+	for (index = 0; index < draw->stream_count; index++)
+	{
+		if (shadow.streams[index] != draw->streams[index])
+		{
+			shadow.streams[index] = draw->streams[index];
+			sceGxmSetVertexStream(gxm.context, index, draw->streams[index]);
+		}
+	}
+	{
+		/* the constant chunks' BUFFER indices (vita_xgpu.h VITA_VC_BUFFER) */
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		unsigned int chunk;
+
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
+			{
+				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
+				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
+			}
+		}
+	}
+	if (shadow.vertex_uniforms != draw->vertex_uniforms)
+	{
+		shadow.vertex_uniforms = draw->vertex_uniforms;
+		sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
+	}
+	/* (a custom program pair's values: read by its vertex program alone,
+	set each time) */
+	if (draw->vertex_extra)
+		sceGxmSetVertexUniformBuffer(gxm.context, 7, draw->vertex_extra);
+	for (index = 0; index < 2; index++)
+	{
+		if (shadow.fragment_uniforms[index] != draw->fragment_uniforms[index])
+		{
+			shadow.fragment_uniforms[index] = draw->fragment_uniforms[index];
+			sceGxmSetFragmentUniformBuffer(gxm.context, index, draw->fragment_uniforms[index]);
+		}
+	}
+	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+	{
+		int slot = fragment_shader->sampler_index[index];
+
+		if (slot < 0 || slot >= 16 || !draw->textures[index])
+			continue;
+		/* (the device declares a sampler only for a stage with a texture) */
+		if (!shadow.texture_set[slot] || memcmp(shadow.textures[slot], draw->textures[index]->control, 16))
+		{
+			memcpy(shadow.textures[slot], draw->textures[index]->control, 16);
+			shadow.texture_set[slot] = 1;
+			sceGxmSetFragmentTexture(gxm.context, (unsigned int)slot, (const SceGxmTexture *)draw->textures[index]);
+		}
+	}
+
+	context_states_apply(draw);
 	if (draw->visibility_index && draw->visibility_index < VGXM_VISIBILITY_SLOTS && gxm.visibility.base)
 	{
 		/* a visibility test's draw (a lens flare's occlusion quad): its
@@ -4134,6 +4431,480 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		sceGxmDraw(gxm.context, primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16, draw->indices,
 			(unsigned int)draw->index_count);
 	gxm.scene_draws++;
+}
+
+
+/* ---------- precomputed draws (vita_gxm.h) */
+
+/* the bake memory: GPU-visible blocks of their own (uncached user RAM, as
+the rings), carved in 16-byte classes with a free list per class, so a bake
+made again after a texture moved takes the pieces of one freed. Freed
+pieces come back RING_COUNT presents later: the GPU may still read them */
+#define PRECOMPUTED_BLOCK_BYTES (1024u * 1024u)
+#define PRECOMPUTED_BLOCKS_MAX 16
+#define PRECOMPUTED_CLASS_BYTES 16u
+#define PRECOMPUTED_CLASSES 512
+#define PRECOMPUTED_ALIGNMENT 16u
+
+struct precomputed_piece
+{
+	struct precomputed_piece *next;
+};
+
+struct vgxm_precomputed
+{
+	SceGxmVertexProgram *vertex_program;
+	SceGxmFragmentProgram *fragment_program;
+	unsigned long vertex_shader, fragment_shader;
+	/* the fragment state: textures and fragment uniform buffers, never
+	changed after the bake */
+	SceGxmPrecomputedFragmentState fragment_state;
+	void *fragment_memory;
+	unsigned long fragment_bytes;
+	/* the draw: one per ring, its indices set again when they moved (the
+	frame's dynamic triangles) while the GPU may read another ring's */
+	SceGxmPrecomputedDraw draws[RING_COUNT];
+	void *draw_memory[RING_COUNT];
+	const void *draw_indices[RING_COUNT];
+	unsigned long draw_index_count[RING_COUNT], draw_primitive[RING_COUNT];
+	unsigned long draw_bytes;
+	/* the vertex state (HALO_PRECOMPUTED_VSTATE): one per ring, its uniform
+	buffer pointers patched to the frame's snapshots */
+	SceGxmPrecomputedVertexState vertex_states[RING_COUNT];
+	void *vertex_memory[RING_COUNT];
+	const void *vertex_buffers[RING_COUNT][8];
+	unsigned long vertex_bytes;
+	/* the fragment uniform buffers, copied */
+	void *fragment_uniforms[2];
+	unsigned long fragment_uniform_bytes[2];
+	unsigned long stream_count;
+	const void *streams[VGXM_STREAM_COUNT];
+	/* (the free list) */
+	struct vgxm_precomputed *next_free;
+	unsigned long freed_at;
+};
+
+static struct
+{
+	struct block blocks[PRECOMPUTED_BLOCKS_MAX];
+	unsigned int block_count, blocks_wanted;
+	unsigned int bump_block;
+	unsigned long bump_offset;
+	struct precomputed_piece *classes[PRECOMPUTED_CLASSES];
+	unsigned long bytes_used, bytes_held, bakes, frees, failed;
+	/* the bakes freed, given back when their present is RING_COUNT behind */
+	struct vgxm_precomputed *freed;
+	unsigned long presents;
+	/* the context's precomputed states set (cleared before a plain draw) */
+	int vertex_state_set, fragment_state_set;
+	int vertex_state_on;
+	int settings_read;
+} precomputed;
+
+static void precomputed_settings(void)
+{
+	if (precomputed.settings_read)
+		return;
+	precomputed.settings_read = 1;
+	{
+		/* HALO_PRECOMPUTED_MB: the bake memory, 1 MB blocks as needed (default
+		3); HALO_PRECOMPUTED_VSTATE=1: the vertex state precomputed too (the
+		uniform buffer pointers patched per replay) */
+		const char *mb = getenv("HALO_PRECOMPUTED_MB"), *vstate = getenv("HALO_PRECOMPUTED_VSTATE");
+		long blocks = mb && *mb ? atol(mb) : 3;
+
+		if (blocks < 1)
+			blocks = 1;
+		if (blocks > PRECOMPUTED_BLOCKS_MAX)
+			blocks = PRECOMPUTED_BLOCKS_MAX;
+		precomputed.blocks_wanted = (unsigned int)blocks;
+		precomputed.vertex_state_on = vstate && *vstate ? atoi(vstate) != 0 : 0;
+	}
+}
+
+static void *precomputed_alloc(unsigned long bytes)
+{
+	unsigned long class;
+
+	bytes = (bytes + PRECOMPUTED_CLASS_BYTES - 1) & ~(unsigned long)(PRECOMPUTED_CLASS_BYTES - 1);
+	if (!bytes)
+		bytes = PRECOMPUTED_CLASS_BYTES;
+	class = bytes / PRECOMPUTED_CLASS_BYTES;
+	if (class < PRECOMPUTED_CLASSES && precomputed.classes[class])
+	{
+		struct precomputed_piece *piece = precomputed.classes[class];
+
+		precomputed.classes[class] = piece->next;
+		precomputed.bytes_held -= bytes;
+		precomputed.bytes_used += bytes;
+		return piece;
+	}
+	for (;;)
+	{
+		if (precomputed.bump_block < precomputed.block_count)
+		{
+			struct block *block = &precomputed.blocks[precomputed.bump_block];
+
+			if (precomputed.bump_offset + bytes <= block->size)
+			{
+				void *memory = (unsigned char *)block->base + precomputed.bump_offset;
+
+				precomputed.bump_offset += bytes;
+				precomputed.bytes_used += bytes;
+				return memory;
+			}
+			precomputed.bump_block++;
+			precomputed.bump_offset = 0;
+			continue;
+		}
+		if (precomputed.block_count >= precomputed.blocks_wanted)
+			return NULL;
+		if (!block_allocate(&precomputed.blocks[precomputed.block_count], SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			PRECOMPUTED_BLOCK_BYTES, 1, "precomputed draws"))
+		{
+			/* (no more: the blocks wanted lowered to those there are) */
+			precomputed.blocks_wanted = precomputed.block_count;
+			return NULL;
+		}
+		precomputed.block_count++;
+	}
+}
+
+static void precomputed_release(void *memory, unsigned long bytes)
+{
+	unsigned long class;
+
+	if (!memory)
+		return;
+	bytes = (bytes + PRECOMPUTED_CLASS_BYTES - 1) & ~(unsigned long)(PRECOMPUTED_CLASS_BYTES - 1);
+	if (!bytes)
+		bytes = PRECOMPUTED_CLASS_BYTES;
+	class = bytes / PRECOMPUTED_CLASS_BYTES;
+	precomputed.bytes_used -= bytes;
+	if (class < PRECOMPUTED_CLASSES)
+	{
+		struct precomputed_piece *piece = memory;
+
+		piece->next = precomputed.classes[class];
+		precomputed.classes[class] = piece;
+		precomputed.bytes_held += bytes;
+	}
+}
+
+/* the context's precomputed states off before a draw that is not one */
+static void precomputed_states_clear(void)
+{
+	if (precomputed.vertex_state_set)
+	{
+		precomputed.vertex_state_set = 0;
+		sceGxmSetPrecomputedVertexState(gxm.context, NULL);
+	}
+	if (precomputed.fragment_state_set)
+	{
+		precomputed.fragment_state_set = 0;
+		sceGxmSetPrecomputedFragmentState(gxm.context, NULL);
+	}
+}
+
+static void precomputed_pieces_release(struct vgxm_precomputed *baked)
+{
+	unsigned int ring;
+
+	precomputed_release(baked->fragment_memory, baked->fragment_bytes);
+	for (ring = 0; ring < RING_COUNT; ring++)
+	{
+		precomputed_release(baked->draw_memory[ring], baked->draw_bytes);
+		precomputed_release(baked->vertex_memory[ring], baked->vertex_bytes);
+	}
+	precomputed_release(baked->fragment_uniforms[0], baked->fragment_uniform_bytes[0]);
+	precomputed_release(baked->fragment_uniforms[1], baked->fragment_uniform_bytes[1]);
+	free(baked);
+}
+
+/* (each present) the bakes freed long enough ago given back */
+static void precomputed_frame_end(void)
+{
+	struct vgxm_precomputed **link = &precomputed.freed;
+
+	precomputed.presents++;
+	while (*link)
+	{
+		struct vgxm_precomputed *baked = *link;
+
+		if (precomputed.presents - baked->freed_at > RING_COUNT)
+		{
+			*link = baked->next_free;
+			precomputed_pieces_release(baked);
+		}
+		else
+			link = &baked->next_free;
+	}
+}
+
+static int precomputed_vertex_state_make(struct vgxm_precomputed *baked, unsigned int ring)
+{
+	int result;
+
+	if (!baked->vertex_memory[ring] && !(baked->vertex_memory[ring] = precomputed_alloc(baked->vertex_bytes)))
+		return 0;
+	result = sceGxmPrecomputedVertexStateInit(&baked->vertex_states[ring], baked->vertex_program, baked->vertex_memory[ring]);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: precomputed vertex state: 0x%08x", (unsigned)result);
+		return 0;
+	}
+	memset(baked->vertex_buffers[ring], 0, sizeof(baked->vertex_buffers[ring]));
+	return 1;
+}
+
+static int precomputed_draw_make(struct vgxm_precomputed *baked, unsigned int ring)
+{
+	int result;
+
+	if (!baked->draw_memory[ring] && !(baked->draw_memory[ring] = precomputed_alloc(baked->draw_bytes)))
+		return 0;
+	result = sceGxmPrecomputedDrawInit(&baked->draws[ring], baked->vertex_program, baked->draw_memory[ring]);
+	if (result >= 0)
+		result = sceGxmPrecomputedDrawSetAllVertexStreams(&baked->draws[ring], baked->streams);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: precomputed draw: 0x%08x", (unsigned)result);
+		return 0;
+	}
+	baked->draw_indices[ring] = NULL;
+	baked->draw_index_count[ring] = 0;
+	baked->draw_primitive[ring] = ~0UL;
+	return 1;
+}
+
+struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
+{
+	struct vgxm_precomputed *baked;
+	const struct shader *fragment_shader;
+	unsigned int index, ring;
+	int result = 0;
+
+	precomputed_settings();
+	if (!gxm.ready || !draw->index_count || draw->visibility_index || draw->vertex_extra || !draw->fragment_shader ||
+		!draw->vertex_shader || draw->stream_count > VGXM_STREAM_COUNT)
+	{
+		precomputed.failed++;
+		return NULL;
+	}
+	if (!(baked = calloc(1, sizeof(*baked))))
+	{
+		precomputed.failed++;
+		return NULL;
+	}
+	draw_programs(draw, &baked->vertex_program, &baked->fragment_program);
+	if (!baked->vertex_program || !baked->fragment_program)
+		goto failed;
+	baked->vertex_shader = draw->vertex_shader;
+	baked->fragment_shader = draw->fragment_shader;
+	baked->stream_count = draw->stream_count;
+	for (index = 0; index < draw->stream_count; index++)
+		baked->streams[index] = draw->streams[index];
+	/* the fragment uniform buffers: copies of this frame's */
+	for (index = 0; index < 2; index++)
+	{
+		unsigned long bytes = index == 0 ? 18 * 16 : 15 * 16;
+
+		if (!draw->fragment_uniforms[index])
+			continue;
+		baked->fragment_uniform_bytes[index] = bytes;
+		if (!(baked->fragment_uniforms[index] = precomputed_alloc(bytes)))
+			goto failed;
+		memcpy(baked->fragment_uniforms[index], draw->fragment_uniforms[index], bytes);
+	}
+	/* the fragment state: the program's textures by their sampler slots
+	(as vgxm_draw binds them), its uniform buffers the copies */
+	baked->fragment_bytes = sceGxmGetPrecomputedFragmentStateSize(baked->fragment_program);
+	if (!(baked->fragment_memory = precomputed_alloc(baked->fragment_bytes)))
+		goto failed;
+	result = sceGxmPrecomputedFragmentStateInit(&baked->fragment_state, baked->fragment_program, baked->fragment_memory);
+	if (result < 0)
+		goto failed;
+	fragment_shader = &gxm.shaders[draw->fragment_shader - 1];
+	for (index = 0; index < VGXM_TEXTURE_STAGES && result >= 0; index++)
+	{
+		int slot = fragment_shader->sampler_index[index];
+
+		if (slot < 0 || slot >= 16 || !draw->textures[index])
+			continue;
+		result = sceGxmPrecomputedFragmentStateSetTexture(&baked->fragment_state, (unsigned int)slot,
+			(const SceGxmTexture *)draw->textures[index]);
+	}
+	for (index = 0; index < 2 && result >= 0; index++)
+	{
+		if (baked->fragment_uniforms[index])
+			result = sceGxmPrecomputedFragmentStateSetUniformBuffer(&baked->fragment_state, index, baked->fragment_uniforms[index]);
+	}
+	if (result < 0)
+		goto failed;
+	/* the draws, one per ring; the vertex states likewise when on */
+	baked->draw_bytes = sceGxmGetPrecomputedDrawSize(baked->vertex_program);
+	baked->vertex_bytes = precomputed.vertex_state_on ? sceGxmGetPrecomputedVertexStateSize(baked->vertex_program) : 0;
+	for (ring = 0; ring < RING_COUNT; ring++)
+	{
+		if (!precomputed_draw_make(baked, ring))
+			goto failed;
+		if (precomputed.vertex_state_on && !precomputed_vertex_state_make(baked, ring))
+			goto failed;
+	}
+	precomputed.bakes++;
+	return baked;
+failed:
+	{
+		static unsigned int logged;
+
+		if (result < 0 && logged++ < 4)
+			log_line("gxm: cannot bake a draw: 0x%08x", (unsigned)result);
+	}
+	precomputed.failed++;
+	precomputed_pieces_release(baked);
+	return NULL;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked_const, const struct vgxm_draw *draw)
+{
+	/* (the ring copies are this frame's to write: the bake is the caller's
+	while alive, so the const is the interface's) */
+	struct vgxm_precomputed *baked = (struct vgxm_precomputed *)baked_const;
+	unsigned int ring;
+	int result;
+
+	if (!gxm.ready || !draw->index_count || !baked || !scene_ensure_sampling())
+		return;
+	ring = gxm.worker_ring_index;
+	if (!shadow.valid)
+		shadow_invalidate();
+	if (shadow.vertex_program != baked->vertex_program)
+	{
+		shadow.vertex_program = baked->vertex_program;
+		sceGxmSetVertexProgram(gxm.context, baked->vertex_program);
+	}
+	if (shadow.fragment_program != baked->fragment_program)
+	{
+		shadow.fragment_program = baked->fragment_program;
+		sceGxmSetFragmentProgram(gxm.context, baked->fragment_program);
+	}
+	if (baked->vertex_memory[ring])
+	{
+		/* the vertex state: the chunk and vm pointers of this frame patched
+		where they moved since this ring's copy was last drawn */
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		const void **set = baked->vertex_buffers[ring];
+		unsigned int chunk;
+
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			const void *pointer = draw->vertex_chunks[chunk];
+
+			if (pointer && set[chunk_buffer[chunk]] != pointer)
+			{
+				set[chunk_buffer[chunk]] = pointer;
+				sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], chunk_buffer[chunk], pointer);
+			}
+		}
+		if (draw->vertex_uniforms && set[1] != draw->vertex_uniforms)
+		{
+			set[1] = draw->vertex_uniforms;
+			sceGxmPrecomputedVertexStateSetUniformBuffer(&baked->vertex_states[ring], 1, draw->vertex_uniforms);
+		}
+		sceGxmSetPrecomputedVertexState(gxm.context, &baked->vertex_states[ring]);
+		precomputed.vertex_state_set = 1;
+	}
+	else
+	{
+		static const unsigned int chunk_buffer[6] = { 0, 2, 3, 4, 5, 6 };
+		unsigned int chunk;
+
+		if (precomputed.vertex_state_set)
+		{
+			precomputed.vertex_state_set = 0;
+			sceGxmSetPrecomputedVertexState(gxm.context, NULL);
+		}
+		for (chunk = 0; chunk < 6; chunk++)
+		{
+			if (draw->vertex_chunks[chunk] && shadow.vertex_chunks[chunk] != draw->vertex_chunks[chunk])
+			{
+				shadow.vertex_chunks[chunk] = draw->vertex_chunks[chunk];
+				sceGxmSetVertexUniformBuffer(gxm.context, chunk_buffer[chunk], draw->vertex_chunks[chunk]);
+			}
+		}
+		if (shadow.vertex_uniforms != draw->vertex_uniforms)
+		{
+			shadow.vertex_uniforms = draw->vertex_uniforms;
+			sceGxmSetVertexUniformBuffer(gxm.context, 1, draw->vertex_uniforms);
+		}
+	}
+	sceGxmSetPrecomputedFragmentState(gxm.context, &baked->fragment_state);
+	precomputed.fragment_state_set = 1;
+	context_states_apply(draw);
+	if (baked->draw_indices[ring] != draw->indices || baked->draw_index_count[ring] != draw->index_count ||
+		baked->draw_primitive[ring] != draw->primitive)
+	{
+		baked->draw_indices[ring] = draw->indices;
+		baked->draw_index_count[ring] = draw->index_count;
+		baked->draw_primitive[ring] = draw->primitive;
+		sceGxmPrecomputedDrawSetParams(&baked->draws[ring], primitive_type(draw->primitive), SCE_GXM_INDEX_FORMAT_U16,
+			draw->indices, (unsigned int)draw->index_count);
+	}
+	result = sceGxmDrawPrecomputed(gxm.context, &baked->draws[ring]);
+	if (result < 0)
+	{
+		static unsigned int logged;
+
+		if (logged++ < 4)
+			log_line("gxm: sceGxmDrawPrecomputed: 0x%08x", (unsigned)result);
+	}
+	gxm.scene_draws++;
+}
+
+void vgxm_precomputed_free(struct vgxm_precomputed *baked)
+{
+	if (!baked)
+		return;
+	baked->freed_at = precomputed.presents;
+	baked->next_free = precomputed.freed;
+	precomputed.freed = baked;
+	precomputed.frees++;
+}
+
+void vgxm_precomputed_reset(void)
+{
+	/* (the caller has the worker and the GPU idle: the freed given back
+	now, the blocks kept for the next bakes) */
+	while (precomputed.freed)
+	{
+		struct vgxm_precomputed *baked = precomputed.freed;
+
+		precomputed.freed = baked->next_free;
+		precomputed_pieces_release(baked);
+	}
+	memset(precomputed.classes, 0, sizeof(precomputed.classes));
+	precomputed.bump_block = 0;
+	precomputed.bump_offset = 0;
+	precomputed.bytes_used = 0;
+	precomputed.bytes_held = 0;
+}
+
+const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
+{
+	return baked && index >= 0 && index < 2 ? baked->fragment_uniforms[index] : NULL;
+}
+
+unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
+{
+	if (bakes)
+		*bakes = precomputed.bakes - precomputed.frees;
+	return precomputed.bytes_used + precomputed.bytes_held;
 }
 
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])
@@ -4266,6 +5037,7 @@ void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned 
 		sceGxmSetViewport(gxm.context, viewport[0], viewport[3], viewport[1], viewport[4], viewport[2], viewport[5]);
 		set_clip(placed);
 	}
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 	gxm.scene_draws++;
 }
@@ -4411,6 +5183,7 @@ static void blit_texture(const SceGxmTexture *texture, float left, float top, fl
 	sceGxmSetViewport(gxm.context, DISPLAY_WIDTH * 0.5f, DISPLAY_WIDTH * 0.5f, DISPLAY_HEIGHT * 0.5f,
 		-DISPLAY_HEIGHT * 0.5f, 0.0f, 1.0f);
 	sceGxmSetRegionClip(gxm.context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 	gxm.scene_draws++;
 }
@@ -5799,6 +6572,7 @@ static void h3_draw(void)
 	sceGxmSetFragmentProgram(gxm.context, fragment_program);
 	sceGxmSetVertexStream(gxm.context, 0, vertices);
 	sceGxmSetFragmentTexture(gxm.context, 0, &h3.texture);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, total);
 	gxm.scene_draws++;
 }
@@ -6117,6 +6891,7 @@ static void overlay_draw(void)
 	sceGxmSetViewport(gxm.context, DISPLAY_WIDTH * 0.5f, DISPLAY_WIDTH * 0.5f, DISPLAY_HEIGHT * 0.5f,
 		-DISPLAY_HEIGHT * 0.5f, 0.0f, 1.0f);
 	sceGxmSetRegionClip(gxm.context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+	precomputed_states_clear();
 	sceGxmDraw(gxm.context, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count * 6);
 	gxm.scene_draws++;
 	h3_draw();
@@ -6662,13 +7437,13 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 			programs) */
 			{
 				struct mallinfo heap = mallinfo();
-
-				char compiler_heap[160];
+				char compiler_heap[180], sources[300];
 
 				shader_heap_describe(compiler_heap, sizeof(compiler_heap));
-				log_line("gxm: C heap %d KB in use, %d KB free; %s; %s; compiles kept %ld KB of the C heap",
-					heap.uordblks / 1024, (int)(_newlib_heap_size_user / 1024) - heap.uordblks / 1024, vgxm_counts(),
-					compiler_heap, compile_heap_kept / 1024);
+				vgxm_shader_sources(sources, sizeof(sources));
+				log_line("gxm: C heap %d KB in use, %d KB free (its top at most %d KB); %s; %s; compiles kept %ld KB of the C heap; %s",
+					heap.uordblks / 1024, (int)(_newlib_heap_size_user / 1024) - heap.uordblks / 1024, heap.usmblks / 1024,
+					vgxm_counts(), compiler_heap, compile_heap_kept / 1024, sources);
 			}
 			{
 				char census[1000];
@@ -6736,6 +7511,7 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 	__atomic_store_n(&gxm.visibility_frame[gxm.worker_ring_index], gxm.frame, __ATOMIC_RELEASE);
 	/* the worker's next frame goes to its next ring */
 	gxm.worker_ring_index = (gxm.worker_ring_index + 1) % RING_COUNT;
+	precomputed_frame_end();
 	gxm.worker_ring_offset = 0;
 	if (gxm.visibility.base)
 	{

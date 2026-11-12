@@ -991,7 +991,10 @@ H2_ALIGN static boolean world_take(struct build *build)
 					memcpy(g->triangles, sorted, (unsigned long)n * 6);
 					free(sorted);
 				}
-				g->ranges = malloc(n * sizeof(*g->ranges));
+				/* (zeroed: the struct's padding and pad_visible, which nothing
+				reads, are kept in the BSP's snapshot - so its bytes are the same
+				from one gather to the next, HALO_H2_WORLD_SNAPSHOT_VERIFY) */
+				g->ranges = calloc(n, sizeof(*g->ranges));
 				for (t = 0; g->ranges && t < n; t++)
 				{
 					short c = clusters[order[t]];

@@ -24,9 +24,10 @@ summed (FNV-1a) as it is written and as it is read, and a snapshot is only
 read when its keys match - the level and BSP, the room's address and size,
 the map file (its size and first 4 KB), the level's loaded tag table (every
 tag's name, index and group: the BSP's tables name tags by index), the
-atlas texel format and the switches the build reads (world_snapshot_key_build).
-A mismatch, a short file or a wrong sum reads nothing and the map is
-gathered as before. HALO_H2_WORLD_SNAPSHOT=0 turns it off (nothing read or
+atlas texel format and the switches the build reads (world_snapshot_key_build),
+and the derive code's own version (H2_WORLD_DERIVE_VERSION, below). A
+mismatch, a short file or a wrong sum reads nothing and the map is gathered
+as before. HALO_H2_WORLD_SNAPSHOT=0 turns it off (nothing read or
 written); HALO_H2_WORLD_SNAPSHOT_MB caps the folder (384 MB by default:
 other levels' snapshots go first when a write would pass it).
 
@@ -43,6 +44,21 @@ int posix_disk_space(const char *path, unsigned long *free_low, unsigned long *f
 void *posix_directory_open(const char *path);
 int posix_directory_next(void *directory, char *name, unsigned long name_size);
 void posix_directory_close(void *directory);
+
+/* The version of the code that makes a BSP's world from the map - what the
+snapshot holds: the room path's gather (h2_world_load.inc), the passes over
+the world it calls in h2_level.c (the runs, the atlases' texels, the
+collision written into the room) and the layouts written. BUMP IT whenever
+a change makes that output differ by a byte. Until Nov 2026 the build's
+compile time stood here instead (__DATE__ __TIME__ of h2_level.c), so every
+new build gathered every BSP from the map again at its first visit - on the
+first launch after an update with the rest of the level's load (the train
+build, Cairo, Nov 11 2026); a build whose derive is unchanged now reads the
+last one's snapshots. HALO_H2_WORLD_SNAPSHOT_VERIFY=1 proves a change left it
+unchanged: a snapshot whose keys all match is not read but gathered from
+the map again, and its sum compared with the file's ("h2 world: snapshot
+verify: ... SAME" or "DIFFERENT: bump H2_WORLD_DERIVE_VERSION"). */
+#define H2_WORLD_DERIVE_VERSION 1
 
 enum
 {
@@ -107,6 +123,22 @@ static unsigned long world_snapshot_fnv(unsigned long sum, void const *bytes, un
 	return sum;
 }
 
+/* (HALO_H2_WORLD_SNAPSHOT_VERIFY=1) the snapshot set aside to be gathered
+again and compared: its path, sum and payload's size */
+static struct
+{
+	char path[300];
+	unsigned long sum, payload_bytes;
+	unsigned long same, different;
+} world_snapshot_verify;
+
+static boolean world_snapshot_verifying(void)
+{
+	char const *setting = getenv("HALO_H2_WORLD_SNAPSHOT_VERIFY");
+
+	return setting && atoi(setting) != 0;
+}
+
 static boolean world_snapshot_enabled(void)
 {
 	char const *setting = getenv("HALO_H2_WORLD_SNAPSHOT");
@@ -168,15 +200,14 @@ static unsigned long world_snapshot_key_tags(void)
 	return sum ? sum : 1;
 }
 
-/* what the build reads besides the map: the layouts this code writes and
-the switches the gather looks at; and this build of the game (a new build
-reads its own snapshots alone: a layout or a pass changed makes new ones) */
+/* what the build reads besides the map: the layouts this code writes, the
+switches the gather looks at, and the derive code's version (a pass changed
+makes new ones: H2_WORLD_DERIVE_VERSION) */
 static unsigned long world_snapshot_key_build(unsigned long texel_bytes)
 {
 	static char const *const switches[] = { "HALO_H2_NO_SKY", "HALO_H2_SKY_IN_BSP", "HALO_H2_ONE_SKY", "HALO_H2_NO_WATER",
 		"HALO_H2_WATER_HEIGHT", "HALO_H2_NATIVE_BSP", "HALO_H2_WORLD_FROM_MAP", "HALO_H2_ATLAS_TEXELS", "HALO_H2_GEOMETRY_KEPT",
 		"HALO_H2_WORLD_INVENTORY", "HALO_H2_CINEMATIC_NO_SCALE" };
-	static char const built[] = __DATE__ " " __TIME__;
 	unsigned long sum = 2166136261UL, v;
 	unsigned long k;
 
@@ -187,7 +218,7 @@ static unsigned long world_snapshot_key_build(unsigned long texel_bytes)
 	v = LIGHTMAP_ATLAS; sum = world_snapshot_fnv(sum, &v, sizeof(v));
 	v = texel_bytes; sum = world_snapshot_fnv(sum, &v, sizeof(v));
 	v = (unsigned long)texture_cache_hardware_format_size(); sum = world_snapshot_fnv(sum, &v, sizeof(v));
-	sum = world_snapshot_fnv(sum, built, sizeof(built));
+	v = H2_WORLD_DERIVE_VERSION; sum = world_snapshot_fnv(sum, &v, sizeof(v));
 	for (k = 0; k < sizeof(switches) / sizeof(switches[0]); k++)
 	{
 		char const *value = getenv(switches[k]);
@@ -357,6 +388,25 @@ static boolean world_snapshot_restore(char const *maps_directory, char const *na
 		fclose(r.file);
 		platform_log("h2 world: %s: the snapshot does not fit (%s): gathered from the map, the file replaced", path, why);
 		remove(path);
+		return FALSE;
+	}
+	if (world_snapshot_verifying())
+	{
+		fclose(r.file);
+		snprintf(world_snapshot_verify.path, sizeof(world_snapshot_verify.path), "%s", path);
+		world_snapshot_verify.sum = h.sum;
+		world_snapshot_verify.payload_bytes = h.payload_bytes;
+		/* (=2: the file kept beside it as .verify, to be compared byte by byte) */
+		if (atoi(getenv("HALO_H2_WORLD_SNAPSHOT_VERIFY")) == 2)
+		{
+			char kept[320];
+
+			snprintf(kept, sizeof(kept), "%s.verify", path);
+			remove(kept);
+			rename(path, kept);
+		}
+		platform_log("h2 world: %s: its keys match (derive version %d): gathered from the map again to verify it (sum %08lx)",
+			path, H2_WORLD_DERIVE_VERSION, h.sum);
 		return FALSE;
 	}
 	opened = vita_host_time_us();
@@ -643,6 +693,21 @@ static void world_snapshot_write(void)
 		platform_log("h2 world: snapshot %s written: %lu KB in %lu ms, sum %08lx (the next switch to structure BSP %ld reads it)",
 			world_snapshot_writer.path, (h->payload_bytes + (unsigned long)sizeof(*h)) / 1024,
 			(unsigned long)((vita_host_time_us() - world_snapshot_writer.started) / 1000), sum, world_snapshot_writer.bsp);
+	if (ok && world_snapshot_verify.path[0] && !strcmp(world_snapshot_verify.path, world_snapshot_writer.path))
+	{
+		boolean same = world_snapshot_verify.sum == sum && world_snapshot_verify.payload_bytes == h->payload_bytes;
+
+		if (same)
+			world_snapshot_verify.same++;
+		else
+			world_snapshot_verify.different++;
+		platform_log("h2 world: snapshot verify: %s: %s (the file's sum %08lx, %lu bytes; gathered now %08lx, %lu bytes)%s; "
+			"%lu same, %lu different so far", world_snapshot_writer.path, same ? "SAME" : "DIFFERENT", world_snapshot_verify.sum,
+			world_snapshot_verify.payload_bytes, sum, h->payload_bytes,
+			same ? "" : ": the derive's output changed - bump H2_WORLD_DERIVE_VERSION", world_snapshot_verify.same,
+			world_snapshot_verify.different);
+		world_snapshot_verify.path[0] = 0;
+	}
 }
 
 /* (nothing left to wait for: the write is synchronous; kept as the hook

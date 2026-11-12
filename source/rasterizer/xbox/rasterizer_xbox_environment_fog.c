@@ -148,6 +148,9 @@ symbols in this file:
 #include <xtl.h>
 
 #include "rasterizer_xbox.h"
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#include "rasterizer_xbox_draw_primitives.h"
+#endif
 #include "rasterizer_xbox_water.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h" /* HALO_ENV_ONCE */
@@ -884,6 +887,12 @@ void _rasterizer_environment_fog_draw(
 		{
 			return;
 		}
+		if (rasterizer_precomputed_dynamic_triangles(
+			rasterizer_precomputed_key(_precomputed_pass_fog, shader, shader_permutation_index, vertex_buffer, 0),
+			FALSE, dynamic_triangle_buffer_index, first_triangle_index, triangle_count, vertex_buffer, NULL))
+		{
+			return;
+		}
 #endif
 
 		rasterizer_set_vertex_shader_permutation(
@@ -907,6 +916,9 @@ void _rasterizer_environment_fog_draw(
 		}
 	}
 
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	rasterizer_precomputed_draw_done();
+#endif
 	return;
 }
 

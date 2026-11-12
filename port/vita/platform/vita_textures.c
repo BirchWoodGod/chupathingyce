@@ -2974,6 +2974,63 @@ static BOOL detail_submit(struct texture_entry *entry, unsigned long levels)
 	return TRUE;
 }
 
+/* (vita_texture_get's fast path, and the precomputed draws' touch) an
+entry decoded as it stands - its background decode polled, a failed decode
+due again, its pool segment and last use marked this frame, its detail
+asked for - TRUE; FALSE when it must be decoded (again) */
+static struct texture_entry *texture_last_entry;
+
+static BOOL entry_touch(struct texture_entry *entry, int streamed)
+{
+	if (entry->job)
+		decode_job_poll(entry, !streamed);
+	/* (a texture drawn from its stand-in after its decode failed: decoded
+	again when due) */
+	if (entry->retry_frame && texture_frame >= entry->retry_frame && !entry->job)
+	{
+		entry->retry_frame = 0;
+		entry->generation = 0;
+		failed_retries++;
+	}
+	if (entry->valid && entry->generation && entry->pool_serial == pool_serial && entry->checked_serial == memory_watch_serial())
+	{
+		entry->last_used_frame = texture_frame;
+		if (entry->segment >= 0)
+			pool_segment_frames[entry->segment] = texture_frame;
+		if (entry->job)
+		{
+			stream_stand_in_draws++;
+			if (entry->job->segment >= 0)
+				pool_segment_frames[entry->job->segment] = texture_frame;
+		}
+		else if (streamed)
+		{
+			unsigned long levels = detail_wanted(entry);
+
+			if (levels)
+				detail_submit(entry, levels);
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+const void *vita_texture_last_entry(void)
+{
+	/* (a texture the game fills at run time is checksummed each draw: not
+	one to bake) */
+	return texture_last_entry && texture_last_entry->dynamic <= 0 ? texture_last_entry : NULL;
+}
+
+const struct vgxm_texture *vita_texture_entry_touch(const void *handle, int streamed)
+{
+	struct texture_entry *entry = (struct texture_entry *)handle;
+
+	if (!entry || !entry_touch(entry, streamed))
+		return NULL;
+	return &entry->texture;
+}
+
 const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLOR *palette,
 	struct xgpu_texture_description *description, int streamed)
 {
@@ -3045,35 +3102,10 @@ const struct vgxm_texture *vita_texture_get(const DWORD *resource, const D3DCOLO
 	}
 	/* (its decode in the background: swapped in once done; finished now
 	for a draw that wants it whole) */
-	if (entry->job)
-		decode_job_poll(entry, !streamed);
-	/* (a texture drawn from its stand-in after its decode failed: decoded
-	again when due) */
-	if (entry->retry_frame && texture_frame >= entry->retry_frame && !entry->job)
+	texture_last_entry = entry;
+	if (entry_touch(entry, streamed))
 	{
-		entry->retry_frame = 0;
-		entry->generation = 0;
-		failed_retries++;
-	}
-	if (entry->valid && entry->generation && entry->pool_serial == pool_serial && entry->checked_serial == memory_watch_serial())
-	{
-		entry->last_used_frame = texture_frame;
 		*description = entry->description;
-		if (entry->segment >= 0)
-			pool_segment_frames[entry->segment] = texture_frame;
-		if (entry->job)
-		{
-			stream_stand_in_draws++;
-			if (entry->job->segment >= 0)
-				pool_segment_frames[entry->job->segment] = texture_frame;
-		}
-		else if (streamed)
-		{
-			unsigned long levels = detail_wanted(entry);
-
-			if (levels)
-				detail_submit(entry, levels);
-		}
 		return &entry->texture;
 	}
 	entry->checked_serial = memory_watch_serial();
