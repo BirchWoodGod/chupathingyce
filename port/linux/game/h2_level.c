@@ -15187,9 +15187,11 @@ H2_ALIGN static void model_finish(struct model_made *model)
 	}
 	if (!model->part_count)
 		model->scale = 1.0f;
-	if (model->scale < largest && getenv("HALO_H2_DEBUG_LODS"))
-		platform_log("h2 lods: a model's coarser levels' texture coordinates up to %.1f (its finest's scale %.0f)", largest, model->scale);
-	for (; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+	/* (a coarser level's past the finest's scale by a hair - 1.00001 -
+	clamped, compress_model_real: the finest's scale kept) */
+	if (largest > 1.01f * model->scale && getenv("HALO_H2_DEBUG_LODS"))
+		platform_log("h2 lods: a model's coarser levels' texture coordinates up to %.3f (its finest's scale %.0f)", largest, model->scale);
+	for (; 1.01f * model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
 		;
 	if (getenv("HALO_H2_DEBUG") && model->scale > 4.0f)
 		fprintf(stderr, "h2 level: a model's texture coordinates up to %.1f: scale %.0f\n", largest, model->scale);
