@@ -102,6 +102,16 @@ long h2_scripts_effect_tags(
 	long *tags,
 	long maximum);
 
+/* (the level builder) the tags the map's scripts name as constants of a
+Halo 2 value type (33 effect, 34 damage: h2_vehicles.c makes the damage
+effects, "h2\\" and their names, for damage_new and damage_players), each
+once; how many */
+long h2_scripts_constant_tags(
+	struct h2_cache *cache,
+	short h2_type,
+	long *tags,
+	long maximum);
+
 /* whether the loaded scenario's scripts are a Halo 2 level's */
 boolean h2_scripts_level(void);
 
