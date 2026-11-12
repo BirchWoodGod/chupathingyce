@@ -1161,11 +1161,19 @@ static void *shader_heap_malloc(unsigned int size)
 {
 	unsigned char *block;
 
-	/* (never without the block: compile does not enter the compiler then) */
 	if (!shader_heap.heap)
 	{
-		shader_heap.refused = 1;
-		return NULL;
+		/* (no block: the C heap's, while it keeps its reserve) */
+		void *borrowed = NULL;
+
+		if (size < SHADER_HEAP_C_RESERVE &&
+			(unsigned long)mallinfo().uordblks + size + SHADER_HEAP_C_RESERVE <= _newlib_heap_size_user)
+			borrowed = malloc(size);
+		if (!borrowed)
+			shader_heap.refused = 1;
+		else
+			shader_heap.borrowed++;
+		return borrowed;
 	}
 	block = size <= 0x7fffffffU - SHADER_HEAP_HEADER ? tlsf_malloc(shader_heap.heap, size + SHADER_HEAP_HEADER) : NULL;
 	if (!block)
@@ -1246,14 +1254,6 @@ static void shader_heap_make(void)
 
 	if (shader_heap.heap || megabytes <= 0)
 		return;
-	/* (tests: HALO_SHADER_HEAP_WHERE=none - as a level with no room for the
-	block anywhere: the compiles wait for a load, compile's no_heap) */
-	if (where && !strcmp(where, "none"))
-	{
-		if (shader_heap.told++ < 1)
-			log_line("gxm: HALO_SHADER_HEAP_WHERE=none: the shader compiler's heap is not made");
-		return;
-	}
 	shader_heap.size = (unsigned long)megabytes * 1024 * 1024;
 	shader_heap.cdram = 0;
 	shader_heap.block = -1;
@@ -1431,28 +1431,15 @@ static void shader_source_count(volatile unsigned long *counter)
 static SceGxmProgram *compile_once(const char *source, int fragment);
 
 /* a malloc'd GXP program for the source (the C heap's, not the compiler's),
-or NULL. The compiler is never entered without its heap's block (Nov 12
-2026, the train's Cairo runs: with no block made in the fight, its
-allocations refused for the C heap's reserve, it aborted in SceLibKernel -
-a prefetch abort in the "shader compiler" thread, twice): with none to be
-had, NULL and *no_heap set (the compiler thread keeps the job for the next
-level's load, when memory is at its freest) */
-static SceGxmProgram *compile(const char *source, int fragment, int *no_heap)
+or NULL */
+static SceGxmProgram *compile(const char *source, int fragment)
 {
 	SceGxmProgram *program = NULL;
 	long heap_before = mallinfo().uordblks;
 
-	if (no_heap)
-		*no_heap = 0;
 	if (!shacccg_start())
 		return NULL;
 	shader_heap_make();
-	if (!shader_heap.heap)
-	{
-		if (no_heap)
-			*no_heap = 1;
-		return NULL;
-	}
 	shader_heap.refused = 0;
 	program = compile_once(source, fragment);
 	shader_heap.compiles++;
@@ -2108,7 +2095,7 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 		vgxm_shader_load_us += compile_from - before;
 		if (!shader_level_loading)
 			shader_source_count(&shader_compiled_in_play);
-		program = compile(source, fragment, NULL);
+		program = compile(source, fragment);
 		before = sceKernelGetProcessTimeWide();
 		vgxm_compile_us += before - compile_from;
 		vgxm_compiles++;
@@ -2145,9 +2132,7 @@ struct shader_job
 	int fragment;
 	char *source;
 	SceGxmProgram *program;
-	/* 0 queued, 1 being compiled, 2 done (program NULL: it does not
-	compile), 3 waiting for a level's load (no room for the compiler's heap
-	now: its draws are skipped meanwhile, as while it compiles) */
+	/* 0 queued, 1 being compiled, 2 done (program NULL: it does not compile) */
 	volatile int state;
 	int from_cache;
 	/* queued by vgxm_shader_prepare (the loading screen), not by a draw */
@@ -2161,8 +2146,6 @@ static struct
 	struct shader_job *jobs;
 	int started, enabled;
 	unsigned long queued;
-	/* (the logs) jobs put off to a load for want of the compiler's heap */
-	unsigned long waiting;
 } shader_async;
 
 /* the compiler thread stepped off the fourth core after a failed compile
@@ -2198,21 +2181,9 @@ static void shader_compiler_thread(void *unused)
 		job->from_cache = program != NULL;
 		if (!program)
 		{
-			int no_heap = 0;
-
-			program = compile(job->source, job->fragment, &no_heap);
-			if (no_heap)
-			{
-				/* (kept for the next load: vgxm_shader_loading queues it again) */
-				shader_async.waiting++;
-				if (shader_async.waiting <= 8 || shader_async.waiting % 50 == 0)
-					log_line("gxm: shader %016llx waits for the next level's load: no room for the compiler's heap now "
-						"(%lu waiting)", (unsigned long long)job->hash, shader_async.waiting);
-				__atomic_store_n(&job->state, 3, __ATOMIC_RELEASE);
-				continue;
-			}
 			if (!shader_level_loading)
 				shader_source_count(&shader_compiled_in_play);
+			program = compile(job->source, job->fragment);
 			/* A compile that fails on the fourth core (Fourth core helpers:
 			All async) is tried once more on cores 0-2, and the compiler
 			stays there from then on if that one compiles. On the owner's
@@ -2226,7 +2197,7 @@ static void shader_compiler_thread(void *unused)
 				vita_host_fourth_core_step_aside(1))
 			{
 				compiler_off_fourth_core = 1;
-				program = compile(job->source, job->fragment, NULL);
+				program = compile(job->source, job->fragment);
 				log_line("gxm: shader %016llx did not compile on the fourth core; on cores 0-2 it %s: the compiler stays "
 					"there from now on", (unsigned long long)job->hash, program ? "compiled" : "did not either");
 			}
@@ -2442,13 +2413,8 @@ unsigned long vgxm_shader_prepare_wait(unsigned long long timeout_us)
 		left = 0;
 		sceKernelWaitSema(shader_async.lock, 1, NULL);
 		for (job = shader_async.jobs; job; job = job->next)
-		{
-			int state = __atomic_load_n(&job->state, __ATOMIC_ACQUIRE);
-
-			/* (one waiting for a load - no heap to be had - is not waited for) */
-			if (job->prepared && (state == 0 || state == 1))
+			if (job->prepared && __atomic_load_n(&job->state, __ATOMIC_ACQUIRE) != 2)
 				left++;
-		}
 		sceKernelSignalSema(shader_async.lock, 1);
 		if (!left || sceKernelGetProcessTimeWide() - from >= timeout_us)
 			return left;
@@ -2464,7 +2430,6 @@ void vgxm_shader_loading(int loading)
 	if (loading && shader_async.enabled)
 	{
 		struct shader_job *job, **link;
-		unsigned long requeued = 0;
 
 		sceKernelWaitSema(shader_async.lock, 1, NULL);
 		for (link = &shader_async.jobs; (job = *link) != NULL;)
@@ -2476,20 +2441,9 @@ void vgxm_shader_loading(int loading)
 				free(job);
 				continue;
 			}
-			/* (a job put off for want of the heap: compiled during this load) */
-			if (__atomic_load_n(&job->state, __ATOMIC_ACQUIRE) == 3)
-			{
-				__atomic_store_n(&job->state, 0, __ATOMIC_RELEASE);
-				requeued++;
-			}
 			link = &job->next;
 		}
 		sceKernelSignalSema(shader_async.lock, 1);
-		if (requeued)
-		{
-			log_line("gxm: %lu shaders put off for want of the compiler's heap: compiled during this load", requeued);
-			sceKernelSignalSema(shader_async.ready, (int)requeued);
-		}
 	}
 	shader_level_loading = loading;
 }
@@ -2560,7 +2514,7 @@ static void shader_precompile(void)
 			cached++;
 			free(program);
 		}
-		else if ((program = compile(source, fragment, NULL)) != NULL)
+		else if ((program = compile(source, fragment)) != NULL)
 		{
 			cache_write(hash, program);
 			compiled++;
@@ -7579,8 +7533,8 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 
 				shader_heap_describe(compiler_heap, sizeof(compiler_heap));
 				vgxm_shader_sources(sources, sizeof(sources));
-				log_line("gxm: C heap %d KB in use, %d KB free; %s; %s; compiles kept %ld KB of the C heap; %s",
-					heap.uordblks / 1024, (int)(_newlib_heap_size_user / 1024) - heap.uordblks / 1024,
+				log_line("gxm: C heap %d KB in use, %d KB free (its top at most %d KB); %s; %s; compiles kept %ld KB of the C heap; %s",
+					heap.uordblks / 1024, (int)(_newlib_heap_size_user / 1024) - heap.uordblks / 1024, heap.usmblks / 1024,
 					vgxm_counts(), compiler_heap, compile_heap_kept / 1024, sources);
 			}
 			{
