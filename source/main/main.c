@@ -9724,6 +9724,7 @@ static void main_test_autoplay(
 	tv_e5_main_begin with BSP 0 loaded -: stood in its volume three times
 	already, its BSP pulled; the walk there passes the BSP's switch, the
 	teleport does not) */
+#ifndef HALO_RELEASE
 	if (main_h2run_mode && k < count)
 	{
 		long b, v;
@@ -9747,6 +9748,7 @@ static void main_test_autoplay(
 			}
 		}
 	}
+#endif
 	/* (a structure BSP the mission waits for, not the loaded one: the
 	switch trigger from here to it pulled) */
 	for (k = k < count ? count : 0; k < count; k++)
