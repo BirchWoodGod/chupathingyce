@@ -3019,6 +3019,20 @@ const void *vita_texture_last_entry(void)
 	return texture_last_entry && texture_last_entry->dynamic <= 0 ? texture_last_entry : NULL;
 }
 
+/* (precomputed draws) whether the entry's texture is as it will stay: decoded
+whole for now - no decode or detail read of it under way (a stand-in or a
+lower level drawn meanwhile), not drawn from its stand-in after a failed
+decode, valid in this pool and memory watch. A texture not settled may change
+between two asks within a frame; a bake keeps none, and a replay draws it as
+the plain draw would, from vita_texture_get */
+int vita_texture_entry_settled(const void *handle)
+{
+	const struct texture_entry *entry = (const struct texture_entry *)handle;
+
+	return entry && entry->valid && entry->generation && !entry->job && !entry->retry_frame && entry->pool_serial == pool_serial &&
+		entry->checked_serial == memory_watch_serial();
+}
+
 const struct vgxm_texture *vita_texture_entry_touch(const void *handle, int streamed)
 {
 	struct texture_entry *entry = (struct texture_entry *)handle;

@@ -129,6 +129,9 @@ caller gets it with vita_texture_get. The control words may still differ
 from the bake's (a decode or more detail landed): the caller compares */
 const void *vita_texture_last_entry(void);
 const struct vgxm_texture *vita_texture_entry_touch(const void *handle, int streamed);
+/* the entry's texture settled: decoded whole for now, nothing under way that
+would change it (vita_textures.c) */
+int vita_texture_entry_settled(const void *handle);
 /* forgets the textures decoded into size bytes at base (a texture pool
 segment moved between CDRAM and user RAM: vgxm_pool_demote/promote), each
 decoded again when next used; with the render worker idle. The count */

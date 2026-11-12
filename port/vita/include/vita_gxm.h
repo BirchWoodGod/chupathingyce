@@ -300,34 +300,46 @@ void vgxm_draw(const struct vgxm_draw *draw);
 
 A draw whose programs, textures, fragment uniforms and vertex streams do not
 change from frame to frame - the structure's passes - baked once into GXM's
-precomputed objects (sceGxmPrecomputedFragmentState / VertexState / Draw)
-and replayed with sceGxmDrawPrecomputed: what sceGxmDraw does for each draw
-(the programs' secondary attributes - texture control words, uniform buffer
-addresses - and the stream setup) is done at the bake. The bake copies the
-fragment uniform buffers (the worker's are per frame) into memory of its
-own, GPU-visible, which lives until vgxm_precomputed_reset. The null
-device keeps the draw and hashes the replay as it hashes a draw. */
+precomputed objects (sceGxmPrecomputedFragmentState / Draw) and replayed
+with sceGxmDrawPrecomputed: what sceGxmDraw does for each draw (the
+programs' secondary attributes - texture control words, uniform buffer
+addresses - and the stream setup) is done at the bake. The bake shares
+copies of the fragment uniform buffers (the worker's are per frame) by
+their bytes, in GPU-visible memory of its own: blocks made within
+vgxm_precomputed_limit's bytes, all given back at vgxm_precomputed_reset.
+The null device keeps the draw and hashes the replay as it hashes a draw. */
 struct vgxm_precomputed;
 
 /* the draw as vgxm_draw would issue it now (the worker's expanded draw,
 after its programs were resolved): NULL when it cannot be baked (no
-program, a blend GXM links as passes, a visibility test, no memory) */
+program, a blend GXM links as passes, a visibility test, no memory within
+the limit) */
 struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw);
-/* the replay: live from *draw - its indices and index count, vertex chunk
-and vertex uniform pointers, viewport, clip, the fixed-function states -
-the programs, textures, fragment uniforms and streams the bake's. The
-textures the bake sampled are those the caller compared with the cache
-(d3d8_gxm.c) before calling */
-void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw);
+/* the replay: live from *draw - its indices, index count and primitive,
+vertex chunk and vertex uniform pointers, viewport, clip, the fixed-function
+states - the programs, fragment uniforms and streams the bake's; the
+textures the bake's (textures NULL), or these (per stage, as a draw's
+textures: a texture of the bake's moved - this replay only) */
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw,
+	const struct vgxm_texture *const *textures);
+/* the bake's textures replaced by these from now on (its old fragment
+state given back RING_COUNT presents later); 0 when there was no memory
+(the bake keeps its own: the caller draws with the new ones each time) */
+int vgxm_precomputed_retexture(struct vgxm_precomputed *baked, const struct vgxm_texture *const *textures);
 /* the bake's memory given back, RING_COUNT presents later (the GPU may
 still read it) */
 void vgxm_precomputed_free(struct vgxm_precomputed *baked);
-/* every bake gone (the worker and the GPU idle: a map or a BSP gone) */
+/* every bake gone and its memory given back (the worker and the GPU idle:
+a map gone) */
 void vgxm_precomputed_reset(void);
+/* the most bytes of blocks the bakes may hold (the device's budget, the
+kernel's free memory above its floor): a bake that needs a block more is
+refused */
+void vgxm_precomputed_limit(unsigned long bytes);
 /* the bake's copy of a fragment uniform buffer (0 or 1), GPU-visible while
-the bake lives: a replay drawn the plain way (a texture moved) reads it */
+the bake lives (check mode compares it) */
 const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index);
-/* bytes of bake memory in use, and the bakes alive */
+/* bytes of bake memory held (its blocks), and the bakes alive */
 unsigned long vgxm_precomputed_bytes(unsigned long *bakes);
 
 /* D3DCLEAR_* flags and D3DCOLOR; clip as in vgxm_draw */

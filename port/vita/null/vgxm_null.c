@@ -1740,7 +1740,9 @@ void vgxm_draw(const struct vgxm_draw *draw)
 issued - its programs, attributes, streams, textures (by value: the
 device's sampled copies are reused) and fragment uniforms (copied: the
 worker's are per frame) - and the replay hashed as the draw it stands for,
-the live fields from the caller's */
+the live fields from the caller's. The memory is counted as the Vita's
+would be (PRECOMPUTED_NULL_BAKE_BYTES a bake, in 64 KB blocks) against the
+device's limit, so the harness refuses bakes where the Vita would */
 struct vgxm_precomputed
 {
 	struct vgxm_draw draw;
@@ -1748,7 +1750,17 @@ struct vgxm_precomputed
 	unsigned char fragment_uniforms[2][18 * 16];
 };
 
-static unsigned long precomputed_bakes, precomputed_frees;
+#define PRECOMPUTED_NULL_BAKE_BYTES 448ul
+#define PRECOMPUTED_NULL_BLOCK_BYTES (64ul * 1024)
+
+static unsigned long precomputed_bakes, precomputed_frees, precomputed_limit_bytes;
+
+static unsigned long precomputed_null_bytes(unsigned long alive)
+{
+	unsigned long bytes = alive * PRECOMPUTED_NULL_BAKE_BYTES;
+
+	return (bytes + PRECOMPUTED_NULL_BLOCK_BYTES - 1) / PRECOMPUTED_NULL_BLOCK_BYTES * PRECOMPUTED_NULL_BLOCK_BYTES;
+}
 
 struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
 {
@@ -1760,6 +1772,8 @@ struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
 	{
 		return NULL;
 	}
+	if (precomputed_null_bytes(precomputed_bakes - precomputed_frees + 1) > precomputed_limit_bytes)
+		return NULL;
 	if (!(baked = calloc(1, sizeof(*baked))))
 		return NULL;
 	baked->draw = *draw;
@@ -1785,7 +1799,27 @@ struct vgxm_precomputed *vgxm_precomputed_bake(const struct vgxm_draw *draw)
 	return baked;
 }
 
-void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw)
+int vgxm_precomputed_retexture(struct vgxm_precomputed *baked, const struct vgxm_texture *const *textures)
+{
+	unsigned int index;
+
+	if (!baked)
+		return 0;
+	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
+	{
+		if (textures[index])
+		{
+			baked->textures[index] = *textures[index];
+			baked->draw.textures[index] = &baked->textures[index];
+		}
+		else
+			baked->draw.textures[index] = NULL;
+	}
+	return 1;
+}
+
+void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vgxm_draw *draw,
+	const struct vgxm_texture *const *textures)
 {
 	struct vgxm_draw replay;
 	unsigned int index;
@@ -1805,7 +1839,7 @@ void vgxm_precomputed_draw(const struct vgxm_precomputed *baked, const struct vg
 	for (index = 0; index < 2; index++)
 		replay.fragment_uniforms[index] = baked->draw.fragment_uniforms[index];
 	for (index = 0; index < VGXM_TEXTURE_STAGES; index++)
-		replay.textures[index] = baked->draw.textures[index];
+		replay.textures[index] = textures ? textures[index] : baked->draw.textures[index];
 	replay.vertex_input_mask = baked->draw.vertex_input_mask;
 	replay.vertex_program_hash = baked->draw.vertex_program_hash;
 	vgxm_draw(&replay);
@@ -1824,6 +1858,11 @@ void vgxm_precomputed_reset(void)
 {
 }
 
+void vgxm_precomputed_limit(unsigned long bytes)
+{
+	precomputed_limit_bytes = bytes;
+}
+
 const void *vgxm_precomputed_uniforms(const struct vgxm_precomputed *baked, int index)
 {
 	return baked && index >= 0 && index < 2 ? baked->draw.fragment_uniforms[index] : NULL;
@@ -1833,7 +1872,7 @@ unsigned long vgxm_precomputed_bytes(unsigned long *bakes)
 {
 	if (bakes)
 		*bakes = precomputed_bakes - precomputed_frees;
-	return (precomputed_bakes - precomputed_frees) * sizeof(struct vgxm_precomputed);
+	return precomputed_null_bytes(precomputed_bakes - precomputed_frees);
 }
 
 void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned long stencil, const long clip[4])
