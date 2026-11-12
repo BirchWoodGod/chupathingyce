@@ -28,15 +28,23 @@ is baked on the vertex side. The fragment uniforms are the bake's (copies).
 A texture of a bake may move: the pool recycles its segment, its decode or
 more detail lands, a map's streaming. The worker touches each entry at the
 replay (vita_texture_entry_touch: kept from recycling, its decode polled)
-and compares its control words with the bake's; one that differs has the
-entry drawn the plain way with the fresh texture - exactly what the Direct3D
-draw would do - and the slot baked again.
+and compares its control words with the bake's, and asks whether it is
+settled (no decode or detail read under way, not a stand-in after a failed
+decode); one that differs or is not settled is bound as the Direct3D draw
+would bind it now (vita_texture_get), and the bake re-textured once it is
+settled.
 
 HALO_PRECOMPUTED_WORLD: 0 off, 1 on, 2 check - nothing replayed; a draw of a
 ready slot is compared on the worker, field by field, with what the replay
 would draw, and its constant writes with those the replay would make;
-HALO_PRECOMPUTED_SLOTS (2048); HALO_PRECOMPUTED_MB and _VSTATE (vita_gxm.c).
-Slots are dropped at a BSP switch and at map unload. */
+HALO_PRECOMPUTED_KB / _FLOOR_KB / _SLOTS: the memory (below, MEMORY).
+Slots are dropped, and all the memory given back, at a BSP switch and at map
+unload.
+
+What a replay skips of its caller's code must not be read by the game: the
+caller's texture binds touch and load the game's texture cache, which the
+tick reads back (decals, lights) - they are noted at the plain draw and made
+again at each replay (vita_precomputed.h). */
 
 #define PRECOMPUTED_CONSTANT_WRITES 4
 #define PRECOMPUTED_CONSTANT_REGISTERS 8
