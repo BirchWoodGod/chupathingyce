@@ -1822,6 +1822,21 @@ H2_ALIGN static void device_set_position_track_evaluate(short function_index, lo
 		played = !getenv("HALO_H2_NO_DEVICE_TRACKS") &&
 			h2_cinematics_device_track(a[0], a[1] ? (char const *)a[1] : "", argument_real(a, 2));
 		device_animation_start(a[0], 0.0f, 0.0f);
+		/* (the device placed at the new track's start: Halo 2 sets its
+		motion's position to 0 before it re-places the device (devices.cpp
+		0x107ed0); h2_cinematics_device_track posed its nodes at the last
+		track's position - the new track's end - and a device at rest is not
+		posed again until it moves: 06b's Key stood at the top of its shaft
+		for the riders (its collision there) while the overlay turned and the
+		players fell to the shaft's floor) */
+		if (played && !getenv("HALO_H2_OLD_TRACK_SWITCH"))
+		{
+			struct device_datum *device = device_get(a[0]);
+
+			device->device.position = 0.0f;
+			device->device.position_velocity = 0.0f;
+			object_set_position(a[0], NULL, NULL, NULL);
+		}
 	}
 	hs_return(thread_index, return_boolean(played));
 }
