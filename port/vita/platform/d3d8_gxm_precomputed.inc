@@ -70,6 +70,10 @@ lately drawn (not within 4 frames) gives way to a new one */
 #define PRECOMPUTED_SLOTS_PER_CHUNK 16
 #define PRECOMPUTED_MATERIAL_TABLE 1024
 #define PRECOMPUTED_MATERIALS_MAX 768
+/* the bakes of slots that gave way, on their way to the worker (which owns
+the bakes' free list): a slot with a bake gives way only while there is
+room here */
+#define PRECOMPUTED_ORPHANS 256
 
 enum
 {
@@ -311,7 +315,7 @@ static struct
 	unsigned long nothing_drawn, texture_moves, orphans, ring_streams, stand_ins, unsettled;
 	/* (slot eviction, the game's thread) bakes of evicted slots, freed by
 	the worker: it owns the free list */
-	struct vgxm_precomputed *orphan[64];
+	struct vgxm_precomputed *orphan[PRECOMPUTED_ORPHANS];
 	volatile unsigned long orphan_put, orphan_take;
 } pc;
 
@@ -567,7 +571,8 @@ static struct precomputed_slot *precomputed_slot_new(unsigned long *slot_index)
 		{
 			struct precomputed_slot *candidate = precomputed_slot_at(pc.clock);
 
-			if (candidate->state != _precomputed_slot_baking && candidate->last_frame + 30 < device.frame)
+			if (candidate->state != _precomputed_slot_baking && candidate->last_frame + 30 < device.frame &&
+				(!candidate->baked || pc.orphan_put - __atomic_load_n(&pc.orphan_take, __ATOMIC_ACQUIRE) < PRECOMPUTED_ORPHANS))
 			{
 				slot = candidate;
 				chosen = pc.clock;
@@ -599,6 +604,7 @@ static struct precomputed_slot *precomputed_slot_new(unsigned long *slot_index)
 			struct precomputed_slot *candidate = precomputed_slot_at(pc.clock);
 
 			if (candidate->state != _precomputed_slot_baking && candidate->last_frame + 4 < device.frame &&
+				(!candidate->baked || pc.orphan_put - __atomic_load_n(&pc.orphan_take, __ATOMIC_ACQUIRE) < PRECOMPUTED_ORPHANS) &&
 				(!slot || candidate->last_frame < slot->last_frame))
 			{
 				slot = candidate;
@@ -626,15 +632,11 @@ evict:
 	}
 	if (slot->baked)
 	{
+		/* (room checked above: the worker frees it) */
 		unsigned long put = pc.orphan_put;
 
-		if (put - pc.orphan_take < 64)
-		{
-			pc.orphan[put % 64] = slot->baked;
-			__atomic_store_n(&pc.orphan_put, put + 1, __ATOMIC_RELEASE);
-		}
-		else
-			pc.orphans++;
+		pc.orphan[put % PRECOMPUTED_ORPHANS] = slot->baked;
+		__atomic_store_n(&pc.orphan_put, put + 1, __ATOMIC_RELEASE);
 		slot->baked = NULL;
 	}
 	*slot_index = chosen;
@@ -1960,7 +1962,7 @@ static void precomputed_flush(const char *why, BOOL wait)
 	}
 	while (pc.orphan_take != pc.orphan_put)
 	{
-		vgxm_precomputed_free(pc.orphan[pc.orphan_take % 64]);
+		vgxm_precomputed_free(pc.orphan[pc.orphan_take % PRECOMPUTED_ORPHANS]);
 		pc.orphan_take++;
 	}
 	if (pc.mode)
@@ -2180,6 +2182,17 @@ static void precomputed_check(struct render_command *command, const struct vgxm_
 	}
 }
 
+/* (the worker) the bakes of the slots that gave way freed: before a bake
+(their memory may be what it needs), at each list, at each fill */
+static void precomputed_orphans_free(void)
+{
+	while (pc.orphan_take != __atomic_load_n(&pc.orphan_put, __ATOMIC_ACQUIRE))
+	{
+		vgxm_precomputed_free(pc.orphan[pc.orphan_take % PRECOMPUTED_ORPHANS]);
+		__atomic_store_n(&pc.orphan_take, pc.orphan_take + 1, __ATOMIC_RELEASE);
+	}
+}
+
 static void precomputed_slot_fill(struct precomputed_slot *slot, const struct render_command *command,
 	const struct vgxm_draw *draw, struct vgxm_precomputed *baked)
 {
@@ -2229,11 +2242,7 @@ static void precomputed_slot_fill(struct precomputed_slot *slot, const struct re
 		slot->material->sampled_mask = mask;
 		__atomic_store_n(&slot->material->known, 1, __ATOMIC_RELEASE);
 	}
-	while (pc.orphan_take != __atomic_load_n(&pc.orphan_put, __ATOMIC_ACQUIRE))
-	{
-		vgxm_precomputed_free(pc.orphan[pc.orphan_take % 64]);
-		pc.orphan_take++;
-	}
+	precomputed_orphans_free();
 }
 
 /* (execute_draw, after the draw was issued) the draw baked into its slot */
@@ -2278,6 +2287,7 @@ static void precomputed_bake(struct render_command *command, const struct vgxm_d
 		slot->state = _precomputed_slot_empty;
 		return;
 	}
+	precomputed_orphans_free();
 	if (!(baked = vgxm_precomputed_bake(draw)))
 	{
 		/* (no memory within the limit, as well as a draw GXM cannot bake:
@@ -2416,6 +2426,7 @@ static void execute_replay(struct render_record *record)
 	BOOL has_depth;
 	unsigned long index;
 
+	precomputed_orphans_free();
 	if (census.active && census_skips(record->phase))
 		return;
 	if (!bind_recorded_targets(record->targets, record->color_version, &has_depth))

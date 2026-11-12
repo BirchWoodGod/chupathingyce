@@ -1750,7 +1750,7 @@ struct vgxm_precomputed
 	unsigned char fragment_uniforms[2][18 * 16];
 };
 
-#define PRECOMPUTED_NULL_BAKE_BYTES 448ul
+#define PRECOMPUTED_NULL_BAKE_BYTES 576ul
 #define PRECOMPUTED_NULL_BLOCK_BYTES (64ul * 1024)
 
 static unsigned long precomputed_bakes, precomputed_frees, precomputed_limit_bytes;
