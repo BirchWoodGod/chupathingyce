@@ -2751,6 +2751,10 @@ static void main_frame_rate_debug(
 static int main_h2run_mode;
 static int main_h2run_won;
 void h2_run_log(char const *kind, char const *format, ...);
+#elif defined(HALO_RELEASE)
+/* (a release build has no auto-run harness: the autoplay's steps for it -
+main_test_autoplay_volume's, which release builds keep - never taken) */
+#define main_h2run_mode 0
 #endif
 
 static void main_won_map_private(
