@@ -784,6 +784,10 @@ static void render_object_h2_disappear_report(
 }
 #endif
 
+#ifdef HALO_LINUX
+static void object_census_frame(void);
+#endif
+
 static void find_rendered_objects(
 	void)
 {
@@ -854,6 +858,8 @@ static void find_rendered_objects(
 		}
 		render_object_globals.rendered_object_count = to;
 		render_object_h2_disappear_report();
+		if (!render.camera.mirrored)
+			object_census_frame();
 	}
 	/* (perf/vita-native-2) what is drawn: the tick samples the render-only
 	nodes of these (port/linux/game/h2_render_only.c) */
@@ -1096,6 +1102,132 @@ static real render_object_minimum_pixels(
 			minimum_pixels = 0.0f;
 	}
 	return minimum_pixels;
+}
+
+/* (port, perf/zanzibar-performance-30) HALO_OBJECT_CENSUS=1, measuring
+only: the models render_object_list drew, by definition, with the draws
+they recorded and their size on screen (the game's 480 lines), and every
+draw by the size of the object that made it; a line every 300 frames
+("object census"). Off (the default), nothing here runs */
+void halo_render_draw_counts(unsigned long *stream, unsigned long *immediate);
+#define OBJECT_CENSUS_SLOTS 128
+#define OBJECT_CENSUS_BANDS 8
+static struct
+{
+	int on;
+	unsigned long frames, frame_seen;
+	long definition[OBJECT_CENSUS_SLOTS];
+	/* (the name when the slot was taken: a report after a map change names
+	the last map's tags, by then no tags at all) */
+	char name[OBJECT_CENSUS_SLOTS][40];
+	unsigned long models[OBJECT_CENSUS_SLOTS], draws[OBJECT_CENSUS_SLOTS];
+	double pixels[OBJECT_CENSUS_SLOTS];
+	unsigned long band_draws[OBJECT_CENSUS_BANDS], band_models[OBJECT_CENSUS_BANDS];
+} object_census = { -1 };
+static const real object_census_band_top[OBJECT_CENSUS_BANDS] = { 12.f, 16.f, 24.f, 32.f, 48.f, 64.f, 128.f, 1e30f };
+
+static int object_census_on(void)
+{
+	if (object_census.on < 0)
+	{
+		const char *setting = getenv("HALO_OBJECT_CENSUS");
+
+		object_census.on = setting && atoi(setting) > 0;
+	}
+	return object_census.on;
+}
+
+static unsigned long object_census_draws_now(void)
+{
+	unsigned long stream, immediate;
+
+	halo_render_draw_counts(&stream, &immediate);
+	return stream + immediate;
+}
+
+static void object_census_report(void)
+{
+	char line[2048];
+	int order[OBJECT_CENSUS_SLOTS], count = 0, i, j, n = 0;
+	double frames = (double)object_census.frames;
+
+	for (i = 0; i < OBJECT_CENSUS_SLOTS; i++)
+		if (object_census.models[i])
+			order[count++] = i;
+	for (i = 1; i < count; i++)
+		for (j = i; j > 0 && object_census.draws[order[j]] > object_census.draws[order[j - 1]]; j--)
+		{
+			int t = order[j];
+
+			order[j] = order[j - 1];
+			order[j - 1] = t;
+		}
+	for (i = 0; i < count && i < 24; i++)
+	{
+		int k = order[i];
+
+		n += snprintf(line + n, sizeof(line) - n, " | %s %.1f models %.1f draws %.0f px",
+			object_census.name[k], object_census.models[k] / frames,
+			object_census.draws[k] / frames, object_census.pixels[k] / (double)object_census.models[k]);
+		if (n >= (int)sizeof(line) - 64)
+			break;
+	}
+	platform_log("object census (a frame, by draws):%s", line);
+	n = 0;
+	for (i = 0; i < OBJECT_CENSUS_BANDS; i++)
+		n += snprintf(line + n, sizeof(line) - n, " <%.0f: %.1f models %.1f draws", object_census_band_top[i],
+			object_census.band_models[i] / frames, object_census.band_draws[i] / frames);
+	platform_log("object census by size (px):%s", line);
+	memset(object_census.definition, 0, sizeof(object_census.definition));
+	memset(object_census.models, 0, sizeof(object_census.models));
+	memset(object_census.draws, 0, sizeof(object_census.draws));
+	memset(object_census.pixels, 0, sizeof(object_census.pixels));
+	memset(object_census.band_draws, 0, sizeof(object_census.band_draws));
+	memset(object_census.band_models, 0, sizeof(object_census.band_models));
+	object_census.frames = 0;
+}
+
+static void object_census_note(long definition_index, real pixels, unsigned long draws)
+{
+	unsigned long hash = (unsigned long)definition_index * 2654435761UL;
+	int i, slot = -1, band;
+
+	for (i = 0; i < OBJECT_CENSUS_SLOTS; i++)
+	{
+		int k = (int)((hash + (unsigned long)i) % OBJECT_CENSUS_SLOTS);
+
+		if (object_census.models[k] && object_census.definition[k] == definition_index)
+		{
+			slot = k;
+			break;
+		}
+		if (!object_census.models[k])
+		{
+			slot = k;
+			object_census.definition[k] = definition_index;
+			snprintf(object_census.name[k], sizeof(object_census.name[k]), "%s",
+				tag_name_strip_path(tag_get_name(definition_index)));
+			break;
+		}
+	}
+	if (slot < 0)
+		return;
+	object_census.models[slot]++;
+	object_census.draws[slot] += draws;
+	object_census.pixels[slot] += pixels;
+	for (band = 0; band < OBJECT_CENSUS_BANDS - 1 && pixels >= object_census_band_top[band]; band++)
+		;
+	object_census.band_models[band]++;
+	object_census.band_draws[band] += draws;
+}
+
+/* (render_objects' frame: one per call of render_object_list's first list) */
+static void object_census_frame(void)
+{
+	if (!object_census_on())
+		return;
+	if (++object_census.frames >= 300)
+		object_census_report();
 }
 
 /* (port) HALO_MIN_OBJECT_PIXELS' exceptions (render_object_list) */
@@ -1390,6 +1522,9 @@ static void render_object_list(
 
 						player_looks_draw(object_index, &drawn_model, &drawn_nodes, &drawn_permutations, &drawn_colors);
 #endif
+#ifdef HALO_LINUX
+					unsigned long census_draws = object_census_on() && !data->shadow ? object_census_draws_now() : 0;
+#endif
 					if (big_enough)
 					render_model(
 #ifdef HALO_LINUX
@@ -1425,6 +1560,9 @@ static void render_object_list(
 						object->object.forced_shader_permutation_index,
 						data->no_planar_fog ? FLAG(_render_model_no_planar_fog_bit) : 0);
 #ifdef HALO_LINUX
+					if (big_enough && object_census_on() && !data->shadow)
+						object_census_note(object->definition_index, level_of_detail_pixels,
+							object_census_draws_now() - census_draws);
 					}
 					player_cosmetics_render_object_end();
 #endif
