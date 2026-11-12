@@ -546,7 +546,14 @@ struct portal_pack_entry
 	real_point3d centroid;
 	real bounding_radius;
 };
-/* (the game's heap, sized to the BSP: grown, never shrunk) */
+/* (fixed room, not the heap: an allocation made only when the switch is on
+moved the game's later heap blocks, and on MCC's a50 that alone changed the
+simulation - effects' random durations from tick 1 - with every portal answer
+the same: HALO_PORTAL_PACK=2 against 0. A BSP past the room walks the tag's) */
+#define PORTAL_PACK_PORTALS 1024
+#define PORTAL_PACK_INDICES 2048
+#define PORTAL_PACK_VERTICES 2560
+static struct portal_pack_entry portal_pack_entries[PORTAL_PACK_PORTALS] __attribute__((aligned(32)));
 static struct
 {
 	struct structure_bsp const *structure;
@@ -554,41 +561,22 @@ static struct
 	long portal_count, cluster_count, plane_count, normal_count;
 	unsigned long generation;
 	boolean valid;
-	struct portal_pack_entry *entries; /* (32-byte aligned within entries_block) */
-	void *entries_block;
-	long entries_room;
+	struct portal_pack_entry *entries;
 	/* (a portal the original rejects itself - its plane or its vertex count -,
-	its clusters, its normal, its vertices' first in the pool) */
-	unsigned char *original_only;
-	short (*clusters)[2];
-	real_vector3d *normals;
-	long *vertex_first;
-	long portal_room;
-	real_point3d *vertices;
-	long vertex_room;
+	its clusters, its normal, its vertices' first in the pool: one more, the
+	pool's end) */
+	unsigned char original_only[PORTAL_PACK_PORTALS];
+	short clusters[PORTAL_PACK_PORTALS][2];
+	real_vector3d normals[PORTAL_PACK_PORTALS];
+	long vertex_first[PORTAL_PACK_PORTALS + 1];
+	real_point3d vertices[PORTAL_PACK_VERTICES];
 	/* (each cluster's portal list: its first entry in indices, its count) */
 	long first[MAXIMUM_CLUSTERS_PER_STRUCTURE];
 	short count[MAXIMUM_CLUSTERS_PER_STRUCTURE];
-	short *indices;
-	long index_room;
+	short indices[PORTAL_PACK_INDICES];
 } portal_pack;
 static int portal_pack_mode = -1;
 static unsigned long portal_pack_seen, portal_pack_census[3]; /* builds, compared, differ */
-
-/* room for count in *block (element size), grown: FALSE when there is none */
-static boolean portal_pack_room(void **block, long *room, long count, unsigned long size)
-{
-	void *grown;
-
-	if (count <= *room)
-		return TRUE;
-	grown = realloc(*block, (size_t)(count + 16) * size);
-	if (!grown)
-		return FALSE;
-	*block = grown;
-	*room = count + 16;
-	return TRUE;
-}
 
 /* the packed table for this BSP, built when it is not (FALSE: the tag's walk) */
 static boolean portal_pack_usable(struct structure_bsp *structure)
@@ -618,38 +606,9 @@ static boolean portal_pack_usable(struct structure_bsp *structure)
 	{
 		return FALSE;
 	}
-	/* (the room: entries 32-byte aligned) */
-	{
-		long count = structure->cluster_portals.count;
-		void *block = portal_pack.entries_block;
-		long room = portal_pack.entries_room;
-
-		if (!portal_pack_room(&block, &room, count + 1, sizeof(struct portal_pack_entry)))
-			return FALSE;
-		portal_pack.entries_block = block;
-		portal_pack.entries_room = room - 1;
-		portal_pack.entries = (struct portal_pack_entry *)(((unsigned long)(__SIZE_TYPE__)block + 31) & ~31UL);
-		/* (vertex_first: one more, the pool's end) */
-		if (portal_pack.portal_room < count + 1)
-		{
-			void *a = portal_pack.original_only, *b = portal_pack.clusters, *c = portal_pack.normals, *d = portal_pack.vertex_first;
-			long ra = portal_pack.portal_room, rb = ra, rc = ra, rd = ra;
-
-			if (!portal_pack_room(&a, &ra, count + 1, 1))
-				return FALSE;
-			portal_pack.original_only = (unsigned char *)a;
-			if (!portal_pack_room(&b, &rb, count + 1, sizeof(short[2])))
-				return FALSE;
-			portal_pack.clusters = (short (*)[2])b;
-			if (!portal_pack_room(&c, &rc, count + 1, sizeof(real_vector3d)))
-				return FALSE;
-			portal_pack.normals = (real_vector3d *)c;
-			if (!portal_pack_room(&d, &rd, count + 1, sizeof(long)))
-				return FALSE;
-			portal_pack.vertex_first = (long *)d;
-			portal_pack.portal_room = MIN(MIN(ra, rb), MIN(rc, rd));
-		}
-	}
+	if (structure->cluster_portals.count > PORTAL_PACK_PORTALS)
+		return FALSE;
+	portal_pack.entries = portal_pack_entries;
 	for (index = 0, vertex_total = 0; index < structure->cluster_portals.count; index++)
 	{
 		struct structure_cluster_portal const *portal = TAG_BLOCK_GET_ELEMENT(
@@ -675,13 +634,8 @@ static boolean portal_pack_usable(struct structure_bsp *structure)
 		entry->bounding_radius = portal->bounding_radius;
 	}
 	portal_pack.vertex_first[structure->cluster_portals.count] = vertex_total;
-	{
-		void *block = portal_pack.vertices;
-
-		if (!portal_pack_room(&block, &portal_pack.vertex_room, vertex_total, sizeof(real_point3d)))
-			return FALSE;
-		portal_pack.vertices = (real_point3d *)block;
-	}
+	if (vertex_total > PORTAL_PACK_VERTICES)
+		return FALSE;
 	for (index = 0; index < structure->cluster_portals.count; index++)
 	{
 		struct structure_cluster_portal const *portal = TAG_BLOCK_GET_ELEMENT(
@@ -699,15 +653,8 @@ static boolean portal_pack_usable(struct structure_bsp *structure)
 			&structure->clusters, index, struct structure_cluster_graph);
 		long k;
 
-		if (cluster->portal_indices.count < 0 || cluster->portal_indices.count > SHORT_MAX)
+		if (cluster->portal_indices.count < 0 || at + cluster->portal_indices.count > PORTAL_PACK_INDICES)
 			return FALSE;
-		{
-			void *block = portal_pack.indices;
-
-			if (!portal_pack_room(&block, &portal_pack.index_room, at + cluster->portal_indices.count, sizeof(short)))
-				return FALSE;
-			portal_pack.indices = (short *)block;
-		}
 		portal_pack.first[index] = at;
 		portal_pack.count[index] = (short)cluster->portal_indices.count;
 		for (k = 0; k < cluster->portal_indices.count; k++)
