@@ -411,6 +411,148 @@ static __inline void *object_get_and_verify_type_local(long object_index, unsign
 	object_get_and_verify_type_local((object_index), (valid_type_flags))
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout) the object iterators' type bitmaps: a bit a slot
+of the header array for each object type, set where a header of that type
+may be (a superset: a deleted object's bit stays until the next rebuild),
+and the slots made since the last rebuild whose type is not known yet in
+oit_any_bits. object_iterator_next skips to the next slot whose bit is set
+for one of its types and tests it exactly as before: the same objects in
+the same order, without reading the headers of the other types - Cairo
+Station's iterators (Halo 2's phantoms, the props, the players' update)
+walked ~2 000 headers 370 times a tick, the costliest walk of the tick in
+instructions. Kept by data.c's new-datum watch and the type's assignment
+(object_new); anything else that wrote the array (a game state read back, a
+new map, the array's datum counter not where the watch left it, game time
+going back) is found at the next iterator and the bitmaps rebuilt from the
+headers. Only the tick's thread alone uses them (not a speculating parallel
+tick's helpers). HALO_OBJECT_ITERATOR_BITS=1 on (DEFAULT OFF: Cairo's callgrind
+showed the walks' instructions up, 154k -> 333k a tick even for one- or
+two-type walks - a bitmap word per answer costs more than reading the ~16
+headers it skips, and the 24 KB header array stays in L2), 2 both (each answer
+compared: "object iterator bits check" lines). */
+#define OIT_WORDS (HALO_PORT_MAXIMUM_OBJECTS_PER_MAP / 32)
+static unsigned long oit_type_bits[NUMBER_OF_OBJECT_TYPES][OIT_WORDS];
+static unsigned long oit_any_bits[OIT_WORDS];
+static struct
+{
+	boolean valid;
+	struct data_array *array;
+	void *data;
+	unsigned long map_generation;
+	long game_time;
+	short next_identifier;
+} oit;
+static int oit_mode = -1;
+static unsigned long oit_mode_seen, oit_census[5]; /* rebuilds, fast answers, checks, differ, slots skipped */
+void halo_data_watch(int slot, struct data_array *data, void (*watch_new)(struct data_array *data, long index));
+extern volatile unsigned long halo_settings_generation;
+
+static void oit_note_new(struct data_array *data, long index)
+{
+	short expected = (short)(oit.next_identifier + 1);
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(index);
+
+	if (!oit.valid || data != oit.array)
+		return;
+	if (!expected)
+		expected = (short)0x8000;
+	if (data->next_identifier != expected || absolute_index >= OIT_WORDS * 32)
+	{
+		oit.valid = FALSE;
+		return;
+	}
+	oit_any_bits[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+	oit.next_identifier = data->next_identifier;
+}
+
+/* object_new: the header's type is known */
+static void oit_note_type(long object_index, short type)
+{
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	if (oit.valid && type >= 0 && type < NUMBER_OF_OBJECT_TYPES && absolute_index < OIT_WORDS * 32)
+		oit_type_bits[type][absolute_index >> 5] |= 1UL << (absolute_index & 31);
+}
+
+/* whether the bitmaps stand for the array now (rebuilt when they do not); FALSE: walk the headers */
+static boolean oit_usable(void)
+{
+	struct data_array *data = object_header_data;
+	long now;
+
+	/* (default OFF since callgrind showed no win - see above: a probe for the train) */
+	if (oit_mode < 0 || oit_mode_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_OBJECT_ITERATOR_BITS");
+		int value = setting && *setting ? atoi(setting) : 0;
+
+		oit_mode_seen = halo_settings_generation;
+		if (value != oit_mode)
+			oit.valid = FALSE;
+		oit_mode = value < 0 ? 0 : value;
+	}
+	if (!oit_mode || !data || data->maximum_count > OIT_WORDS * 32 || !halo_epoch_mutator_alone_inline() ||
+		halo_ptick_speculating)
+	{
+		return FALSE;
+	}
+	now = game_time_get();
+	if (!oit.valid || oit.array != data || oit.data != data->data || oit.map_generation != halo_map_generation ||
+		oit.next_identifier != data->next_identifier || now < oit.game_time)
+	{
+		struct object_header_datum const *header = (struct object_header_datum const *)data->data;
+		short i;
+
+		memset(oit_type_bits, 0, sizeof(oit_type_bits));
+		memset(oit_any_bits, 0, sizeof(oit_any_bits));
+		for (i = 0; i < data->count; i++, header++)
+		{
+			if (header->identifier)
+			{
+				if (header->type < NUMBER_OF_OBJECT_TYPES)
+					oit_type_bits[header->type][i >> 5] |= 1UL << (i & 31);
+				else
+					oit_any_bits[i >> 5] |= 1UL << (i & 31);
+			}
+		}
+		oit.valid = TRUE;
+		oit.array = data;
+		oit.data = data->data;
+		oit.map_generation = halo_map_generation;
+		oit.next_identifier = data->next_identifier;
+		halo_data_watch(1, data, oit_note_new);
+		oit_census[0]++;
+	}
+	oit.game_time = now;
+	return TRUE;
+}
+
+/* the first slot at or after absolute_index that may hold one of type_flags' types - one or two of them (count: none) */
+static short oit_next_candidate(unsigned long type_flags, short absolute_index, short count)
+{
+	long word = absolute_index >> 5;
+	long last_word = ((long)count + 31) >> 5;
+	unsigned long first_mask = ~0UL << (absolute_index & 31);
+	unsigned long types = type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1);
+	int type0 = __builtin_ctzl(types), type1 = (types & (types - 1)) ? __builtin_ctzl(types & (types - 1)) : -1;
+
+	for (; word < last_word; word++, first_mask = ~0UL)
+	{
+		unsigned long bits = oit_any_bits[word] | oit_type_bits[type0][word] | (type1 >= 0 ? oit_type_bits[type1][word] : 0);
+
+		bits &= first_mask;
+		if (bits)
+		{
+			short found = (short)((word << 5) + __builtin_ctzl(bits));
+
+			return found < count ? found : count;
+		}
+	}
+	return count;
+}
+#endif
+
 void object_iterator_new(
 	struct object_iterator *iterator,
 	unsigned long type_flags,
@@ -446,6 +588,83 @@ void *object_iterator_next(
 	// The operation to get this header is inlined in the original code?
 	header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
 
+#ifdef HALO_LINUX
+	/* (the bitmaps pay off for one or two types: a walk for more types meets
+	their headers often enough that reading them is as cheap - Cairo's
+	all-object walks cost 3.5x the instructions through the bitmaps) */
+	if ((iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
+		__builtin_popcountl(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) <= 2 &&
+		oit_usable())
+	{
+		short count = object_header_data->count;
+		short start = abs_index;
+		long check_index = NONE;
+
+		while (TRUE)
+		{
+			short next = oit_next_candidate(iterator->type_flags, abs_index, count);
+
+			oit_census[4] += next - abs_index;
+			abs_index = next;
+			if (abs_index >= count)
+				break;
+			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+			abs_index++;
+			if ((iterator->flags&header->flags)==iterator->flags &&
+				TEST_FLAG(iterator->type_flags, header->type) &&
+				OBJECT_HEADER_LIVE(header, abs_index - 1))
+			{
+				check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
+				result = header->datum;
+				break;
+			}
+		}
+		oit_census[1]++;
+		if (oit_mode != 2)
+		{
+			if (result)
+				iterator->index = check_index;
+			iterator->absolute_index = abs_index;
+			return result;
+		}
+		/* (mode 2: the walk below from the same start, compared) */
+		{
+			short fast_end = abs_index;
+			void *fast_result = result;
+
+			abs_index = start;
+			result = NULL;
+			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+			while (abs_index<object_header_data->count)
+			{
+				long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
+
+				if ((iterator->flags&header->flags)==iterator->flags &&
+					TEST_FLAG(iterator->type_flags, header->type) &&
+					OBJECT_HEADER_LIVE(header, abs_index - 1))
+				{
+					iterator->index = index;
+					result = header->datum;
+					break;
+				}
+				++header;
+			}
+			oit_census[2]++;
+			if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
+			{
+				oit_census[3]++;
+				if (oit_census[3] <= 8)
+					platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
+						(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
+			}
+			if ((oit_census[2] & 0xffff) == 0)
+				platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
+					oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
+			iterator->absolute_index = abs_index;
+			return result;
+		}
+	}
+#endif
 	while (abs_index<object_header_data->count)
 	{
 		long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
@@ -3623,6 +3842,86 @@ a tick, since the last census (h2_cinematics.c) */
 unsigned long object_node_compute_census[2];
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout) the models' node links (parent, next sibling,
+first child) packed: object_compute_node_matrices walks each object's node
+tree every update, reading three shorts from each node of the model's tag
+data - a node is 156 bytes, so a line (and on the Vita a cache miss) per
+node per object. The same links, copied once per model and map into 3
+bytes a node, are walked instead: the same values, the same walk. Kept by
+the model tag's index (512 slots), checked against the model's address, node
+count and the map's generation; a model with a link a byte cannot hold walks
+its tag. HALO_NODE_LINKS=0 the tag's as before, 2 both
+compared ("node links check"). */
+#define NODE_LINKS_MODELS 512
+static struct node_links_entry
+{
+	struct model const *model;
+	unsigned long generation;
+	short count;
+	signed char links[MAXIMUM_NODES_PER_MODEL][3];
+} node_links_cache[NODE_LINKS_MODELS];
+static unsigned long node_links_census[3];
+
+static signed char const (*model_node_links_get(struct model const *model, long model_tag_index, short count))[3]
+{
+	static int mode = -1;
+	static unsigned long mode_seen;
+	struct node_links_entry *entry;
+	unsigned long slot;
+	short k;
+
+	if (halo_native_switch("HALO_NODE_LINKS", &mode, &mode_seen))
+		memset(node_links_cache, 0, sizeof(node_links_cache));
+	if (!mode || count <= 0 || count > MAXIMUM_NODES_PER_MODEL || !halo_epoch_mutator_alone_inline())
+		return NULL;
+	slot = (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(model_tag_index);
+	entry = &node_links_cache[slot % NODE_LINKS_MODELS];
+	if (entry->model != model || entry->generation != halo_map_generation || entry->count != count)
+	{
+		for (k = 0; k < count; k++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, k, struct model_node);
+
+			if (node->parent_node_index < -1 || node->parent_node_index > 127 ||
+				node->next_sibling_node_index < -1 || node->next_sibling_node_index > 127 ||
+				node->first_child_node_index < -1 || node->first_child_node_index > 127)
+			{
+				entry->model = NULL;
+				return NULL;
+			}
+			entry->links[k][0] = (signed char)node->parent_node_index;
+			entry->links[k][1] = (signed char)node->next_sibling_node_index;
+			entry->links[k][2] = (signed char)node->first_child_node_index;
+		}
+		entry->model = model;
+		entry->generation = halo_map_generation;
+		entry->count = count;
+		node_links_census[0]++;
+	}
+	else if (mode == 2)
+	{
+		for (k = 0; k < count; k++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, k, struct model_node);
+
+			node_links_census[1]++;
+			if (entry->links[k][0] != node->parent_node_index || entry->links[k][1] != node->next_sibling_node_index ||
+				entry->links[k][2] != node->first_child_node_index)
+			{
+				if (++node_links_census[2] <= 8)
+					platform_log("node links check: model %p node %d differs from the tag's", (void const *)model, k);
+				entry->model = NULL;
+				return NULL;
+			}
+		}
+		if ((node_links_census[1] & 0xfffff) < (unsigned long)count)
+			platform_log("node links: copies made %lu, nodes checked %lu, differ %lu", node_links_census[0], node_links_census[1], node_links_census[2]);
+	}
+	return (signed char const (*)[3])entry->links;
+}
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -3873,22 +4172,35 @@ void object_compute_node_matrices(
 		left to the render (h2_render_nodes.c) */
 		deferred_nodes = h2_render_nodes_begin(object_index, object->definition_index, &render_nodes_compute);
 #endif
+#ifdef HALO_LINUX
+		signed char const (*node_links)[3] = model_node_links_get(model, object_definition->object.model.index, model_node_count);
+#endif
 
 		while (TRUE)
 		{
 			short node_stack_index = node_stack[node_index++];
 			short next_sibling_node_index;
+#ifdef HALO_LINUX
+			/* (the node's three links: the packed copy's, or the tag's) */
+			/* (the tag node's address only - not read under packed links; kept non-NULL so a
+			merged reader of node-> still gets the right values) */
 			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
+			short node_parent = node_links ? node_links[node_stack_index][0] : node->parent_node_index;
+			short node_next_sibling = node_links ? node_links[node_stack_index][1] : node->next_sibling_node_index;
+			short node_first_child = node_links ? node_links[node_stack_index][2] : node->first_child_node_index;
+#else
+			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
+#endif
 			
 #ifdef HALO_LINUX
 			/* (a deferred node: neither it nor anything below it made here -
 			all below it deferred too; its siblings as ever) */
 			if (deferred_nodes && node_stack_index < 64 && (deferred_nodes >> node_stack_index & 1))
 			{
-				if (node->next_sibling_node_index != NONE && VALID_INDEX(node->next_sibling_node_index, model_node_count) &&
+				if (node_next_sibling != NONE && VALID_INDEX(node_next_sibling, model_node_count) &&
 					node_count < MAXIMUM_NODES_PER_MODEL)
 				{
-					node_stack[node_count++] = node->next_sibling_node_index;
+					node_stack[node_count++] = node_next_sibling;
 				}
 				if (node_index == node_count)
 					break;
@@ -4082,9 +4394,17 @@ void object_compute_node_matrices(
 			else
 			{
 				real_orientation *orientation = &node_orientations[node_stack_index];
+				#ifdef HALO_LINUX
+				short parent_node_index = node_parent;
+#else
 				short parent_node_index = node->parent_node_index;
+#endif
 
+				#ifdef HALO_LINUX
+				match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2929, node_parent!=NONE);
+#else
 				match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2929, node->parent_node_index!=NONE);
+#endif
 				/* port: a parent the model doesn't have is the root (a map's index) */
 				if (!VALID_INDEX(parent_node_index, model_node_count))
 				{
@@ -4110,7 +4430,11 @@ void object_compute_node_matrices(
 				}
 			}
 
+			#ifdef HALO_LINUX
+			next_sibling_node_index = node_next_sibling;
+#else
 			next_sibling_node_index = node->next_sibling_node_index;
+#endif
 
 			/* port: only nodes the model has, and no more than node_stack holds
 			(a map's links, which could go in a loop) */
@@ -4125,11 +4449,19 @@ void object_compute_node_matrices(
 					object_model_nodes_error(object_definition->object.model.index, model);
 				}
 			}
+#ifdef HALO_LINUX
+			if (node_first_child!=NONE)
+			{
+				if (VALID_INDEX(node_first_child, model_node_count) && node_count<MAXIMUM_NODES_PER_MODEL)
+				{
+					node_stack[node_count++] = node_first_child;
+#else
 			if (node->first_child_node_index!=NONE)
 			{
 				if (VALID_INDEX(node->first_child_node_index, model_node_count) && node_count<MAXIMUM_NODES_PER_MODEL)
 				{
 					node_stack[node_count++] = node->first_child_node_index;
+#endif
 				}
 				else
 				{
@@ -4819,6 +5151,9 @@ long object_new(
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
 
 			object_header->type = object_definition->object.type;
+#ifdef HALO_LINUX
+			oit_note_type(object_index, object_header->type);
+#endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
 			
@@ -6711,6 +7046,9 @@ static void objects_hitch_end(unsigned long long lock_wait_before, unsigned long
 }
 #endif
 
+#ifdef HALO_LINUX
+static int objects_prefetch_lines;
+#endif
 void objects_update(
 	void)
 {
@@ -6828,6 +7166,19 @@ void objects_update(
 				objects_scenery_update_divisor = 1;
 		}
 		objects_scenery_update_pass++;
+		{
+			static unsigned long prefetch_seen = (unsigned long)-1;
+
+			if (prefetch_seen != halo_settings_generation)
+			{
+				const char *setting = getenv("HALO_PB_PREFETCH");
+
+				prefetch_seen = halo_settings_generation;
+				objects_prefetch_lines = setting ? atoi(setting) : 0;
+				if (objects_prefetch_lines > 64)
+					objects_prefetch_lines = 64;
+			}
+		}
 	}
 #endif
 #ifdef HALO_LINUX
@@ -6907,6 +7258,28 @@ void objects_update(
 		if (OBJECT_HEADER_LIVE(object_header, i))
 #endif
 		{
+#ifdef HALO_LINUX
+			/* (perf/vita-data-layout probe, HALO_PB_PREFETCH=n lines, default 0
+			off) the next active root's record asked for while this one updates:
+			a hint, nothing read or written */
+			if (objects_prefetch_lines > 0)
+			{
+				struct object_header_datum const *ahead = object_header + 1;
+				short j;
+
+				for (j = i + 1; j < object_header_data->count && j < i + 64; j++, ahead++)
+				{
+					if (ahead->identifier && TEST_FLAG(ahead->flags, _object_header_active_bit) && ahead->datum)
+					{
+						int line;
+
+						for (line = 0; line < objects_prefetch_lines; line++)
+							__builtin_prefetch((char const *)ahead->datum + 32 * line);
+						break;
+					}
+				}
+			}
+#endif
 #ifndef HALO_LINUX
 			if (TEST_FLAG(object_header->flags, _object_header_active_bit) &&
 				!TEST_FLAG(object_header->flags, _object_header_being_created_bit))

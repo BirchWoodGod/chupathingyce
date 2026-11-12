@@ -84,6 +84,24 @@ static boolean data_usable(struct data_array *data, void const *caller);
 void platform_log(const char *format, ...);
 
 /* ---------- globals */
+#ifdef HALO_LINUX
+/* (perf/vita-data-layout) arrays whose new datums are reported (up to
+four): hs_node_gc's tracking of the syntax nodes made since its last walk
+(hs.c), the object iterators' type bitmaps (objects.c) */
+#define DATA_WATCHES 4
+struct data_array *halo_data_watch_arrays[DATA_WATCHES];
+void (*halo_data_watch_news[DATA_WATCHES])(struct data_array *data, long index);
+void halo_data_watch(int slot, struct data_array *data, void (*watch_new)(struct data_array *data, long index))
+{
+	if (slot >= 0 && slot < DATA_WATCHES)
+	{
+		halo_data_watch_news[slot] = watch_new;
+		halo_data_watch_arrays[slot] = data;
+	}
+}
+#define DATA_WATCH_NEW(data, result) do { int watch_; if ((result) != NONE) for (watch_ = 0; watch_ < DATA_WATCHES; watch_++) \
+	if ((data) == halo_data_watch_arrays[watch_] && halo_data_watch_news[watch_]) halo_data_watch_news[watch_]((data), (result)); } while (0)
+#endif
 
 /* ---------- public code */
 
@@ -319,6 +337,9 @@ long datum_new_at_index(
 		}
 	}
 
+#ifdef HALO_LINUX
+	DATA_WATCH_NEW(data, result);
+#endif
 	return result;
 }
 
@@ -440,6 +461,9 @@ long datum_new(
 		data->first_free_absolute_index = absolute_index;
 #endif
 
+#ifdef HALO_LINUX
+	DATA_WATCH_NEW(data, result);
+#endif
 	return result;
 }
 
