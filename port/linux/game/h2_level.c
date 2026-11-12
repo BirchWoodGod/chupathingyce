@@ -15162,18 +15162,34 @@ H2_ALIGN static void model_finish(struct model_made *model)
 	long p, n;
 	float largest = 0.0f;
 
-	for (p = 0; p < model->part_count; p++)
+	/* (its finest level's parts' first - perf/h2-object-lods: the scale as
+	before -, then a coarser one's past it grows it) */
+	for (p = 0; p < 2 * model->part_count; p++)
 	{
-		for (n = 0; n < model->parts[p].vertex_count; n++)
+		struct model_part_made const *part = &model->parts[p % model->part_count];
+		boolean finest = !part->levels || (part->levels & 0x10);
+
+		if (p == model->part_count)
 		{
-			unsigned char *v = model->parts[p].vertices + 32 * n;
+			for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+				;
+		}
+		if (finest != (p < model->part_count))
+			continue;
+		for (n = 0; n < part->vertex_count; n++)
+		{
+			unsigned char *v = part->vertices + 32 * n;
 			float u = fabsf(readf(v + 24)), w = fabsf(readf(v + 28));
 
 			largest = u > largest ? u : largest;
 			largest = w > largest ? w : largest;
 		}
 	}
-	for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+	if (!model->part_count)
+		model->scale = 1.0f;
+	if (model->scale < largest && getenv("HALO_H2_DEBUG_LODS"))
+		platform_log("h2 lods: a model's coarser levels' texture coordinates up to %.1f (its finest's scale %.0f)", largest, model->scale);
+	for (; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
 		;
 	if (getenv("HALO_H2_DEBUG") && model->scale > 4.0f)
 		fprintf(stderr, "h2 level: a model's texture coordinates up to %.1f: scale %.0f\n", largest, model->scale);
