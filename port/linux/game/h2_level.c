@@ -15271,6 +15271,117 @@ H2_ALIGN static void model_level_sections(struct h2_cache *cache, unsigned long 
 	}
 }
 
+/* (perf/h2-object-lods) whether parts from..part_count draw only with
+shaders the model's finest parts draw with - finest_from..finest_end (the
+render model's being added), and those before at its finest level (a
+vehicle's pieces before) - (a coarser
+level's own materials - the weapons' "_lod" atlases - would add shader and
+bitmap tags, moving every tag after them: the objects' tag indices the game
+state and the network carry) */
+H2_ALIGN static boolean model_parts_shaders_known(struct model_made const *model, long finest_from, long finest_end, long from)
+{
+	long k, j;
+
+	for (k = from; k < model->part_count; k++)
+	{
+		for (j = 0; j < finest_end; j++)
+		{
+			unsigned char levels = model->parts[j].levels;
+
+			if ((j >= finest_from || !levels || (levels & 0x10)) && model->parts[j].shader == model->parts[k].shader)
+				break;
+		}
+		if (j == finest_end)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* parts from..part_count let go */
+H2_ALIGN static void model_parts_drop(struct model_made *model, long from)
+{
+	long k;
+
+	for (k = from; k < model->part_count; k++)
+	{
+		free(model->parts[k].vertices);
+		free(model->parts[k].strip);
+		free(model->parts[k].nodes);
+		memset(&model->parts[k], 0, sizeof(model->parts[k]));
+	}
+	if (from < model->part_count)
+		model->part_count = from;
+}
+
+/* (a permutation's sections at this engine's levels, sections[], made) the
+section each level draws: the coarser levels' added by add (FALSE: not
+added, or its parts' shaders not the finest's - then the next finer level's
+drawn), each section's parts range in begin/end (by section index, -1 not
+added); levels of the same section share its parts */
+typedef boolean (*model_level_add_proc)(void *context, short section);
+H2_ALIGN static void model_level_effective(struct model_made *model, short const sections[5], long section_count, long finest_from,
+	long finest_end, long *begin, long *end, unsigned char *tried, model_level_add_proc add, void *context, short effective[5])
+{
+	int c;
+
+	effective[4] = sections[4];
+	for (c = 3; c >= 0; c--)
+	{
+		short section = sections[c];
+		long before;
+
+		effective[c] = effective[c + 1];
+		if (section < 0 || section >= section_count || section == sections[c + 1])
+			continue;
+		if (tried[section])
+		{
+			if (begin[section] >= 0)
+				effective[c] = section;
+			continue;
+		}
+		tried[section] = 1;
+		before = model->part_count;
+		if (add(context, section) && model->part_count > before && model_parts_shaders_known(model, finest_from, finest_end, before))
+		{
+			begin[section] = before;
+			end[section] = model->part_count;
+			effective[c] = section;
+		}
+		else
+			model_parts_drop(model, before);
+	}
+}
+
+/* parts of each level's section (effective) get that level */
+H2_ALIGN static void model_level_mark(struct model_made *model, short const effective[5], long section_count, long const *begin,
+	long const *end)
+{
+	int c;
+	long k;
+
+	for (c = 0; c < 5; c++)
+	{
+		short section = effective[c];
+
+		if (section < 0 || section >= section_count || begin[section] < 0)
+			continue;
+		for (k = begin[section]; k < end[section]; k++)
+			model->parts[k].levels |= (unsigned char)(1 << c);
+	}
+}
+
+/* (after model_level_mark) a part at every level: levels 0 */
+H2_ALIGN static void model_level_normalize(struct model_made *model, long from)
+{
+	long k;
+
+	for (k = from; k < model->part_count; k++)
+	{
+		if (model->parts[k].levels == 0x1F)
+			model->parts[k].levels = 0;
+	}
+}
+
 /* a render model permutation's section at that detail (its L1..L6 section
 indices at 4..0xE), the next higher one that it has */
 H2_ALIGN static short model_lod_section(struct h2_cache *cache, unsigned long permutation)
@@ -15313,6 +15424,47 @@ H2_ALIGN static long variant_permutation_index(struct h2_cache *cache, struct ob
 		}
 	}
 	return 0;
+}
+
+/* (perf/h2-object-lods) a scenery's render model's section added to its
+model: its finest (its bounds the model's), or a coarser level's (the
+model's bounds kept its finest's) */
+struct model_section_adder
+{
+	struct build *build;
+	struct model_made *model;
+	unsigned long render_model, sections;
+	long tag;
+};
+
+H2_ALIGN static boolean model_section_add(struct model_section_adder *a, short section, boolean finest)
+{
+	struct build *build = a->build;
+	struct model_made *model = a->model;
+	struct section s;
+	float radius = model->radius, extent[6];
+	long before = model->part_count;
+
+	if (!section_read(build, a->sections + 0x5C * section + 0x10, &s))
+		return FALSE;
+	memcpy(extent, model->extent, sizeof(extent));
+	s.prt = prt_read(build, a->render_model, section, s.vertex_count, &model->prt_basis, &model->prt_basis_count);
+	if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
+		platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(build->cache, a->tag), section, s.vertex_count);
+	if (render_section_prepare(build, a->render_model, a->sections + 0x5C * section, &s))
+		model_add_section(build, &s, model);
+	section_free(&s);
+	if (!finest)
+	{
+		model->radius = radius;
+		memcpy(model->extent, extent, sizeof(extent));
+	}
+	return model->part_count >= before;
+}
+
+H2_ALIGN static boolean model_section_add_coarser(void *context, short section)
+{
+	return model_section_add(context, section, FALSE);
 }
 
 /* a Halo 2 render model (mode) made a model: each region's first
@@ -15360,22 +15512,35 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 	build->material_shader = shaders;
 	build->material_count = material_count;
 	/* (perf/h2-object-lods) each region's sections at this engine's levels
-	(model_level_sections: its finest model_lod's, as before) and the
-	levels each section is drawn at; its finest sections added first, in
-	the regions' order as before, then the coarser */
+	(model_level_sections: its finest model_lod's, as before): its finest
+	sections added first, in the regions' order as before, then each coarser
+	one (model_level_effective: one drawing with the finest's shaders alone,
+	else the next finer level's drawn there) */
 	{
 		float reduce[5];
 		boolean have_reduce = model_reduce_distances(cache, tag, reduce);
 		short (*level_sections)[5] = calloc((unsigned long)region_count + 1, sizeof(*level_sections));
-		unsigned char *masks = calloc((unsigned long)section_count + 1, 1);
-		int pass, c;
+		long *begin = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		long *end = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		unsigned char *tried = calloc((unsigned long)section_count + 1, 1);
+		struct model_section_adder adder;
+		long finest_end, k;
+		int c;
 
+		adder.build = build;
+		adder.model = &model;
+		adder.render_model = t.address;
+		adder.sections = sections;
+		adder.tag = tag;
 		if (have_reduce)
 			memcpy(model.h2_reduce, reduce, sizeof(model.h2_reduce));
-		for (i = 0; level_sections && masks && i < region_count; i++)
+		for (k = 0; begin && end && k <= section_count; k++)
+			begin[k] = end[k] = -1;
+		for (i = 0; level_sections && begin && end && tried && i < region_count; i++)
 		{
 			long permutation_count;
 			unsigned long permutations, permutation;
+			short section;
 
 			for (c = 0; c < 5; c++)
 				level_sections[i][c] = -1;
@@ -15384,63 +15549,50 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag, stru
 			permutation = permutations +
 				0x10 * (unsigned long)variant_permutation_index(cache, variant, regions + 0x10 * i, permutations, permutation_count, 0x10);
 			model_level_sections(cache, permutation, model_lod() - 1, reduce, reduce, have_reduce, level_sections[i]);
-			level_sections[i][4] = model_lod_section(cache, permutation);
-			for (c = 0; c < 5; c++)
-			{
-				if (level_sections[i][c] < 0 || level_sections[i][c] >= section_count)
-					level_sections[i][c] = level_sections[i][4];
-				if (level_sections[i][c] >= 0 && level_sections[i][c] < section_count)
-					masks[level_sections[i][c]] |= (unsigned char)(1 << c);
-			}
+			section = level_sections[i][4] = model_lod_section(cache, permutation);
+			if (section < 0 || section >= section_count || done[section])
+				continue;
+			done[section] = 1;
+			begin[section] = model.part_count;
+			model_section_add(&adder, section, TRUE);
+			end[section] = model.part_count;
 		}
-		for (pass = 0; level_sections && masks && pass < 2; pass++)
+		finest_end = model.part_count;
+		/* (a PRT model - its vertices' own transfer, prt_read: the first
+		of Halo 2's PRT levels alone, its finest sections' - at one level,
+		its finest, as before) */
+		for (i = 0; level_sections && begin && end && tried && !model.prt_vertices && model_levels_wanted() && i < region_count; i++)
 		{
-			/* (a PRT model - its vertices' own transfer, prt_read: the first
-			of Halo 2's PRT levels alone, its finest sections' - at one
-			level, its finest, as before) */
-			if (pass && model.prt_vertices)
-			{
-				long k;
+			short effective[5];
 
-				for (k = 0; k < model.part_count; k++)
-					model.parts[k].levels = 0;
-				break;
-			}
-			for (i = 0; i < region_count; i++)
-			{
-				for (c = 4; c >= (pass ? 0 : 4); c--)
-				{
-					short section = level_sections[i][c];
-					struct section s;
-					float radius = model.radius, extent[6];
-					long before = model.part_count, k;
+			if (level_sections[i][4] < 0 || level_sections[i][4] >= section_count)
+				continue;
+			model_level_effective(&model, level_sections[i], section_count, 0, finest_end, begin, end, tried, model_section_add_coarser,
+				&adder, effective);
+			model_level_mark(&model, effective, section_count, begin, end);
+		}
+		/* (the finest parts every region's: at every level they are drawn
+		at; a region with no coarser sections, at all) */
+		for (i = 0; level_sections && begin && end && tried && i < region_count; i++)
+		{
+			short section = level_sections[i][4];
 
-					if (section < 0 || section >= section_count || done[section])
-						continue;
-					done[section] = 1;
-					if (!section_read(build, sections + 0x5C * section + 0x10, &s))
-						continue;
-					memcpy(extent, model.extent, sizeof(extent));
-					s.prt = prt_read(build, t.address, section, s.vertex_count, &model.prt_basis, &model.prt_basis_count);
-					if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
-						platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(cache, tag), section, s.vertex_count);
-					if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
-						model_add_section(build, &s, &model);
-					section_free(&s);
-					/* (its levels; a coarser level's alone leaves the model's
-					bounds its finest's: the object's sphere and place as before) */
-					for (k = before; k < model.part_count; k++)
-						model.parts[k].levels = masks[section] == 0x1F ? 0 : masks[section];
-					if (!(masks[section] & 0x10))
-					{
-						model.radius = radius;
-						memcpy(model.extent, extent, sizeof(extent));
-					}
-				}
+			if (section >= 0 && section < section_count && begin[section] >= 0)
+			{
+				for (k = begin[section]; k < end[section]; k++)
+					model.parts[k].levels |= 0x10;
 			}
 		}
+		if (model.prt_vertices || !model_levels_wanted())
+		{
+			for (k = 0; k < model.part_count; k++)
+				model.parts[k].levels = 0;
+		}
+		model_level_normalize(&model, 0);
 		free(level_sections);
-		free(masks);
+		free(begin);
+		free(end);
+		free(tried);
 	}
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
