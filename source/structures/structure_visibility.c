@@ -122,6 +122,9 @@ symbols in this file:
 #include "shaders/shader_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -460,7 +463,7 @@ static void decorator_surfaces_update(
 	decorator_surfaces.surface_count = structure->surfaces.count;
 	decorator_surfaces.any = FALSE;
 	{
-		char const *setting = getenv("HALO_H2_DECORATOR_DISTANCE");
+		char const *setting = HALO_ENV_ONCE("HALO_H2_DECORATOR_DISTANCE");
 		real distance = setting ? (real)atof(setting) : 40.0f;
 
 		decorator_surfaces.distance_squared = distance * distance;
@@ -555,7 +558,7 @@ static boolean structure_visibility_by_pvs(
 #else
 	extern boolean h2_player_physics_level(void);
 
-	return h2_player_physics_level() && !getenv("HALO_H2_PORTALS") && render.cluster_index != NONE;
+	return h2_player_physics_level() && !HALO_ENV_ONCE("HALO_H2_PORTALS") && render.cluster_index != NONE;
 #endif
 }
 #endif
@@ -2499,7 +2502,7 @@ void structure_visibility_compute(
 				long before = render.environment_surface_count;
 
 				structure_visibility_traverse_subclusters(structure);
-				if (getenv("HALO_DEBUG_VISIBILITY"))
+				if (HALO_ENV_ONCE("HALO_DEBUG_VISIBILITY"))
 				{
 					void platform_log(const char *format, ...);
 
@@ -2551,7 +2554,7 @@ void structure_visibility_compute(
 		if (render.environment_surface_count >= MAXIMUM_RENDERED_ENVIRONMENT_SURFACES)
 			structure_visibility_budget_hit = TRUE;
 	}
-	if (getenv("HALO_DEBUG_VISIBILITY"))
+	if (HALO_ENV_ONCE("HALO_DEBUG_VISIBILITY"))
 	{
 		void platform_log(const char *format, ...);
 

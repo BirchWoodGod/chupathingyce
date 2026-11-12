@@ -3933,7 +3933,7 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 	/* (HALO_H2_SCRIPT_INDEX_LOG=1: each function's index in the MCC map's
 	own numbering, once - to find it in the Halo 2 decomp's function table,
 	whose evaluators are annotated with their index) */
-	if (getenv("HALO_H2_SCRIPT_INDEX_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_SCRIPT_INDEX_LOG"))
 	{
 		for (i = 0; i < h2_scripts_globals.count && strcmp(h2_scripts_globals.functions[i].name, name); i++)
 			;
@@ -4969,7 +4969,7 @@ void h2_scripts_update(void)
 	h2_scripts_split_mark(_hs_split_out_of_world);
 	/* (tests, HALO_NAMES_LOG: what the scripts make and destroy, a local
 	game's - a network game's host logs it as it sends it) */
-	if (game_connection() == _game_connection_local && getenv("HALO_NAMES_LOG") && game_time_get() % 15 == 0)
+	if (game_connection() == _game_connection_local && HALO_ENV_ONCE("HALO_NAMES_LOG") && game_time_get() % 15 == 0)
 		network_coop_names_log("local");
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();

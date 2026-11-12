@@ -163,6 +163,9 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "../../steamdl/steam_job.h"
 #include "../../steamdl/steam_plan.h"
 #endif
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* the platform layer's */
 void platform_log(char const *format, ...);
@@ -3366,7 +3369,7 @@ static void h3_scene_keep_ring(void);
 
 static boolean h3_scenes_enabled(void)
 {
-	char const *setting = getenv("HALO_MENU_SCENES");
+	char const *setting = HALO_ENV_ONCE("HALO_MENU_SCENES");
 
 	if (setting && *setting)
 		return strcmp(setting, "0") && _stricmp(setting, "false");
@@ -3626,7 +3629,7 @@ static void h3_prebuild_add(char names[][48], short *count, char const *name, lo
 static void h3_prebuild_update(void)
 {
 	unsigned long scene_packs_map_epoch(void);
-	char const *setting = getenv("HALO_MENU_PREBUILD");
+	char const *setting = HALO_ENV_ONCE("HALO_MENU_PREBUILD");
 	unsigned long long now = vita_host_time_us();
 
 	if ((setting && *setting && (!strcmp(setting, "0") || !_stricmp(setting, "false"))) || !h3_scenes_enabled() ||
@@ -8628,7 +8631,7 @@ static boolean hub_style_is(char const *style)
 
 static boolean hub_row_shown(short index)
 {
-	char const *show_halo3 = getenv("HALO_HUB_SHOW_HALO3");
+	char const *show_halo3 = HALO_ENV_ONCE("HALO_HUB_SHOW_HALO3");
 
 	if (index == 1)
 		return h2_menu_available();

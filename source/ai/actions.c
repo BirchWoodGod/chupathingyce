@@ -250,6 +250,9 @@ symbols in this file:
 #include "units/vehicles.h"
 #ifdef HALO_LINUX
 #include "../../port/linux/game/h2_dialogue.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 #endif
 
 /* (port) the evasion tests' result is a struct path_collision_result
@@ -3009,7 +3012,7 @@ boolean actor_action_handle_lost_contact(
 #endif
 
 #ifdef HALO_LINUX
-	if (getenv("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
+	if (HALO_ENV_ONCE("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
 	{
 		void platform_log(const char *format, ...);
 		struct prop_datum *debug_prop = actor->target.target_prop_index == NONE ? NULL : prop_get(actor->target.target_prop_index);
@@ -3156,7 +3159,7 @@ boolean actor_action_handle_lost_contact(
 		}
 #endif
 #ifdef HALO_LINUX
-		if (!handled && getenv("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
+		if (!handled && HALO_ENV_ONCE("HALO_H2_AI_DEBUG") && game_time_get()%15==0)
 		{
 			void platform_log(const char *format, ...);
 

@@ -3841,7 +3841,7 @@ void unit_animation_start_action(
 			unit->unit.animation.action = (char)action;
 #ifdef HALO_LINUX
 			/* port: (HALO_LOG_UNIT_ANIMATIONS) a player's action and its animation's kind */
-			if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE &&
+			if (HALO_ENV_ONCE("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE &&
 				VALID_INDEX(unit->unit.animation.action_animation.index, animation_graph->animations.count))
 			{
 				struct animation const *played = TAG_BLOCK_GET_ELEMENT(&animation_graph->animations,
@@ -5558,7 +5558,7 @@ short unit_find_nearby_seat(
 						distance = MIN(distance, distance3d(&boarding_entrance, &unit->object.bounding_sphere_center));
 					}
 				}
-				if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
+				if (HALO_ENV_ONCE("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
 				{
 					long occupant_debug = unit_seat_occupant(target_unit_index, seat_index);
 
@@ -5631,7 +5631,7 @@ short unit_find_nearby_seat(
 
 						short boarding_seat_index = unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index);
 
-						if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0 && boarding_seat_index != NONE)
+						if (HALO_ENV_ONCE("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0 && boarding_seat_index != NONE)
 							platform_log("boarding: unit %08lx's nearest boarding seat of seat %d: %d (allowed %d animation %d can enter %d)",
 								(unsigned long)unit_index, (int)seat_index, (int)boarding_seat_index, (int)unit_boarding_allowed(unit_index, occupant_unit_index),
 								(int)unit_has_animation_to_enter_seat(unit_index, target_unit_index, boarding_seat_index),
@@ -5701,7 +5701,7 @@ short unit_find_nearby_seat(
 		parent_seat_index != NULL);
 	*parent_seat_index = best_seat_index;
 #ifdef HALO_LINUX
-	if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
+	if (HALO_ENV_ONCE("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
 		platform_log("boarding: unit %08lx nearby seat of %08lx: state %d seat %d (dead %d, not enterable by players %d, %d seats)",
 			(unsigned long)unit_index, (unsigned long)target_unit_index, (int)best_state, (int)best_seat_index,
 			(int)TEST_FLAG(target_unit->object.damage_flags, _object_dead_bit),
@@ -10449,7 +10449,7 @@ void unit_cause_player_melee_damage_lunge(
 						NONE,
 						NONE,
 						NULL);
-					if (getenv("HALO_LOG_MELEE"))
+					if (HALO_ENV_ONCE("HALO_LOG_MELEE"))
 					{
 						void platform_log(char const *format, ...);
 
@@ -10474,7 +10474,7 @@ void unit_cause_player_melee_damage_lunge(
 			{
 				struct damage_data damage_data;
 
-				if (getenv("HALO_LOG_MELEE"))
+				if (HALO_ENV_ONCE("HALO_LOG_MELEE"))
 				{
 					void platform_log(char const *format, ...);
 
@@ -11698,7 +11698,7 @@ boolean unit_h2_left_weapon_state_change(
 		overlays->left.frame_index = 0;
 	}
 	/* (HALO_LOG_UNIT_ANIMATIONS: a player's) */
-	if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+	if (HALO_ENV_ONCE("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
 	{
 		void platform_log(char const *format, ...);
 
@@ -11828,7 +11828,7 @@ static void unit_h2_legs_apply(
 
 	if (!unit_h2_legs_state(unit->unit.animation.state) || unit->object.parent_object_index != NONE ||
 		unit_definition->object.model.index == NONE || !unit_h2_graph(unit_definition->object.animation_graph.index) ||
-		!(overlays = unit_h2_overlays_get(unit_index, FALSE)) || overlays->legs.index == NONE || getenv("HALO_H2_NO_LEGS"))
+		!(overlays = unit_h2_overlays_get(unit_index, FALSE)) || overlays->legs.index == NONE || HALO_ENV_ONCE("HALO_H2_NO_LEGS"))
 	{
 		return;
 	}
@@ -11949,7 +11949,7 @@ static void unit_h2_overlays_update(
 			overlays->heat.index = animation_choose_random_permutation_internal(TRUE, graph_index, animation_index);
 			overlays->heat.frame_index = 0;
 			overlays->heat_slot = wanted_slot;
-			if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+			if (HALO_ENV_ONCE("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
 			{
 				void platform_log(char const *format, ...);
 
@@ -12821,14 +12821,14 @@ static boolean unit_animation_set_state(
 
 #ifdef HALO_LINUX
 		/* port: (HALO_LOG_UNIT_ANIMATIONS) a state a player's unit enters without an animation */
-		if (animation_index == NONE && getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+		if (animation_index == NONE && HALO_ENV_ONCE("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
 		{
 			void platform_log(char const *format, ...);
 
 			platform_log("unit animation: unit %08lx state %d has none (seat '%s' of %d animations, class '%s' of %d, class slot %d, seat slot %d)",
 				(unsigned long)unit_index, (int)new_state, unit_seat->label, (int)unit_seat->animations.count, weapon_class->label,
 				(int)weapon_class->animations.count, (int)weapon_class_animation_index, (int)unit_seat_animation_index);
-			if (getenv("HALO_LOG_UNIT_ANIMATIONS")[0] == '2')
+			if (HALO_ENV_ONCE("HALO_LOG_UNIT_ANIMATIONS")[0] == '2')
 			{
 				short k;
 
@@ -14290,7 +14290,7 @@ boolean unit_unsuspecting(
 			vector_from_points3d(point, &unit->object.bounding_sphere_center, &direction);
 
 #ifdef HALO_LINUX
-			if (getenv("HALO_LOG_LUNGES"))
+			if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 			{
 				void platform_log(char const *format, ...);
 

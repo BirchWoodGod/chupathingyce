@@ -86,6 +86,9 @@ symbols in this file:
 #include "shaders/shader_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -754,7 +757,7 @@ void weather_plates_draw(void)
 	parameters.viewport[1] = render.camera.viewport_bounds.y0;
 	parameters.viewport[2] = render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0;
 	parameters.viewport[3] = render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0;
-	parameters.debug = getenv("HALO_H2_PLATE_DEBUG") ? atoi(getenv("HALO_H2_PLATE_DEBUG")) : 0;
+	parameters.debug = HALO_ENV_ONCE("HALO_H2_PLATE_DEBUG") ? atoi(HALO_ENV_ONCE("HALO_H2_PLATE_DEBUG")) : 0;
 	halo_weather_plate_pass(&parameters);
 }
 #endif
@@ -1070,7 +1073,7 @@ static void weather_particle_system_render(
 			build_sprites_end(&sprite_data);
 #ifdef HALO_LINUX
 			/* (the census every 300 renders of a type, with HALO_RENDER_PROFILE) */
-			if (census_frames % 300 == 0 && getenv("HALO_RENDER_PROFILE"))
+			if (census_frames % 300 == 0 && HALO_ENV_ONCE("HALO_RENDER_PROFILE"))
 			{
 				void platform_log(const char *format, ...);
 

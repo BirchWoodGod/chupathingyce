@@ -142,6 +142,9 @@ symbols in this file:
 #ifdef HALO_LINUX
 #include "h2_campaign.h" /* port: a Halo 2 campaign level's objects' BSPs */
 #include "h2_rules.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 #endif
 
 /* ---------- constants */
@@ -1277,7 +1280,7 @@ void object_types_place_objects(
 						long made = object_new_from_scenario(scenario_object, scenario_palette);
 
 						/* (HALO_H2_DEBUG: each placement this BSP's load makes, or not) */
-						if (getenv("HALO_H2_DEBUG"))
+						if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 						{
 							extern void platform_log(const char *format, ...);
 
@@ -1288,7 +1291,7 @@ void object_types_place_objects(
 						}
 						objects_garbage_collection();
 					}
-					else if (getenv("HALO_H2_DEBUG") && h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+					else if (HALO_ENV_ONCE("HALO_H2_DEBUG") && h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
 						TEST_FLAG(h2_bsps, global_structure_bsp_index))
 					{
 						extern void platform_log(const char *format, ...);

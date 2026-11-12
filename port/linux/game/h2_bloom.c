@@ -30,6 +30,9 @@ HALO_H2_BLOOM=0: off; 2: the bloom target alone, over black (a debug view).
 #include <string.h>
 
 #include "h2_bloom.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 boolean h2_cinematics_depth_of_field(float *separation, float *near_amount, float *far_amount);
 float h2_cinematics_crossfade(void);
@@ -76,7 +79,7 @@ void h2_bloom_render(void)
 {
 	static long scenario_index = NONE;
 	static boolean level;
-	char const *setting = getenv("HALO_H2_BLOOM");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_BLOOM");
 	float threshold = 0.9f, amount = 0.5f, brightness = 0.5f;
 	struct sky *sky;
 	unsigned char const *override;

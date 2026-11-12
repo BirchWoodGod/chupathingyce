@@ -236,6 +236,9 @@ symbols in this file:
 #include "units/units.h"
 #include "h2_projectiles.h" /* port: Halo 2's tracking, port/linux/game/h2_projectiles.c */
 #ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
+#ifdef HALO_LINUX
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
 #endif
@@ -2084,7 +2087,7 @@ static boolean weapon_trigger_can_fire_again(
 	9/60 (6.67, Vista's 6.66), the plasma pistol's 20 3/60 (20); at this
 	engine's 30 the whole ticks gave Halo 2 Xbox's 7.5, 6 and 15.
 	HALO_H2_FIRE_TICKS_30=1: this engine's own */
-	if (required_ticks > 0.0f && h2_weapon_fields_get(weapon->definition_index) && !getenv("HALO_H2_FIRE_TICKS_30"))
+	if (required_ticks > 0.0f && h2_weapon_fields_get(weapon->definition_index) && !HALO_ENV_ONCE("HALO_H2_FIRE_TICKS_30"))
 	{
 		real sixtieths = (real)ceil(2.0f * TICKS_PER_SECOND / rate_of_fire - 0.001f);
 

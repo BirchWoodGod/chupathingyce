@@ -683,7 +683,7 @@ void sample_lightmap(
 	}
 #endif
 #ifdef HALO_LINUX
-	if (getenv("HALO_H2_SAMPLE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_SAMPLE_LOG"))
 	{
 		static int count;
 
@@ -1913,7 +1913,7 @@ static boolean light_particle_halo2(
 	short k;
 
 	/* (a converted level's scenario is h2\<name>: h2_level.c) */
-	if (!scenario || strncmp(scenario, "h2\\", 3) || getenv("HALO_H2_PARTICLE_LIGHT_OLD"))
+	if (!scenario || strncmp(scenario, "h2\\", 3) || HALO_ENV_ONCE("HALO_H2_PARTICLE_LIGHT_OLD"))
 		return FALSE;
 	light->red = light->green = light->blue = 0.6f;
 	structure = global_structure_bsp_get();

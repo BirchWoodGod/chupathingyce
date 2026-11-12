@@ -68,6 +68,9 @@ symbols in this file:
 #include "rasterizer_xbox.h"
 #include "rasterizer/rasterizer_transparent_geometry.h"
 #include "rasterizer_xbox_water.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* ---------- constants */
 
@@ -1067,7 +1070,7 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	(perf9-runs/NOTES.md). Read live) */
 	{
 		char const *body = vita_h2_water_body;
-		char const *specialized = getenv("HALO_H2_WATER_SPECIALIZED");
+		char const *specialized = HALO_ENV_ONCE("HALO_H2_WATER_SPECIALIZED");
 
 		if (specialized && atoi(specialized) != 0 &&
 			uniforms[0][1] > 0.5f && !(uniforms[2][3] > 0.5f) && uniforms[8][1] > 0.5f)
@@ -1368,7 +1371,7 @@ void rasterizer_water_draw(
 			/* (port) Halo 2's pass: the scene copied first - the copy draws
 			through stage 0, which the ripples take below */
 			h2_pass = TEST_FLAG(water->flags, _shader_transparent_water_h2_pass_bit) &&
-				!getenv("HALO_H2_WATER_PASS_OFF") && h2_water_pass_possible(water) &&
+				!HALO_ENV_ONCE("HALO_H2_WATER_PASS_OFF") && h2_water_pass_possible(water) &&
 				rasterizer_distortion_particles_copy_screen();
 #endif
 			halo_render_subphase_end(52);

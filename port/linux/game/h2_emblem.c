@@ -46,6 +46,9 @@ the decompilation (halo2-decomp, GPL-3.0-or-later):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #undef malloc
 #undef free
@@ -766,7 +769,7 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 
 	h2_emblem_default(emblem);
 	/* (a profile that has chosen none: the settings panel's species) */
-	if (getenv("HALO_H2_PLAYER_SPECIES") && !strcmp(getenv("HALO_H2_PLAYER_SPECIES"), "elite"))
+	if (HALO_ENV_ONCE("HALO_H2_PLAYER_SPECIES") && !strcmp(HALO_ENV_ONCE("HALO_H2_PLAYER_SPECIES"), "elite"))
 		emblem->model = 1;
 	if (profile_index == NONE)
 		return;
@@ -829,7 +832,7 @@ boolean h2_emblem_profile_save_separate(long profile_index, struct h2_emblem con
 void h2_emblem_profile_shown(long profile_index, struct h2_emblem *emblem)
 {
 	/* (tests: HALO_H2_EMBLEM=foreground,background,flags,c0,c1,c2,c3) */
-	char const *test = getenv("HALO_H2_EMBLEM");
+	char const *test = HALO_ENV_ONCE("HALO_H2_EMBLEM");
 	int v[7];
 
 	h2_emblem_profile_get(profile_index, emblem);

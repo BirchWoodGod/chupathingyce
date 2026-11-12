@@ -286,6 +286,9 @@ symbols in this file:
 #include "units/vehicles.h"
 #ifdef HALO_LINUX
 #include "bots.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 #endif
 
 /* port: action_vehicle.c's (no header declares it): network co-op's seats */
@@ -852,7 +855,7 @@ void player_died(
 
 	player = player_get(player_index);
 #ifdef HALO_LINUX
-	if (getenv("HALO_PLAYER_DEATH_LOG"))
+	if (HALO_ENV_ONCE("HALO_PLAYER_DEATH_LOG"))
 		platform_log("player_died: unit %08lx at tick %ld, called from %p %p", (unsigned long)player->unit_index, (long)game_time_get(),
 			__builtin_return_address(0), __builtin_return_address(1));
 #endif
@@ -2090,7 +2093,7 @@ static boolean player_handle_action(
 		long nearby_unit_index;
 
 #ifdef HALO_LINUX
-		if (getenv("HALO_LOG_BOARDING"))
+		if (HALO_ENV_ONCE("HALO_LOG_BOARDING"))
 		{
 			void platform_log(char const *format, ...);
 
@@ -3819,7 +3822,7 @@ static boolean player_handle_weapon_swap(
 						player_network_picked_up(player, player_index, _network_pickup_weapon, weapon_get(taken_index)->definition_index, 0);
 						player_control_unzoom(player->unit_index);
 					}
-					if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_LOG_BOARDING"))
+					if (HALO_ENV_ONCE("HALO_H2_AI_DEBUG") || HALO_ENV_ONCE("HALO_LOG_BOARDING"))
 						platform_log("ally weapon: player %ld took %s from %08lx, gave %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),
 							tag_get_name(object_get(taken_index)->definition_index), (unsigned long)ally_index,
 							tag_get_name(object_get(given)->definition_index));
@@ -4135,7 +4138,7 @@ static void player_examine_nearby_unit(
 	long ally_weapon, player_weapon;
 	real_vector3d to;
 
-	if (!h2_damage_rules() || player->unit_index == NONE || unit_index == player->unit_index || getenv("HALO_H2_NO_ALLY_WEAPONS"))
+	if (!h2_damage_rules() || player->unit_index == NONE || unit_index == player->unit_index || HALO_ENV_ONCE("HALO_H2_NO_ALLY_WEAPONS"))
 		return;
 	unit = unit_get(player->unit_index);
 	ally = unit_get(unit_index);
@@ -4500,7 +4503,7 @@ static void player_examine_nearby_device(
 	unit_get_camera_position(player->unit_index, &camera_position);
 #ifdef HALO_LINUX
 	/* port, debug: HALO_H2_DEVICE_LOG=2 logs each test of a control looked at (the Halo 2 levels' switches) */
-	if (getenv("HALO_H2_DEVICE_LOG") && atoi(getenv("HALO_H2_DEVICE_LOG")) >= 2)
+	if (HALO_ENV_ONCE("HALO_H2_DEVICE_LOG") && atoi(HALO_ENV_ONCE("HALO_H2_DEVICE_LOG")) >= 2)
 		platform_log("device examine: %08lx aimed %d front %d changeable %d (camera %.2f %.2f %.2f aim %.2f %.2f %.2f)", (unsigned long)device_index,
 			(int)fast_vector_intersects_sphere(&camera_position, &unit->unit.aiming_vector, &device->object.bounding_sphere_center, device->object.bounding_sphere_radius),
 			(int)device_frontfacing(device_index, &camera_position, &unit->unit.aiming_vector), (int)device_can_change_position(device_index),

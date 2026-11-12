@@ -12,6 +12,9 @@ a build without them changes nothing.
 #include <stdlib.h>
 
 #include "ark_editor_hook.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 #define ARK_WEAK __attribute__((weak))
 
@@ -21,7 +24,7 @@ boolean ark_editor_enabled(
 #if defined(HALO_VITA) || defined(HALO_ANDROID)
 	return FALSE;
 #else
-	char const *setting = getenv("HALO_EDITOR");
+	char const *setting = HALO_ENV_ONCE("HALO_EDITOR");
 
 	return setting && atoi(setting) != 0;
 #endif

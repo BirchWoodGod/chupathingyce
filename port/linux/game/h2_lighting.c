@@ -17,6 +17,9 @@ Halo 2's lighting on a converted Halo 2 level (h2_lighting.h).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* (render_epoch.c: changes with every map and game state replaced) */
 extern unsigned long halo_map_generation;
@@ -54,7 +57,7 @@ static float setting_real(char const *name, float fallback)
 
 short h2_lighting_tier(void)
 {
-	char const *setting = getenv("HALO_H2_LIGHTING");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_LIGHTING");
 
 	if (setting && !strcmp(setting, "classic"))
 		return _h2_lighting_tier_classic;
@@ -98,7 +101,7 @@ long h2_lighting_lightmap_shift(void)
 
 boolean h2_lighting_incident_directions(void)
 {
-	return h2_lighting_tier() == _h2_lighting_tier_h2 && !getenv("HALO_H2_NO_INCIDENT");
+	return h2_lighting_tier() == _h2_lighting_tier_h2 && !HALO_ENV_ONCE("HALO_H2_NO_INCIDENT");
 }
 
 /* (h2_lighting_encode's settings, read again when the settings change:
@@ -316,7 +319,7 @@ float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long light
 	float *all, *out;
 	boolean cached;
 
-	if (!h2_lighting_incident_directions() || getenv("HALO_H2_NO_INSTANCE_INCIDENT") || !lightmap_group || vertex_count <= 0 ||
+	if (!h2_lighting_incident_directions() || HALO_ENV_ONCE("HALO_H2_NO_INSTANCE_INCIDENT") || !lightmap_group || vertex_count <= 0 ||
 		!h2_cache_block(cache, lightmap_group + 0x50, 12, &ref_count, &refs) || instance < 0 || instance >= ref_count ||
 		!h2_cache_block(cache, lightmap_group + 0x40, 0x38, &bucket_count, &buckets))
 	{
@@ -351,7 +354,7 @@ float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long light
 		}
 		all = bucket_incident(cache, buckets + 0x38 * bucket_index, &bucket_vertices);
 	}
-	if (getenv("HALO_H2_BUCKET_DEBUG"))
+	if (HALO_ENV_ONCE("HALO_H2_BUCKET_DEBUG"))
 		fprintf(stderr, "h2 lighting: instance %ld bucket %d offset %d: %ld of the bucket's %ld vertices\n",
 			instance, bucket_index, offset, vertex_count, bucket_vertices);
 	out = all && offset >= 0 && offset + vertex_count <= bucket_vertices ? malloc(vertex_count * 12) : NULL;
@@ -452,7 +455,7 @@ static boolean h2_lighting_sky_set;
 
 void h2_lighting_object_sky(float const rgb[3])
 {
-	h2_lighting_sky_set = rgb && rgb[0] + rgb[1] + rgb[2] > 0.0f && !getenv("HALO_H2_FIXED_SKY_LIGHT");
+	h2_lighting_sky_set = rgb && rgb[0] + rgb[1] + rgb[2] > 0.0f && !HALO_ENV_ONCE("HALO_H2_FIXED_SKY_LIGHT");
 	if (h2_lighting_sky_set)
 		memcpy(h2_lighting_sky, rgb, sizeof(h2_lighting_sky));
 }

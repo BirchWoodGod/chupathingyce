@@ -451,7 +451,7 @@ static void h2_plasma_live_colour(byte const *map, real time, float out[3])
 	csmemcpy(&colours, map + 42, sizeof(short));
 	csmemcpy(&period, map + 0x30, sizeof(float));
 	csmemcpy(&rate, map + 0x34, sizeof(float));
-	if (shape <= 0 || shape > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
+	if (shape <= 0 || shape > 11 || period <= 0.0f || rate <= 0.0f || HALO_ENV_ONCE("HALO_H2_PLASMA_STILL"))
 		return;
 	/* (every shape by Halo 2's own evaluator and table, the "variable
 	period" ones - 3, 5, 7 - too, as Halo 2 does (function_17c900,
@@ -462,7 +462,7 @@ static void h2_plasma_live_colour(byte const *map, real time, float out[3])
 	real Halo 2's held sword measures ((150,203,249)..(241,182,240) frame to
 	frame, fable-audit h2ref sword_f*). Held at their start before, a still
 	cyan. HALO_H2_PLASMA_VARIABLE_STILL=1: the old start, to compare) */
-	v = (shape & 1) && shape >= 3 && shape <= 7 && getenv("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
+	v = (shape & 1) && shape >= 3 && shape <= 7 && HALO_ENV_ONCE("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
 		h2_periodic_function_evaluate(shape, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	csmemcpy(a, map + 4, sizeof(a));
@@ -484,9 +484,9 @@ static float h2_plasma_live_value(float low, float high, float shape, float peri
 
 	short type = (short)(shape + 0.5f);
 
-	if (type <= 0 || type > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
+	if (type <= 0 || type > 11 || period <= 0.0f || rate <= 0.0f || HALO_ENV_ONCE("HALO_H2_PLASMA_STILL"))
 		return low;
-	v = (type & 1) && type >= 3 && type <= 7 && getenv("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
+	v = (type & 1) && type >= 3 && type <= 7 && HALO_ENV_ONCE("HALO_H2_PLASMA_VARIABLE_STILL") ? 0.0f :
 		h2_periodic_function_evaluate(type, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	return low + (high - low) * v;
@@ -2481,7 +2481,7 @@ void rasterizer_transparent_geometry_group_draw(
 										PS_TEXTUREMODES_NONE);
 									distortion_uniforms[0][0] = (scale > 0.0f && scale < 100.0f ? scale : 5.0f)*halo_distortion_strength();
 									distortion_uniforms[0][1] = halo_distortion_flip();
-									distortion_uniforms[0][2] = getenv("HALO_H2_DISTORTION_DEBUG") ? (float)atoi(getenv("HALO_H2_DISTORTION_DEBUG")) : 0.0f;
+									distortion_uniforms[0][2] = HALO_ENV_ONCE("HALO_H2_DISTORTION_DEBUG") ? (float)atoi(HALO_ENV_ONCE("HALO_H2_DISTORTION_DEBUG")) : 0.0f;
 									distortion_uniforms[0][3] = 0.0f;
 									h2_custom_program(distortion_fragment_source, vita_h2_distortion_body, &distortion_uniforms[0][0], 1);
 								}
@@ -3536,7 +3536,7 @@ void rasterizer_transparent_geometry_group_draw(
 								float plasma_uniforms[4][4];
 								byte const *map0 = (byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 0, struct shader_transparent_chicago_map);
 								byte const *map1 = (byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 1, struct shader_transparent_chicago_map);
-								float debug = getenv("HALO_H2_PLASMA_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_DEBUG")) : 0.0f;
+								float debug = HALO_ENV_ONCE("HALO_H2_PLASMA_DEBUG") ? (float)atoi(HALO_ENV_ONCE("HALO_H2_PLASMA_DEBUG")) : 0.0f;
 								short k;
 
 								csmemset(plasma_uniforms, 0, sizeof(plasma_uniforms));
@@ -3559,7 +3559,7 @@ void rasterizer_transparent_geometry_group_draw(
 									h2_custom_program(h2_plasma_mask_offset_fragment_source, vita_h2_plasma_mask_offset_body, &plasma_uniforms[0][0], 3);
 									/* (the pass's cull state: none - the sword's shell adds both
 									of its sides) */
-									if (!getenv("HALO_H2_PLASMA_CULL_OLD"))
+									if (!HALO_ENV_ONCE("HALO_H2_PLASMA_CULL_OLD"))
 										SetRenderStateSmart(D3DRS_CULLMODE, D3DCULL_NONE);
 								}
 								else
@@ -4156,15 +4156,15 @@ void rasterizer_transparent_geometry_group_draw(
 									weapon, first person and held) */
 									meter_value = group->object_index != NONE && group->object_index != 0 ?
 										weapon_h2_meter_value(group->object_index, (short)(extra[4] | (extra[5] << 8))) : 0.0f;
-									if (getenv("HALO_H2_METER_TEST"))
+									if (HALO_ENV_ONCE("HALO_H2_METER_TEST"))
 									{
 										static long reported;
 
 										if (reported++ < 20)
 											fprintf(stderr, "h2 meter: object %08lx mode %d value %.2f\n", (unsigned long)group->object_index,
 												extra[4] | (extra[5] << 8), meter_value);
-										meter_value = (real)atof(getenv("HALO_H2_METER_TEST"));
-										if (getenv("HALO_H2_METER_NO_Z"))
+										meter_value = (real)atof(HALO_ENV_ONCE("HALO_H2_METER_TEST"));
+										if (HALO_ENV_ONCE("HALO_H2_METER_NO_Z"))
 											SetRenderStateSmart(D3DRS_ZFUNC, D3DCMP_ALWAYS);
 									}
 								}
@@ -4356,7 +4356,7 @@ void rasterizer_transparent_geometry_group_draw(
 							the gradient - h2_weapons.c): the map's colour added where
 							its gradient is at or under the value (alpha test), else
 							nothing - this engine's meter combiner drew none of it */
-							if (h2_meter && !getenv("HALO_H2_METER_COMBINER"))
+							if (h2_meter && !HALO_ENV_ONCE("HALO_H2_METER_COMBINER"))
 							{
 								long reference = (long)(PIN(meter_value, 0.0f, 1.0f) * 255.0f + 0.5f);
 
@@ -4384,7 +4384,7 @@ void rasterizer_transparent_geometry_group_draw(
 							}
 #endif
 							if ((rasterizer_debug_options.debug_meter_shader &&
-								rasterizer_debug_options.transparent_geometry_index) || getenv("HALO_H2_METER_RAW"))
+								rasterizer_debug_options.transparent_geometry_index) || HALO_ENV_ONCE("HALO_H2_METER_RAW"))
 							{
 								csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 								SetTextureStageStateSmart(0, D3DTSS_ALPHAKILL, D3DTALPHAKILL_DISABLE);

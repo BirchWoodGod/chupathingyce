@@ -208,6 +208,9 @@ struct powered_mass_point_definition
 #include "objects_phases.h"
 #ifdef HALO_LINUX
 #include "h2_collision_damage.h" /* port: Halo 2's collision damage of a vehicle */
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 #endif
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
@@ -1241,7 +1244,7 @@ static boolean physics_compute_biped_collision(
 						h2_scale = (force - limits[1]) * (limits[4] - limits[3]) / (limits[2] - limits[1]) + limits[3];
 						h2_scale = PIN(h2_scale, limits[3], limits[4]);
 					}
-					if (getenv("HALO_H2_DAMAGE_LOG"))
+					if (HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG"))
 						platform_log("h2 damage: %08lx runs %08lx down at %.2f wu/s (closing %.2f): force %.2f, scale %.2f",
 							(unsigned long)instance->object_index, (unsigned long)biped_index, body_speed, collision_speed, force, h2_scale);
 				}
@@ -2546,7 +2549,7 @@ void physics_update_with_forces(
 				subtract_vectors3d(&total_torque, &moment, &total_torque);
 				/* (a test's: HALO_H2_VEHICLE_DRY - no water's push or drag on
 				the hull, for measuring on a beach) */
-				if (getenv("HALO_H2_VEHICLE_DRY"))
+				if (HALO_ENV_ONCE("HALO_H2_VEHICLE_DRY"))
 				{
 					real_vector3d water;
 

@@ -127,6 +127,9 @@ symbols in this file:
 #include "units/units.h"
 #include "units/bipeds.h"
 #include "units/dual_wield.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 /* (model_animations.c) */
 void aiming_screen_apply(struct animation const *animation, struct animation_aiming_screen_bounds const *aiming_screen_bounds,
@@ -658,7 +661,7 @@ static void first_person_weapon_draw_hand(
 					/* (port) a Halo 2 biped's overshield in first person
 					(render_objects.c's; its first-person shader the same but
 					for keeping its brightness under the camouflage) */
-					if (unit->object.shield_vitality>1.0f && !getenv("HALO_H2_NO_FP_OVERSHIELD"))
+					if (unit->object.shield_vitality>1.0f && !HALO_ENV_ONCE("HALO_H2_NO_FP_OVERSHIELD"))
 					{
 						extern long h2_bipeds_overshield_shader(long definition_index);
 						extern void h2_bipeds_overshield_colour(float amount, float colour[3]);
@@ -2401,7 +2404,7 @@ static void first_person_weapon_update(
 		/* (port: HALO_FP_ANIM_LOG=1 - the state animation's frame each tick,
 		for the charged and overheated states' looping: the plasma pistol's
 		Halo 2 overcharge, 34 frames looping from its 16th) */
-		if (getenv("HALO_FP_ANIM_LOG") && first_person_weapon->state_animation.index!=NONE)
+		if (HALO_ENV_ONCE("HALO_FP_ANIM_LOG") && first_person_weapon->state_animation.index!=NONE)
 		{
 			struct animation *a= TAG_BLOCK_GET_ELEMENT(&animation_graph_definition_get(FIRST_PERSON_ANIMATIONS(weapon_definition))->animations,
 				first_person_weapon->state_animation.index, struct animation);

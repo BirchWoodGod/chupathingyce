@@ -85,6 +85,9 @@ skin's words' height below the one before.
 shares its guard) */
 #include "network_connection.h"
 #include "halo_ui_pointer.h"
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 char const *h2_maps_directory(void);
 void h2_level_folder_file(char const *file, char *path, long path_size);
@@ -4154,13 +4157,13 @@ without a game: this menu again, at its game select */
 static void h2_menu_lobby_update(void)
 {
 	unsigned long now = system_milliseconds();
-	char const *setting = getenv("HALO_H2_LOBBY");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_LOBBY");
 	boolean pregame = h2_menu_pregame_up();
 	boolean was = h2_menu.lobby;
 
 	h2_menu.lobby = h2_menu_wanted() && h2_menu.returning && pregame && !(setting && !strcmp(setting, "0"));
 	/* (debug: the screen up instead of a lobby, for a game started here) */
-	if (getenv("HALO_H2_DEBUG") && h2_menu_wanted() && h2_menu.returning && main_menu_is_active() && !pregame)
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG") && h2_menu_wanted() && h2_menu.returning && main_menu_is_active() && !pregame)
 	{
 		static char said[128];
 		char const *name = ui_widget_port_active_screen_name();

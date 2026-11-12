@@ -5120,7 +5120,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 	}
 	/* (the log: what this returned before - this engine's strengths
 	weighted by the living) */
-	if (!strcmp(name, "ai_strength") && getenv("HALO_H2_AI_INDEX_LOG"))
+	if (!strcmp(name, "ai_strength") && HALO_ENV_ONCE("HALO_H2_AI_INDEX_LOG"))
 		platform_log("h2 ai index: ai_strength %lx: %.3f (before: %.3f), %d squads, %d living of %d actors (%d placed)", (unsigned long)a[0],
 			members > 0 ? MAX(strength / members, 0.0f) : 0.0f, total > 0 ? old_strength / total : 0.0f, (int)squad_count, (int)total,
 			(int)members, (int)spawned);
@@ -5134,7 +5134,7 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 		result = value_short(total);
 	/* (the log, HALO_H2_AI_INDEX_LOG: every squad count a script asks -
 	what the encounter scripts' waits see; a pacing timeline's evidence) */
-	if (strcmp(name, "ai_strength") && getenv("HALO_H2_AI_INDEX_LOG"))
+	if (strcmp(name, "ai_strength") && HALO_ENV_ONCE("HALO_H2_AI_INDEX_LOG"))
 	{
 		platform_log("h2 ai index: %s %s (%lx, %d squads) -> %d (living %d, placed %d of %d members)", name,
 			squad_count > 0 ? rt.squads[squads[0]].name : "?", (unsigned long)a[0], (int)squad_count,
@@ -8138,7 +8138,7 @@ H2_ALIGN void h2_ai_actor_orders(
 	}
 	if (c->flags & CS_CROUCH)
 		actor->orders.move.stationary_crouch = TRUE;
-	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+	if (HALO_ENV_ONCE("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai: orders of actor %lx: command script %d flags %x, destination %d, path surface %ld, action %d", actor_index,
 			c->script, c->flags, actor->orders.move.destination.destination_type, actor->input.pathfinding_surface_index,
 			actor->state.action);
@@ -8316,7 +8316,7 @@ H2_ALIGN void h2_ai_fire_update(
 		return;
 	h2f_reset();
 	h2f.actors[absolute].valid = FALSE;
-	if (getenv("HALO_H2_FIRE_OLD"))
+	if (HALO_ENV_ONCE("HALO_H2_FIRE_OLD"))
 		return;
 	actor = actor_get(actor_index);
 	if (actor->meta.variant_definition_index == NONE)
@@ -8400,7 +8400,7 @@ H2_ALIGN real const *h2_ai_perception(
 	long count;
 	short status, entry = 0;
 
-	if (!rt.loaded || getenv("HALO_H2_PERCEPTION_OLD"))
+	if (!rt.loaded || HALO_ENV_ONCE("HALO_H2_PERCEPTION_OLD"))
 		return NULL;
 	actor = actor_get(actor_index);
 	if (actor->meta.definition_index == NONE)
@@ -9126,7 +9126,7 @@ H2_ALIGN boolean h2_ai_scary_target_retreat(
 	real_vector3d to_me;
 
 	if (!rt.loaded || actor->meta.definition_index == NONE || actor->target.target_prop_index == NONE ||
-		actor->meta.unit_index == NONE || getenv("HALO_H2_NO_SCARY_RETREAT"))
+		actor->meta.unit_index == NONE || HALO_ENV_ONCE("HALO_H2_NO_SCARY_RETREAT"))
 	{
 		return FALSE;
 	}
@@ -10127,7 +10127,7 @@ H2_ALIGN static boolean deck_walk(long actor_index, struct actor_datum *actor, s
 	actors.c's throttle check halted 01b FAST at 11:22 once) */
 	actor->output.throttle.i = MAX(-1.0f, MIN(1.0f, actor->output.throttle.i));
 	actor->output.throttle.j = MAX(-1.0f, MIN(1.0f, actor->output.throttle.j));
-	if (getenv("HALO_H2_DECK_LOG") && atoi(getenv("HALO_H2_DECK_LOG")) >= 2 && now % 15 == 0)
+	if (HALO_ENV_ONCE("HALO_H2_DECK_LOG") && atoi(HALO_ENV_ONCE("HALO_H2_DECK_LOG")) >= 2 && now % 15 == 0)
 		platform_log("h2 ai: deck: %lx %.2f wu from position %d, throttle %.2f %.2f, speed %.2f wu/s, action %d", (unsigned long)actor_index,
 			distance, (int)rt_deck.links[goal].position, actor->output.throttle.i, actor->output.throttle.j,
 			magnitude3d(&unit->object.translational_velocity) * (real)TICKS_PER_SECOND, (int)actor->state.action);
@@ -12245,7 +12245,7 @@ H2_ALIGN boolean h2_ai_behaviour_enabled(
 	unsigned long bit;
 	short word;
 
-	if (!rt.loaded || behaviour < 0 || behaviour >= 160 || getenv("HALO_H2_NO_STYLES"))
+	if (!rt.loaded || behaviour < 0 || behaviour >= 160 || HALO_ENV_ONCE("HALO_H2_NO_STYLES"))
 		return TRUE;
 	word = (short)(behaviour >> 5);
 	bit = 1UL << (behaviour & 31);
@@ -14754,7 +14754,7 @@ static void activation_watch(void)
 	struct actor_datum *actor;
 	long said_count = 0;
 
-	if (!getenv("HALO_H2_ACTIVATION_LOG"))
+	if (!HALO_ENV_ONCE("HALO_H2_ACTIVATION_LOG"))
 		return;
 	if (game_time_get() < said_level || said_level < 0)
 		memset(said, 0, sizeof(said));
@@ -14805,7 +14805,7 @@ H2_ALIGN void h2_ai_update(
 	activation_watch();
 	/* (tests) HALO_H2_AI_TEST_PLACE="tick:squad,squad;tick:...": those squads
 	placed as ai_place places them, at that tick of the level */
-	if (getenv("HALO_H2_AI_TEST_PLACE"))
+	if (HALO_ENV_ONCE("HALO_H2_AI_TEST_PLACE"))
 	{
 		char const *at = getenv("HALO_H2_AI_TEST_PLACE");
 
@@ -14858,7 +14858,7 @@ H2_ALIGN void h2_ai_update(
 	}
 	/* (tests) HALO_H2_AI_TEST_GOTO="tick:squad": at that tick the first
 	player's unit put 4 wu from the squad's first living actor, facing it */
-	if (getenv("HALO_H2_AI_TEST_GOTO") && atol(getenv("HALO_H2_AI_TEST_GOTO")) == game_time_get())
+	if (HALO_ENV_ONCE("HALO_H2_AI_TEST_GOTO") && atol(HALO_ENV_ONCE("HALO_H2_AI_TEST_GOTO")) == game_time_get())
 	{
 		char const *name = strchr(getenv("HALO_H2_AI_TEST_GOTO"), ':');
 		long players[4];
@@ -14888,7 +14888,7 @@ H2_ALIGN void h2_ai_update(
 	}
 	/* (tests) HALO_H2_AI_TEST_KILL="tick:squad;tick:squad": those squads
 	killed (ai_kill) */
-	if (getenv("HALO_H2_AI_TEST_KILL"))
+	if (HALO_ENV_ONCE("HALO_H2_AI_TEST_KILL"))
 	{
 		char const *at = getenv("HALO_H2_AI_TEST_KILL");
 
@@ -14917,7 +14917,7 @@ H2_ALIGN void h2_ai_update(
 		kills_update();
 	/* (tests) HALO_H2_AI_WATCH="name,name": each named object's index and
 	(a device's) position, every second */
-	if (getenv("HALO_H2_AI_WATCH") && game_time_get() % 30 == 0)
+	if (HALO_ENV_ONCE("HALO_H2_AI_WATCH") && game_time_get() % 30 == 0)
 	{
 		char names[256], *name, *rest;
 
@@ -14962,7 +14962,7 @@ H2_ALIGN void h2_ai_update(
 	/* (tests) HALO_H2_AI_TEST_CAMERA=ticks: every so many ticks the debug
 	camera put on a fighting actor (behind and above it, looking at it) and
 	the next frame saved (shot_ai_<tick>), the AI's screenshots */
-	if (getenv("HALO_H2_AI_TEST_CAMERA") && atol(getenv("HALO_H2_AI_TEST_CAMERA")) > 0 &&
+	if (HALO_ENV_ONCE("HALO_H2_AI_TEST_CAMERA") && atol(HALO_ENV_ONCE("HALO_H2_AI_TEST_CAMERA")) > 0 &&
 		game_time_get() % atol(getenv("HALO_H2_AI_TEST_CAMERA")) == 0)
 	{
 		extern char halo_screenshot_name[64];

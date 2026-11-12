@@ -44,6 +44,9 @@ void h2_load_draw_coarse(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HALO_LINUX
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+#endif
 
 void platform_log(const char *format, ...);
 boolean custom_edition_maps_h2_level(char const *level_name);
@@ -744,7 +747,7 @@ void h2_texture_stream_report(void)
 				one = (one ^ source->base[k]) * 16777619UL;
 			}
 			/* (HALO_H2_STREAM_SUMS=1: each base's own sum, by tag) */
-			if (getenv("HALO_H2_STREAM_SUMS"))
+			if (HALO_ENV_ONCE("HALO_H2_STREAM_SUMS"))
 				platform_log("h2 texture streaming: base %ld tag %08lx at %08lx, %lu bytes: sum %08lx (%s)", i,
 					(unsigned long)source->tag_index, (unsigned long)source->bitmap->pixels_offset, source->base_bytes, one,
 					tag_get_name(source->tag_index));
