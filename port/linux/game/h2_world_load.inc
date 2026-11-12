@@ -1889,6 +1889,34 @@ boolean h2_world_memory_short(void)
 void vita_host_user_ram_census(char *line, unsigned long size);
 #endif
 
+void h2_scripts_structure_bsp_switching(void);
+boolean h2_menu_level_textures_release(void);
+unsigned long platform_contiguous_side_usage(unsigned long *blocks);
+
+/* (scenario.c) a structure BSP refused for memory at a switch: what the play
+can do without for a moment let go before it is tried again - the level's
+pause menu textures (made again as the level plays on), the scripts' map
+pieces (read again as needed); said with what it gave. The shader
+compiler's heap cannot be: its compiler is never released (vita_gxm.c: a
+release then a compile faulted). The bytes let go (0: nothing) */
+unsigned long h2_world_switch_reclaim(void)
+{
+	unsigned long side_before = platform_contiguous_side_usage(NULL), side_after;
+	unsigned long heap_before = 0, heap_after = 0, capacity = 0, side_freed, heap_freed;
+	boolean menu;
+
+	platform_heap_usage(&heap_before, &capacity);
+	h2_scripts_structure_bsp_switching();
+	menu = h2_menu_level_textures_release();
+	side_after = platform_contiguous_side_usage(NULL);
+	platform_heap_usage(&heap_after, &capacity);
+	side_freed = side_before > side_after ? side_before - side_after : 0;
+	heap_freed = heap_before > heap_after ? heap_before - heap_after : 0;
+	platform_log("bsp switch: memory let go to try again: the pause menu's textures %s (%lu KB of side blocks), the C heap %lu KB",
+		menu ? "let go (made again as the level plays on)" : "kept", side_freed / 1024, heap_freed / 1024);
+	return side_freed + heap_freed ? side_freed + heap_freed : (unsigned long)menu;
+}
+
 /* (scenario.c) a structure BSP switch's memory as it begins and ends: the C
 heap, the builder's heap, the level's map's pieces the scripts' open holds
 and, on the Vita, the user RAM's census - what a switch the play's memory

@@ -956,6 +956,19 @@ void h2_menu_map_unloaded(void)
 	}
 }
 
+/* (h2_world_load.inc, a structure BSP switch refused for memory, before it
+is tried again) the level's pause menu textures let go - 4.8 MB of user RAM
+on Cairo (the side blocks) - unless the pause is up: made again from the
+map as the level plays on (h2_menu_level_textures_update, the next
+frames), the same textures. TRUE if they were let go */
+boolean h2_menu_level_textures_release(void)
+{
+	if (h2_menu.pause || !h2_menu_level.count || h2_menu_scene())
+		return FALSE;
+	h2_menu_map_unloaded();
+	return TRUE;
+}
+
 /* ---- drawing */
 
 /* (the screen being drawn: its elements' own animations - Halo 2's

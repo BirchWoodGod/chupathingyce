@@ -1421,6 +1421,7 @@ static unsigned long packed_bsp_generation = ~0UL;
 static volatile int packed_bsp_lock;
 static void *packed_bsp_level_allocation[4];
 static int packed_bsp_level_block[4];
+static unsigned long packed_bsp_level_bytes[4];
 static void *packed_bsp_arena_allocation;
 static struct collision_bsp_packed_node *packed_bsp_arena;
 static long packed_bsp_arena_used;
@@ -1974,6 +1975,7 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 				;
 			packed_bsp_level_allocation[free_index] = allocation;
 			packed_bsp_level_block[free_index] = allocation_block;
+			packed_bsp_level_bytes[free_index] = (unsigned long)node_count * sizeof(*nodes) + 32 + flat_size + 32;
 			platform_log("collision: the level's bsp packed (%ld nodes, %ld KB; HALO_PACKED_BSP=0 off)",
 				node_count, (long)(node_count * (long)sizeof(*nodes) / 1024));
 		}
@@ -2133,6 +2135,48 @@ void const *collision_bsp_packed_lookup(void const *bsp3d)
 			break;
 	}
 	return NULL;
+}
+
+/* (scenario.c, a structure BSP switch: the old BSP let go, before the next
+one is read) every packed and flattened copy let go - the level's BSPs' (a
+block each, 1955 KB for Cairo's BSP 0: kept through the level, all four
+slots filled by Cairo's BSP 4, while the switch's world read had 4 MB of
+user RAM - the dev Vita's Quality run, Nov 11) and the models' (their arena
+kept, filled again); the loaded BSP and the models are packed again as the
+tick first tests them, as after a new map. Nothing walks them now: the tick
+is in the switch or between ticks, the frame's render waited for */
+void collision_bsp_packed_structure_bsp_released(void)
+{
+	unsigned long freed = 0;
+	long index, level_copies = 0;
+
+	if (__atomic_exchange_n(&packed_bsp_lock, 1, __ATOMIC_ACQUIRE))
+		return;
+	/* (every lookup misses from here: collision_bsp_packed_nodes' reset
+	finds nothing more to free) */
+	__atomic_store_n(&packed_bsp_generation, ~0UL, __ATOMIC_RELEASE);
+	for (index = 0; index < PACKED_BSP_SLOTS; index++)
+		__atomic_store_n(&packed_bsp_slots[index].bsp, NULL, __ATOMIC_RELEASE);
+	for (index = 0; index < (long)NUMBEROF(packed_bsp_level_allocation); index++)
+	{
+		if (packed_bsp_level_allocation[index])
+		{
+			packed_memory_free(packed_bsp_level_allocation[index], packed_bsp_level_block[index]);
+			freed += packed_bsp_level_bytes[index];
+			level_copies++;
+		}
+		packed_bsp_level_allocation[index] = NULL;
+		packed_bsp_level_block[index] = -1;
+		packed_bsp_level_bytes[index] = 0;
+	}
+	packed_bsp_arena_used = 0;
+	packed_bsp_count = packed_bsp_nodes = 0;
+	flat_model_arena_used = 0;
+	flat_count = flat_surfaces = flat_bytes = flat_left_out = 0;
+	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
+	if (level_copies)
+		platform_log("collision: the structure bsps' packed and flat copies let go for the switch (%ld, %lu KB)", level_copies,
+			freed / 1024);
 }
 
 int collision_bsp_packed_mode(void)
