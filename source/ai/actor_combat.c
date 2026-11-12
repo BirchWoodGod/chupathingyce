@@ -2636,6 +2636,21 @@ void actor_combat_update(
 	}
 
 	actor_debug_info->firing_decision = firing_decision;
+#ifdef HALO_LINUX
+	/* (port, HALO_AI_FIRE_LOG=1: a scripted shooter's - a manual target
+	point's - firing decision each tick) */
+	{
+		static int fire_log = -1;
+
+		if (fire_log < 0)
+			fire_log = getenv("HALO_AI_FIRE_LOG") != NULL;
+		if (fire_log && actor->orders.combat.shoot_at_target && actor->orders.combat.use_manual_target_point)
+			platform_log("ai fire: tick %ld actor %08lx decision %d fire state %d timer %d target type %d trigger delay %d",
+				(long)game_time_get(), (unsigned long)actor_index, (int)firing_decision, (int)actor->control.fire_state,
+				(int)actor->control.fire_state_timer, (int)actor->control.current_fire_target_type,
+				(int)actor->control.trigger_delay_timer);
+	}
+#endif
 
 	return;
 }
