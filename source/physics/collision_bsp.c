@@ -157,7 +157,7 @@ struct collision_flat_surfaces
 
 static struct collision_flat_surfaces const *collision_bsp_flat_lookup(
 	struct collision_bsp const *bsp);
-static int collision_flat_mode(void);
+static __inline__ __attribute__((always_inline)) int collision_flat_mode(void);
 
 static __inline__ struct collision_flat_surface const *collision_flat_surface_get(
 	struct collision_flat_surfaces const *flat,
@@ -307,7 +307,7 @@ typedef char collision_bsp_test_vector_context_size_assert[
 #ifdef HALO_LINUX
 static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	struct collision_bsp const *bsp);
-static int packed_bsp_mode(void);
+static __inline__ __attribute__((always_inline)) int packed_bsp_mode(void);
 #include <string.h>
 #include "render_epoch.h"
 void platform_log(const char *format, ...);
@@ -1479,7 +1479,7 @@ static void packed_memory_free(void *memory, int uid)
 
 extern int halo_line_ab_off;
 
-static int packed_bsp_mode(void)
+static __inline__ __attribute__((always_inline)) int packed_bsp_mode(void)
 {
 	if ((halo_line_ab_off & 1) && halo_epoch_mutator_alone_inline())
 		return 0;
@@ -1677,7 +1677,7 @@ tag's blocks, 1 the flat surfaces and the pill walks on the packed nodes, 2
 both, compared; HALO_NATIVE_TICK=0 off) */
 #include "native_switch.h"
 
-static int collision_flat_mode(void)
+static __inline__ __attribute__((always_inline)) int collision_flat_mode(void)
 {
 	static int mode = -1;
 	static unsigned long seen;
