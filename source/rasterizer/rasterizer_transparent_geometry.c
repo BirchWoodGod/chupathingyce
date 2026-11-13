@@ -538,9 +538,22 @@ void rasterizer_sort_external(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (the HALO_TG_DUMP diagnostic's frame count: the transparent passes drawn) */
+static long rasterizer_tg_frames;
+static long rasterizer_frame_index_for_dump(void)
+{
+	return rasterizer_tg_frames;
+}
+#endif
+
 void rasterizer_transparent_geometry_draw(
 	boolean water)
 {
+#ifdef HALO_LINUX
+	if (!water)
+		rasterizer_tg_frames++;
+#endif
 	long profile = water
 		? _rasterizer_profile_water
 		: _rasterizer_profile_queued_transparents;
@@ -633,6 +646,29 @@ void rasterizer_transparent_geometry_draw(
 			}
 
 #ifdef HALO_LINUX
+			{
+				/* (diagnostic) HALO_TG_DUMP=N: every group of frame N (and each
+				300th after) logged - its shader type, object and its tag */
+				static long dump_at = -2, frame_seen;
+				extern void *object_try_and_get_and_verify_type(long object_index, unsigned long valid_type_flags);
+				extern char *tag_get_name(long tag_index);
+				void platform_log(const char *format, ...);
+
+				if (dump_at == -2)
+					dump_at = getenv("HALO_TG_DUMP") ? atol(getenv("HALO_TG_DUMP")) : -1;
+				if (dump_at > 0 && !water && rasterizer_frame_index_for_dump() >= dump_at &&
+					(rasterizer_frame_index_for_dump() - dump_at) % 300 == 0)
+				{
+					long const *object = group->object_index != NONE ?
+						(long const *)object_try_and_get_and_verify_type(group->object_index, 0xFFFFFFFFUL) : NULL;
+
+					platform_log("tg dump frame %ld: group %ld type %d object %s centre-z %.2f flags %lx",
+						rasterizer_frame_index_for_dump(), (long)transparent_geometry_group_index,
+						group->shader ? (int)group->shader->base.type : -1,
+						object ? tag_get_name(object[0]) : "-", group->z_sort, (unsigned long)group->geometry_flags);
+				}
+				(void)frame_seen;
+			}
 			{
 				/* (HALO_FILL_STATS: the group's draws by its shader's type,
 				with an object - a model's transparent part - or without -

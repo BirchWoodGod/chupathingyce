@@ -850,6 +850,9 @@ static unsigned long long decal_split_us[3];
 static unsigned long decal_split_calls, decal_split_frames;
 #define DECAL_SPLIT_NOW() (decal_split_enabled > 0 ? vita_host_time_us() : 0)
 
+/* (the sort memo's, decal_sort_cluster) */
+static unsigned long decal_sort_memo_hits, decal_sort_memo_misses;
+
 void halo_decal_stats_frame(void)
 {
 	static int enabled = -1;
@@ -874,8 +877,10 @@ void halo_decal_stats_frame(void)
 	}
 	if (enabled && ++decal_stats_frames % 300 == 0)
 	{
-		platform_log("decals: %.1f decals and %.1f draws a frame; %.1f left out by the stack cap", decal_stats_decals / 300.0,
-			decal_stats_draws / 300.0, decal_stack_dropped / 300.0);
+		platform_log("decals: %.1f decals and %.1f draws a frame; %.1f left out by the stack cap; cluster orders %.1f kept, %.1f sorted",
+			decal_stats_decals / 300.0, decal_stats_draws / 300.0, decal_stack_dropped / 300.0,
+			decal_sort_memo_hits / 300.0, decal_sort_memo_misses / 300.0);
+		decal_sort_memo_hits = decal_sort_memo_misses = 0;
 		decal_stats_decals = decal_stats_draws = 0;
 		decal_stack_dropped = 0;
 	}
@@ -1082,7 +1087,127 @@ static int decal_drawlog_diagnostic(void)
 	return setting;
 }
 
-static long decal_sort_cluster(long decal_index)
+/* (perf/zan-render) a cluster's batch order remembered by its layer and
+cluster: the order is the sort's of the entries' keys alone (decal_sort_before:
+key, then list place), so the same keys in the same list order sort the same
+- then the order kept is taken again instead of sorting (Zanzibar's gate view:
+~75 cluster lists a frame, most the same as the frame before). The keys are
+compared in full. HALO_DECAL_SORT_MEMO=0: sorted every time, as before */
+enum { DECAL_SORT_MEMO_SLOTS = 512, DECAL_SORT_MEMO_PROBES = 8 };
+struct decal_sort_memo
+{
+	long tag;       /* layer << 16 | cluster, + 1; 0 a free slot */
+	long count, capacity;
+	long *keys;     /* count x 4 */
+	short *order;   /* the sorted entries' list places */
+};
+static struct decal_sort_memo decal_sort_memos[DECAL_SORT_MEMO_SLOTS];
+
+static int decal_sort_memo_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int enabled = 1;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_DECAL_SORT_MEMO");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+
+static struct decal_sort_memo *decal_sort_memo_slot(short cluster_index)
+{
+	long tag = (((long)local_layer << 16) | (cluster_index & 0xFFFF)) + 1;
+	unsigned long slot = ((unsigned long)tag * 2654435761UL >> 7) % DECAL_SORT_MEMO_SLOTS;
+	long probe;
+
+	for (probe = 0; probe < DECAL_SORT_MEMO_PROBES; probe++, slot = (slot + 1) % DECAL_SORT_MEMO_SLOTS)
+	{
+		if (decal_sort_memos[slot].tag == tag)
+			return &decal_sort_memos[slot];
+		if (!decal_sort_memos[slot].tag)
+		{
+			decal_sort_memos[slot].tag = tag;
+			decal_sort_memos[slot].count = 0;
+			return &decal_sort_memos[slot];
+		}
+	}
+	return NULL;
+}
+
+/* the entries put in the order remembered for them: FALSE when their keys
+are not the ones it was for */
+static boolean decal_sort_memo_apply(struct decal_sort_memo const *memo, struct decal_sort_entry *entries, long count)
+{
+	long index;
+
+	if (!memo || memo->count != count)
+		return FALSE;
+	for (index = 0; index < count; index++)
+	{
+		long const *key = &memo->keys[4 * index];
+
+		if (key[0] != entries[index].key[0] || key[1] != entries[index].key[1] ||
+			key[2] != entries[index].key[2] || key[3] != entries[index].key[3])
+		{
+			return FALSE;
+		}
+	}
+	for (index = 0; index < count; index++)
+		decal_sort_scratch[index] = entries[memo->order[index]];
+	memcpy(entries, decal_sort_scratch, count * sizeof(entries[0]));
+	return TRUE;
+}
+
+/* (before the sort) the keys; (after) the order */
+static boolean decal_sort_memo_keys(struct decal_sort_memo *memo, struct decal_sort_entry const *entries, long count)
+{
+	long index;
+
+	if (!memo)
+		return FALSE;
+	if (count > memo->capacity)
+	{
+		long *keys = (long *)realloc(memo->keys, count * 4 * sizeof(long));
+		short *order;
+
+		if (keys)
+			memo->keys = keys;
+		order = keys ? (short *)realloc(memo->order, count * sizeof(short)) : NULL;
+		if (order)
+			memo->order = order;
+		if (!keys || !order)
+		{
+			memo->count = 0;
+			return FALSE;
+		}
+		memo->capacity = count;
+	}
+	for (index = 0; index < count; index++)
+	{
+		memo->keys[4 * index] = entries[index].key[0];
+		memo->keys[4 * index + 1] = entries[index].key[1];
+		memo->keys[4 * index + 2] = entries[index].key[2];
+		memo->keys[4 * index + 3] = entries[index].key[3];
+	}
+	memo->count = 0;
+	return TRUE;
+}
+
+static void decal_sort_memo_order(struct decal_sort_memo *memo, struct decal_sort_entry const *entries, long count)
+{
+	long index;
+
+	for (index = 0; index < count; index++)
+		memo->order[index] = (short)entries[index].order;
+	memo->count = count;
+}
+
+static long decal_sort_cluster(long decal_index, short cluster_index)
 {
 	static int enabled = -1;
 	long count = 0;
@@ -1118,7 +1243,24 @@ static long decal_sort_cluster(long decal_index)
 	if (count > 1)
 		count = decal_stack_cap(count);
 	if (count > 1)
-		decal_sort_entries(decal_sorted, count);
+	{
+		/* (not with the stack cap: it leaves entries out) */
+		struct decal_sort_memo *memo = decal_sort_memo_enabled() && decal_stack_cap_value <= 0 ?
+			decal_sort_memo_slot(cluster_index) : NULL;
+
+		if (decal_sort_memo_apply(memo, decal_sorted, count))
+			decal_sort_memo_hits++;
+		else
+		{
+			boolean keep = decal_sort_memo_keys(memo, decal_sorted, count);
+
+			decal_sort_entries(decal_sorted, count);
+			if (keep)
+				decal_sort_memo_order(memo, decal_sorted, count);
+			if (memo)
+				decal_sort_memo_misses++;
+		}
+	}
 	return count;
 }
 
@@ -1169,6 +1311,26 @@ static int decal_batch_clusters_enabled(void)
 	if (settings_seen != halo_settings_generation)
 	{
 		const char *setting = getenv("HALO_DECAL_BATCH_CLUSTERS");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+
+void halo_cache_lock_acquire_at(const char *site, void *caller);
+void halo_cache_lock_release(void);
+
+/* (port) HALO_DECAL_LOCK_ONCE (default 1): _rasterizer_decals_draw's lock */
+static int decal_lock_once_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int enabled = 1;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_DECAL_LOCK_ONCE");
 
 		settings_seen = halo_settings_generation;
 		enabled = !setting || !*setting || atoi(setting) != 0;
@@ -1234,10 +1396,19 @@ void _rasterizer_decals_draw(
 #ifdef HALO_LINUX
 	unsigned long long split_at = decal_index != NONE ? DECAL_SPLIT_NOW() : 0;
 	unsigned long long split_draws = decal_split_us[2];
+	/* (perf/zan-render) the cache lock held over the cluster's decals, its
+	vertex cache's addresses read under it (lruv_block_get_address took and
+	let go the lock for each decal: Zanzibar's gate view ~490 a frame) - and
+	each decal's vertices copied while the tick cannot purge its block.
+	HALO_DECAL_LOCK_ONCE=0: a lock a decal, as before */
+	boolean lock_held = decal_index != NONE && decal_lock_once_enabled();
+
+	if (lock_held)
+		halo_cache_lock_acquire_at(__func__, __builtin_return_address(0));
 
 	decal_split_calls++;
 	/* the cluster's decals in batch order (decal_sort_cluster) */
-	decal_sorted_count = decal_sort_cluster(decal_index);
+	decal_sorted_count = decal_sort_cluster(decal_index, cluster_index);
 	decal_sorted_cursor = 0;
 	if (decal_sorted_count > 0)
 		decal_index = decal_sorted[0].decal_index;
@@ -1284,7 +1455,8 @@ void _rasterizer_decals_draw(
 			material[0] = framebuffer_blend_function;
 			material[1] = shader->map.index;
 			material[2] = (char)decal->bitmap_index;
-			if (decal_batch_open && memcmp(material, decal_batch_material, sizeof(material)) != 0)
+			if (decal_batch_open && (material[0] != decal_batch_material[0] || material[1] != decal_batch_material[1] ||
+				material[2] != decal_batch_material[2]))
 			{
 				decal_batch_flush();
 				decal_batch_open = FALSE;
@@ -1386,7 +1558,12 @@ void _rasterizer_decals_draw(
 				rasterizer_frame_statistics.decal_texture_change_count++;
 		}
 
+#ifdef HALO_LINUX
+		vertex_data_offset = (unsigned long)(lock_held ? lruv_block_get_address_held(local_vertex_cache, decal_index) :
+			lruv_block_get_address(local_vertex_cache, decal_index));
+#else
 		vertex_data_offset = (unsigned long)lruv_block_get_address(local_vertex_cache, decal_index);
+#endif
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 		/* (port: the native renderer's merged passes - a decal drawn between
 		the lightmap and diffuse passes marks the surfaces its quads' sphere
@@ -1595,6 +1772,8 @@ void _rasterizer_decals_draw(
 		decal_batch_flush();
 		decal_batch_open = FALSE;
 	}
+	if (lock_held)
+		halo_cache_lock_release();
 	/* (the loop's time less the draws made in it) */
 	if (split_at)
 		decal_split_us[1] += vita_host_time_us() - split_at - (decal_split_us[2] - split_draws);
