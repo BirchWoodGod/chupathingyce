@@ -11871,13 +11871,21 @@ static void unit_h2_overlays_update(
 	struct unit_datum *unit = unit_get(unit_index);
 	long graph_index = unit_definition_get(unit->definition_index)->object.animation_graph.index;
 	struct unit_h2_overlays *overlays = unit_h2_overlays_get(unit_index, FALSE);
-	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL);
-	long weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
-	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	struct animation_graph_weapon_type *weapon_type;
+	long weapon_index;
+	struct weapon_datum *weapon;
 	short wanted_slot = NONE;
 
-	/* (not a made Halo 2 level's player: nothing kept for it) */
-	if (!overlays && (!weapon_type || !unit_h2_graph(graph_index)))
+	/* (not a made Halo 2 level's player: nothing kept for it) (perf/ce-floor-2:
+	the graph's test before the weapon type's walk and the weapon's lookups -
+	every unit, every tick, on Halo CE's levels; the same answer, those are
+	reads) */
+	if (!overlays && !unit_h2_graph(graph_index))
+		return;
+	weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL);
+	weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
+	weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	if (!overlays && !weapon_type)
 		return;
 	if (!overlays && !(overlays = unit_h2_overlays_get(unit_index, TRUE)))
 		return;
@@ -12105,14 +12113,18 @@ __attribute__((noinline)) static void unit_h2_overlays_apply(
 {
 	struct unit_datum *unit = unit_get(unit_index);
 	struct animation_graph_unit_seat *seat;
-	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, &seat, NULL);
+	struct animation_graph_weapon_type *weapon_type;
 	struct unit_h2_overlays *overlays;
 	short animation_index;
 
 	/* (a made Halo 2 level's player graphs alone: no other graph's slots
-	are read, a Custom Edition map's unused seat slot whatever it holds) */
-	if (!weapon_type || !unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index) ||
-		HALO_ENV_ONCE("HALO_H2_NO_OVERLAYS"))
+	are read, a Custom Edition map's unused seat slot whatever it holds)
+	(perf/ce-floor-2: the graph's test before the weapon type's walk - the
+	same answer, the walk reads only) */
+	if (!unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index))
+		return;
+	weapon_type = unit_h2_weapon_type_get(unit_index, NULL, &seat, NULL);
+	if (!weapon_type || HALO_ENV_ONCE("HALO_H2_NO_OVERLAYS"))
 	{
 		return;
 	}
