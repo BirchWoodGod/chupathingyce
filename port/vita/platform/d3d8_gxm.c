@@ -3076,6 +3076,9 @@ typedef char pixel_shader_key_size_assert[sizeof(struct nv2a_pixel_shader_key) %
 
 /* (the phase of the record whose program is being made: worker_build_record) */
 static int fragment_shader_phase = -1;
+/* (the render phase of the record the worker executes: gxm-null's scene
+census, HALO_SCENE_DUMP) */
+int halo_execute_phase = -1;
 static unsigned long fragment_shader_get(const struct nv2a_pixel_shader_key *key)
 {
 	struct fragment_entry *last = fragment_last;
@@ -5475,6 +5478,7 @@ static void execute_draw(struct render_command *command)
 		stats.neutral_alpha_tests++;
 	/* (the phase a new program is named with: HALO_SHADER_COLLECT) */
 	fragment_shader_phase = command->phase;
+	halo_execute_phase = command->phase;
 	if (draw->blend)
 		blend_passes = blend_constant_plan(draw->blend_source, draw->blend_destination, draw->blend_operation,
 			draw->color_write, draw->blend_color, &blend_plan);

@@ -1363,6 +1363,27 @@ static struct
 	unsigned long display_midframe_scenes, layer_scenes;
 } scenes;
 
+/* HALO_SCENE_DUMP=1 (with HALO_GPU_STATS): the scenes of one frame in 300,
+in order - target (id, size, depth), draws and clears, the render phase of
+its first draw, whether it waits for the scenes before it (the census of
+the frame's scene and target switches) */
+extern int halo_execute_phase;
+static struct { unsigned long color, depth; unsigned int draws, clears; int phase, wait; } scene_list[96];
+static unsigned int scene_list_count;
+
+static void scene_list_add(unsigned long color, unsigned long depth, int wait)
+{
+	if (scene_list_count < sizeof(scene_list) / sizeof(scene_list[0]))
+	{
+		scene_list[scene_list_count].color = color;
+		scene_list[scene_list_count].depth = depth;
+		scene_list[scene_list_count].draws = scene_list[scene_list_count].clears = 0;
+		scene_list[scene_list_count].phase = -1;
+		scene_list[scene_list_count].wait = wait;
+	}
+	scene_list_count++;
+}
+
 /* the display as the interface's target (vita_gxm.c DISPLAY_TARGET) */
 #define DISPLAY_TARGET (MAXIMUM_TARGETS + 1)
 
@@ -1400,6 +1421,7 @@ static void scene_ensure(void)
 		else
 			scenes.display_midframe_scenes++;
 		scenes.scene_serial++;
+		scene_list_add(DISPLAY_TARGET, 0, scene_dependency_needed(0));
 		if (scene_dependency_needed(0))
 		{
 			scenes.wait_serial = scenes.scene_serial;
@@ -1429,6 +1451,7 @@ static void scene_ensure(void)
 		goto done;
 	scenes.scenes++;
 	scenes.scene_serial++;
+	scene_list_add(null.color_target, null.depth_target, scene_dependency_needed(0));
 	if (scene_dependency_needed(0))
 	{
 		scenes.wait_serial = scenes.scene_serial;
@@ -1460,6 +1483,35 @@ static void scenes_present(unsigned long color_target)
 	scenes.presented_target = color_target;
 	if (null.interface_active)
 		scenes.interface_frames++;
+	{
+		static int dump = -1;
+
+		if (dump < 0)
+			dump = getenv("HALO_SCENE_DUMP") && atoi(getenv("HALO_SCENE_DUMP"));
+		if (dump && scenes.frames == 150)
+		{
+			extern const char *halo_render_phase_names[64];
+			char line[4096];
+			unsigned int index, used = 0;
+
+			for (index = 0; index < scene_list_count && index < sizeof(scene_list) / sizeof(scene_list[0]) &&
+				used < sizeof(line) - 128; index++)
+			{
+				unsigned long color = scene_list[index].color;
+				int phase = scene_list[index].phase;
+
+				used += (unsigned int)snprintf(line + used, sizeof(line) - used, " | %u:%s%lu %ux%u%s d%u c%u %s", index,
+					scene_list[index].wait ? "W " : "", color,
+					color && color <= MAXIMUM_TARGETS ? null_targets[color].width : 0,
+					color && color <= MAXIMUM_TARGETS ? null_targets[color].height : 0,
+					scene_list[index].depth ? "+z" : "", scene_list[index].draws, scene_list[index].clears,
+					phase >= 0 && phase < 64 && halo_render_phase_names[phase] ? halo_render_phase_names[phase] : "-");
+			}
+			platform_log("gxm-null scene list (one frame: %u scenes; W waits, target id size, d draws c clears, first draw's phase):%s",
+				scene_list_count, line);
+		}
+	}
+	scene_list_count = 0;
 	null.interface_active = 0;
 	null.interface_layer = 0;
 	if (++scenes.frames == 300)
@@ -1982,6 +2034,12 @@ void vgxm_draw(const struct vgxm_draw *draw)
 	null.scene_draws++;
 	null_gpu.frame_draws++;
 	scene_ensure();
+	if (scene_list_count && scene_list_count <= sizeof(scene_list) / sizeof(scene_list[0]))
+	{
+		scene_list[scene_list_count - 1].draws++;
+		if (scene_list[scene_list_count - 1].phase < 0)
+			scene_list[scene_list_count - 1].phase = halo_execute_phase;
+	}
 	if (draw_hash_enabled() && !draw_writes_nothing(draw))
 		draw_hash_add(draw);
 }
@@ -2129,6 +2187,8 @@ void vgxm_clear(unsigned long flags, unsigned long color, float depth, unsigned 
 {
 	null.clears++;
 	scene_ensure();
+	if (scene_list_count && scene_list_count <= sizeof(scene_list) / sizeof(scene_list[0]))
+		scene_list[scene_list_count - 1].clears++;
 	if (draw_hash_enabled())
 	{
 		draw_hash_target_begin();
