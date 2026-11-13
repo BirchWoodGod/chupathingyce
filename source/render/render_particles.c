@@ -494,7 +494,7 @@ void render_particles(
 					steam drew ~300 of its ~780 particles.
 					HALO_PARTICLE_MESH_QUADS=1 the quads and their cap as
 					before (comparisons) */
-					struct h2_particle_mesh const *mesh = h2_particle_style_mesh(definition);
+					struct h2_particle_mesh const *mesh = h2_particle_styles_written ? h2_particle_style_mesh(definition) : NULL; /* (perf/ce-floor-2: no mark written, no mesh) */
 					static int mesh_quads = -1;
 
 					if (mesh_quads < 0)
@@ -742,7 +742,7 @@ void render_particles(
 
 								if (halo_epoch_threaded)
 									style_age = style_age > 1.0f / 30.0f ? style_age - 1.0f / 30.0f : 0.0f;
-								if (h2_particle_style_apply(definition,
+								if (h2_particle_styles_written && h2_particle_style_apply(definition,
 									particle->lifespan > 0.0f ? style_age / particle->lifespan : 0.0f,
 									&scale, &fade, &styled_color.rgb.red, diameter,
 									(real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0)))
@@ -800,7 +800,7 @@ void render_particles(
 									burst standing out of the ground, not
 									lying across it) */
 									particle->rotation + (definition->sprite_orientation != 0 &&
-										h2_particle_style_vertical(definition) ? 1.5707964f : 0.0f),
+										h2_particle_styles_written && h2_particle_style_vertical(definition) ? 1.5707964f : 0.0f),
 #else
 									particle->rotation,
 #endif
@@ -843,7 +843,7 @@ void render_particles(
 					groups' centroids alone put either first */
 					if (sprite_data.sprite_count > 0)
 					{
-						real bias = h2_particle_style_sort_bias(definition);
+						real bias = h2_particle_styles_written ? h2_particle_style_sort_bias(definition) : 0.0f;
 
 						if (bias != 0.0f)
 						{
