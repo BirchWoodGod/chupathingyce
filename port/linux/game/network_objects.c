@@ -72,6 +72,9 @@ same datum index (identifier and all), so that any message can name one:
 #include "network_wire.h"
 #include "forge.h"
 #include "units/dual_wield.h"
+#ifdef HALO_LINUX
+#include "h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include <math.h>
 
@@ -930,7 +933,7 @@ static void distributed_state_from_object(
 	/* (a Halo 2 level's vehicle: its body, 1 none .. 255 full, in the pad, 0
 	in builds before it and elsewhere. Without it a client saw no hull
 	damage, no warm-up of a Ghost - only its last explosion) */
-	if (object->object.type == _object_type_vehicle && h2_damage_rules())
+	if (object->object.type == _object_type_vehicle && h2_damage_rules_fast())
 		state->pad = (byte)(1 + (int)(PIN(object->object.body_vitality, 0.f, 1.f) * 254.f + 0.5f));
 #endif
 	state->position = object->object.position;
@@ -2680,7 +2683,7 @@ static void distributed_client_dead_vehicle(
 	if (!vehicle || TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit))
 		return;
 #ifdef HALO_LINUX
-	if (h2_damage_rules())
+	if (h2_damage_rules_fast())
 		h2_vehicle_network_death(object_index);
 #endif
 	unit_kill_no_statistics(object_index);
@@ -2725,7 +2728,7 @@ void network_objects_handle_states(
 				TEST_FLAG(state->flags, _distributed_object_light_on_bit));
 		}
 #ifdef HALO_LINUX
-		if (state->pad && h2_damage_rules() && object->object.type == _object_type_vehicle && !TEST_FLAG(state->flags, _distributed_object_dead_bit))
+		if (state->pad && h2_damage_rules_fast() && object->object.type == _object_type_vehicle && !TEST_FLAG(state->flags, _distributed_object_dead_bit))
 			h2_vehicle_network_body(state->object_index, (real)(state->pad - 1) / 254.f);
 #endif
 		if (TEST_FLAG(state->flags, _distributed_object_dead_bit))

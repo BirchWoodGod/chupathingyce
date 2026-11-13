@@ -27,7 +27,8 @@ distance a tick squared): a Halo 2 jump of 3.08 world units a second rises
 
 /* ---------- globals */
 
-static boolean h2_player_physics_is_level;
+/* (perf/ce-floor-2: not static - h2_level_fast.h reads it inline) */
+boolean h2_player_physics_is_level;
 
 /* ---------- public code */
 

@@ -645,6 +645,9 @@ symbols in this file:
 
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -1706,7 +1709,7 @@ real h2_arbiter_camo_energy(
 	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
 	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) & 3);
 
-	if (!player || player->unit_index == NONE || !h2_scripts_level() ||
+	if (!player || player->unit_index == NONE || !h2_scripts_level_fast() ||
 		!strstr(tag_get_name(object_get(player->unit_index)->definition_index), "\\elite_mp"))
 	{
 		return -1.f;
@@ -5678,7 +5681,7 @@ short unit_find_nearby_seat(
 						not a free seat farther off - this engine's rule took
 						a free seat first, then any nearer than it */
 						extern boolean h2_damage_rules(void);
-						boolean nearest_only = h2_damage_rules();
+						boolean nearest_only = h2_damage_rules_fast();
 #else
 						boolean nearest_only = FALSE;
 #endif
@@ -7077,7 +7080,7 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 	if (unit->unit.player_index != NONE)
 	{
 		boolean h2_scripts_level(void);
-		char const *name = h2_scripts_level() ? tag_get_name(unit->definition_index) : NULL;
+		char const *name = h2_scripts_level_fast() ? tag_get_name(unit->definition_index) : NULL;
 
 		/* (ptick.h: the camouflage's meter is kept in a static, four slots
 		shared by the players - such a unit is not speculated) */
@@ -14260,7 +14263,7 @@ void unit_damage_mark(
 	extern boolean h2_damage_rules(void);
 
 	if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-		(h2_damage_rules() && direction ? unit_unsuspecting_h2(unit_index, direction) : unit_unsuspecting(unit_index, epicenter)))
+		(h2_damage_rules_fast() && direction ? unit_unsuspecting_h2(unit_index, direction) : unit_unsuspecting(unit_index, epicenter)))
 	{
 		unit->unit.last_damage_category |= 0x200;
 	}

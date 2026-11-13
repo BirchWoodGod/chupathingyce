@@ -146,6 +146,9 @@ symbols in this file:
 
 #ifdef HALO_LINUX
 #include "h2_lighting.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 #endif
 #include "cseries/cseries.h"
 #ifdef HALO_LINUX
@@ -1631,7 +1634,7 @@ void lights_preprocess_scene(
 						{
 							extern boolean h2_scripts_level(void);
 
-							rasterizer_lens_flare_radius_scale = h2_scripts_level() && markers[marker_index].matrix.scale > 0.0f &&
+							rasterizer_lens_flare_radius_scale = h2_scripts_level_fast() && markers[marker_index].matrix.scale > 0.0f &&
 								markers[marker_index].matrix.scale < 1.0f ? markers[marker_index].matrix.scale : 1.0f;
 						}
 						lens_flare_parameters.compressed_direction =

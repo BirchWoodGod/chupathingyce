@@ -237,6 +237,9 @@ symbols in this file:
 #define REAL_MATH_EXTERNAL_REAL_RANDOM_RANGE
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -1840,7 +1843,7 @@ static boolean biped_h2_ai_root_motion(
 	if (old < 0)
 		old = getenv("HALO_H2_AI_PLAYER_SPEEDS") != NULL;
 	return !old && animation != NULL && animation->frame_info_type != _animation_frame_info_none &&
-		biped->unit.player_index == NONE && biped->unit.actor_index != NONE && h2_player_physics_level();
+		biped->unit.player_index == NONE && biped->unit.actor_index != NONE && h2_player_physics_level_fast();
 }
 #endif
 
@@ -2218,7 +2221,7 @@ static void biped_falling_damage(
 	{
 		boolean h2_scripts_level(void);
 
-		if (biped->unit.player_index != NONE && h2_scripts_level() &&
+		if (biped->unit.player_index != NONE && h2_scripts_level_fast() &&
 			(cinematic_in_progress() || biped->object.location.cluster_index == NONE))
 		{
 			immune = TRUE;
@@ -2343,7 +2346,7 @@ static void biped_start_landing(
 	/* port: Halo 2's (bipeds.cpp function_e4330, on its levels): the same
 	formulas - the hard one not less its minimum, as both games - its time
 	rounded to ticks, not cut, and none at all under half a tick */
-	if (h2_player_physics_level())
+	if (h2_player_physics_level_fast())
 	{
 		if (velocity_range > 0.f)
 		{
@@ -3032,7 +3035,7 @@ long biped_find_pathfinding_surface_index(
 			on by Halo 2's pathfinding; this engine's paths only the
 			structure's surfaces, so the structure's floor a little further
 			below stands in for it (the actor stood still, pathless) */
-			if (biped->biped.pathfinding_surface_index==NONE && h2_player_physics_level())
+			if (biped->biped.pathfinding_surface_index==NONE && h2_player_physics_level_fast())
 				biped->biped.pathfinding_surface_index = biped_find_ground_surface(biped_index, global_down3d, 4.f, &point, NULL);
 #endif
 
@@ -3492,14 +3495,14 @@ static void biped_update_dead(
 			/* (ptick.h) the budget is one per-tick count across bodies, taken in
 			update order: a speculation would take it out of that order - a
 			body under the budget's rule is updated serially */
-			if (cap > 0 && h2_scripts_level() && HALO_PTICK_GUARDED(_ptick_abort_other, "corpse relax budget"))
+			if (cap > 0 && h2_scripts_level_fast() && HALO_PTICK_GUARDED(_ptick_abort_other, "corpse relax budget"))
 			{
 				animation->crouching = FALSE;
 				return;
 			}
 			if (tick != game_time_get())
 				tick = game_time_get(), relaxed = 0;
-			if (cap > 0 && h2_scripts_level() && relaxed >= cap)
+			if (cap > 0 && h2_scripts_level_fast() && relaxed >= cap)
 			{
 				animation->crouching = FALSE;
 				return;
@@ -3753,7 +3756,7 @@ static void biped_update_landing(
 #ifdef HALO_LINUX
 	/* port: Halo 2's soft landing (bipeds.cpp function_e4450, on its
 	levels) is over halfway through for a biped that moves on */
-	if (h2_player_physics_level() && biped->biped.landing == 0 &&
+	if (h2_player_physics_level_fast() && biped->biped.landing == 0 &&
 		animation->state_desired >= _unit_state_move_front && animation->state_desired <= _unit_state_move_right &&
 		biped->biped.landing_recovery_counter >= (biped->biped.landing_recovery_time >> 1))
 	{
@@ -3829,7 +3832,7 @@ static void biped_update_jumping(
 	within 0.3 s of it (9 ticks: pressed in the air just before landing, it
 	jumps on landing), and once it has jumped not again until it is let go
 	(held, it does not hop again) */
-	if (h2_player_physics_level())
+	if (h2_player_physics_level_fast())
 	{
 		struct biped_h2_jump *jump = biped_h2_jump_get(biped_index);
 
@@ -5440,7 +5443,7 @@ static void biped_update_moving(
 
 		if (no_snap < 0)
 			no_snap = getenv("HALO_H2_NO_GROUND_SNAP") != NULL;
-		if (!no_snap && h2_player_physics_level() && biped->unit.player_index != NONE &&
+		if (!no_snap && h2_player_physics_level_fast() && biped->unit.player_index != NONE &&
 			!TEST_FLAG(biped->object.damage_flags, _object_dead_bit))
 		{
 			physics.ground_snap_distance = BIPED_H2_GROUND_SNAP_DISTANCE;

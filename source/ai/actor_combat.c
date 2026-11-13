@@ -135,6 +135,9 @@ symbols in this file:
 #define real_random_range actor_combat_real_random_range_inline
 #define collision_test_line actor_combat_collision_test_line_inline
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "ai.h"
 #include "ai_communication.h"
@@ -1019,7 +1022,7 @@ boolean actor_combat_check_collateral_damage(
 	thrower that is not the player's enemy, a player within it. Without it
 	the 05a ledge Grunts' plasma grenades killed 7 of their 13 and an Elite
 	in 10 s; the real engine's lose none */
-	if (result && h2_player_physics_level())
+	if (result && h2_player_physics_level_fast())
 	{
 		real radius = enemy_radius > collateral_damage_radius ? enemy_radius : collateral_damage_radius;
 		struct data_iterator iterator;

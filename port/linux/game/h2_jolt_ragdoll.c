@@ -55,6 +55,9 @@ pivot on the parent lies off the child at the death by as much as they are bent.
 #include "h2_cache.h"
 #include "h2_biped.h"
 #include "h2_jolt_ragdoll.h"
+#ifdef HALO_LINUX
+#include "h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -417,7 +420,7 @@ boolean h2_jolt_ragdolls_enabled(void)
 		if (on)
 			platform_log("h2 ragdolls: rigid ragdolls on Jolt");
 	}
-	return on > 0 && h2_player_physics_level();
+	return on > 0 && h2_player_physics_level_fast();
 #else
 	return FALSE;
 #endif

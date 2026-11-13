@@ -9,6 +9,9 @@ OBJECTS.C
 #include "cseries.h"
 #include "objects.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "ai_rays.h" /* (perf/parallel-tick-2) the AI rays' world-change hook */
 #endif
 #ifdef HALO_LINUX
@@ -3428,7 +3431,7 @@ short object_get_marker_by_name(
 	/* port: a Halo 2 level's models name their markers with spaces
 	(h2_weapons.c), its scripts with underscores - 00a's and 05b's Prophets
 	attached to their thrones' "driver_cinematic" */
-	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level())
+	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level_fast())
 	{
 		char spaced[64];
 		char *c;
@@ -6387,7 +6390,7 @@ void objects_scripting_attach(
 			boolean h2_scripts_level(void);
 			struct object_datum *child = object_get(child_object_index);
 
-			if (h2_scripts_level() && child->object.type == _object_type_vehicle && child->object.parent_object_index == parent_object_index)
+			if (h2_scripts_level_fast() && child->object.type == _object_type_vehicle && child->object.parent_object_index == parent_object_index)
 			{
 				struct object_definition *definition = object_definition_get(child->definition_index);
 
@@ -6414,7 +6417,7 @@ void objects_scripting_attach(
 
 			/* (not a gun at a trigger marker: the Scarab's, a hidden weapon the
 			scripts fire, weapon_hold_trigger, that goes where it goes) */
-			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
+			if (h2_scripts_level_fast() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
 				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type) &&
 				!(parent_marker_name && strstr(parent_marker_name, "trigger")) &&
 				object_get(child_object_index)->object.parent_object_index == parent_object_index)
@@ -7317,7 +7320,7 @@ void objects_update(
 					new BSP (08a: switch_bsp 1, the player teleported to e2_test - the mission's own test script): it
 					is in no active cluster, deactivated (or deleted) as one outside them; the assert halted here, the
 					real engine goes on */
-					if (object_header->cluster_index == NONE && h2_scripts_level())
+					if (object_header->cluster_index == NONE && h2_scripts_level_fast())
 					{
 						if (!object_has_always_active_child(DATUM_INDEX_NEW(i, object_header->identifier)))
 						{

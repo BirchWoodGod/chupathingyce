@@ -144,6 +144,9 @@ symbols in this file:
 
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -2248,7 +2251,7 @@ static void update_alien_scout_physics(
 			{
 				extern boolean h2_damage_rules(void);
 
-				if (h2_damage_rules() && definition->unknown330 > 0.0f)
+				if (h2_damage_rules_fast() && definition->unknown330 > 0.0f)
 				{
 					target_velocity.j = vehicle->vehicle.slide;
 					if (fabs(target_velocity.i) < fabs(local_velocity.i) && definition->unknown304 > 0.0f)
@@ -2664,7 +2667,7 @@ boolean vehicle_update(
 		/* port: Halo 2's flip spins for up to two seconds (vehicles.cpp
 		ef870), Halo's one */
 		extern boolean h2_damage_rules(void);
-		short upending_ticks_maximum = h2_damage_rules() ? 60 : 30;
+		short upending_ticks_maximum = h2_damage_rules_fast() ? 60 : 30;
 #else
 		short upending_ticks_maximum = 30;
 #endif

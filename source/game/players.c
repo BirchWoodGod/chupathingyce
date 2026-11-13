@@ -285,6 +285,9 @@ symbols in this file:
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "bots.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h" /* HALO_ENV_ONCE */
@@ -2380,7 +2383,7 @@ static boolean player_teleport_internal(
 	flags hide a player out of the BSP's walkable space, 04b's player0_hide2 before
 	c04_outro1. This engine's player_pseudo_kill there took the player's unit for
 	good, and the Heretic Leader's fight could not be played */
-	else if (h2_scripts_level())
+	else if (h2_scripts_level_fast())
 	{
 		biped->object.translational_velocity = *global_zero_vector3d;
 		object_set_position(player->unit_index, position, NULL, NULL);
@@ -4138,7 +4141,7 @@ static void player_examine_nearby_unit(
 	long ally_weapon, player_weapon;
 	real_vector3d to;
 
-	if (!h2_damage_rules() || player->unit_index == NONE || unit_index == player->unit_index || HALO_ENV_ONCE("HALO_H2_NO_ALLY_WEAPONS"))
+	if (!h2_damage_rules_fast() || player->unit_index == NONE || unit_index == player->unit_index || HALO_ENV_ONCE("HALO_H2_NO_ALLY_WEAPONS"))
 		return;
 	unit = unit_get(player->unit_index);
 	ally = unit_get(unit_index);
@@ -4681,7 +4684,7 @@ static void player_examine_nearby_objects(
 			{
 				boolean h2_scripts_level(void);
 
-				if (h2_scripts_level())
+				if (h2_scripts_level_fast())
 				{
 					struct object_iterator items;
 

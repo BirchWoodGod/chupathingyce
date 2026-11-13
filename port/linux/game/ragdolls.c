@@ -155,6 +155,9 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "cache/cache_files.h"
 #include "render_epoch.h"
 #include "ptick.h"
+#ifdef HALO_LINUX
+#include "h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "ragdolls.h"
 #include "h2_render_nodes.h"
@@ -2552,7 +2555,7 @@ static boolean ragdoll_h2_rules(
 
 	if (off < 0)
 		off = getenv("HALO_H2_RAGDOLL_RULES") && !atoi(getenv("HALO_H2_RAGDOLL_RULES"));
-	return !off && h2_player_physics_level() && !ragdolls_classic();
+	return !off && h2_player_physics_level_fast() && !ragdolls_classic();
 }
 
 /* Halo 2's settle schedule (bipeds.cpp function_e0e00): its joints' limits
@@ -4106,7 +4109,7 @@ static short ragdoll_test_targets(
 
 		/* (other players' too on a Halo 2 level: its multiplayer has no
 		characters but players and bots) */
-		if (iterator.index == player->unit_index || (other->unit.player_index != NONE && !h2_player_physics_level()) ||
+		if (iterator.index == player->unit_index || (other->unit.player_index != NONE && !h2_player_physics_level_fast()) ||
 			TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.parent_object_index != NONE ||
 			distance > range)
 		{

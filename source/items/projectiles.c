@@ -116,6 +116,9 @@ symbols in this file:
 
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -824,7 +827,7 @@ boolean projectile_update(
 		detonation_timer_running = TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit);
 		/* (port: Halo 2's fuse runs from the first bounce; this engine's
 		falls through to waiting for rest) */
-		if (h2_player_physics_level())
+		if (h2_player_physics_level_fast())
 			break;
 
 	case _projectile_detonation_timer_starts_when_at_rest:
@@ -1764,7 +1767,7 @@ static void projectile_detonate(
 	{
 		extern boolean h2_damage_rules(void);
 
-		h2_attached_first = h2_damage_rules();
+		h2_attached_first = h2_damage_rules_fast();
 	}
 	if (h2_attached_first)
 		projectile_attached_detonation_damage(projectile_index, definition);

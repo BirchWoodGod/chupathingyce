@@ -35,6 +35,9 @@ symbols in this file:
 /* ---------- headers */
 
 #include "objects/widgets/light_volumes.h"
+#ifdef HALO_LINUX
+#include "../../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "bitmaps/bitmaps.h"
 #include "bitmaps/bitmap_color_conversion.h"
@@ -256,7 +259,7 @@ void light_volume_render(
 			is as small as its marker */
 			extern boolean h2_scripts_level(void);
 
-			if (h2_scripts_level() && marker.matrix.scale > 0.f && marker.matrix.scale < 0.999f)
+			if (h2_scripts_level_fast() && marker.matrix.scale > 0.f && marker.matrix.scale < 0.999f)
 			{
 				light_volume_globals.frame_storage = *frame;
 				light_volume_globals.frame_storage.offset_from_marker *= marker.matrix.scale;

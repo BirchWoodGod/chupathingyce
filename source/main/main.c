@@ -699,6 +699,9 @@ typedef char screenshot_and_framerate_globals_size_assert[
 #endif
 #include "physics/collisions.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 void network_test_update(boolean main_menu_loaded, real seconds);
 /* port/linux/game/game_chat.c */
 void game_chat_update(void);
@@ -1149,7 +1152,7 @@ static boolean main_h2_save_dropped_for_revert(char const *how)
 {
 	boolean h2_scripts_level(void);
 
-	if (main_globals.revert_map && h2_scripts_level())
+	if (main_globals.revert_map && h2_scripts_level_fast())
 	{
 		platform_log("checkpoint: %s asked for by %s at tick %ld dropped: a revert waits", how,
 			hs_runtime_get_executing_thread_name(), game_in_progress() ? (long)game_time_get() : 0L);
@@ -2508,7 +2511,7 @@ static void main_save_map_private(
 				boolean h2_scripts_level(void);
 				boolean main_port_map_lost(void);
 
-				if (h2_scripts_level() && main_port_map_lost())
+				if (h2_scripts_level_fast() && main_port_map_lost())
 				{
 					platform_log("checkpoint: an unsafe save not taken: the game is lost");
 					save_map = FALSE;
@@ -2583,7 +2586,7 @@ static void main_lost_map_private(
 	{
 		boolean h2_scripts_level(void);
 
-		if (h2_scripts_level() && main_globals.loss_timer < 92)
+		if (h2_scripts_level_fast() && main_globals.loss_timer < 92)
 		{
 			long now = game_time_get();
 
@@ -8570,7 +8573,7 @@ static void main_test_autoplay_toward_bsp(
 	/* (a Halo CE level: straight there - its switches are its scripts' own,
 	and a switch trigger's BSP on the way (c10's 4 for 5) left the next step
 	to pull elsewhere) */
-	if (!h2_scripts_level() && wanted >= 0 && wanted < scenario->structure_bsp_references.count)
+	if (!h2_scripts_level_fast() && wanted >= 0 && wanted < scenario->structure_bsp_references.count)
 	{
 		/* (a switch trigger from here straight to it: that one - c40's
 		volumes are only right with the BSP its own trigger loads) */
@@ -8914,7 +8917,7 @@ static boolean main_test_autoplay_boss(
 	}
 	/* (04b: the boss fight's two cinematics, outro1 and outro2, hide the players and end by
 	a revert; a step into another BSP in them - breadcrumb volumes - kills the unit) */
-	if (h2_scripts_level() && strstr(tag_get_name(global_scenario_index), "04b_floodlab") && cinematic_in_progress())
+	if (h2_scripts_level_fast() && strstr(tag_get_name(global_scenario_index), "04b_floodlab") && cinematic_in_progress())
 	{
 		/* (only for as long as those take: a cinematic that does not end is stepped through) */
 		if (cinematic_steps++ < 6)
@@ -8922,14 +8925,14 @@ static boolean main_test_autoplay_boss(
 	}
 	else
 		cinematic_steps = 0;
-	if (h2_scripts_level() && player_index != NONE && (player_get(player_index)->unit_index == NONE ||
+	if (h2_scripts_level_fast() && player_index != NONE && (player_get(player_index)->unit_index == NONE ||
 		object_try_and_get(player_get(player_index)->unit_index) == NULL))
 	{
 		platform_log("autoplay: the player has no unit (respawn timer %ld, dead unit %lx, unit %lx)",
 			(long)player_get(player_index)->respawn_timer, (unsigned long)player_get(player_index)->dead_unit_index,
 			(unsigned long)player_get(player_index)->unit_index);
 	}
-	if (!h2_scripts_level() || player_index == NONE || player_get(player_index)->unit_index == NONE ||
+	if (!h2_scripts_level_fast() || player_index == NONE || player_get(player_index)->unit_index == NONE ||
 		object_try_and_get(player_get(player_index)->unit_index) == NULL)
 	{
 		return FALSE;
@@ -9209,7 +9212,7 @@ static short main_test_player_team(
 {
 	boolean h2_scripts_level(void);
 
-	if (!h2_scripts_level() && player->unit_index != NONE)
+	if (!h2_scripts_level_fast() && player->unit_index != NONE)
 		return object_get(player->unit_index)->object.owner_team_index;
 	return (short)player->team_index;
 }
@@ -9237,7 +9240,7 @@ static boolean main_test_is_enemy(
 {
 	boolean h2_scripts_level(void);
 
-	if (!h2_scripts_level() && (team == 1 || team == 2))
+	if (!h2_scripts_level_fast() && (team == 1 || team == 2))
 		return FALSE;
 	return game_team_is_enemy(player_team, team);
 }
@@ -9809,7 +9812,7 @@ static void main_test_autoplay(
 		{
 			boolean h2_scripts_level(void);
 
-			ce_level = !h2_scripts_level();
+			ce_level = !h2_scripts_level_fast();
 		}
 		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
 			/* (a Halo CE level's mission_* threads are its progression - not
@@ -10001,14 +10004,14 @@ static void main_test_autoplay(
 					continue;
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
 				/* (a Halo CE level's encounter or squad: its living enemies) */
-				if (!h2_scripts_level())
+				if (!h2_scripts_level_fast())
 				{
 					squads += main_test_ce_kill_enemies(ai[n], local_player_get_player_index(0) != NONE ?
 						main_test_player_team(player_get(local_player_get_player_index(0))) : 0) > 0;
 					continue;
 				}
 #else
-				if (!h2_scripts_level())
+				if (!h2_scripts_level_fast())
 					continue;
 #endif
 				squads += h2_ai_harness_kill(ai[n]);
@@ -10092,7 +10095,7 @@ static void main_test_autoplay(
 			short bsp = (short)(-2 - volumes[n]);
 
 			if (volumes[n] <= -2 && volumes[n] > -100 && e >= 0 && e < wanted && bsp != global_structure_bsp_index_get() &&
-				bsp_tries[e] < 3 && h2_scripts_level())
+				bsp_tries[e] < 3 && h2_scripts_level_fast())
 			{
 				bsp_tries[e]++;
 				h2_run_log("harness", "step to BSP %d first: e%d's %s waits for it, not %s's %s", (int)bsp, e, scripts[n],
@@ -10114,7 +10117,7 @@ static void main_test_autoplay(
 			if (e >= 0 && e < earliest && (!holds[e] || game_time_get() - holds[e] < 600 * 30) && !quiet_too_long)
 				earliest = e;
 		}
-		if (wanted >= 0 && earliest < wanted && h2_scripts_level())
+		if (wanted >= 0 && earliest < wanted && h2_scripts_level_fast())
 		{
 			if (!holds[earliest])
 				holds[earliest] = MAX(game_time_get(), 1);
@@ -10281,7 +10284,7 @@ static void main_test_h2run_update(
 		hs_compile_and_evaluate("cheat_infinite_ammo 1");
 		/* (a Halo CE level: its scripts written out as h2_scripts.c's dump
 		does a Halo 2 level's - the expected timeline's source) */
-		if (!h2_scripts_level() && getenv("HALO_H2_SCRIPT_DUMP_FILE"))
+		if (!h2_scripts_level_fast() && getenv("HALO_H2_SCRIPT_DUMP_FILE"))
 		{
 			void hs_runtime_dump_scripts_file(char const *path);
 
@@ -10467,7 +10470,7 @@ static void main_test_h2run_update(
 					}
 					if (kinds[n] == 1)
 						chosen = object_index_from_name_index((short)targets[n]);
-					else if (!h2_scripts_level())
+					else if (!h2_scripts_level_fast())
 					{
 						struct ai_script_actor_reference_iterator actors;
 						struct actor_datum *actor;
@@ -10537,7 +10540,7 @@ static void main_test_h2run_update(
 	if (last_full_step > now)
 		last_full_step = now;
 	full_step = now - last_full_step >= (main_h2run_mode == 1 ? 225 : 450);
-	if (!in_cinematic && now - level_start >= 600 && (full_step || (main_h2run_mode == 1 && !h2_scripts_level() && now - last_step >= 75)) &&
+	if (!in_cinematic && now - level_start >= 600 && (full_step || (main_h2run_mode == 1 && !h2_scripts_level_fast() && now - last_step >= 75)) &&
 		(main_h2run_mode == 1 || now - last_beat_tick >= 45 * 30))
 	{
 		short killed = 0, near = 0;
@@ -10595,7 +10598,7 @@ static void main_test_h2run_update(
 				for (n = 0; n < waited; n++)
 				{
 					if (!scripts[n] || (!strstr(scripts[n], "music") && !strstr(scripts[n], "breadcrumb")))
-						killed += h2_scripts_level() ? h2_ai_harness_kill_enemies(ai[n], team) : main_test_ce_kill_enemies(ai[n], team);
+						killed += h2_scripts_level_fast() ? h2_ai_harness_kill_enemies(ai[n], team) : main_test_ce_kill_enemies(ai[n], team);
 				}
 				if (killed)
 					h2_run_log("harness", "wave: %d enemies killed (%ld ai values waited on by sleeping scripts)", (int)killed, waited);
@@ -10608,10 +10611,10 @@ static void main_test_h2run_update(
 		if (last_move > now)
 			last_move = now;
 		/* (Halo 2: no beat for 20 s; Halo CE: no script event either) */
-		long quiet = h2_scripts_level() ? now - last_beat_tick : MIN(now - last_beat_tick, now - last_activity_tick);
+		long quiet = h2_scripts_level_fast() ? now - last_beat_tick : MIN(now - last_beat_tick, now - last_activity_tick);
 
 		if (full_step && ((!killed && !near && (main_h2run_mode != 1 || quiet >= 600)) ||
-			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level() || quiet >= 600 || now - last_move >= 3600))))
+			(main_h2run_mode == 1 && now - last_move >= 1800 && (h2_scripts_level_fast() || quiet >= 600 || now - last_move >= 3600))))
 		{
 			long hs_runtime_waited_looks(long *targets, char *kinds, long maximum);
 			static int look_holds;
@@ -10625,7 +10628,7 @@ static void main_test_h2run_update(
 			/* (Halo 2: twice - 04a's always_get_banshee loops wait for the
 			players NOT to see their flags all through the dogfight: the 8 holds
 			cost 8 minutes) */
-			if (hs_runtime_waited_looks(look_targets, look_kinds, 4) > 0 && look_holds < (h2_scripts_level() ? 2 : 8))
+			if (hs_runtime_waited_looks(look_targets, look_kinds, 4) > 0 && look_holds < (h2_scripts_level_fast() ? 2 : 8))
 			{
 				look_holds++;
 				h2_run_log("harness", "step held: a script waits for the player to look at something (%d)", look_holds);

@@ -19,21 +19,8 @@ void h2_rules_map_loaded(char const *map_name);
 
 /* a Halo 2 level is loaded (its scenario named "h2\...") */
 boolean h2_rules_level(void);
-/* (perf/ce-floor-2) the same answer, inline while the one h2_rules_level
-kept is current (the same scenario, generation unchanged): a load and two
-compares for the callers asking per object, per ray or per particle, where
-Halo CE's tick made ~2500 calls a tick (Pi b30 fight) */
-extern unsigned long halo_scenario_generation;
-extern long global_scenario_index;
-extern unsigned long h2_rules_level_seen;
-extern long h2_rules_level_seen_index;
-extern boolean h2_rules_level_answer;
-static __inline boolean h2_rules_level_fast(void)
-{
-	if (h2_rules_level_seen == halo_scenario_generation && h2_rules_level_seen_index == global_scenario_index)
-		return h2_rules_level_answer;
-	return h2_rules_level();
-}
+/* (perf/ce-floor-2) h2_rules_level_fast: h2_level_fast.h */
+#include "h2_level_fast.h"
 
 /* (players.c find_best_starting_location_index) the starting location a
 player spawns at by Halo 2's influences: TRUE and the index (NONE: none
