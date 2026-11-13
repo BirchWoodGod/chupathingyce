@@ -84,6 +84,14 @@ symbols in this file:
 #include <xtl.h>
 #include "rasterizer/xbox/rasterizer_xbox.h"
 
+#ifdef HALO_LINUX
+/* (port: rasterizer_bitmap_changed_rect) the bitmap whose texture holds its
+whole swizzle; forgotten when any bitmap's texture is made or deleted (a new
+one may take the same memory) */
+static struct bitmap_data const *whole_bitmap;
+static void const *whole_pixels, *whole_texture;
+#endif
+
 /* ---------- constants */
 
 enum
@@ -150,6 +158,10 @@ boolean rasterizer_bitmap_new(
 {
 	boolean success = TRUE;
 	long result;
+
+#ifdef HALO_LINUX
+	whole_bitmap = NULL;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_hardware_bitmaps.c",
@@ -690,6 +702,9 @@ static void rasterizer_bitmap_cm_changed(
 void rasterizer_bitmap_delete(
 	struct bitmap_data *bitmap)
 {
+#ifdef HALO_LINUX
+	whole_bitmap = NULL;
+#endif
 	texture_cache_bitmap_delete(bitmap);
 	if (bitmap && bitmap->hardware_format)
 	{
@@ -727,11 +742,20 @@ void rasterizer_bitmap_changed_rect(
 	D3DLOCKED_RECT d3d_locked_rect;
 	short width, height;
 
+	/* (the bitmap and texture whose whole swizzle the texture holds: the
+	first change of each is swizzled whole - the bitmap's texels no glyph
+	has written yet are whatever its allocation held, and the whole swizzle
+	put them in the texture as before; from then on only the written
+	rectangles differ from it) */
 	if (!mode || !bitmap || bitmap->type != _bitmap_type_2d || TEST_FLAG(bitmap->flags, _bitmap_compressed_bit) ||
 		bitmap->mipmap_count != 0 || bitmap_format_get_bits_per_pixel(bitmap->format) != 16 ||
-		!global_d3d_device || !bitmap->base_address || !bitmap->hardware_format)
+		!global_d3d_device || !bitmap->base_address || !bitmap->hardware_format ||
+		bitmap != whole_bitmap || bitmap->base_address != whole_pixels || (void const *)bitmap->hardware_format != whole_texture)
 	{
 		rasterizer_bitmap_changed(bitmap);
+		whole_bitmap = bitmap;
+		whole_pixels = bitmap ? bitmap->base_address : NULL;
+		whole_texture = bitmap ? (void const *)bitmap->hardware_format : NULL;
 		return;
 	}
 	width = bitmap_mipmap_get_width(bitmap, 0);
