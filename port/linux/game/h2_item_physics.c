@@ -108,6 +108,9 @@ static struct
 	short bounces;
 	boolean was_moving;
 } h2_item_traces[H2_ITEM_TRACES];
+/* (perf/ce-floor-2) a trace was ever started: until then every item's and
+projectile's update (h2_item_physics_trace) has none to follow */
+static boolean h2_item_traces_ever;
 
 /* ---------- public code */
 
@@ -215,6 +218,7 @@ static void h2_item_trace_start(
 	}
 	memset(&h2_item_traces[slot], 0, sizeof(h2_item_traces[slot]));
 	h2_item_traces[slot].active = TRUE;
+	h2_item_traces_ever = TRUE;
 	h2_item_traces[slot].object_index = object_index;
 	h2_item_traces[slot].start_time = game_time_get();
 	h2_item_traces[slot].rest_time = NONE;
@@ -383,7 +387,11 @@ void h2_item_physics_trace(
 	long object_index)
 {
 	short k;
-	long now = game_time_get();
+	long now;
+
+	if (!h2_item_traces_ever)
+		return;
+	now = game_time_get();
 
 	for (k = 0; k < H2_ITEM_TRACES; k++)
 	{

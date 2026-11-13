@@ -92,6 +92,10 @@ static struct
 	halo2-decompiled bipeds.cpp 0xe4770) */
 	real_vector3d carried;
 } riders[MAXIMUM_RIDERS];
+/* (perf/ce-floor-2) a rider was ever taken on: until then every biped's
+move (h2_machine_rider_no_contact, ~40 a tick in a Halo CE fight) finds
+no slot of its own in the 64 - that answer without the walk */
+static boolean riders_ever;
 
 static struct
 {
@@ -186,6 +190,7 @@ void h2_machine_rider_contact(
 			riders[k].machine_index = machine_index;
 			riders[k].node_index = node_index;
 			riders[k].ticks = RIDER_TICKS;
+			riders_ever = TRUE;
 			return;
 		}
 		if (riders[k].ticks <= 0 && free_slot == NONE)
@@ -198,6 +203,7 @@ void h2_machine_rider_contact(
 		riders[free_slot].machine_index = machine_index;
 		riders[free_slot].node_index = node_index;
 		riders[free_slot].ticks = RIDER_TICKS;
+		riders_ever = TRUE;
 	}
 }
 
@@ -207,6 +213,8 @@ void h2_machine_rider_no_contact(
 {
 	long k;
 
+	if (!riders_ever)
+		return;
 	for (k = 0; k < MAXIMUM_RIDERS; k++)
 	{
 		/* (ptick.h: a rider's count is written here - not speculated; a biped

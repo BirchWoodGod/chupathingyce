@@ -3349,7 +3349,22 @@ H2_ALIGN static void face_pose_matrices(struct face const *face, struct emotion 
 /* (render_nodes: perf/h2-render-nodes - the compute whose Halo 2 render-only
 matrices the tick left to the render, h2_render_nodes.c; NULL: none) an
 object this poses has them made first, here: they are posed over */
+static void h2_cinematics_node_matrices_pose(long object_index, real_matrix4x3 *matrices, short matrix_count,
+	struct h2_render_nodes_compute *render_nodes);
+
+/* (perf/ce-floor-2) every object's node matrices ask (objects.c): with no
+cutscene animating anything and no face or emotion loaded - a Halo CE
+level, always - the pose below finds nothing and returns; that answer
+first, without the call into its 7 KB (I-cache) and its large frame */
 void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count,
+	struct h2_render_nodes_compute *render_nodes)
+{
+	if (!h2_cine.object_count && !h2_faces.count && !h2_emotions.count)
+		return;
+	h2_cinematics_node_matrices_pose(object_index, matrices, matrix_count, render_nodes);
+}
+
+__attribute__((noinline)) static void h2_cinematics_node_matrices_pose(long object_index, real_matrix4x3 *matrices, short matrix_count,
 	struct h2_render_nodes_compute *render_nodes)
 {
 	struct object_animation *a = NULL;
