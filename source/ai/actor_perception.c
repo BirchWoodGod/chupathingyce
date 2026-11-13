@@ -4511,8 +4511,9 @@ void prop_status_refresh(
 					19 s; with "unmistakable" here 1.2 s) */
 					{
 						extern boolean h2_ai_running(void);
+						extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai_running's answer, h2_ai.c) */
 
-						if (prop->unit_effect == _ai_unit_effect_magic_sight && h2_ai_running() && visibility == _actor_perception_none)
+						if (prop->unit_effect == _ai_unit_effect_magic_sight && h2_ai_loaded && visibility == _actor_perception_none)
 							visibility = _actor_perception_partial;
 					}
 #endif
@@ -6785,11 +6786,12 @@ boolean actor_perception_h2_prop_timer(
 	void)
 {
 	extern boolean h2_ai_running(void);
+	extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai_running's answer, h2_ai.c) */
 	static int on = -1;
 
 	if (on < 0)
 		on = !(getenv("HALO_H2_PROP_TIMER") && atoi(getenv("HALO_H2_PROP_TIMER")) == 0);
-	return on && h2_ai_running();
+	return on && h2_ai_loaded;
 }
 #endif
 

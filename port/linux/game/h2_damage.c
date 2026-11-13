@@ -728,9 +728,18 @@ static struct damage_resistance const *h2d_regenerates(long object_index, struct
 
 /* ---------- public code (the game) */
 
+/* (perf/ce-floor-2, h2_level_fast.h h2_damage_rules_fast) the answer and what
+it was found for, read inline by the hot callers */
+long h2_damage_rules_seen_scenario = NONE;
+unsigned long h2_damage_rules_seen_generation = ~0UL;
+boolean h2_damage_rules_answer;
+
 boolean h2_damage_rules(void)
 {
 	h2d_level();
+	h2_damage_rules_answer = h2d.halo2;
+	h2_damage_rules_seen_generation = h2d.generation;
+	h2_damage_rules_seen_scenario = h2d.scenario;
 	return h2d.halo2;
 }
 

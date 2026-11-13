@@ -556,41 +556,16 @@ extern boolean debug_objects_collision_models;
 
 /* ---------- public code */
 
-#if defined(HALO_LINUX) && defined(HALO_RELEASE) && !defined(HALO_OBJECTS_C)
-/* (port, release builds) the object lookups inline: objects.c's functions
-are the header lookup (datum_get, itself inline in data.h for the usual
-case) and assertions, which release builds do not check, so these return
-the same; the Vita build, without link-time optimisation, made a call into
-objects.c for every object_get in the tick. */
-static __inline void *object_get_and_verify_type_inline(long object_index, unsigned long valid_type_flags)
-{
-	(void)valid_type_flags;
-	return object_header_get(object_index)->datum;
-}
-
-static __inline void *object_try_and_get_and_verify_type_inline(long object_index, unsigned long valid_type_flags)
-{
-	struct object_header_datum *header = object_header_try_and_get(object_index);
-	void *result = NULL;
-
-	if (header && TEST_FLAG(valid_type_flags, header->type))
-		result = header->datum;
-	return result;
-}
-
-static __inline void *object_header_block_get_inline(long object_index, struct object_header_block_reference *reference)
-{
-	struct object_header_datum *header = object_header_get(object_index);
-
-	return (byte *)header->datum + reference->offset;
-}
-
-#define object_get_and_verify_type(object_index, valid_type_flags) \
-	object_get_and_verify_type_inline((object_index), (valid_type_flags))
-#define object_try_and_get_and_verify_type(object_index, valid_type_flags) \
-	object_try_and_get_and_verify_type_inline((object_index), (valid_type_flags))
-#define object_header_block_get(object_index, reference) \
-	object_header_block_get_inline((object_index), (reference))
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+/* (perf/ce-floor-2, release builds) the object lookups are objects.c's
+functions, ONE copy each, not static inline: with the read-log note and the
+epoch view check inside the header lookup the inline version had grown past
+the compiler's inline limit, and every file that used it got its own
+out-of-line static copy - 109 + 89 copies (45 KB) spread over the text
+(1.1.3: 19 + 6), each a cold line for the I-cache. Halo CE's tick on the Pi
+(A72 counters, Cortex-A9 code): the copies took ~17k L1I-refill samples of
+the fight (1.1.3's lookups 0.3k). A call into one hot copy costs less than
+that. Same lookups, same results (release builds check no assertions). */
 #elif defined(HALO_LINUX) && !defined(HALO_OBJECTS_C) && !defined(HALO_OBJECTS_NO_INLINE)
 /* (perf/cairo-30fps, test builds - the insider builds testers play) the
 lookups inline when every check objects.c's functions make passes; anything

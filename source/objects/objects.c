@@ -9,6 +9,9 @@ OBJECTS.C
 #include "cseries.h"
 #include "objects.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "ai_rays.h" /* (perf/parallel-tick-2) the AI rays' world-change hook */
 #endif
 #ifdef HALO_LINUX
@@ -17,7 +20,7 @@ OBJECTS.C
 tick tombstoned this epoch is gone for the tick, one it created is not yet
 there for the render) */
 #define OBJECT_HEADER_LIVE(header, absolute_index) \
-	((header)->identifier && !halo_epoch_datum_hidden_from_caller(object_header_data, (absolute_index)))
+	((header)->identifier && !halo_epoch_datum_hidden_from_caller_inline(object_header_data, (absolute_index)))
 /* objects_update by object type and phase (HALO_TICK_PROFILE=2:
 objects_phases.h) */
 #include "objects_phases.h"
@@ -95,6 +98,9 @@ objects_phases.h */
 #include "units/bipeds.h"
 #include "h2_object_sleep.h" /* port: Halo 2's object sleep, port/linux/game/h2_object_sleep.c */
 #include "ptick.h" /* port: the parallel tick's speculative runs, port/linux/game/ptick.c */
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 #endif
 
 /* ---------- constants */
@@ -338,7 +344,15 @@ short object_get_next_cluster(
 	return cluster_partition_get_next_cluster(iterator->cluster_partition, &iterator->reference_index);
 }
 
-void *object_try_and_get_and_verify_type(
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+/* (perf/ce-floor-2, objects.h) the one copy of each lookup: not inlined
+into this file's callers either */
+#define OBJECT_LOOKUP_ONE_COPY __attribute__((noinline))
+#else
+#define OBJECT_LOOKUP_ONE_COPY
+#endif
+
+OBJECT_LOOKUP_ONE_COPY void *object_try_and_get_and_verify_type(
 	long object_index,
 	unsigned long valid_type_flags)
 {
@@ -356,9 +370,42 @@ void *object_try_and_get_and_verify_type(
 	return result;
 }
 
-void *object_get_and_verify_type(
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+/* (perf/ce-floor-2) release builds: the usual case - the header in range,
+in use with a matching identifier, nothing noted (the read log off) and the
+array carrying no epoch marks - answered with scratch registers only (no
+saved registers to push and pop: ~12k calls a tick in Halo CE's fights);
+anything else to the lookup as before (object_get_and_verify_type_full).
+datum_get's test, the same answer. */
+static void *object_get_and_verify_type_full(long object_index, unsigned long valid_type_flags);
+
+OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
 	long object_index,
 	unsigned long valid_type_flags)
+{
+	struct data_array const *data = object_header_data;
+	short absolute_index = (short)object_index;
+	short identifier = (short)(object_index >> 16);
+
+	if (__builtin_expect(!halo_ptick_logging, 1) && absolute_index >= 0 && absolute_index < data->count &&
+		!data->name[TAG_STRING_LENGTH])
+	{
+		struct datum_header const *header = (struct datum_header const *)((char const *)data->data + data->size * absolute_index);
+
+		if (header->identifier && (!identifier || identifier == header->identifier))
+			return ((struct object_header_datum const *)header)->datum;
+	}
+	return object_get_and_verify_type_full(object_index, valid_type_flags);
+}
+
+__attribute__((noinline)) static void *object_get_and_verify_type_full(
+	long object_index,
+	unsigned long valid_type_flags)
+#else
+OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
+	long object_index,
+	unsigned long valid_type_flags)
+#endif
 {
 	struct object_datum *result = object_header_get(object_index)->datum;
 
@@ -376,29 +423,8 @@ void *object_get_and_verify_type(
 }
 
 #if defined(HALO_LINUX) && defined(HALO_RELEASE)
-/* (port, release builds) this file's own lookups inline from here on, as
-objects.h makes them everywhere else: the functions above are the header
-lookup and assertions release builds do not check */
-static __inline void *object_get_and_verify_type_local(long object_index, unsigned long valid_type_flags)
-{
-	(void)valid_type_flags;
-	return object_header_get(object_index)->datum;
-}
-
-static __inline void *object_try_and_get_and_verify_type_local(long object_index, unsigned long valid_type_flags)
-{
-	struct object_header_datum *header = object_header_try_and_get(object_index);
-	void *result = NULL;
-
-	if (header && TEST_FLAG(valid_type_flags, header->type))
-		result = header->datum;
-	return result;
-}
-
-#define object_get_and_verify_type(object_index, valid_type_flags) \
-	object_get_and_verify_type_local((object_index), (valid_type_flags))
-#define object_try_and_get_and_verify_type(object_index, valid_type_flags) \
-	object_try_and_get_and_verify_type_local((object_index), (valid_type_flags))
+/* (perf/ce-floor-2) this file's own lookups are the functions above too
+(objects.h): one copy each in the binary */
 #endif
 
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_OBJECTS_NO_INLINE)
@@ -574,6 +600,86 @@ void object_iterator_new(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/ce-floor-2) object_iterator_next's walk through the type bitmaps
+(HALO_OBJECT_ITERATOR_BITS, default off), out of line: the iterator's
+plain walk is hot on every level and this was 1.4 KB of it */
+__attribute__((noinline)) static void *object_iterator_next_bits(
+	struct object_iterator *iterator,
+	short abs_index)
+{
+	struct object_header_datum *header;
+	void *result = NULL;
+	short count = object_header_data->count;
+	short start = abs_index;
+	long check_index = NONE;
+
+	while (TRUE)
+	{
+		short next = oit_next_candidate(iterator->type_flags, abs_index, count);
+
+		oit_census[4] += next - abs_index;
+		abs_index = next;
+		if (abs_index >= count)
+			break;
+		header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+		abs_index++;
+		if ((iterator->flags&header->flags)==iterator->flags &&
+			TEST_FLAG(iterator->type_flags, header->type) &&
+			OBJECT_HEADER_LIVE(header, abs_index - 1))
+		{
+			check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
+			result = header->datum;
+			break;
+		}
+	}
+	oit_census[1]++;
+	if (oit_mode != 2)
+	{
+		if (result)
+			iterator->index = check_index;
+		iterator->absolute_index = abs_index;
+		return result;
+	}
+	/* (mode 2: the walk below from the same start, compared) */
+	{
+		short fast_end = abs_index;
+		void *fast_result = result;
+
+		abs_index = start;
+		result = NULL;
+		header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+		while (abs_index<object_header_data->count)
+		{
+			long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
+
+			if ((iterator->flags&header->flags)==iterator->flags &&
+				TEST_FLAG(iterator->type_flags, header->type) &&
+				OBJECT_HEADER_LIVE(header, abs_index - 1))
+			{
+				iterator->index = index;
+				result = header->datum;
+				break;
+			}
+			++header;
+		}
+		oit_census[2]++;
+		if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
+		{
+			oit_census[3]++;
+			if (oit_census[3] <= 8)
+				platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
+					(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
+		}
+		if ((oit_census[2] & 0xffff) == 0)
+			platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
+				oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
+		iterator->absolute_index = abs_index;
+		return result;
+	}
+}
+#endif
+
 void *object_iterator_next(
 	struct object_iterator *iterator)
 {
@@ -598,77 +704,14 @@ void *object_iterator_next(
 	/* (the bitmaps pay off for one or two types: a walk for more types meets
 	their headers often enough that reading them is as cheap - Cairo's
 	all-object walks cost 3.5x the instructions through the bitmaps) */
-	if ((iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
+	/* (perf/ce-floor-2) the bitmaps' setting known off and unchanged: no
+	further test (oit_usable's answer then is FALSE) */
+	if ((oit_mode != 0 || oit_mode_seen != halo_settings_generation) &&
+		(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
 		__builtin_popcountl(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) <= 2 &&
 		oit_usable())
 	{
-		short count = object_header_data->count;
-		short start = abs_index;
-		long check_index = NONE;
-
-		while (TRUE)
-		{
-			short next = oit_next_candidate(iterator->type_flags, abs_index, count);
-
-			oit_census[4] += next - abs_index;
-			abs_index = next;
-			if (abs_index >= count)
-				break;
-			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
-			abs_index++;
-			if ((iterator->flags&header->flags)==iterator->flags &&
-				TEST_FLAG(iterator->type_flags, header->type) &&
-				OBJECT_HEADER_LIVE(header, abs_index - 1))
-			{
-				check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
-				result = header->datum;
-				break;
-			}
-		}
-		oit_census[1]++;
-		if (oit_mode != 2)
-		{
-			if (result)
-				iterator->index = check_index;
-			iterator->absolute_index = abs_index;
-			return result;
-		}
-		/* (mode 2: the walk below from the same start, compared) */
-		{
-			short fast_end = abs_index;
-			void *fast_result = result;
-
-			abs_index = start;
-			result = NULL;
-			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
-			while (abs_index<object_header_data->count)
-			{
-				long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
-
-				if ((iterator->flags&header->flags)==iterator->flags &&
-					TEST_FLAG(iterator->type_flags, header->type) &&
-					OBJECT_HEADER_LIVE(header, abs_index - 1))
-				{
-					iterator->index = index;
-					result = header->datum;
-					break;
-				}
-				++header;
-			}
-			oit_census[2]++;
-			if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
-			{
-				oit_census[3]++;
-				if (oit_census[3] <= 8)
-					platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
-						(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
-			}
-			if ((oit_census[2] & 0xffff) == 0)
-				platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
-					oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
-			iterator->absolute_index = abs_index;
-			return result;
-		}
+		return object_iterator_next_bits(iterator, abs_index);
 	}
 #endif
 	while (abs_index<object_header_data->count)
@@ -1057,10 +1100,16 @@ void object_beautify(
 	return;
 }
 
-void *object_header_block_get(
+OBJECT_LOOKUP_ONE_COPY void *object_header_block_get(
 	long object_index,
 	struct object_header_block_reference *reference)
 {
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+	/* (perf/ce-floor-2) the datum through the lean lookup above (the
+	header's datum: object_get's answer), its block at the offset; the
+	assertions below are not checked in release builds */
+	return (byte *)object_get_and_verify_type(object_index, _object_mask_all) + reference->offset;
+#else
 	struct object_header_datum *object_header = object_header_get(object_index);
 	struct object_datum *object = object_get(object_index);
 
@@ -1068,6 +1117,7 @@ void *object_header_block_get(
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2444, reference->offset+reference->size<=object_header->data_size);
 
 	return (byte *)object + reference->offset;
+#endif
 }
 
 static long object_header_new(
@@ -2074,7 +2124,7 @@ void object_reset(
 	object->object.angular_velocity = *global_zero_vector3d;
 	SET_FLAG(object->object.flags, _object_at_rest_bit, FALSE);
 #ifdef HALO_LINUX
-	h2_object_sleep_wake(object_index); /* (port) Halo 2's object sleep */
+	h2_object_sleep_wake_fast(object_index); /* (port) Halo 2's object sleep */
 #endif
 	object_type_reset(object_index);
 
@@ -2975,7 +3025,7 @@ static boolean object_carrier_location(
 	real_matrix4x3 const *matrix;
 	long i;
 
-	if (!h2_rules_level() || definition->object.model.index!=NONE || definition->object.collision_model.index==NONE)
+	if (!h2_rules_level_fast() || definition->object.model.index!=NONE || definition->object.collision_model.index==NONE)
 		return FALSE;
 	collision = collision_model_definition_get(definition->object.collision_model.index);
 	if (collision->nodes.count<1)
@@ -3233,7 +3283,7 @@ void object_reconnect_to_map(
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
 #ifdef HALO_LINUX
 	/* (port) placed, moved or attached: awake (Halo 2's 0xb75a0, 0xb93b0; h2_object_sleep.c) */
-	h2_object_sleep_wake(object_index);
+	h2_object_sleep_wake_fast(object_index);
 #endif
 
 	if (object->object.parent_object_index!=NONE)
@@ -3416,7 +3466,7 @@ short object_get_marker_by_name(
 	/* port: a Halo 2 level's models name their markers with spaces
 	(h2_weapons.c), its scripts with underscores - 00a's and 05b's Prophets
 	attached to their thrones' "driver_cinematic" */
-	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level())
+	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level_fast())
 	{
 		char spaced[64];
 		char *c;
@@ -3511,7 +3561,7 @@ void object_detach(
 
 #ifdef HALO_LINUX
 	/* (port) the parent it leaves: awake (Halo 2's object sleep) */
-	h2_object_sleep_wake(child_object->object.parent_object_index);
+	h2_object_sleep_wake_fast(child_object->object.parent_object_index);
 #endif
 	object_disconnect_from_map(child_object_index);
 	node_matrix = object_get_node_matrix(child_object->object.parent_object_index, child_object->object.parent_node_index);
@@ -3878,21 +3928,27 @@ void object_export_function_values(
 		extern boolean h2_scripts_object_function_value(long object_index, char const *name, real *value);
 		short function_count = (short)MIN(object_definition->object.functions.count, NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS);
 
-		h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
-		for (i = 0; i < function_count; i++)
-		{
-			struct object_function_definition *function = TAG_BLOCK_GET_ELEMENT(
-				&object_definition->object.functions,
-				i,
-				struct object_function_definition);
-			real value;
-			short slot = function->scale_function_by_function_index - 1;
+		extern long const *const h2_scripts_variable_count;
 
-			if (function->usage[0] == 'h' && function->usage[1] == '2' && function->usage[2] == ':' &&
-				slot >= 0 && slot < (short)NUMBEROF(object->object.incoming_function_values) &&
-				h2_scripts_object_function_value(object_index, function->usage + 3, &value))
+		/* (perf/ce-floor-2) no variable set: neither finds a value */
+		if (*h2_scripts_variable_count)
+		{
+			h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
+			for (i = 0; i < function_count; i++)
 			{
-				object->object.incoming_function_values[slot] = value;
+				struct object_function_definition *function = TAG_BLOCK_GET_ELEMENT(
+					&object_definition->object.functions,
+					i,
+					struct object_function_definition);
+				real value;
+				short slot = function->scale_function_by_function_index - 1;
+
+				if (function->usage[0] == 'h' && function->usage[1] == '2' && function->usage[2] == ':' &&
+					slot >= 0 && slot < (short)NUMBEROF(object->object.incoming_function_values) &&
+					h2_scripts_object_function_value(object_index, function->usage + 3, &value))
+				{
+					object->object.incoming_function_values[slot] = value;
+				}
 			}
 		}
 	}
@@ -4153,7 +4209,11 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		/* (perf/vita-native-2) an object not drawn: its render-only nodes'
 		keyframes not decoded, here to the interpolation (h2_render_only.c) */
-		h2_render_only_begin(object_index, object->definition_index);
+		/* (perf/ce-floor-2) none such: what the call would do (h2_render_only.h) */
+		if (h2_render_only_definitions)
+			h2_render_only_begin(object_index, object->definition_index);
+		else
+			h2_render_only_skip_mask = 0;
 #endif
 		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_anim);
 		if (object->object.animation.animation_graph_index!=NONE)
@@ -4296,7 +4356,8 @@ void object_compute_node_matrices(
 				object->object.animation.interpolation_frame_count);
 		}
 #ifdef HALO_LINUX
-		h2_render_only_end();
+		if (h2_render_only_skip_mask) /* (perf/ce-floor-2: all it does is clear it) */
+			h2_render_only_end();
 #endif
 
 		if (!world_relative)
@@ -4340,7 +4401,9 @@ void object_compute_node_matrices(
 		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
 		left to the render (h2_render_nodes.c) */
 		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_rnodes);
-		deferred_nodes = h2_render_nodes_begin(object_index, object, &render_nodes_compute);
+		/* (perf/ce-floor-2) none such: the compute stays empty, as the call leaves
+		it (h2_render_nodes.h) */
+		deferred_nodes = h2_render_nodes_definition_count ? h2_render_nodes_begin(object_index, object, &render_nodes_compute) : 0;
 		OBJECT_SUBSTEP_END();
 #endif
 #ifdef HALO_LINUX
@@ -4674,7 +4737,8 @@ void object_compute_node_matrices(
 	}
 	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
 	tree made them, before any postprocess (h2_render_nodes.c) */
-	h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
+	if (render_nodes_compute.definition != NONE) /* (perf/ce-floor-2: the function's own first test) */
+		h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
 	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) the computes a tick, and those
 	of an object whose matrices this tick had computed already
 	(h2_cinematics.c's census line) */
@@ -5858,7 +5922,9 @@ static boolean object_update(
 		/* (port) Halo 2's object sleep: the activity this update found
 		(h2_object_sleep.c; the result, TRUE here before, was never read) */
 		struct h2_object_sleep_snapshot sleep_snapshot;
-		boolean sleep_rule = h2_object_sleep_active();
+		/* (perf/ce-floor-2) its answer is FALSE on any other level: asked there
+		only (h2_object_sleep_active ends "&& h2_rules_level_fast()") */
+		boolean sleep_rule = h2_rules_level_fast() && h2_object_sleep_active();
 
 		result = FALSE;
 		if (sleep_rule)
@@ -5872,7 +5938,7 @@ static boolean object_update(
 		{
 #ifdef HALO_LINUX
 			/* (ptick.h) a speculative run counts its own, added at the commit */
-			if (!halo_ptick_garbage_counted())
+			if (!(halo_ptick_speculating && halo_ptick_garbage_counted())) /* (perf/ce-floor-2: its own test inline first) */
 #endif
 			++object_globals->active_garbage_object_count;
 		}
@@ -6375,7 +6441,7 @@ void objects_scripting_attach(
 			boolean h2_scripts_level(void);
 			struct object_datum *child = object_get(child_object_index);
 
-			if (h2_scripts_level() && child->object.type == _object_type_vehicle && child->object.parent_object_index == parent_object_index)
+			if (h2_scripts_level_fast() && child->object.type == _object_type_vehicle && child->object.parent_object_index == parent_object_index)
 			{
 				struct object_definition *definition = object_definition_get(child->definition_index);
 
@@ -6402,7 +6468,7 @@ void objects_scripting_attach(
 
 			/* (not a gun at a trigger marker: the Scarab's, a hidden weapon the
 			scripts fire, weapon_hold_trigger, that goes where it goes) */
-			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
+			if (h2_scripts_level_fast() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
 				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type) &&
 				!(parent_marker_name && strstr(parent_marker_name, "trigger")) &&
 				object_get(child_object_index)->object.parent_object_index == parent_object_index)
@@ -7305,7 +7371,7 @@ void objects_update(
 					new BSP (08a: switch_bsp 1, the player teleported to e2_test - the mission's own test script): it
 					is in no active cluster, deactivated (or deleted) as one outside them; the assert halted here, the
 					real engine goes on */
-					if (object_header->cluster_index == NONE && h2_scripts_level())
+					if (object_header->cluster_index == NONE && h2_scripts_level_fast())
 					{
 						if (!object_has_always_active_child(DATUM_INDEX_NEW(i, object_header->identifier)))
 						{

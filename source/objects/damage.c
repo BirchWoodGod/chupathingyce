@@ -103,6 +103,9 @@ symbols in this file:
 
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -524,7 +527,7 @@ real object_get_maximum_body_vitality(
 		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
 		function_d5d20 0xd5d20: object types biped and vehicle, mask 3);
 		crates, barrels and scenery keep their vitality on every difficulty */
-		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+		&& (!h2_damage_rules_fast() || TEST_FLAG(_object_mask_unit, object->object.type))
 #endif
 		)
 		result *= game_difficulty_get_team_value(1, object->object.owner_team_index);
@@ -547,7 +550,7 @@ real object_get_maximum_shield_vitality(
 		/* port: on a Halo 2 level a unit's alone (halo2-decompiled damage.cpp
 		function_d5d80 0xd5d80: object types biped and vehicle, mask 3);
 		crates, barrels and scenery keep their vitality on every difficulty */
-		&& (!h2_damage_rules() || TEST_FLAG(_object_mask_unit, object->object.type))
+		&& (!h2_damage_rules_fast() || TEST_FLAG(_object_mask_unit, object->object.type))
 #endif
 		)
 		result *= game_difficulty_get_team_value(2, object->object.owner_team_index);
@@ -992,7 +995,7 @@ static void object_damage_shield(
 			by its armor class, whoever struck; the Halo 1 flag "always shields
 			friendly damage" of the stand-in collision model made a friend's
 			hit take the whole damage as shield damage, leak or not) */
-			|| h2_damage_rules()
+			|| h2_damage_rules_fast()
 #endif
 			)
 		{
@@ -1041,7 +1044,7 @@ static void object_damage_shield(
 				enemy-damage difficulty scale on a friend too (halo2-decompiled
 				damage.cpp function_d9110 0xd9110 has no friend case; the scale
 				is function_d9b60 0xd9b60's, by the owner's team alone) */
-				&& !h2_damage_rules()
+				&& !h2_damage_rules_fast()
 #endif
 				)
 			{
@@ -1101,7 +1104,7 @@ static void object_damage_shield(
 				take as the damage it was before its multiplier (damage.cpp
 				function_d9110: the overflow over the multiplier), which the
 				body's own multiplier then scales */
-				if (h2_damage_rules() && shield_damage > _real_epsilon && actual_shield_damage > _real_epsilon)
+				if (h2_damage_rules_fast() && shield_damage > _real_epsilon && actual_shield_damage > _real_epsilon)
 					excess_damage *= shield_damage / actual_shield_damage;
 #endif
 				if (excess_damage > 0.f)
@@ -1220,7 +1223,7 @@ static void object_damage_aftermath(
 	/* port: a Halo 2 level's kill is told below, ahead of unit_damage_aftermath:
 	the killing blow's kind (Halo 2's kill lines: stuck, assassinated, melee,
 	sniped; h2_hud.c) marked first, a dead unit keeping its killing blow's */
-	if (h2_damage_rules() && TEST_FLAG(_object_mask_unit, object->object.type) &&
+	if (h2_damage_rules_fast() && TEST_FLAG(_object_mask_unit, object->object.type) &&
 		(!TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
 			TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit)))
 	{
@@ -1250,7 +1253,7 @@ static void object_damage_aftermath(
 	damage on a vehicle, as it is for a direct hit; none at all for a
 	biped or a vehicle under 0.3 wu/s - and a biped's own response to it
 	(biped_damage_impulse) */
-	if (h2_player_physics_level())
+	if (h2_player_physics_level_fast())
 	{
 		real scale = damage_effect->damage.instantaneous_acceleration * object_definition->object.acceleration_scale;
 
@@ -1507,7 +1510,7 @@ static void object_damage_body(
 		friendly damage resistance nor has the difficulty scale taken back
 		out (halo2-decompiled damage.cpp function_d8cb0 0xd8cb0: no friend
 		case; Halo 2 has no friendly damage resistance) */
-		&& !h2_damage_rules()
+		&& !h2_damage_rules_fast()
 #endif
 		)
 	{
@@ -1596,7 +1599,7 @@ static void object_damage_body(
 		Halo 2's 400-point Scorpion, a 45-point hit a 45-point body. Just
 		below none - the holds after (the riders rule, a Ghost's warm-up,
 		a character kept alive) still catch it */
-		if (actual_damage > 0.f && object->object.body_vitality == 0.f && h2_damage_rules())
+		if (actual_damage > 0.f && object->object.body_vitality == 0.f && h2_damage_rules_fast())
 			object->object.body_vitality = -1.0e-6f;
 		/* port: a Halo 2 level's body regeneration stunned */
 		if (actual_damage > 0.f)
@@ -1887,7 +1890,7 @@ void object_cause_damage(
 	/* port: a player who is gone is credited with nothing */
 	damage_data_validate_owner(damage);
 #ifdef HALO_LINUX
-	if (node_index != NONE && !TEST_FLAG(damage->flags, _damage_area_of_effect_bit) && h2_damage_rules() &&
+	if (node_index != NONE && !TEST_FLAG(damage->flags, _damage_area_of_effect_bit) && h2_damage_rules_fast() &&
 		object_get(object_index)->object.type == _object_type_vehicle)
 	{
 		h2_child_hit = h2_vehicle_physics_child_part(object_index, node_index);
@@ -2047,7 +2050,7 @@ void object_cause_damage(
 		}
 
 		/* (port: on a Halo 2 level an area damage's too, h2_damage.c) */
-		if ((!TEST_FLAG(damage->flags, _damage_area_of_effect_bit) || h2_damage_rules()) &&
+		if ((!TEST_FLAG(damage->flags, _damage_area_of_effect_bit) || h2_damage_rules_fast()) &&
 			object->object.type == _object_type_vehicle)
 		{
 			struct unit_datum *vehicle = unit_get(object_index);
@@ -2059,7 +2062,7 @@ void object_cause_damage(
 			/* port: a Halo 2 level's vehicle passes its damage to its riders
 			as Halo 2's does (h2_damage.c: its seats' and the damage's
 			transfer scales; a seat Halo 2 has none for, a gunner's, none) */
-			if (h2_damage_rules())
+			if (h2_damage_rules_fast())
 			{
 				h2_damage_transferring(TRUE);
 				while (child_object_index != NONE)
@@ -2274,7 +2277,7 @@ void object_cause_damage(
 					direction (unit_unsuspecting_h2, 0xcc010), and - a biped or
 					vehicle - of a team the damage's owner is not at peace with
 					(0x1df560) */
-					(h2_damage_rules()
+					(h2_damage_rules_fast()
 						? current_object->object.parent_object_index == NONE &&
 							/* (nor one that cannot die - damage flag 14, object_cannot_die,
 							whose body Halo 2 keeps over 0: the deathless player too) */
@@ -2315,7 +2318,7 @@ void object_cause_damage(
 				/* port: a Halo 2 level's rider hit takes its seat's share
 				(h2_damage.c) */
 				if (damaged_object_count == 0 && current_object->object.parent_object_index != NONE &&
-					TEST_FLAG(_object_mask_unit, current_object->object.type) && h2_damage_rules())
+					TEST_FLAG(_object_mask_unit, current_object->object.type) && h2_damage_rules_fast())
 				{
 					total_damage *= h2_damage_rider_direct_scale(damage->definition_index, current_object_index);
 				}
@@ -2540,7 +2543,7 @@ void area_of_effect_cause_damage(
 	added to both radii, as Halo 2 adds it). The rocket shakes to 12 world
 	units, its damage reaching 2. Halo CE's damage effects have no shake
 	radius, and nothing changes for them */
-	if (h2_damage_rules())
+	if (h2_damage_rules_fast())
 	{
 		struct h2_area_shake const *area = (struct h2_area_shake const *)definition->area_of_effect_unused;
 
@@ -2769,7 +2772,7 @@ void object_damage_update(
 
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's body regenerates (h2_damage.c) */
-	if (objects_update_shields(object_index))
+	if (objects_update_shields(object_index) && h2_damage_rules_fast()) /* (perf/ce-floor-2: its own first test) */
 		h2_damage_body_update(object_index);
 #endif
 
@@ -3228,7 +3231,7 @@ static void area_of_effect_cause_damage_to_object(
 	(damage.cpp function_db210; object_cause_damage, h2_damage.c) */
 	if (can_damage && TEST_FLAG(_object_mask_unit, object->object.type) && object->object.parent_object_index != NONE &&
 		((struct unit_datum *)object)->unit.parent_seat_index != NONE &&
-		object_get(object->object.parent_object_index)->object.type == _object_type_vehicle && h2_damage_rules())
+		object_get(object->object.parent_object_index)->object.type == _object_type_vehicle && h2_damage_rules_fast())
 	{
 		can_damage = FALSE;
 	}
@@ -3259,7 +3262,7 @@ static void area_of_effect_cause_damage_to_object(
 			boolean ragdolls_h2_closest_point(long object_index, real_point3d const *origin, real_point3d *point);
 			real_point3d nearest;
 
-			boolean to_shape = h2_damage_rules() && !HALO_ENV_ONCE("HALO_H2_AREA_TO_CENTRE") &&
+			boolean to_shape = h2_damage_rules_fast() && !HALO_ENV_ONCE("HALO_H2_AREA_TO_CENTRE") &&
 				ragdolls_h2_closest_point(object_index, epicenter, &nearest);
 
 			if (to_shape)

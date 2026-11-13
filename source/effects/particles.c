@@ -103,6 +103,9 @@ symbols in this file:
 /* (HALO_ENV_ONCE: the diagnostics' switches read once a settings change - getenv walked
 the whole environment for every particle refused, on the tick) */
 #include "render_epoch.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 #endif
 
 /* ---------- constants */
@@ -924,7 +927,8 @@ static boolean particle_update_physics(
 #ifdef HALO_LINUX
 			/* (port) a Halo 2 particle's own gravity and drag (its tag's
 			mark only: h2_particle_styles.h; its point physics then moves it) */
-			h2_particle_style_motion(definition, &particle->translational_velocity.i, dt);
+			if (h2_particle_styles_written)
+				h2_particle_style_motion(definition, &particle->translational_velocity.i, dt);
 #endif
 
 #ifdef HALO_LINUX
@@ -1178,7 +1182,7 @@ void particle_new(
 	{
 		extern boolean h2_rules_level(void);
 
-		if (h2_rules_level())
+		if (h2_rules_level_fast())
 		{
 			struct location effect_location;
 
@@ -1451,7 +1455,7 @@ void particles_update(
 	profiled) */
 	int halo_tick_detail_enabled(void);
 	boolean h2_rules_level(void);
-	int split_on = halo_lines_profile_enabled() && vita_host_time_us && (halo_tick_detail_enabled() || h2_rules_level());
+	int split_on = halo_lines_profile_enabled() && vita_host_time_us && (halo_tick_detail_enabled() || h2_rules_level_fast());
 	int halo_vita_gpu_particles(void);
 	int prefetch = halo_vita_gpu_particles();
 	unsigned long split_counter = 0;
@@ -1574,7 +1578,7 @@ void particles_update(
 				}
 				/* (port) a Halo 2 particle's attached particle system: its
 				children made from it (h2_particle_styles.h) */
-				if (!was_new)
+				if (!was_new && h2_particle_children_written)
 					particle_h2_children(particle_index, dt);
 				if (split_this)
 				{

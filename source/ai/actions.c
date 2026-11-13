@@ -229,6 +229,9 @@ symbols in this file:
 
 #include "cseries.h"
 #include "actions.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "actors.h"
 #include "actor_definitions.h"
@@ -1459,7 +1462,7 @@ boolean actor_action_handle_panic_from_damage(
 	This engine's rule with Halo 2's threshold of 0 sent every actor whose
 	body was hurt at all fleeing. The threshold rides in the definition's
 	panic block (h2_ai.c: its unused word 2) */
-	if (h2_player_physics_level())
+	if (h2_player_physics_level_fast())
 	{
 		real threshold = *(real const *)&definition->panic.unused[2];
 
@@ -1828,7 +1831,7 @@ boolean actor_action_can_stop_guarding(
 #ifdef HALO_LINUX
 		/* port: Halo 2's cower is not left before its forced cower time
 		(0x1adff0; action_guard.c) */
-		if (h2_player_physics_level() && actor->state.action_data.guard.h2_cower &&
+		if (h2_player_physics_level_fast() && actor->state.action_data.guard.h2_cower &&
 			actor->state.action_data.guard.h2_cower_forced_ticks > 0)
 			return FALSE;
 #endif
@@ -1934,7 +1937,7 @@ boolean actor_action_handle_surprise(
 		actor->stimuli.surprise_level >= surprise_level
 #ifdef HALO_LINUX
 		/* port: a Halo 2 actor whose styles have no surprise is not surprised (05a's "assaulting" squads) */
-		&& (!h2_player_physics_level() || h2_ai_behaviour_enabled(actor_index, 0x12))
+		&& (!h2_player_physics_level_fast() || h2_ai_behaviour_enabled(actor_index, 0x12))
 #endif
 		)
 	{
@@ -2415,7 +2418,7 @@ void actor_action_change(
 		levels alone; on a Halo CE level the copy is Bungie's, so the union's bytes past it stay what the actor's
 		earlier action left there, as Halo CE's own actions expect (copying the callers' locals' extra fields put
 		zeros - or, with uninitialised locals on the Vita, garbage - there and changed Halo CE's fights) */
-		if (!h2_player_physics_level())
+		if (!h2_player_physics_level_fast())
 		{
 			if (new_action_type == _actor_action_flee && data_size > 48u)
 				data_size = 48u;
@@ -2813,7 +2816,7 @@ boolean actor_action_handle_combat_selection(
 		charge", which Halo 2's swarm characters no longer carry (h2_ai.c).
 		Without a target it keeps what it is doing. 06a's plugholder infection
 		forms reached fight here: the !actor->meta.swarm halt */
-		if (actor->meta.swarm && h2_player_physics_level())
+		if (actor->meta.swarm && h2_player_physics_level_fast())
 		{
 			desires_charge = actor->target.target_prop_index != NONE &&
 				!actor->external_orders.disable_charging;
@@ -2915,7 +2918,7 @@ boolean actor_action_handle_combat_selection(
 
 #ifdef HALO_LINUX
 		/* (port, Halo 2) nor when its charge could not start */
-		if (actor->meta.swarm && h2_player_physics_level() && !desires_charge)
+		if (actor->meta.swarm && h2_player_physics_level_fast() && !desires_charge)
 			return action_changed;
 #endif
 		if (!desires_charge &&
@@ -3021,12 +3024,13 @@ boolean actor_action_handle_lost_contact(
 	if (should_return_to_idle && actor->target.target_prop_index != NONE)
 	{
 		extern boolean h2_ai_running(void);
+		extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai_running's answer, h2_ai.c) */
 		static int stand_down_kept = -1;
 		struct prop_datum *target_prop = prop_get(actor->target.target_prop_index);
 
 		if (stand_down_kept < 0)
 			stand_down_kept = getenv("HALO_H2_ORPHAN_STAND_DOWN") ? 1 : 0;
-		if (!stand_down_kept && h2_ai_running() && target_prop->enemy && !target_prop->dead && !target_prop->abandoned_search &&
+		if (!stand_down_kept && h2_ai_loaded && target_prop->enemy && !target_prop->dead && !target_prop->abandoned_search &&
 			target_prop->state >= _prop_state_uninspected_orphan && target_prop->state <= _prop_state_inspected_orphan)
 		{
 			should_return_to_idle = FALSE;
@@ -3804,7 +3808,7 @@ boolean actor_action_try_to_throw_grenade(
 				RANGE_STAT(actor_index, "grenade_throw_order", 1);
 #ifdef HALO_LINUX
 				/* port: Halo 2 times the next throw from this one (above) */
-				if (h2_player_physics_level())
+				if (h2_player_physics_level_fast())
 					actor->control.grenade_last_check_time = game_time_get();
 #endif
 				encounter_index = actor->meta.encounter_index;
@@ -3859,11 +3863,11 @@ boolean actor_action_consider_grenade(
 			trajectory (0x255b10: this engine's test below). This engine rolls
 			once a delay: a Grunt (chance 0.35, delay 6 s) would throw about
 			once in 17 s where Halo 2's throws about 3 s after its delay */
-			if (h2_player_physics_level() && !catch_skull && !h2_ai_behaviour_enabled(actor_index, 0x13))
+			if (h2_player_physics_level_fast() && !catch_skull && !h2_ai_behaviour_enabled(actor_index, 0x13))
 			{
 				/* (its styles have no grenade impulse: an Elite's) */
 			}
-			else if (h2_player_physics_level() && !catch_skull &&
+			else if (h2_player_physics_level_fast() && !catch_skull &&
 				unit_get(actor->meta.unit_index)->unit.animation.base_seat_index != 2 /* (stand: units.c base_seat_labels) */)
 			{
 				/* (Halo 2 throws with the throw animation of the stance it is in,
@@ -3871,7 +3875,7 @@ boolean actor_action_consider_grenade(
 				only - a Grunt crouched behind cover, or walking its patrol, does
 				not throw) */
 			}
-			else if (h2_player_physics_level() && !catch_skull)
+			else if (h2_player_physics_level_fast() && !catch_skull)
 			{
 				real delay = variant_definition->grenade_combat.throw_grenade_delay *
 					game_difficulty_get_team_value(_game_difficulty_value_grenade_timer_scale, (word)actor->meta.team_index);
@@ -4065,7 +4069,7 @@ real actor_h2_impulse_distance(
 	short index, frame;
 	real dx = 0.0f, dy = 0.0f;
 
-	if (distance > 0.0f || !h2_player_physics_level() || unit_definition->object.animation_graph.index == NONE)
+	if (distance > 0.0f || !h2_player_physics_level_fast() || unit_definition->object.animation_graph.index == NONE)
 		return distance;
 	graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
 	if (unit->unit.animation.seat_index < 0 || unit->unit.animation.seat_index >= graph->unit_seats.count)
@@ -4936,7 +4940,7 @@ boolean actor_action_handle_evasion(
 	(a Jackal evaded 14-33 times a 40 s fight) and the chance as one to
 	seek cover. The proximity threshold and the chance are kept in the
 	definition's defensive block (h2_ai.c: its unused words 0 and 1) */
-	if (!result && h2_player_physics_level())
+	if (!result && h2_player_physics_level_fast())
 	{
 		real threshold = definition->defensive.evasion_danger_threshold_attacking;
 
@@ -5403,7 +5407,7 @@ boolean actor_action_handle_danger_avoidance(
 
 #ifdef HALO_LINUX
 					/* port: a Halo 2 actor whose styles have no dive impulse dives not (a Marine's, a Jackal's) */
-					if (should_dive && h2_player_physics_level() && !h2_ai_behaviour_enabled(actor_index, 0x2f))
+					if (should_dive && h2_player_physics_level_fast() && !h2_ai_behaviour_enabled(actor_index, 0x2f))
 						should_dive = FALSE;
 #endif
 					if (should_dive)

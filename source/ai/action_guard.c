@@ -48,6 +48,9 @@ symbols in this file:
 
 #include "cseries.h"
 #include "actions.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "actors.h"
 #include "actor_definitions.h"
@@ -322,7 +325,7 @@ action_guard_setup_from_fleeing(
 		/* port: Halo 2's retreat ends in a cower where its flee got to
 		(action_flee.c): cowering, at least its forced cower, at most its
 		cower timeout */
-		if (flee_state->h2_retreat && h2_player_physics_level())
+		if (flee_state->h2_retreat && h2_player_physics_level_fast())
 		{
 			/* (the cower's own timers from its start, 0x1aded0: the forced
 			cower and the cower timeout, the character's retreat bounds) */
@@ -657,7 +660,7 @@ action_guard_update(
 #ifdef HALO_LINUX
 	/* (Halo 2 levels only: on a Halo CE level these bytes of the action state union are whatever
 	the actor's earlier action left there - reading them changed Halo CE's fights, 56a0902df) */
-	if (state_data->h2_cower && h2_player_physics_level())
+	if (state_data->h2_cower && h2_player_physics_level_fast())
 	{
 		action_guard_h2_cower_update(actor_index, state_data);
 		if (state_data->cower)

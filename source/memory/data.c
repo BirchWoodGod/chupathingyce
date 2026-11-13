@@ -578,7 +578,7 @@ void *data_iterator_next(
 		datum_index = header->identifier<<16 | absolute_index;
 		absolute_index++;
 #ifdef HALO_LINUX
-		if (header->identifier && !halo_epoch_datum_hidden_from_caller(iterator->data, absolute_index-1))
+		if (header->identifier && !halo_epoch_datum_hidden_from_caller_inline(iterator->data, absolute_index-1))
 #else
 		if (header->identifier)
 #endif
@@ -612,7 +612,7 @@ long data_next_index(
 		while (absolute_index<data->count)
 		{
 #ifdef HALO_LINUX
-			if (header->identifier && !halo_epoch_datum_hidden_from_caller(data, absolute_index))
+			if (header->identifier && !halo_epoch_datum_hidden_from_caller_inline(data, absolute_index))
 #else
 			if (header->identifier)
 #endif
@@ -647,7 +647,7 @@ long data_prev_index(
 		do
 		{
 #ifdef HALO_LINUX
-			if (header->identifier && !halo_epoch_datum_hidden_from_caller(data, absolute_index))
+			if (header->identifier && !halo_epoch_datum_hidden_from_caller_inline(data, absolute_index))
 #else
 			if (header->identifier)
 #endif

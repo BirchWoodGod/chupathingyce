@@ -57,6 +57,9 @@ void dual_wield_delete_left(long unit_index);
 /* (units.c, after the weapon in its right hand is told its controls) the
 left weapon's controls: its trigger the unit's grenade trigger */
 void dual_wield_unit_update(long unit_index);
+/* (perf/ce-floor-2) nonzero once a left weapon was ever given (dual_wield.c):
+until then dual_wield_unit_update has no unit to update (unit_update asks) */
+extern int dual_wield_units_ever;
 
 /* (network_objects.c, a client) the unit's left weapon made the host's
 word on it: the weapon (NONE: none) attached without the rules */

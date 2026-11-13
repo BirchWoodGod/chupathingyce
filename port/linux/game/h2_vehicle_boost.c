@@ -113,6 +113,12 @@ extern unsigned long halo_map_generation;
 
 /* ---------- private code */
 
+/* (perf/ce-floor-2) h2vb_level's answer and what it was found for, read by
+unit_update before its per-unit h2_vehicle_boost_update call (units.c) */
+long h2_vehicle_boost_seen_scenario = NONE;
+unsigned long h2_vehicle_boost_seen_generation = ~0UL;
+boolean h2_vehicle_boost_halo2;
+
 static void h2vb_level(void)
 {
 	char const *name;
@@ -129,6 +135,9 @@ static void h2vb_level(void)
 	h2vb.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_BOOST");
+	h2_vehicle_boost_seen_scenario = h2vb.scenario;
+	h2_vehicle_boost_seen_generation = h2vb.generation;
+	h2_vehicle_boost_halo2 = h2vb.halo2;
 	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
 	{
 		h2vb.vehicles[i].vehicle = NONE;

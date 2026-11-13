@@ -181,6 +181,9 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 #define limit2d limit2d_inline
 #include "game/game.h"
 #undef limit2d
@@ -606,7 +609,7 @@ void player_control_aim_test_command(
 		team (1, 2): its allegiance table holds only each team's own until a
 		script's ai_allegiance - the campaign harness shot a10's crew) */
 		boolean h2_scripts_level(void);
-		boolean ce_campaign = !h2_scripts_level() && global_scenario_get()->type == _scenario_type_solo;
+		boolean ce_campaign = !h2_scripts_level_fast() && global_scenario_get()->type == _scenario_type_solo;
 		short our_team = ce_campaign ? object_get(player->unit_index)->object.owner_team_index : (short)player->team_index;
 
 		object_iterator_new(&iterator, _object_mask_biped, 0);

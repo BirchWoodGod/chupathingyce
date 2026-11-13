@@ -109,7 +109,9 @@ struct render_nodes_slot
 };
 
 static struct render_nodes_definition definitions[RENDER_NODES_DEFINITIONS];
-static short definition_count;
+/* (perf/ce-floor-2: global - h2_render_nodes.h, objects.c asks it before the call) */
+short h2_render_nodes_definition_count;
+#define definition_count h2_render_nodes_definition_count
 static struct render_nodes_slot slots[RENDER_NODES_SLOTS];
 /* by absolute object index: its slot + 1 (0: none) */
 static short slot_of[MAXIMUM_OBJECTS_PER_MAP];

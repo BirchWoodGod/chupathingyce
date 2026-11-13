@@ -79,6 +79,9 @@ Halo 2's quaternions turn the other way to this engine's
 #include "h2_projectiles.h"
 #include "h2_vehicle_physics.h"
 #include "physics/physics_definitions.h"
+#ifdef HALO_LINUX
+#include "h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 #undef tag_id
 
 /* ---------- constants */
@@ -7125,7 +7128,7 @@ struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
 	long count = h2w_loaded_count != NONE ? h2w_loaded_count : h2w_fields_count;
 	long i;
 
-	if (!h2_damage_rules())
+	if (!h2_damage_rules_fast())
 		return NULL;
 	for (i = 0; i < count; i++)
 	{

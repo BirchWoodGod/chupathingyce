@@ -69,7 +69,7 @@ boolean h2_ai_budget_active(
 		settings_seen = halo_settings_generation;
 		enabled = setting ? atoi(setting) != 0 : 1;
 	}
-	return enabled && h2_rules_level();
+	return enabled && h2_rules_level_fast();
 }
 
 void h2_ai_budget_reset(

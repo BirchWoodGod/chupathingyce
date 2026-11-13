@@ -14408,7 +14408,7 @@ static long hs_gc_tracked_garbage(short *out, long maximum)
 		if (absolute_index < 0 || absolute_index >= data->count)
 			continue;
 		header = (struct datum_header const *)((byte const *)data->data + data->size * absolute_index);
-		if (header->identifier && !halo_epoch_datum_hidden_from_caller(data, absolute_index) &&
+		if (header->identifier && !halo_epoch_datum_hidden_from_caller_inline(data, absolute_index) &&
 			!(((byte)((struct hs_syntax_node const *)header)->flags) & 8))
 		{
 			if (n >= maximum)

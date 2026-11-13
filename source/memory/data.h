@@ -174,6 +174,20 @@ static __inline void *datum_try_and_get_inline(struct data_array *data, long ind
 #define datum_try_and_get(data, index) datum_try_and_get_inline((data), (index))
 #endif
 
+#ifdef HALO_LINUX
+#include "render_epoch.h"
+/* (perf/ce-floor-2) the walks' "hidden from me?" (render_epoch.c), its
+usual answer inline: no epoch open and the array carrying no marks - not
+hidden, the function's own first answer then (data_next_index, the
+iterators, object walks: ~4k calls a tick in Halo CE's fights) */
+static __inline int halo_epoch_datum_hidden_from_caller_inline(const struct data_array *data, long absolute_index)
+{
+	if (!halo_epoch_active && !data->name[TAG_STRING_LENGTH])
+		return 0;
+	return halo_epoch_datum_hidden_from_caller(data, absolute_index);
+}
+#endif
+
 
 /* ---------- globals */
 

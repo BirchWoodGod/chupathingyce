@@ -3190,8 +3190,9 @@ void actor_move_update(
 	standing or moving, while its danger holds it down */
 	{
 		extern boolean h2_ai_danger_crouch(long actor_index);
+		extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai.c; FALSE: the call answers FALSE) */
 
-		if (h2_ai_danger_crouch(actor_index))
+		if (h2_ai_loaded && h2_ai_danger_crouch(actor_index))
 		{
 			actor->orders.move.stationary_crouch = TRUE;
 			actor->orders.move.moving_crouch = TRUE;

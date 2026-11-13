@@ -43,6 +43,9 @@ symbols in this file:
 #include "cseries.h"
 #include "actions.h"
 #include "actor_definitions.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 #define PATH_EXTERNAL_FLEE_ROUTINES
 #include "actors.h"
 #undef PATH_EXTERNAL_FLEE_ROUTINES
@@ -426,7 +429,7 @@ static void action_flee_h2_retreat_begin(
 
 	/* (Halo 2 levels only: on a Halo CE level not even the FALSE is written - these bytes of the action
 	state union belong to Halo CE's own actions there, 56a0902df) */
-	if (!h2_player_physics_level())
+	if (!h2_player_physics_level_fast())
 		return;
 	state_data->h2_retreat = FALSE;
 	if (
@@ -487,7 +490,7 @@ void action_flee_update(
 #ifdef HALO_LINUX
 	/* port: Halo 2's retreat ends at its cower timeout wherever the actor
 	got to (action_flee_h2_retreat_begin; its cower: action_guard.c) */
-	if (state_data->h2_retreat && h2_player_physics_level())
+	if (state_data->h2_retreat && h2_player_physics_level_fast())
 	{
 		if (state_data->h2_retreat_forced_ticks > 0)
 			state_data->h2_retreat_forced_ticks -= 1;

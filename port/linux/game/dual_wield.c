@@ -68,6 +68,9 @@ static struct
 	waiting for the right one's to end) */
 	boolean reload_pending;
 } dual_wield_units[DUAL_WIELD_MAXIMUM_UNITS];
+/* (perf/ce-floor-2, dual_wield.h) a left weapon was ever given: until then
+no unit has one */
+int dual_wield_units_ever;
 
 static struct
 {
@@ -254,6 +257,7 @@ boolean dual_wield_pick_up(long unit_index, long weapon_index)
 	/* (held before it is readied: its ready is the left hand's, units.c) */
 	dual_wield_units[absolute_index].weapon_index = weapon_index;
 	dual_wield_units[absolute_index].unit_index = unit_index;
+	dual_wield_units_ever = 1;
 	dual_wield_units[absolute_index].reload_pending = FALSE;
 	weapon_ready(weapon_index);
 	player_control_unzoom(unit_index);
@@ -281,6 +285,7 @@ boolean dual_wield_give_left(long unit_index, long weapon_index)
 	object_attach_to_marker(unit_index, "left hand", weapon_index, "");
 	dual_wield_units[absolute_index].weapon_index = weapon_index;
 	dual_wield_units[absolute_index].unit_index = unit_index;
+	dual_wield_units_ever = 1;
 	dual_wield_units[absolute_index].reload_pending = FALSE;
 	weapon_ready(weapon_index);
 	if (dual_wield_log())

@@ -113,6 +113,9 @@ symbols in this file:
 #include "objects/objects.h"
 #include "render/render.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include <stdlib.h>
 #endif
 #include "render/render_cameras_internal.h"
@@ -558,7 +561,7 @@ static boolean structure_visibility_by_pvs(
 #else
 	extern boolean h2_player_physics_level(void);
 
-	return h2_player_physics_level() && !HALO_ENV_ONCE("HALO_H2_PORTALS") && render.cluster_index != NONE;
+	return h2_player_physics_level_fast() && !HALO_ENV_ONCE("HALO_H2_PORTALS") && render.cluster_index != NONE;
 #endif
 }
 #endif
@@ -1157,7 +1160,7 @@ static short portal_hull_from_points(
 
 		if (near_distance < 0.f)
 			near_distance = getenv("HALO_H2_PORTAL_NEAR") ? (real)atof(getenv("HALO_H2_PORTAL_NEAR")) : 1.f;
-		if (fabs(facing) < near_distance && h2_player_physics_level() && !camera->mirrored)
+		if (fabs(facing) < near_distance && h2_player_physics_level_fast() && !camera->mirrored)
 			return _portal_hull_from_portal_degenerate;
 	}
 #endif

@@ -45,6 +45,9 @@ symbols in this file:
 /* ---------- headers */
 
 #include "objects/widgets/widgets.h"
+#ifdef HALO_LINUX
+#include "../../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "objects/object_definitions.h"
 #include "objects/objects.h"
@@ -283,7 +286,7 @@ void widgets_new(
 					extern boolean h2_scripts_level(void);
 
 					if (widget_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(widget_index) >= MAXIMUM_WIDGETS_PER_MAP &&
-						!h2_scripts_level())
+						!h2_scripts_level_fast())
 					{
 						datum_delete(widget_data, widget_index);
 						widget_index = NONE;

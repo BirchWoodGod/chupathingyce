@@ -4659,8 +4659,10 @@ static void actor_update(
 				engine's AI cannot drive (h2_ai.c: the Warthog) */
 				{
 					extern void h2_ai_actor_output(long actor_index);
+					extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai.c; FALSE: the call returns at once) */
 
-					h2_ai_actor_output(actor_index);
+					if (h2_ai_loaded)
+						h2_ai_actor_output(actor_index);
 				}
 #endif
 				{ HALO_DETAIL_BEGIN(); actor_unit_control(actor_index); HALO_DETAIL_END("ai:unit_control"); }

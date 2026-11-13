@@ -1214,26 +1214,27 @@ static void h2_vehicles_update(void)
 
 /* ---------- public code */
 
+/* (perf/ce-floor-2, h2_rules.h h2_rules_level_fast) the answer kept, read
+inline by the per-object and per-ray callers */
+unsigned long h2_rules_level_seen = ~0UL;
+long h2_rules_level_seen_index = NONE;
+boolean h2_rules_level_answer;
+
 boolean h2_rules_level(void)
 {
 	/* (perf/ce-floor) the answer kept until the scenario changes
 	(scenario.c's halo_scenario_generation): every object's update asks
 	(h2_object_sleep_active), and the name's lookup and compare cost Halo CE's
 	tick ~10k instructions a tick */
-	extern unsigned long halo_scenario_generation;
-	static unsigned long seen = ~0UL;
-	static long seen_index = NONE;
-	static boolean level;
-
-	if (seen != halo_scenario_generation || seen_index != global_scenario_index)
+	if (h2_rules_level_seen != halo_scenario_generation || h2_rules_level_seen_index != global_scenario_index)
 	{
 		char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 
-		level = name && !strncmp(name, "h2\\", 3);
-		seen = halo_scenario_generation;
-		seen_index = global_scenario_index;
+		h2_rules_level_answer = name && !strncmp(name, "h2\\", 3);
+		h2_rules_level_seen = halo_scenario_generation;
+		h2_rules_level_seen_index = global_scenario_index;
 	}
-	return level;
+	return h2_rules_level_answer;
 }
 
 void h2_rules_map_loaded(

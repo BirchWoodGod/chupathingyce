@@ -16,6 +16,9 @@ symbols in this file:
 #include "actions.h"
 #include "actors.h"
 #include "actor_types.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 /* ---------- constants */
 
@@ -108,7 +111,7 @@ void grunt_decide_action(
 #ifdef HALO_LINUX
 		/* port: a Halo 2 Grunt's retreat ends in a cower and back on guard
 		(action_flee.c, action_guard.c), as this engine's Elites' and Jackals' */
-		if (h2_player_physics_level() && actor_action_handle_done_fleeing(actor_index))
+		if (h2_player_physics_level_fast() && actor_action_handle_done_fleeing(actor_index))
 			return;
 #endif
 		if (actor->state.action_data.flee.unable_to_flee)

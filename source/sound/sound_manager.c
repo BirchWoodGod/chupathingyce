@@ -239,6 +239,9 @@ symbols in this file:
 #include "game/players.h"
 #include "render/render_debug.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #include <stdlib.h>
 void platform_log(const char *format, ...);
@@ -3308,7 +3311,7 @@ static void update_channel_for_looping_sound(
 						if (permutation_index != NONE && sound->type == _sound_loop_track &&
 							TEST_FLAG(looping_definition->flags, _looping_sound_fake_impulse_sound_bit) &&
 							!TEST_FLAG(definition->flags, _sound_definition_linked_permutations_bit) &&
-							h2_scripts_level())
+							h2_scripts_level_fast())
 						{
 							permutation_index = NONE;
 							sound->type = _sound_stop_track;

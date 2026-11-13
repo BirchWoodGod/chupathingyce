@@ -97,6 +97,9 @@ symbols in this file:
 #include "cseries.h"
 #include "cseries/errors.h" /* port: error */
 #include "physics.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include "collision_features.h"
 #include "collision_models.h"
@@ -1225,7 +1228,7 @@ static boolean physics_compute_biped_collision(
 				unsigned long magic;
 
 				csmemcpy(&magic, vehicle_definition + 0x348, sizeof(magic));
-				if (h2_damage_rules() && magic == H2_VEHICLE_SPLATTER_MAGIC)
+				if (h2_damage_rules_fast() && magic == H2_VEHICLE_SPLATTER_MAGIC)
 				{
 					real limits[5];
 					real_vector3d closing;

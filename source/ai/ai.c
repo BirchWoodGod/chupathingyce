@@ -250,6 +250,9 @@ symbols in this file:
 #include "lines_profile.h"
 #include "ai_rays.h" /* (perf/parallel-tick-2) */
 #include <string.h>
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 #endif
 
 #undef COLLISIONS_EXTERNAL_COLLISION_TEST_LINE
@@ -2665,7 +2668,7 @@ short ai_test_line_of_sight_unless_moot(
 
 		if (h2_surfaces < 0)
 			h2_surfaces = getenv("HALO_H2_AI_LOS_SURFACES") && atoi(getenv("HALO_H2_AI_LOS_SURFACES")) != 0;
-		if (h2_surfaces && h2_rules_level() && !(game_connection() == _game_connection_local && ai_debug.fast_los))
+		if (h2_surfaces && h2_rules_level_fast() && !(game_connection() == _game_connection_local && ai_debug.fast_los))
 		{
 			SET_FLAG(collision_flags, _collision_test_ignore_two_sided_surfaces_bit, FALSE);
 			SET_FLAG(collision_flags, _collision_test_ignore_invisible_surfaces_bit, TRUE);

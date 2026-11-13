@@ -645,6 +645,9 @@ symbols in this file:
 
 #include "cseries.h"
 #ifdef HALO_LINUX
+#include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
+#ifdef HALO_LINUX
 #include "render_epoch.h"
 #else
 #define halo_epoch_threaded 0
@@ -1113,7 +1116,10 @@ static struct unit_globals *unit_globals_real;
 (the units' timer budget is a chain across roots); every read and write
 below picks the thread's */
 #include "ptick.h"
-#define UNIT_GLOBALS() ((struct unit_globals *)halo_ptick_unit_globals_pick(unit_globals_real))
+/* (perf/ce-floor-2) the pick's own first test inline: nothing speculating,
+the real block - no call (6 a unit a tick in unit_update) */
+#define UNIT_GLOBALS() ((struct unit_globals *)(__builtin_expect(halo_ptick_speculating, 0) ? \
+	halo_ptick_unit_globals_pick(unit_globals_real) : (void *)unit_globals_real))
 #else
 #define UNIT_GLOBALS() (unit_globals_real)
 #endif
@@ -1703,7 +1709,7 @@ real h2_arbiter_camo_energy(
 	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
 	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) & 3);
 
-	if (!player || player->unit_index == NONE || !h2_scripts_level() ||
+	if (!player || player->unit_index == NONE || !h2_scripts_level_fast() ||
 		!strstr(tag_get_name(object_get(player->unit_index)->definition_index), "\\elite_mp"))
 	{
 		return -1.f;
@@ -5675,7 +5681,7 @@ short unit_find_nearby_seat(
 						not a free seat farther off - this engine's rule took
 						a free seat first, then any nearer than it */
 						extern boolean h2_damage_rules(void);
-						boolean nearest_only = h2_damage_rules();
+						boolean nearest_only = h2_damage_rules_fast();
 #else
 						boolean nearest_only = FALSE;
 #endif
@@ -6305,12 +6311,19 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 	{
 		extern void h2_vehicle_wreck_update(long unit_index);
 		extern void h2_vehicle_boost_update(long unit_index);
+		extern long h2_vehicle_boost_seen_scenario;
+		extern unsigned long h2_vehicle_boost_seen_generation;
+		extern boolean h2_vehicle_boost_halo2;
 		extern void h2_vehicle_boost_local_update(long unit_index);
 
 		UNIT_DETAIL_BEGIN();
 		h2_vehicle_wreck_update(unit_index);
 		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
-		h2_vehicle_boost_update(unit_index);
+		/* (perf/ce-floor-2) known not a Halo 2 level's boost (the answer
+		h2vb_level keeps, current): the call would return at its first test */
+		if (!(h2_vehicle_boost_seen_scenario == global_scenario_index &&
+			h2_vehicle_boost_seen_generation == halo_map_generation && !h2_vehicle_boost_halo2))
+			h2_vehicle_boost_update(unit_index);
 		h2_vehicle_boost_local_update(unit_index);
 		UNIT_DETAIL_END("unit:h2_vehicle");
 	}
@@ -6890,7 +6903,8 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 		}
 		/* port: a left weapon's (Halo 2's dual wielding) */
 		UNIT_DETAIL_BEGIN();
-		dual_wield_unit_update(unit_index);
+		if (dual_wield_units_ever) /* (perf/ce-floor-2: dual_wield.h) */
+			dual_wield_unit_update(unit_index);
 		unit_dual_wield_label_update(unit_index);
 		UNIT_DETAIL_END("unit:dual_wield");
 	}
@@ -7074,7 +7088,7 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 	if (unit->unit.player_index != NONE)
 	{
 		boolean h2_scripts_level(void);
-		char const *name = h2_scripts_level() ? tag_get_name(unit->definition_index) : NULL;
+		char const *name = h2_scripts_level_fast() ? tag_get_name(unit->definition_index) : NULL;
 
 		/* (ptick.h: the camouflage's meter is kept in a static, four slots
 		shared by the players - such a unit is not speculated) */
@@ -11509,7 +11523,9 @@ static boolean unit_h2_graph(
 inputs (degrees, relative to the unit; the look's relative to the aim, as
 they are applied) once a second, for a made Halo 2 level's graph - the
 vehicles' riders' tests */
-static void unit_h2_seat_aim_log(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_seat_aim_log(
 	long unit_index,
 	struct animation_graph_unit_seat const *unit_seat,
 	struct animation_graph_weapon_class const *weapon_class,
@@ -11815,7 +11831,9 @@ a state: its legs' animation for the body, the throw (the type's or its
 class's Halo 2 replacement) or the strike (the type's melee) over it at the
 state's frame - Halo 2's arms and torso throwing while the legs walk on.
 HALO_H2_NO_LEGS=1: the engine's whole-body animation, as before */
-static void unit_h2_legs_apply(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_legs_apply(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
@@ -11864,13 +11882,21 @@ static void unit_h2_overlays_update(
 	struct unit_datum *unit = unit_get(unit_index);
 	long graph_index = unit_definition_get(unit->definition_index)->object.animation_graph.index;
 	struct unit_h2_overlays *overlays = unit_h2_overlays_get(unit_index, FALSE);
-	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL);
-	long weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
-	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	struct animation_graph_weapon_type *weapon_type;
+	long weapon_index;
+	struct weapon_datum *weapon;
 	short wanted_slot = NONE;
 
-	/* (not a made Halo 2 level's player: nothing kept for it) */
-	if (!overlays && (!weapon_type || !unit_h2_graph(graph_index)))
+	/* (not a made Halo 2 level's player: nothing kept for it) (perf/ce-floor-2:
+	the graph's test before the weapon type's walk and the weapon's lookups -
+	every unit, every tick, on Halo CE's levels; the same answer, those are
+	reads) */
+	if (!overlays && !unit_h2_graph(graph_index))
+		return;
+	weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL);
+	weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
+	weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	if (!overlays && !weapon_type)
 		return;
 	if (!overlays && !(overlays = unit_h2_overlays_get(unit_index, TRUE)))
 		return;
@@ -11974,7 +12000,9 @@ direction's, at the same point of its stride (the same fraction of each),
 by how far the throttle turns from the move's direction (at 45 degrees an
 even mix). Only the picture: the unit's state and animation are the
 engine's own. */
-static void unit_h2_move_blend(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_move_blend(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
@@ -12086,7 +12114,9 @@ static void unit_h2_animation_apply(
 		overlay_animation_apply(animation, frame_index, node_orientations);
 }
 
-static void unit_h2_overlays_apply(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_overlays_apply(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
@@ -12094,14 +12124,18 @@ static void unit_h2_overlays_apply(
 {
 	struct unit_datum *unit = unit_get(unit_index);
 	struct animation_graph_unit_seat *seat;
-	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, &seat, NULL);
+	struct animation_graph_weapon_type *weapon_type;
 	struct unit_h2_overlays *overlays;
 	short animation_index;
 
 	/* (a made Halo 2 level's player graphs alone: no other graph's slots
-	are read, a Custom Edition map's unused seat slot whatever it holds) */
-	if (!weapon_type || !unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index) ||
-		HALO_ENV_ONCE("HALO_H2_NO_OVERLAYS"))
+	are read, a Custom Edition map's unused seat slot whatever it holds)
+	(perf/ce-floor-2: the graph's test before the weapon type's walk - the
+	same answer, the walk reads only) */
+	if (!unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index))
+		return;
+	weapon_type = unit_h2_weapon_type_get(unit_index, NULL, &seat, NULL);
+	if (!weapon_type || HALO_ENV_ONCE("HALO_H2_NO_OVERLAYS"))
 	{
 		return;
 	}
@@ -14237,7 +14271,7 @@ void unit_damage_mark(
 	extern boolean h2_damage_rules(void);
 
 	if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-		(h2_damage_rules() && direction ? unit_unsuspecting_h2(unit_index, direction) : unit_unsuspecting(unit_index, epicenter)))
+		(h2_damage_rules_fast() && direction ? unit_unsuspecting_h2(unit_index, direction) : unit_unsuspecting(unit_index, epicenter)))
 	{
 		unit->unit.last_damage_category |= 0x200;
 	}

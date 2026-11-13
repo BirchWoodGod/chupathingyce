@@ -18,6 +18,10 @@ struct h2_render_nodes_compute
 	unsigned long long mask;
 };
 struct object_datum;
+/* (perf/ce-floor-2) the definitions with render-only subtrees: 0 - none, a
+Halo CE level - and h2_render_nodes_begin leaves the compute empty (objects.c
+skips the call then) */
+extern short h2_render_nodes_definition_count;
 unsigned long long h2_render_nodes_begin(long object_index, struct object_datum const *object,
 	struct h2_render_nodes_compute *compute);
 /* ... and after them (the cinematics' poses included, before any

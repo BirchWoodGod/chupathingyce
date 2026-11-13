@@ -71,6 +71,9 @@ HALO_H2_DAMAGE_LOG logs each impulse that damages.
 #include "units/vehicle_datum.h"
 #include "h2_vehicle_physics.h"
 #include "h2_collision_damage.h"
+#ifdef HALO_LINUX
+#include "h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -181,7 +184,7 @@ static boolean h2cd_noted(long object_index)
 {
 	struct object_datum const *object;
 
-	if (!h2_damage_rules())
+	if (!h2_damage_rules_fast())
 		return FALSE;
 	object = object_try_and_get(object_index);
 	if (!object || object_get_type(object_index) != _object_type_vehicle)

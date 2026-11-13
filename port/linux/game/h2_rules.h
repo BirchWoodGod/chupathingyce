@@ -19,6 +19,8 @@ void h2_rules_map_loaded(char const *map_name);
 
 /* a Halo 2 level is loaded (its scenario named "h2\...") */
 boolean h2_rules_level(void);
+/* (perf/ce-floor-2) h2_rules_level_fast: h2_level_fast.h */
+#include "h2_level_fast.h"
 
 /* (players.c find_best_starting_location_index) the starting location a
 player spawns at by Halo 2's influences: TRUE and the index (NONE: none
