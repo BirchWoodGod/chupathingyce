@@ -1113,7 +1113,10 @@ static struct unit_globals *unit_globals_real;
 (the units' timer budget is a chain across roots); every read and write
 below picks the thread's */
 #include "ptick.h"
-#define UNIT_GLOBALS() ((struct unit_globals *)halo_ptick_unit_globals_pick(unit_globals_real))
+/* (perf/ce-floor-2) the pick's own first test inline: nothing speculating,
+the real block - no call (6 a unit a tick in unit_update) */
+#define UNIT_GLOBALS() ((struct unit_globals *)(__builtin_expect(halo_ptick_speculating, 0) ? \
+	halo_ptick_unit_globals_pick(unit_globals_real) : (void *)unit_globals_real))
 #else
 #define UNIT_GLOBALS() (unit_globals_real)
 #endif

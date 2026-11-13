@@ -1040,7 +1040,8 @@ boolean collision_test_vector(
 			point_value = *point;
 			vector_value = *vector;
 			use_bounds_cache = object_bounds_cache_usable();
-			halo_ptick_query_segment(point, vector); /* (ptick.h) a speculative run's query volume */
+			if (__builtin_expect(halo_ptick_speculating, 0)) /* (perf/ce-floor-2: its own first test, inline) */
+				halo_ptick_query_segment(point, vector); /* (ptick.h) a speculative run's query volume */
 #endif
 			for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
 			{
@@ -1818,7 +1819,8 @@ boolean collision_get_features_in_sphere(
 			/* (port) the center read once for the objects' sphere tests below
 			(as collision_test_vector's): the same values */
 			center_value = *center;
-			halo_ptick_query_sphere(center, radius); /* (ptick.h) a speculative run's query volume */
+			if (__builtin_expect(halo_ptick_speculating, 0)) /* (perf/ce-floor-2: its own first test, inline) */
+				halo_ptick_query_sphere(center, radius); /* (ptick.h) a speculative run's query volume */
 			use_bounds_cache = object_bounds_cache_usable();
 #endif
 			for (leaf_reference_index = 0;
