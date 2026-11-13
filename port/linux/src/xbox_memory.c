@@ -64,6 +64,9 @@ static unsigned long window_floor_page(void);
 /* (the side blocks, below) */
 static BOOL side_free(void *address);
 static unsigned long side_block_size(const void *address);
+#if !defined(HALO_VITA)
+static void side_range_reserve(void);
+#endif
 #endif
 
 #ifdef HALO_VITA
@@ -142,6 +145,13 @@ static void contiguous_arena_reserve(void)
 	if (result == wanted)
 	{
 		arena_reserved = TRUE;
+#if defined(HALO_GXM_NULL)
+		/* (and the side blocks' range after it, now: under valgrind the
+		process's own mappings were placed there before the first side
+		block was asked for - no Halo 2 texture bases, the texture cache's
+		every bitmap) */
+		side_range_reserve();
+#endif
 	}
 	else
 	{
@@ -1113,15 +1123,14 @@ static void side_memory_free(void *base, unsigned long bytes, int uid)
 #define SIDE_RANGE_BASE (PLATFORM_CONTIGUOUS_BASE + PLATFORM_CONTIGUOUS_SIZE)
 #define SIDE_SLOT_BYTES 0x400000UL /* 4 MB */
 
-static void *side_memory_alloc(unsigned long slot, unsigned long bytes, int *uid)
-{
-	static int reserved = 0;
-	void *base = (void *)(SIDE_RANGE_BASE + slot * SIDE_SLOT_BYTES);
+static int side_range_reserved = 0;
 
-	if (bytes > SIDE_SLOT_BYTES)
-		return NULL;
-	if (!reserved)
+static void side_range_reserve(void)
+{
+	if (!side_range_reserved)
 	{
+		int reserved;
+
 		void *range = mmap((void *)SIDE_RANGE_BASE, SIDE_CHUNK_COUNT * SIDE_SLOT_BYTES, PROT_NONE,
 			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 
@@ -1131,8 +1140,18 @@ static void *side_memory_alloc(unsigned long slot, unsigned long bytes, int *uid
 		if (reserved < 0)
 			platform_log("memory: no room for the side blocks at 0x%08lx: the menus' pictures in the window",
 				(unsigned long)SIDE_RANGE_BASE);
+		side_range_reserved = reserved;
 	}
-	if (reserved < 0 || mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != base)
+}
+
+static void *side_memory_alloc(unsigned long slot, unsigned long bytes, int *uid)
+{
+	void *base = (void *)(SIDE_RANGE_BASE + slot * SIDE_SLOT_BYTES);
+
+	if (bytes > SIDE_SLOT_BYTES)
+		return NULL;
+	side_range_reserve();
+	if (side_range_reserved < 0 || mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != base)
 		return NULL;
 	*uid = 0;
 	return base;
