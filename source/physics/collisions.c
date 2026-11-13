@@ -516,8 +516,10 @@ static boolean ray_memo_test_vector(
 	real_vector3d const *vector,
 	struct collision_bsp_test_vector_result *result)
 {
-	static int mode = -1, log_on = -1;
-	static unsigned long mode_seen;
+	static int mode = -1, log_on = -1, ce_mode;
+	static unsigned long mode_seen, ce_mode_seen = ~0UL;
+	extern volatile unsigned long halo_settings_generation;
+	extern unsigned char h2_rules_level(void); /* (boolean, h2_rules.c) */
 	unsigned long words[6], hash;
 	byte const *flags = breakable_surface_flags_get();
 	long index;
@@ -525,7 +527,19 @@ static boolean ray_memo_test_vector(
 	boolean met;
 
 	halo_native_switch("HALO_STRUCTURE_RAY_MEMO", &mode, &mode_seen);
-	if (!mode || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	/* (perf/ce-floor) on a Halo CE level the memo answers ~2% of the rays
+	(b30's fight: 18.9k of 983k) and its hashing and compares cost more than
+	it saves (Pi a50 -0.15 ms/tick without it): Halo 2 levels only, 1.1.3's
+	plain cast on Halo CE's - the same answers either way (the memo is
+	exact). HALO_STRUCTURE_RAY_MEMO_CE=1 keeps it on Halo CE levels too */
+	if (mode && ce_mode_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_STRUCTURE_RAY_MEMO_CE");
+
+		ce_mode = setting && *setting && atoi(setting) != 0;
+		ce_mode_seen = halo_settings_generation;
+	}
+	if (!mode || (!ce_mode && !h2_rules_level()) || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
 	{
 		return collision_bsp_test_vector(bsp_flags, global_collision_bsp_get(), MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			flags, point, vector, REAL_MAX, result);
