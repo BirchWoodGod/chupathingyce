@@ -4168,7 +4168,11 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		/* (perf/vita-native-2) an object not drawn: its render-only nodes'
 		keyframes not decoded, here to the interpolation (h2_render_only.c) */
-		h2_render_only_begin(object_index, object->definition_index);
+		/* (perf/ce-floor-2) none such: what the call would do (h2_render_only.h) */
+		if (h2_render_only_definitions)
+			h2_render_only_begin(object_index, object->definition_index);
+		else
+			h2_render_only_skip_mask = 0;
 #endif
 		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_anim);
 		if (object->object.animation.animation_graph_index!=NONE)
@@ -4355,7 +4359,9 @@ void object_compute_node_matrices(
 		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
 		left to the render (h2_render_nodes.c) */
 		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_rnodes);
-		deferred_nodes = h2_render_nodes_begin(object_index, object, &render_nodes_compute);
+		/* (perf/ce-floor-2) none such: the compute stays empty, as the call leaves
+		it (h2_render_nodes.h) */
+		deferred_nodes = h2_render_nodes_definition_count ? h2_render_nodes_begin(object_index, object, &render_nodes_compute) : 0;
 		OBJECT_SUBSTEP_END();
 #endif
 #ifdef HALO_LINUX
@@ -4689,7 +4695,8 @@ void object_compute_node_matrices(
 	}
 	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
 	tree made them, before any postprocess (h2_render_nodes.c) */
-	h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
+	if (render_nodes_compute.definition != NONE) /* (perf/ce-floor-2: the function's own first test) */
+		h2_render_nodes_end(object_index, &render_nodes_compute, object_nodes);
 	/* (perf/h2-tick-gap, HALO_TICK_PROFILE) the computes a tick, and those
 	of an object whose matrices this tick had computed already
 	(h2_cinematics.c's census line) */

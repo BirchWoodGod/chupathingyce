@@ -22,6 +22,10 @@ nodes skipped (model_animations.c reads h2_render_only_skip_mask) */
 unsigned long long h2_render_only_begin(long object_index, long definition_index);
 void h2_render_only_end(void);
 extern unsigned long long h2_render_only_skip_mask;
+/* (perf/ce-floor-2) how many definitions have render-only nodes (0: none -
+h2_render_only_begin then only clears the skip mask; objects.c does that
+without the call) */
+extern long h2_render_only_definitions;
 extern unsigned long h2_render_only_census[3];
 
 /* (tick_hash.c) HALO_TICK_HASH_MASK_RENDER_ONLY: zeroed (0) and put back (1) */

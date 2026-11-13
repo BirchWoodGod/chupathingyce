@@ -6896,7 +6896,8 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 		}
 		/* port: a left weapon's (Halo 2's dual wielding) */
 		UNIT_DETAIL_BEGIN();
-		dual_wield_unit_update(unit_index);
+		if (dual_wield_units_ever) /* (perf/ce-floor-2: dual_wield.h) */
+			dual_wield_unit_update(unit_index);
 		unit_dual_wield_label_update(unit_index);
 		UNIT_DETAIL_END("unit:dual_wield");
 	}

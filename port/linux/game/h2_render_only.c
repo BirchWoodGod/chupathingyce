@@ -57,7 +57,9 @@ struct render_only_entry
 };
 
 static struct render_only_entry render_only_table[RENDER_ONLY_TABLE];
-static long render_only_definitions;
+/* (perf/ce-floor-2: global - h2_render_only.h, objects.c asks it before the call) */
+long h2_render_only_definitions;
+#define render_only_definitions h2_render_only_definitions
 /* (the render's frames, and the frame each object was last found to be drawn in, +1) */
 static volatile unsigned long render_only_frame;
 static volatile unsigned long render_only_drawn_frame[MAXIMUM_OBJECTS_PER_MAP];
