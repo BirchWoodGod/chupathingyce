@@ -2804,6 +2804,10 @@ static short light_clusters_in_sphere(
 }
 #endif
 
+#ifdef HALO_LINUX
+static void light_reconnect_to_map_list_half_body(long light_index); /* (perf/ce-floor) */
+#endif
+
 void light_reconnect_to_map(
 	long light_index)
 {
@@ -2849,7 +2853,10 @@ void light_reconnect_to_map(
 		HALO_OBJECTS_PHASE_POP();
 		return;
 	}
-	light_reconnect_to_map_list_half(light_index);
+	/* (perf/ce-floor) the list half's body: inside this function's lights
+	phase, no second push of it (two clock reads a reconnect on a profiled
+	run, the floor check's) */
+	light_reconnect_to_map_list_half_body(light_index);
 	HALO_OBJECTS_PHASE_POP();
 	return;
 }
@@ -2860,6 +2867,13 @@ void light_reconnect_to_map_list_half(
 	long light_index)
 {
 	HALO_OBJECTS_PHASE_PUSH(_objects_phase_lights);
+	light_reconnect_to_map_list_half_body(light_index);
+	HALO_OBJECTS_PHASE_POP();
+}
+
+static void light_reconnect_to_map_list_half_body(
+	long light_index)
+{
 	struct light_datum *light = light_get(light_index);
 	struct location location;
 	real_point3d position;
@@ -2917,7 +2931,6 @@ void light_reconnect_to_map_list_half(
 		LIGHT_SET_FLAG(light, _point_light_connected_to_map_bit, TRUE);
 	}
 
-	HALO_OBJECTS_PHASE_POP();
 	return;
 }
 
