@@ -2772,7 +2772,7 @@ void object_damage_update(
 
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's body regenerates (h2_damage.c) */
-	if (objects_update_shields(object_index))
+	if (objects_update_shields(object_index) && h2_damage_rules_fast()) /* (perf/ce-floor-2: its own first test) */
 		h2_damage_body_update(object_index);
 #endif
 

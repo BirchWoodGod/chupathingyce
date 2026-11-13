@@ -6311,12 +6311,19 @@ extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no c
 	{
 		extern void h2_vehicle_wreck_update(long unit_index);
 		extern void h2_vehicle_boost_update(long unit_index);
+		extern long h2_vehicle_boost_seen_scenario;
+		extern unsigned long h2_vehicle_boost_seen_generation;
+		extern boolean h2_vehicle_boost_halo2;
 		extern void h2_vehicle_boost_local_update(long unit_index);
 
 		UNIT_DETAIL_BEGIN();
 		h2_vehicle_wreck_update(unit_index);
 		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
-		h2_vehicle_boost_update(unit_index);
+		/* (perf/ce-floor-2) known not a Halo 2 level's boost (the answer
+		h2vb_level keeps, current): the call would return at its first test */
+		if (!(h2_vehicle_boost_seen_scenario == global_scenario_index &&
+			h2_vehicle_boost_seen_generation == halo_map_generation && !h2_vehicle_boost_halo2))
+			h2_vehicle_boost_update(unit_index);
 		h2_vehicle_boost_local_update(unit_index);
 		UNIT_DETAIL_END("unit:h2_vehicle");
 	}
