@@ -1094,7 +1094,7 @@ key, then list place), so the same keys in the same list order sort the same
 - then the order kept is taken again instead of sorting (Zanzibar's gate view:
 ~75 cluster lists a frame, most the same as the frame before). The keys are
 compared in full. HALO_DECAL_SORT_MEMO=0: sorted every time, as before */
-enum { DECAL_SORT_MEMO_SLOTS = 512, DECAL_SORT_MEMO_PROBES = 8 };
+enum { DECAL_SORT_MEMO_SLOTS = 512, DECAL_SORT_MEMO_PROBES = 8, DECAL_SORT_MEMO_POOL = 2048 };
 struct decal_sort_memo
 {
 	long tag;       /* layer << 16 | cluster, + 1; 0 a free slot */
@@ -1103,6 +1103,12 @@ struct decal_sort_memo
 	short *order;   /* the sorted entries' list places */
 };
 static struct decal_sort_memo decal_sort_memos[DECAL_SORT_MEMO_SLOTS];
+/* (the memos' room: a fixed pool, given out as slots need it and taken back
+whole when it runs out - no allocation while drawing: Halo CE's b30 fight
+follows the C heap's layout, and a realloc here moved its particle systems) */
+static long decal_sort_memo_pool_keys[DECAL_SORT_MEMO_POOL * 4];
+static short decal_sort_memo_pool_order[DECAL_SORT_MEMO_POOL];
+static long decal_sort_memo_pool_used;
 
 static int decal_sort_memo_enabled(void)
 {
@@ -1173,20 +1179,26 @@ static boolean decal_sort_memo_keys(struct decal_sort_memo *memo, struct decal_s
 		return FALSE;
 	if (count > memo->capacity)
 	{
-		long *keys = (long *)realloc(memo->keys, count * 4 * sizeof(long));
-		short *order;
+		long room = (count + 15) & ~15L;
 
-		if (keys)
-			memo->keys = keys;
-		order = keys ? (short *)realloc(memo->order, count * sizeof(short)) : NULL;
-		if (order)
-			memo->order = order;
-		if (!keys || !order)
+		if (room > DECAL_SORT_MEMO_POOL)
 		{
 			memo->count = 0;
 			return FALSE;
 		}
-		memo->capacity = count;
+		if (decal_sort_memo_pool_used + room > DECAL_SORT_MEMO_POOL)
+		{
+			/* (the pool spent: every memo let go, this one first again) */
+			long tag = memo->tag;
+
+			memset(decal_sort_memos, 0, sizeof(decal_sort_memos));
+			decal_sort_memo_pool_used = 0;
+			memo->tag = tag;
+		}
+		memo->keys = &decal_sort_memo_pool_keys[4 * decal_sort_memo_pool_used];
+		memo->order = &decal_sort_memo_pool_order[decal_sort_memo_pool_used];
+		memo->capacity = room;
+		decal_sort_memo_pool_used += room;
 	}
 	for (index = 0; index < count; index++)
 	{
