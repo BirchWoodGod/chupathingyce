@@ -748,6 +748,89 @@ void vgxm_shader_sources(char *text, unsigned long size)
 		card.refused, card.prepare_asked, card.prepare_compiled);
 }
 
+/* HALO_VARYING_CENSUS=1 (with HALO_GPU_STATS): which of the varyings every
+translated vertex program writes (D0, D1, T0-T3: 4 floats each; fog: 1 -
+nv2a_vsh_cg.c) a draw's fragment program reads, by the names its Cg body
+uses (nv2a_psh_cg.c xD0..xFog), weighted by the draws' indices; logged
+every 300 frames (portstudy #9: vertex outputs no fragment reads) */
+static unsigned char null_shader_reads[MAXIMUM_SHADERS + 1];
+static unsigned long long varying_sums[10];
+static int varying_census_on = -1;
+
+static unsigned char fragment_reads(const char *source)
+{
+	static const char *const names[7] = { "xD0", "xD1", "xT0", "xT1", "xT2", "xT3", "xFog" };
+	const char *body = strstr(source, ") : COLOR");
+	unsigned char mask = 0;
+	int index;
+
+	if (!body || !(body = strchr(body, '{')))
+		return 0x80;
+	for (index = 0; index < 7; index++)
+	{
+		const char *at = body;
+		size_t length = strlen(names[index]);
+
+		while ((at = strstr(at, names[index])) != NULL)
+		{
+			char after = at[length];
+
+			if (!((after >= '0' && after <= '9') || (after >= 'a' && after <= 'z') || (after >= 'A' && after <= 'Z') || after == '_'))
+			{
+				mask |= (unsigned char)(1 << index);
+				break;
+			}
+			at += length;
+		}
+	}
+	return mask;
+}
+
+static void varying_census_draw(const struct vgxm_draw *draw)
+{
+	unsigned char mask;
+	unsigned long floats;
+	int bit;
+
+	if (varying_census_on < 0)
+		varying_census_on = getenv("HALO_VARYING_CENSUS") && atoi(getenv("HALO_VARYING_CENSUS")) &&
+			getenv("HALO_GPU_STATS") && atoi(getenv("HALO_GPU_STATS"));
+	if (!varying_census_on || !draw->fragment_shader || draw->fragment_shader > MAXIMUM_SHADERS)
+		return;
+	mask = null_shader_reads[draw->fragment_shader];
+	if (mask & 0x80)
+	{
+		varying_sums[9]++;
+		return;
+	}
+	floats = (mask & 64) ? 1 : 0;
+	for (bit = 0; bit < 6; bit++)
+		if (mask & (1 << bit))
+		{
+			floats += 4;
+			varying_sums[2 + bit] += draw->index_count;
+		}
+	if (mask & 64)
+		varying_sums[8] += draw->index_count;
+	varying_sums[0] += draw->index_count;
+	varying_sums[1] += floats * draw->index_count;
+}
+
+static void varying_census_frame(unsigned long frames)
+{
+	double indices = varying_sums[0] ? (double)varying_sums[0] : 1.0;
+
+	if (varying_census_on <= 0 || frames != 300)
+		return;
+	platform_log("varying census (per frame, weighted by indices): %.0f indices; fragment programs read %.1f of the 25 varying "
+		"floats the vertex programs write; read by: D0 %.0f%% D1 %.0f%% T0 %.0f%% T1 %.0f%% T2 %.0f%% T3 %.0f%% fog %.0f%%; "
+		"%.1f draws a frame with another program (not counted)",
+		varying_sums[0] / 300.0, varying_sums[1] / indices, 100.0 * varying_sums[2] / indices, 100.0 * varying_sums[3] / indices,
+		100.0 * varying_sums[4] / indices, 100.0 * varying_sums[5] / indices, 100.0 * varying_sums[6] / indices,
+		100.0 * varying_sums[7] / indices, 100.0 * varying_sums[8] / indices, varying_sums[9] / 300.0);
+	memset(varying_sums, 0, sizeof(varying_sums));
+}
+
 unsigned long vgxm_shader_get(const char *source, int fragment)
 {
 	unsigned long long hash = source_hash(source, fragment);
@@ -764,6 +847,7 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 	pthread_mutex_unlock(&card.lock);
 	shader_collect(source, fragment);
 	null.shader_hashes[null.shader_count] = hash;
+	null_shader_reads[null.shader_count + 1] = fragment ? fragment_reads(source) : 0x80;
 	return ++null.shader_count;
 }
 
@@ -1368,7 +1452,7 @@ in order - target (id, size, depth), draws and clears, the render phase of
 its first draw, whether it waits for the scenes before it (the census of
 the frame's scene and target switches) */
 extern int halo_execute_phase;
-static struct { unsigned long color, depth; unsigned int draws, clears; int phase, wait; } scene_list[96];
+static struct { unsigned long color, depth, indices; unsigned int draws, clears; int phase, wait; } scene_list[96];
 static unsigned int scene_list_count;
 
 static void scene_list_add(unsigned long color, unsigned long depth, int wait)
@@ -1378,10 +1462,114 @@ static void scene_list_add(unsigned long color, unsigned long depth, int wait)
 		scene_list[scene_list_count].color = color;
 		scene_list[scene_list_count].depth = depth;
 		scene_list[scene_list_count].draws = scene_list[scene_list_count].clears = 0;
+		scene_list[scene_list_count].indices = 0;
 		scene_list[scene_list_count].phase = -1;
 		scene_list[scene_list_count].wait = wait;
 	}
 	scene_list_count++;
+}
+
+/* HALO_OBJECT_DRAW_CENSUS=1 (with HALO_GPU_STATS): the objects phase's
+opaque draws as the worker issues them - program and texture switches in
+their order and if sorted by program and textures, and the draws that
+repeat one another's program, textures and geometry (the same part of
+another object: what drawing them as instances would join) - logged every
+300 frames (portstudy #7: shader-sorted models, instancing) */
+#define OBJECT_CENSUS_DRAWS 1024
+struct object_census_draw
+{
+	unsigned long vertex_shader, fragment_shader;
+	const void *textures[4];
+	const void *stream, *indices;
+	unsigned long index_count;
+};
+static struct object_census_draw object_census_list[OBJECT_CENSUS_DRAWS];
+static unsigned int object_census_count;
+static unsigned long long object_census_sums[8];
+static int object_census_on = -1;
+
+static int object_census_compare(const void *a, const void *b)
+{
+	return memcmp(a, b, sizeof(struct object_census_draw));
+}
+
+static void object_census_draw_note(const struct vgxm_draw *draw)
+{
+	extern const char *halo_render_phase_names[64];
+	struct object_census_draw *entry;
+	int stage;
+
+	if (object_census_on < 0)
+		object_census_on = getenv("HALO_OBJECT_DRAW_CENSUS") && atoi(getenv("HALO_OBJECT_DRAW_CENSUS")) &&
+			getenv("HALO_GPU_STATS") && atoi(getenv("HALO_GPU_STATS"));
+	if (!object_census_on || draw->blend || halo_execute_phase < 0 || halo_execute_phase >= 64 ||
+		!halo_render_phase_names[halo_execute_phase] || strcmp(halo_render_phase_names[halo_execute_phase], "objects") ||
+		object_census_count >= OBJECT_CENSUS_DRAWS)
+	{
+		return;
+	}
+	entry = &object_census_list[object_census_count++];
+	memset(entry, 0, sizeof(*entry));
+	entry->vertex_shader = draw->vertex_shader;
+	entry->fragment_shader = draw->fragment_shader;
+	for (stage = 0; stage < 4; stage++)
+		entry->textures[stage] = draw->textures[stage];
+	entry->stream = draw->stream_count ? draw->streams[0] : NULL;
+	entry->indices = draw->indices;
+	entry->index_count = draw->index_count;
+}
+
+/* (per frame: draws, program switches, texture switches as drawn; the same
+sorted; instance groups (2 or more alike) and the draws in them) */
+static void object_census_frame(unsigned long frames)
+{
+	unsigned int index, count = object_census_count;
+	unsigned long long sums[7] = { 0 };
+	int pass;
+
+	if (!object_census_on)
+		return;
+	sums[0] = count;
+	for (pass = 0; pass < 2; pass++)
+	{
+		if (pass)
+			qsort(object_census_list, count, sizeof(object_census_list[0]), object_census_compare);
+		for (index = 1; index < count; index++)
+		{
+			const struct object_census_draw *a = &object_census_list[index - 1], *b = &object_census_list[index];
+
+			if (a->vertex_shader != b->vertex_shader || a->fragment_shader != b->fragment_shader)
+				sums[1 + pass * 2]++;
+			if (memcmp(a->textures, b->textures, sizeof(a->textures)))
+				sums[2 + pass * 2]++;
+		}
+	}
+	for (index = 0; index < count; )
+	{
+		unsigned int end = index + 1;
+
+		while (end < count && !memcmp(&object_census_list[end], &object_census_list[index], sizeof(object_census_list[0])))
+			end++;
+		if (end - index >= 2)
+		{
+			sums[5]++;
+			sums[6] += end - index;
+		}
+		index = end;
+	}
+	for (index = 0; index < 7; index++)
+		object_census_sums[index] += sums[index];
+	object_census_count = 0;
+	if (frames == 300)
+	{
+		platform_log("object draw census (opaque objects phase, per frame): %.1f draws; as drawn %.1f program and %.1f texture "
+			"switches; sorted by program and textures %.1f and %.1f; %.1f instance groups (same programs, textures, stream and "
+			"indices) holding %.1f draws -> %.1f draws as instances",
+			object_census_sums[0] / 300.0, object_census_sums[1] / 300.0, object_census_sums[2] / 300.0,
+			object_census_sums[3] / 300.0, object_census_sums[4] / 300.0, object_census_sums[5] / 300.0,
+			object_census_sums[6] / 300.0, (object_census_sums[0] - object_census_sums[6] + object_census_sums[5]) / 300.0);
+		memset(object_census_sums, 0, sizeof(object_census_sums));
+	}
 }
 
 /* the display as the interface's target (vita_gxm.c DISPLAY_TARGET) */
@@ -1500,18 +1688,20 @@ static void scenes_present(unsigned long color_target)
 				unsigned long color = scene_list[index].color;
 				int phase = scene_list[index].phase;
 
-				used += (unsigned int)snprintf(line + used, sizeof(line) - used, " | %u:%s%lu %ux%u%s d%u c%u %s", index,
+				used += (unsigned int)snprintf(line + used, sizeof(line) - used, " | %u:%s%lu %ux%u%s d%u i%lu c%u %s", index,
 					scene_list[index].wait ? "W " : "", color,
 					color && color <= MAXIMUM_TARGETS ? null_targets[color].width : 0,
 					color && color <= MAXIMUM_TARGETS ? null_targets[color].height : 0,
-					scene_list[index].depth ? "+z" : "", scene_list[index].draws, scene_list[index].clears,
+					scene_list[index].depth ? "+z" : "", scene_list[index].draws, scene_list[index].indices, scene_list[index].clears,
 					phase >= 0 && phase < 64 && halo_render_phase_names[phase] ? halo_render_phase_names[phase] : "-");
 			}
-			platform_log("gxm-null scene list (one frame: %u scenes; W waits, target id size, d draws c clears, first draw's phase):%s",
+			platform_log("gxm-null scene list (one frame: %u scenes; W waits, target id size, d draws i indices c clears, first draw's phase):%s",
 				scene_list_count, line);
 		}
 	}
 	scene_list_count = 0;
+	object_census_frame(scenes.frames + 1);
+	varying_census_frame(scenes.frames + 1);
 	null.interface_active = 0;
 	null.interface_layer = 0;
 	if (++scenes.frames == 300)
@@ -2034,9 +2224,12 @@ void vgxm_draw(const struct vgxm_draw *draw)
 	null.scene_draws++;
 	null_gpu.frame_draws++;
 	scene_ensure();
+	object_census_draw_note(draw);
+	varying_census_draw(draw);
 	if (scene_list_count && scene_list_count <= sizeof(scene_list) / sizeof(scene_list[0]))
 	{
 		scene_list[scene_list_count - 1].draws++;
+		scene_list[scene_list_count - 1].indices += draw->index_count;
 		if (scene_list[scene_list_count - 1].phase < 0)
 			scene_list[scene_list_count - 1].phase = halo_execute_phase;
 	}
