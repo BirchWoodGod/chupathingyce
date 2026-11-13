@@ -2361,6 +2361,12 @@ struct rt_nav
 	struct rt_nav_link *links;
 	real_point3d *vertices;
 	float *bounds;            /* each sector's x0 y0 x1 y1 z0 z1 */
+	/* (perf/grunt-tick-2) the sectors by a grid over x, y: each cell's sectors
+	whose box meets it, ascending (nav_locate); NULL: none made */
+	long grid_w, grid_h;
+	float grid_x0, grid_y0, grid_inverse;
+	long *grid_first;         /* (grid_w * grid_h + 1: each cell's first item) */
+	unsigned short *grid_items;
 	/* (the search's, reused) */
 	float *cost;
 	long *parent;             /* the link it was entered by */
@@ -2387,6 +2393,7 @@ static void nav_free(struct rt_nav *n);
 H2_ALIGN static void nav_read(struct h2_cache *cache);
 static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room);
 static long nav_locate(struct rt_nav const *n, real_point3d const *point);
+static void nav_grid_make(struct rt_nav *n);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
 H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
@@ -13270,6 +13277,8 @@ static void nav_free(struct rt_nav *n)
 	free(n->hops);
 	free(n->vertices);
 	free(n->bounds);
+	free(n->grid_first);
+	free(n->grid_items);
 	free(n->cost);
 	free(n->parent);
 	free(n->heap);
@@ -13389,6 +13398,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 				box[4] = MIN(box[4], a.z), box[5] = MAX(box[5], a.z);
 			}
 		}
+		nav_grid_make(n);
 		rt.nav[b] = n;
 		{
 			long hint_count = 0, hop_room = 0, h;
@@ -13481,41 +13491,206 @@ H2_ALIGN static void nav_read(struct h2_cache *cache)
 	}
 }
 
-/* the sector under a point (NONE): its polygon holds the point's x, y and
-its floor is nearest below (or a little above) it */
-static long nav_locate(struct rt_nav const *n, real_point3d const *point)
+/* (perf/grunt-tick-2) the grid's column / row of a coordinate: the same
+monotonic arithmetic for the boxes as for the points (a point inside a box
+falls in a cell between the box's ends' cells), clamped to the grid */
+static long nav_grid_cell(float value, float origin, float inverse, long size)
 {
-	long k, best = NONE;
-	real best_dz = 3.0f;
+	float f = (value - origin) * inverse;
 
+	if (!(f > 0.0f))
+		return 0;
+	if (f >= (float)size)
+		return size - 1;
+	return (long)f;
+}
+
+/* (perf/grunt-tick-2) nav_locate walked every sector's box (the mesh's bounds,
+24 bytes a sector: ~1.6k DRAM misses a search on the Vita's caches, two a
+route search); the grid's cell lists the sectors whose box can hold a point
+there, in ascending order, so the walk meets the same boxes that pass the
+test in the same order: the same answer. A mesh too spread out for it
+(items past 16 a sector) keeps no grid. HALO_NAV_GRID=0 as before; 2 both,
+compared */
+static void nav_grid_make(struct rt_nav *n)
+{
+	long k, cells, total = 0;
+	float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, extent;
+
+	n->grid_first = NULL;
+	n->grid_items = NULL;
+	n->grid_w = n->grid_h = 0;
+	if (n->sector_count <= 0 || n->sector_count > 65535)
+		return;
 	for (k = 0; k < n->sector_count; k++)
 	{
 		float const *box = &n->bounds[6 * k];
-		long ring[64];
-		short count, q;
-		boolean inside = FALSE;
-		real z = 0.0f;
 
-		if (point->x < box[0] || point->x > box[2] || point->y < box[1] || point->y > box[3] ||
-			point->z < box[4] - 1.0f || point->z > box[5] + 3.0f)
-		{
+		/* (a box with no number in x or y: every point passes its walk's
+		x, y test - no grid) */
+		if (box[0] != box[0] || box[1] != box[1] || box[2] != box[2] || box[3] != box[3])
+			return;
+		if (!(box[0] <= box[2] && box[1] <= box[3]))
 			continue;
-		}
-		count = nav_ring(n, k, ring, 64);
-		for (q = 0; q < count; q++)
-		{
-			real_point3d a, e;
+		x0 = MIN(x0, box[0]), y0 = MIN(y0, box[1]), x1 = MAX(x1, box[2]), y1 = MAX(y1, box[3]);
+	}
+	if (!(x0 <= x1 && y0 <= y1))
+		return;
+	extent = MAX(x1 - x0, y1 - y0);
+	{
+		/* (about as many cells as sectors, no more than 64 a side, none under a metre) */
+		long side = MIN(64, (long)sqrtf((float)n->sector_count) + 1);
 
-			nav_link_ends(n, k, ring[q], &a, &e);
-			if (((a.y > point->y) != (e.y > point->y)) && point->x < (e.x - a.x) * (point->y - a.y) / (e.y - a.y) + a.x)
-				inside = !inside;
-			z += a.z;
-		}
-		if (!inside || !count)
+		n->grid_x0 = x0;
+		n->grid_y0 = y0;
+		n->grid_inverse = extent > (float)side ? (float)side / extent : 1.0f;
+		n->grid_w = MIN(side, (long)((x1 - x0) * n->grid_inverse) + 1);
+		n->grid_h = MIN(side, (long)((y1 - y0) * n->grid_inverse) + 1);
+	}
+	cells = n->grid_w * n->grid_h;
+	n->grid_first = (long *)calloc((size_t)cells + 1, sizeof(long));
+	if (!n->grid_first)
+		return;
+	/* (counts, then each cell's start, then the items in sector order) */
+	for (k = 0; k < n->sector_count; k++)
+	{
+		float const *box = &n->bounds[6 * k];
+		long cx, cy;
+
+		if (!(box[0] <= box[2] && box[1] <= box[3]))
 			continue;
-		z /= count;
-		if (point->z - z > -1.0f && fabsf(point->z - z) < best_dz)
-			best_dz = fabsf(point->z - z), best = k;
+		for (cy = nav_grid_cell(box[1], n->grid_y0, n->grid_inverse, n->grid_h); cy <= nav_grid_cell(box[3], n->grid_y0, n->grid_inverse, n->grid_h); cy++)
+			for (cx = nav_grid_cell(box[0], n->grid_x0, n->grid_inverse, n->grid_w); cx <= nav_grid_cell(box[2], n->grid_x0, n->grid_inverse, n->grid_w); cx++)
+				n->grid_first[cy * n->grid_w + cx + 1]++, total++;
+	}
+	if (total > 16 * n->sector_count + 4096 || !(n->grid_items = (unsigned short *)malloc(sizeof(unsigned short) * (size_t)(total ? total : 1))))
+	{
+		free(n->grid_first);
+		n->grid_first = NULL;
+		n->grid_w = n->grid_h = 0;
+		return;
+	}
+	for (k = 1; k <= cells; k++)
+		n->grid_first[k] += n->grid_first[k - 1];
+	{
+		long *at = (long *)malloc(sizeof(long) * (size_t)cells);
+
+		if (!at)
+		{
+			free(n->grid_first);
+			free(n->grid_items);
+			n->grid_first = NULL;
+			n->grid_items = NULL;
+			n->grid_w = n->grid_h = 0;
+			return;
+		}
+		memcpy(at, n->grid_first, sizeof(long) * (size_t)cells);
+		for (k = 0; k < n->sector_count; k++)
+		{
+			float const *box = &n->bounds[6 * k];
+			long cx, cy;
+
+			if (!(box[0] <= box[2] && box[1] <= box[3]))
+				continue;
+			for (cy = nav_grid_cell(box[1], n->grid_y0, n->grid_inverse, n->grid_h); cy <= nav_grid_cell(box[3], n->grid_y0, n->grid_inverse, n->grid_h); cy++)
+				for (cx = nav_grid_cell(box[0], n->grid_x0, n->grid_inverse, n->grid_w); cx <= nav_grid_cell(box[2], n->grid_x0, n->grid_inverse, n->grid_w); cx++)
+					n->grid_items[at[cy * n->grid_w + cx]++] = (unsigned short)k;
+		}
+		free(at);
+	}
+	platform_log("h2 ai: navigation grid %ldx%ld over %ld sectors: %ld items (%ld KB)", n->grid_w, n->grid_h, n->sector_count, total,
+		(long)((sizeof(long) * (size_t)(cells + 1) + sizeof(unsigned short) * (size_t)total) / 1024));
+}
+
+/* sector k tried for the point: its dz, as nav_locate's walk tests it (FALSE: not this one) */
+static __inline__ boolean nav_locate_try(struct rt_nav const *n, long k, real_point3d const *point, real *dz)
+{
+	float const *box = &n->bounds[6 * k];
+	long ring[64];
+	short count, q;
+	boolean inside = FALSE;
+	real z = 0.0f;
+
+	if (point->x < box[0] || point->x > box[2] || point->y < box[1] || point->y > box[3] ||
+		point->z < box[4] - 1.0f || point->z > box[5] + 3.0f)
+	{
+		return FALSE;
+	}
+	count = nav_ring(n, k, ring, 64);
+	for (q = 0; q < count; q++)
+	{
+		real_point3d a, e;
+
+		nav_link_ends(n, k, ring[q], &a, &e);
+		if (((a.y > point->y) != (e.y > point->y)) && point->x < (e.x - a.x) * (point->y - a.y) / (e.y - a.y) + a.x)
+			inside = !inside;
+		z += a.z;
+	}
+	if (!inside || !count)
+		return FALSE;
+	z /= count;
+	if (!(point->z - z > -1.0f))
+		return FALSE;
+	*dz = fabsf(point->z - z);
+	return TRUE;
+}
+
+/* the sector under a point (NONE): its polygon holds the point's x, y and
+its floor is nearest below (or a little above) it */
+static long nav_locate_walk(struct rt_nav const *n, real_point3d const *point)
+{
+	long k, best = NONE;
+	real best_dz = 3.0f, dz;
+
+	for (k = 0; k < n->sector_count; k++)
+	{
+		if (nav_locate_try(n, k, point, &dz) && dz < best_dz)
+			best_dz = dz, best = k;
+	}
+	return best;
+}
+
+static long nav_locate(struct rt_nav const *n, real_point3d const *point)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static int mode = 1;
+	long best = NONE, item, last;
+	real best_dz = 3.0f, dz;
+
+	if (seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_NAV_GRID");
+
+		seen = halo_settings_generation;
+		mode = setting && *setting ? atoi(setting) : 1;
+	}
+	if (!mode || !n->grid_first || point->x != point->x || point->y != point->y)
+		return nav_locate_walk(n, point);
+	{
+		long cell = nav_grid_cell(point->y, n->grid_y0, n->grid_inverse, n->grid_h) * n->grid_w +
+			nav_grid_cell(point->x, n->grid_x0, n->grid_inverse, n->grid_w);
+
+		last = n->grid_first[cell + 1];
+		for (item = n->grid_first[cell]; item < last; item++)
+		{
+			long k = n->grid_items[item];
+
+			if (nav_locate_try(n, k, point, &dz) && dz < best_dz)
+				best_dz = dz, best = k;
+		}
+	}
+	if (mode == 2)
+	{
+		static unsigned long checks, differ;
+		long walked = nav_locate_walk(n, point);
+
+		checks++;
+		if (walked != best && differ++ < 8)
+			platform_log("h2 ai: nav grid check: sector %ld, the walk %ld (%lu of %lu differ)", best, walked, differ, checks);
+		if (checks % 200 == 0)
+			platform_log("h2 ai: nav grid check: %lu points, %lu differ", checks, differ);
+		return walked;
 	}
 	return best;
 }
