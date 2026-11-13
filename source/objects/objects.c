@@ -2089,7 +2089,7 @@ void object_reset(
 	object->object.angular_velocity = *global_zero_vector3d;
 	SET_FLAG(object->object.flags, _object_at_rest_bit, FALSE);
 #ifdef HALO_LINUX
-	h2_object_sleep_wake(object_index); /* (port) Halo 2's object sleep */
+	h2_object_sleep_wake_fast(object_index); /* (port) Halo 2's object sleep */
 #endif
 	object_type_reset(object_index);
 
@@ -3248,7 +3248,7 @@ void object_reconnect_to_map(
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
 #ifdef HALO_LINUX
 	/* (port) placed, moved or attached: awake (Halo 2's 0xb75a0, 0xb93b0; h2_object_sleep.c) */
-	h2_object_sleep_wake(object_index);
+	h2_object_sleep_wake_fast(object_index);
 #endif
 
 	if (object->object.parent_object_index!=NONE)
@@ -3526,7 +3526,7 @@ void object_detach(
 
 #ifdef HALO_LINUX
 	/* (port) the parent it leaves: awake (Halo 2's object sleep) */
-	h2_object_sleep_wake(child_object->object.parent_object_index);
+	h2_object_sleep_wake_fast(child_object->object.parent_object_index);
 #endif
 	object_disconnect_from_map(child_object_index);
 	node_matrix = object_get_node_matrix(child_object->object.parent_object_index, child_object->object.parent_node_index);
@@ -5886,7 +5886,9 @@ static boolean object_update(
 		/* (port) Halo 2's object sleep: the activity this update found
 		(h2_object_sleep.c; the result, TRUE here before, was never read) */
 		struct h2_object_sleep_snapshot sleep_snapshot;
-		boolean sleep_rule = h2_object_sleep_active();
+		/* (perf/ce-floor-2) its answer is FALSE on any other level: asked there
+		only (h2_object_sleep_active ends "&& h2_rules_level_fast()") */
+		boolean sleep_rule = h2_rules_level_fast() && h2_object_sleep_active();
 
 		result = FALSE;
 		if (sleep_rule)
@@ -5900,7 +5902,7 @@ static boolean object_update(
 		{
 #ifdef HALO_LINUX
 			/* (ptick.h) a speculative run counts its own, added at the commit */
-			if (!halo_ptick_garbage_counted())
+			if (!(halo_ptick_speculating && halo_ptick_garbage_counted())) /* (perf/ce-floor-2: its own test inline first) */
 #endif
 			++object_globals->active_garbage_object_count;
 		}

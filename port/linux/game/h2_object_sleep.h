@@ -24,6 +24,15 @@ void h2_object_sleep_end(long object_index, boolean active);
 /* something moved, struck or changed the object: its root is awake and
 woken this tick (0xbba20) */
 void h2_object_sleep_wake(long object_index);
+/* (perf/ce-floor-2) the same, its answer known first: a woken object only
+matters to Halo 2's object sleep (h2_object_sleep_active: a Halo 2 level's) -
+no call on any other level (objects.c's relink and placement paths) */
+#include "h2_level_fast.h"
+static __inline void h2_object_sleep_wake_fast(long object_index)
+{
+	if (h2_rules_level_fast())
+		h2_object_sleep_wake(object_index);
+}
 /* the object's root was woken this tick: its node matrices, bounding sphere
 and lights are to be rebuilt (Halo 2's post-physics pass runs only for
 objects woken this tick, 0xb7060) */
