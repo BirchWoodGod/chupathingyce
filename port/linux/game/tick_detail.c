@@ -18,6 +18,10 @@ void platform_log(const char *format, ...);
 #define DETAIL_SLOTS 64
 
 static int enabled = -1;
+/* (perf/ce-floor) -1 until HALO_TICK_PROFILE is read, then the answer: the
+callers test it before calling (no call per timed step while the profile is
+off - ~3000 a tick in Halo CE's fights) */
+int halo_tick_detail_state = -1;
 static const char *names[DETAIL_SLOTS];
 static unsigned long long totals[DETAIL_SLOTS];
 static unsigned long counts[DETAIL_SLOTS];
@@ -30,6 +34,7 @@ int halo_tick_detail_enabled(void)
 		const char *setting = getenv("HALO_TICK_PROFILE");
 
 		enabled = setting && atoi(setting) >= 3 && vita_host_time_us;
+		halo_tick_detail_state = enabled;
 	}
 	return enabled;
 }

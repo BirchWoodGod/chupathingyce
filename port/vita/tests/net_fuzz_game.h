@@ -22,6 +22,10 @@ the game's flags (net_fuzz_messages.c, net_fuzz_map_share.c).
 
 char temporary[256];
 
+#undef csmemcpy
+#undef csmemset
+#undef csmemmove
+#undef csmemcmp
 void *csmemcpy(void *destination, const void *source, unsigned long size) { return memcpy(destination, source, size); }
 void *csmemset(void *buffer, long c, unsigned long size) { return memset(buffer, (int)c, size); }
 void *csmemmove(void *destination, const void *source, unsigned long size) { return memmove(destination, source, size); }

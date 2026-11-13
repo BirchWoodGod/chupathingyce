@@ -1216,9 +1216,24 @@ static void h2_vehicles_update(void)
 
 boolean h2_rules_level(void)
 {
-	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	/* (perf/ce-floor) the answer kept until the scenario changes
+	(scenario.c's halo_scenario_generation): every object's update asks
+	(h2_object_sleep_active), and the name's lookup and compare cost Halo CE's
+	tick ~10k instructions a tick */
+	extern unsigned long halo_scenario_generation;
+	static unsigned long seen = ~0UL;
+	static long seen_index = NONE;
+	static boolean level;
 
-	return name && !strncmp(name, "h2\\", 3);
+	if (seen != halo_scenario_generation || seen_index != global_scenario_index)
+	{
+		char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+
+		level = name && !strncmp(name, "h2\\", 3);
+		seen = halo_scenario_generation;
+		seen_index = global_scenario_index;
+	}
+	return level;
 }
 
 void h2_rules_map_loaded(

@@ -872,8 +872,9 @@ boolean object_type_update(
 #ifdef HALO_LINUX
 		/* (HALO_TICK_PROFILE=3) each part's update timed (tick_detail.c) */
 		unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 		void halo_tick_detail_end(const char *name, unsigned long long started);
-		unsigned long long started = halo_tick_detail_begin();
+		unsigned long long started = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 #endif
 		if (current_definition->datum_update && current_definition->datum_update(object_index))
 		{
@@ -881,7 +882,7 @@ boolean object_type_update(
 		}
 #ifdef HALO_LINUX
 		if (current_definition->datum_update)
-			halo_tick_detail_end(current_definition->name, started);
+			(halo_tick_detail_state ? halo_tick_detail_end(current_definition->name, started) : (void)0);
 #endif
 	}
 
