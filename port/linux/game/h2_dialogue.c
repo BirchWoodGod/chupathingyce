@@ -2181,19 +2181,20 @@ long h2_dialogue_speech_play(long unit_index, short vocalization_type, real *sec
 		return NONE;
 	/* (perf/cairo-tick, HALO_TICK_PROFILE=3) the line's parts timed (tick_detail.c) */
 	extern unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 	extern void halo_tick_detail_end(const char *name, unsigned long long started);
-	unsigned long long detail_at = halo_tick_detail_begin();
+	unsigned long long detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 
 	sound = h2_sound_voice_play(v->tag, v->sound[vocalization], unit_index, &v->last_permutation[vocalization],
 		v->last_time[vocalization], (long)(dlg.vocalizations[vocalization].sound_repetition_delay * 60.0f * TICKS_PER_SECOND), seconds);
-	halo_tick_detail_end("dlg:voice_play", detail_at);
+	(halo_tick_detail_state ? halo_tick_detail_end("dlg:voice_play", detail_at) : (void)0);
 	v->last_time[vocalization] = game_time_get();
 	/* (its gesture: the vocalization's animation impulse - a cheer, a taunt,
 	a point... -, played by the speaker as the line starts, h2_ai.c) */
-	detail_at = halo_tick_detail_begin();
+	detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 	if (dlg.vocalizations[vocalization].animation_impulse > 0)
 		h2_ai_vocalization_animation(unit_index, dlg.vocalizations[vocalization].animation_impulse);
-	halo_tick_detail_end("dlg:gesture", detail_at);
+	(halo_tick_detail_state ? halo_tick_detail_end("dlg:gesture", detail_at) : (void)0);
 	/* (its lips: the face animation of the line's permutation, h2_cinematics.c) */
 	if (sound != NONE)
 	{
@@ -2206,9 +2207,9 @@ long h2_dialogue_speech_play(long unit_index, short vocalization_type, real *sec
 			char line[160];
 
 			snprintf(line, sizeof(line), "%s#%d", !strncmp(name, "sound\\", 6) ? name + 6 : name, (int)v->last_permutation[vocalization]);
-			detail_at = halo_tick_detail_begin();
+			detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 			h2_cinematics_face_start(unit_index, line);
-			halo_tick_detail_end("dlg:face", detail_at);
+			(halo_tick_detail_state ? halo_tick_detail_end("dlg:face", detail_at) : (void)0);
 		}
 	}
 	return sound;

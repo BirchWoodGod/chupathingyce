@@ -26,6 +26,7 @@ Prints PASS or the failures. run_network_anticheat_test.sh builds it (with
 ASan and UBSan too).
 */
 
+#define HALO_CSERIES_NO_BUILTIN_MEM /* (defines its own csmem*) */
 #include "cseries.h"
 
 #include "network_anticheat.h"

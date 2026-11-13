@@ -215,18 +215,17 @@ enum
 speculative run's read log - a load and a branch when nothing speculates */
 #include "ptick.h"
 extern struct data_array *object_header_data;
-static __inline struct object_header_datum *object_header_get_noted(long index)
-{
-	HALO_PTICK_READ(index);
-	return (struct object_header_datum *)datum_get(object_header_data, index);
-}
-static __inline struct object_header_datum *object_header_try_and_get_noted(long index)
-{
-	HALO_PTICK_READ(index);
-	return (struct object_header_datum *)datum_try_and_get(object_header_data, index);
-}
-#define object_header_get(index)			object_header_get_noted(index)
-#define object_header_try_and_get(index)	object_header_try_and_get_noted(index)
+/* (perf/ce-floor) the noted lookups out of line (objects.c): with the note
+inside an inline function the compiler stopped inlining it, and every
+header lookup - and object_get, built on it - became a call (Halo CE's
+tick: ~190k instructions a tick in the calls alone, vs 1.1.3's inline
+lookup); now the inline lookup is 1.1.3's, behind one test of the flag */
+struct object_header_datum *object_header_get_noted(long index);
+struct object_header_datum *object_header_try_and_get_noted(long index);
+#define object_header_get(index) (__builtin_expect(halo_ptick_logging, 0) ? \
+	object_header_get_noted(index) : (struct object_header_datum *)datum_get(object_header_data, (index)))
+#define object_header_try_and_get(index) (__builtin_expect(halo_ptick_logging, 0) ? \
+	object_header_try_and_get_noted(index) : (struct object_header_datum *)datum_try_and_get(object_header_data, (index)))
 #else
 #define object_header_get(index)			((struct object_header_datum*)datum_get(object_header_data, (index)))
 #define object_header_try_and_get(index)	((struct object_header_datum*)datum_try_and_get(object_header_data, (index)))

@@ -274,6 +274,11 @@ extern boolean debug_sound_environment;
 /* ---------- globals */
 
 long global_scenario_index = NONE;
+#ifdef HALO_LINUX
+/* (perf/ce-floor) counts every change of global_scenario_index: what the
+scenario's name says is cached against it (h2_rules.c h2_rules_level) */
+unsigned long halo_scenario_generation;
+#endif
 short global_structure_bsp_index = NONE;
 
 static scenario_structure_bsp_connection_proc scenario_structure_bsp_reconnect_proc_table[] =
@@ -420,6 +425,9 @@ void scenario_unload(
 
 	scenario_tags_unload();
 	global_scenario_index = NONE;
+#ifdef HALO_LINUX
+	halo_scenario_generation++;
+#endif
 	global_structure_bsp_index = NONE;
 	scenario_globals->structure_bsp_index = NONE;
 	global_scenario = NULL;
@@ -1521,6 +1529,9 @@ boolean scenario_load(
 
 	check_memory_status(scenario_memory_status_attributed, "scenario_load");
 	global_scenario_index = scenario_tags_load(name);
+#ifdef HALO_LINUX
+	halo_scenario_generation++;
+#endif
 	if (global_scenario_index != NONE)
 	{
 		global_scenario = scenario_definition_get(global_scenario_index);
@@ -1538,6 +1549,9 @@ boolean scenario_load(
 				error(_error_silent, "scenario: '%s' has damaged or unsupported scripts; refusing it", name);
 				scenario_unload();
 				global_scenario_index = NONE;
+#ifdef HALO_LINUX
+				halo_scenario_generation++;
+#endif
 				return FALSE;
 			}
 		}
@@ -1551,6 +1565,9 @@ boolean scenario_load(
 				error(_error_silent, "scenario: '%s' places objects past its palettes; refusing it", name);
 				scenario_unload();
 				global_scenario_index = NONE;
+#ifdef HALO_LINUX
+				halo_scenario_generation++;
+#endif
 				return FALSE;
 			}
 		}

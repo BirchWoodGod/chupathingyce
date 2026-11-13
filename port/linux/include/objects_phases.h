@@ -27,6 +27,9 @@ a light's reconnect) is taken out of the outer one. The phases:
 	anim, prep, tree	inside nodes (taken out of it): the animation's orientations and
 			overlays, the type's preprocess (aiming, blends), the matrix tree
 	rnodes		inside tree: which Halo 2 render-only nodes it leaves to the render
+	(anim/prep/tree/rnodes: on a Halo 2 level, or with HALO_TICK_PROFILE=3 -
+	on a Halo CE level at 2 the profile reads the clock as often as 1.1.3's,
+	so a 1.1.3-vs-now profile compares like with like: perf/ce-floor)
 
 Hooks cost one byte test when the profile is off. Called on the tick thread
 only while objects_update runs; another thread's calls are not counted. */
@@ -58,7 +61,8 @@ enum
 	NUMBER_OF_OBJECTS_PHASES
 };
 
-/* nonzero while objects_update runs in a timed tick with the profile on */
+/* nonzero while objects_update runs in a timed tick with the profile on;
+2 when the splits inside nodes are timed too */
 extern unsigned char halo_objects_phases_on;
 
 /* objects_update's start and end (the report every 300 ticks) */
@@ -73,6 +77,8 @@ void halo_objects_phase_pop(void);
 
 #define HALO_OBJECTS_PHASE_PUSH(phase) do { if (halo_objects_phases_on) halo_objects_phase_push(phase); } while (0)
 #define HALO_OBJECTS_PHASE_POP() do { if (halo_objects_phases_on) halo_objects_phase_pop(); } while (0)
+#define HALO_OBJECTS_SUBPHASE_PUSH(phase) do { if (halo_objects_phases_on > 1) halo_objects_phase_push(phase); } while (0)
+#define HALO_OBJECTS_SUBPHASE_POP() do { if (halo_objects_phases_on > 1) halo_objects_phase_pop(); } while (0)
 #define HALO_OBJECTS_OBJECT_PUSH(type) do { if (halo_objects_phases_on) halo_objects_phases_object_push(type); } while (0)
 #define HALO_OBJECTS_OBJECT_POP() do { if (halo_objects_phases_on) halo_objects_phases_object_pop(); } while (0)
 

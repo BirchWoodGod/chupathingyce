@@ -6287,10 +6287,11 @@ boolean unit_update(
 #ifdef HALO_LINUX
 	/* (perf/cairo-tick, HALO_TICK_PROFILE=3) unit_update's parts timed (tick_detail.c) */
 	unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 	void halo_tick_detail_end(const char *name, unsigned long long started);
 	unsigned long long detail_at;
-#define UNIT_DETAIL_BEGIN() (detail_at = halo_tick_detail_begin())
-#define UNIT_DETAIL_END(name) halo_tick_detail_end(name, detail_at)
+#define UNIT_DETAIL_BEGIN() (detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL))
+#define UNIT_DETAIL_END(name) (halo_tick_detail_state ? halo_tick_detail_end(name, detail_at) : (void)0)
 #else
 #define UNIT_DETAIL_BEGIN() ((void)0)
 #define UNIT_DETAIL_END(name) ((void)0)

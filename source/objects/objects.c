@@ -31,10 +31,16 @@ objects_phases.h) */
 void platform_log(const char *format, ...);
 #define OBJECT_STEP_BEGIN(phase) HALO_OBJECTS_PHASE_PUSH(phase)
 #define OBJECT_STEP_END() HALO_OBJECTS_PHASE_POP()
+/* (perf/ce-floor) the splits inside nodes (anim, prep, tree, rnodes):
+objects_phases.h */
+#define OBJECT_SUBSTEP_BEGIN(phase) HALO_OBJECTS_SUBPHASE_PUSH(phase)
+#define OBJECT_SUBSTEP_END() HALO_OBJECTS_SUBPHASE_POP()
 #else
 #define OBJECT_HEADER_LIVE(header, absolute_index) ((header)->identifier)
 #define OBJECT_STEP_BEGIN(phase) ((void)0)
 #define OBJECT_STEP_END() ((void)0)
+#define OBJECT_SUBSTEP_BEGIN(phase) ((void)0)
+#define OBJECT_SUBSTEP_END() ((void)0)
 #endif
 
 #include "damage.h"
@@ -2603,11 +2609,14 @@ byte *object_region_permutations_all(
 {
 	struct object_extra_regions *extra = object_extra_regions_get(object_index, FALSE);
 
-	csmemcpy(out, object_get(object_index)->object.region_permutations, MAXIMUM_REGIONS_PER_OBJECT);
+	/* (perf/ce-floor) constant sizes: a few moves inline, not two calls into
+	the C library (every object_get_marker_by_name: ~870 a tick in Halo CE's
+	fights) */
+	__builtin_memcpy(out, object_get(object_index)->object.region_permutations, MAXIMUM_REGIONS_PER_OBJECT);
 	if (extra)
-		csmemcpy(out + MAXIMUM_REGIONS_PER_OBJECT, extra->region_permutations, OBJECT_EXTRA_REGIONS);
+		__builtin_memcpy(out + MAXIMUM_REGIONS_PER_OBJECT, extra->region_permutations, OBJECT_EXTRA_REGIONS);
 	else
-		csmemset(out + MAXIMUM_REGIONS_PER_OBJECT, 0, OBJECT_EXTRA_REGIONS);
+		__builtin_memset(out + MAXIMUM_REGIONS_PER_OBJECT, 0, OBJECT_EXTRA_REGIONS);
 	return out;
 }
 
@@ -4146,7 +4155,7 @@ void object_compute_node_matrices(
 		keyframes not decoded, here to the interpolation (h2_render_only.c) */
 		h2_render_only_begin(object_index, object->definition_index);
 #endif
-		OBJECT_STEP_BEGIN(_objects_phase_nodes_anim);
+		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_anim);
 		if (object->object.animation.animation_graph_index!=NONE)
 		{
 			if (object->object.animation.state.index!=NONE)
@@ -4261,16 +4270,16 @@ void object_compute_node_matrices(
 		}
 
 
-		OBJECT_STEP_END();
+		OBJECT_SUBSTEP_END();
 
 		if (object_definition->object.animation_graph.index!=NONE)
 		{
-			OBJECT_STEP_BEGIN(_objects_phase_nodes_prep);
+			OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_prep);
 			object_type_preprocess_node_orientations(object_index, node_orientations);
-			OBJECT_STEP_END();
+			OBJECT_SUBSTEP_END();
 		}
 
-		OBJECT_STEP_BEGIN(_objects_phase_nodes_tree);
+		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_tree);
 
 		if (object->object.animation.interpolation_frame_count>0)
 		{
@@ -4330,9 +4339,9 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		/* (perf/h2-render-nodes) Halo 2's render-only subtrees' matrices
 		left to the render (h2_render_nodes.c) */
-		OBJECT_STEP_BEGIN(_objects_phase_nodes_rnodes);
+		OBJECT_SUBSTEP_BEGIN(_objects_phase_nodes_rnodes);
 		deferred_nodes = h2_render_nodes_begin(object_index, object, &render_nodes_compute);
-		OBJECT_STEP_END();
+		OBJECT_SUBSTEP_END();
 #endif
 #ifdef HALO_LINUX
 		signed char const (*node_links)[3] = model_node_links_get(model, object_definition->object.model.index, model_node_count);
@@ -4642,7 +4651,7 @@ void object_compute_node_matrices(
 #ifdef HALO_LINUX
 		(void)deferred_nodes;
 #endif
-		OBJECT_STEP_END();
+		OBJECT_SUBSTEP_END();
 	}
 	else
 	{
@@ -7120,13 +7129,32 @@ static int objects_update_root_wanted(long absolute_index, long *object_index_ou
 	return 1;
 }
 
+/* (perf/ce-floor, objects.h) the noted lookups, while the read log is on */
+struct object_header_datum *object_header_get_noted(long index)
+{
+	HALO_PTICK_READ(index);
+	return (struct object_header_datum *)datum_get(object_header_data, index);
+}
+
+struct object_header_datum *object_header_try_and_get_noted(long index)
+{
+	HALO_PTICK_READ(index);
+	return (struct object_header_datum *)datum_try_and_get(object_header_data, index);
+}
+
 /* one object's update: its time, and the waits and reads in it */
 static boolean objects_hitch_object_update(long object_index, short type)
 {
-	unsigned long long started, lock_wait = halo_cache_lock_wait_us[1], read = halo_map_read_us[1], us;
+	unsigned long long started, lock_wait, read, us;
 	int slot;
 	boolean active;
+	extern int halo_ptick_loop_open;
 
+	/* (perf/ce-floor) no HALO_PTICK in this loop (halo_ptick_objects_update_begin
+	decided it from halo_ptick_mode() for the whole loop): the update alone, as
+	1.1.3 ran it - no call to read the mode for every object */
+	if (__builtin_expect(!halo_ptick_loop_open, 1) && !objects_hitch_on)
+		return object_update(object_index);
 	/* (port) HALO_PTICK=2: the root speculated at its serial point and kept
 	when valid (ptick.h); otherwise the update as before */
 	if (halo_ptick_mode() == 2)
@@ -7155,6 +7183,8 @@ static boolean objects_hitch_object_update(long object_index, short type)
 	}
 	if (!objects_hitch_on)
 		return object_update(object_index);
+	lock_wait = halo_cache_lock_wait_us[1];
+	read = halo_map_read_us[1];
 	started = vita_host_time_us();
 	active = object_update(object_index);
 	us = vita_host_time_us() - started;

@@ -1730,11 +1730,12 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	{
 		/* (perf/cairo-tick, HALO_TICK_PROFILE=3) the face's parts timed (tick_detail.c) */
 		extern unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 		extern void halo_tick_detail_end(const char *name, unsigned long long started);
-		unsigned long long detail_at = halo_tick_detail_begin();
+		unsigned long long detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 		boolean read = jmad != NONE && face_sound_read_kept(cache, sound_name, permutation, face);
 
-		halo_tick_detail_end("face:sound_read", detail_at);
+		(halo_tick_detail_state ? halo_tick_detail_end("face:sound_read", detail_at) : (void)0);
 		if (!read)
 			jmad = NONE;
 	}
@@ -1758,12 +1759,13 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	}
 	{
 		extern unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 		extern void halo_tick_detail_end(const char *name, unsigned long long started);
-		unsigned long long detail_at = halo_tick_detail_begin();
+		unsigned long long detail_at = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL);
 		boolean decoded = phonemes != NONE && face_decode_kept(cache, jmad, phonemes, &face->poses, &sets, &face->node_count,
 			&face->frame_count, &type);
 
-		halo_tick_detail_end("face:decode", detail_at);
+		(halo_tick_detail_state ? halo_tick_detail_end("face:decode", detail_at) : (void)0);
 		if (!decoded)
 			phonemes = NONE;
 	}

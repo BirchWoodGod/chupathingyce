@@ -133,6 +133,8 @@ symbols in this file:
 
 #define BUILDING_CSERIES
 
+/* (perf/ce-floor) this file defines csmem*: no builtin macros for them (cseries.h) */
+#define HALO_CSERIES_NO_BUILTIN_MEM
 #include <wchar.h>
 
 #include "cseries.h"

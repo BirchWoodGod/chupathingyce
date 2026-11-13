@@ -1444,7 +1444,14 @@ void particles_update(
 	long particle_index;
 #ifdef HALO_LINUX
 	long unrendered_free;
-	int split_on = halo_lines_profile_enabled() && vita_host_time_us;
+	/* (perf/ce-floor) the per-particle split (clock reads every 8th
+	particle and in its physics: ~500 a tick in b30's fight, a system call
+	each on the Vita) on Halo 2 levels, or with HALO_TICK_PROFILE=3: on a
+	Halo CE level the profile costs what 1.1.3's did (the floor check runs
+	profiled) */
+	int halo_tick_detail_enabled(void);
+	boolean h2_rules_level(void);
+	int split_on = halo_lines_profile_enabled() && vita_host_time_us && (halo_tick_detail_enabled() || h2_rules_level());
 	int halo_vita_gpu_particles(void);
 	int prefetch = halo_vita_gpu_particles();
 	unsigned long split_counter = 0;

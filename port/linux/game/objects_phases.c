@@ -199,9 +199,15 @@ void halo_objects_phases_begin(void)
 	{
 		const char *setting = getenv("HALO_TICK_PROFILE");
 
-		enabled = setting && atoi(setting) >= 2;
+		enabled = setting && atoi(setting) >= 2 ? atoi(setting) : 0;
 	}
-	halo_objects_phases_on = enabled > 0 && halo_fine_tick_on;
+	/* (perf/ce-floor) 2: the splits inside nodes too - Halo 2 levels, or
+	HALO_TICK_PROFILE=3 (objects_phases.h) */
+	{
+		extern unsigned char h2_rules_level(void); /* (boolean) */
+
+		halo_objects_phases_on = enabled > 0 && halo_fine_tick_on ? (enabled >= 3 || h2_rules_level() ? 2 : 1) : 0;
+	}
 	if (!halo_objects_phases_on)
 		return;
 	depth = 0;

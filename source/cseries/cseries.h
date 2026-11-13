@@ -216,6 +216,19 @@ char *csstrtok(char *s1, const char *s2);
 unsigned long csstrlen(const char *s1);
 char *csstrcpy(char *destination, const char *source);
 void *csmemcpy(void *destination, const void *source, unsigned long size);
+#if defined(HALO_RELEASE) && !defined(HALO_CSERIES_NO_BUILTIN_MEM)
+/* (perf/ce-floor) release builds: the memory functions are the C library's
+(cseries.c checks nothing in release), so the compiler's own - a copy, fill
+or compare of a size it knows becomes a few moves inline, anything else still
+the library's call. The engine's memcpy/memset/memcmp (the defines below)
+and every csmem* call were each a call through cseries.c into the library:
+1.2.0's Halo CE tick made ~10k of them a tick (b30's fight: the structure
+ray memo's 24-byte keys, object_get_marker_by_name's 16 region bytes ...) */
+#define csmemcpy(destination, source, size) __builtin_memcpy((destination), (source), (size))
+#define csmemmove(destination, source, size) __builtin_memmove((destination), (source), (size))
+#define csmemset(buffer, c, size) __builtin_memset((buffer), (int)(c), (size))
+#define csmemcmp(p1, p2, size) ((long)__builtin_memcmp((p1), (p2), (size)))
+#endif
 long csstrcasecmp(const char *s1, const char *s2);
 char *stristr(char const *haystack, char const *needle);
 unsigned long string_hash(char const *string);

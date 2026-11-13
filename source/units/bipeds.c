@@ -298,9 +298,10 @@ boolean network_objects_may_delete(long object_index);
 #ifdef HALO_LINUX
 /* (HALO_TICK_PROFILE=3) the biped update's stages timed (tick_detail.c) */
 unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state; /* (perf/ce-floor) 0: no detail timing - no call */
 void halo_tick_detail_end(const char *name, unsigned long long started);
-#define HALO_DETAIL_BEGIN() unsigned long long halo_detail_started = halo_tick_detail_begin()
-#define HALO_DETAIL_END(name) halo_tick_detail_end(name, halo_detail_started)
+#define HALO_DETAIL_BEGIN() unsigned long long halo_detail_started = (halo_tick_detail_state ? halo_tick_detail_begin() : 0ULL)
+#define HALO_DETAIL_END(name) (halo_tick_detail_state ? halo_tick_detail_end(name, halo_detail_started) : (void)0)
 #else
 #define HALO_DETAIL_BEGIN() ((void)0)
 #define HALO_DETAIL_END(name) ((void)0)
