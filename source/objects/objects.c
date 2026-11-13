@@ -20,7 +20,7 @@ OBJECTS.C
 tick tombstoned this epoch is gone for the tick, one it created is not yet
 there for the render) */
 #define OBJECT_HEADER_LIVE(header, absolute_index) \
-	((header)->identifier && !halo_epoch_datum_hidden_from_caller(object_header_data, (absolute_index)))
+	((header)->identifier && !halo_epoch_datum_hidden_from_caller_inline(object_header_data, (absolute_index)))
 /* objects_update by object type and phase (HALO_TICK_PROFILE=2:
 objects_phases.h) */
 #include "objects_phases.h"

@@ -420,7 +420,7 @@ int halo_epoch_datum_hidden_from_caller(const struct data_array *data, long abso
 	headers a tick in objects_update alone) paid a dmb each on the Vita. */
 	if (halo_epoch_active)
 	{
-		mutator = halo_epoch_sees_tick();
+		mutator = halo_epoch_sees_tick_inline();
 		if (!mutator)
 			__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	}
@@ -432,7 +432,7 @@ int halo_epoch_datum_hidden_from_caller(const struct data_array *data, long abso
 	if (state == _halo_epoch_datum_live)
 		return 0;
 	if (mutator < 0)
-		mutator = halo_epoch_sees_tick();
+		mutator = halo_epoch_sees_tick_inline();
 	return mutator ? state == _halo_epoch_datum_tombstoned : state == _halo_epoch_datum_created;
 }
 
