@@ -1104,18 +1104,20 @@ OBJECT_LOOKUP_ONE_COPY void *object_header_block_get(
 	long object_index,
 	struct object_header_block_reference *reference)
 {
-	struct object_header_datum *object_header = object_header_get(object_index);
 #if defined(HALO_LINUX) && defined(HALO_RELEASE)
-	/* (perf/ce-floor-2) object_get's answer is the header's datum: one lookup */
-	struct object_datum *object = (struct object_datum *)object_header->datum;
+	/* (perf/ce-floor-2) the datum through the lean lookup above (the
+	header's datum: object_get's answer), its block at the offset; the
+	assertions below are not checked in release builds */
+	return (byte *)object_get_and_verify_type(object_index, _object_mask_all) + reference->offset;
 #else
+	struct object_header_datum *object_header = object_header_get(object_index);
 	struct object_datum *object = object_get(object_index);
-#endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2443, reference->offset>0);
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2444, reference->offset+reference->size<=object_header->data_size);
 
 	return (byte *)object + reference->offset;
+#endif
 }
 
 static long object_header_new(
