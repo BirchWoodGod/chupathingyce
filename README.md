@@ -151,35 +151,7 @@ More: [CONTRIBUTING.md](CONTRIBUTING.md), [port/vita/README.md](port/vita/README
 
 ## Credits
 
-- **Bungie** made Halo: Combat Evolved and Halo 2. Halo is a trademark of
-  Microsoft.
-- **[punpckhdq/halo](https://github.com/punpckhdq/halo)**: the decompilation
-  of the Xbox build 2342, including the decompiled Xbox libraries in `libs/`.
-- **[bnunu/halo-1](https://github.com/bnunu/halo-1)**: the fork of that
-  decompilation the native port starts from.
-- **[OpenCommunityEdition/OpenCE](https://github.com/OpenCommunityEdition/OpenCE)**
-  (formerly halo-ce-universal): the native Linux, Windows and Android port
-  this repository is built on (platform layer, OpenGL renderer, distributed
-  netcode, server browser, PC menus, map validator; co-op by xshxdex98 and
-  MrBruh; first-person legs). Only code from before OpenCE's AGPL change
-  (commit 4b09168e) is used; later work is clean-room.
-- **[bnunu/halo-ce-universal](https://github.com/bnunu/halo-ce-universal)**
-  (Jonas Volman): the Halo Custom Edition and OpenSauce map loader.
-- **[DamnationCE](https://github.com/xshxdex98/DamnationCE)** by xshxdex98
-  (CC0): Custom Edition model and map fixes.
-- **[Invader](https://github.com/SnowyMouse/invader)** and
-  **[Chimera](https://github.com/SnowyMouse/chimera)** by SnowyMouse: the tag
-  definitions, and the Custom Edition map behaviours.
-- **[Xita](https://github.com/Xita-Project/xita)**: the earlier work on
-  running Halo on the Vita.
-- **[Bruno Santana](https://github.com/YoshiroSan)**: the extra performance
-  and graphics ideas 1.1.0's settings are built after.
-- **iamhaller**: the networking work online play started from.
-- **Will Turnbow**: the free Halo fan font the PROJECT ARK wordmark is set in.
-- **Project Ark and the Halo 2 work**: BirchWoodGod.
-
-The testers and the full list of libraries are in
-[docs/PLAYER-GUIDE.md](docs/PLAYER-GUIDE.md#credits).
+Bungie made Halo: Combat Evolved and Halo 2 (Halo is a trademark of Microsoft). This port is built on the [punpckhdq/halo](https://github.com/punpckhdq/halo) decompilation and [OpenCE](https://github.com/OpenCommunityEdition/OpenCE), with work from many others: the full list of projects, people, testers and libraries is in [CREDITS.md](CREDITS.md).
 
 ## License
 
