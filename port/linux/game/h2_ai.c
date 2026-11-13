@@ -2667,6 +2667,11 @@ static struct
 	short trigger_self[MAXIMUM_SQUADS];
 	short trigger_self_count;
 } rt;
+/* (perf/ce-floor-2) rt.loaded, readable outside (actors.c, actor_moving.c ask
+it before their per-actor calls: with none loaded - a Halo CE level - those
+return at once) */
+boolean h2_ai_loaded;
+
 
 /* ---------- the runtime: the characters' variants */
 
@@ -3366,6 +3371,7 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		free(rt.routes[i]);
 	memset(&rt, 0, sizeof(rt));
+	h2_ai_loaded = FALSE;
 	rt.pending_bsp = NONE;
 }
 
@@ -4192,6 +4198,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	rt.pending_bsp = NONE;
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
+	h2_ai_loaded = rt.loaded;
 	rt.cs_in_actor = getenv("HALO_H2_CS_IN_ACTOR") && atoi(getenv("HALO_H2_CS_IN_ACTOR")) != 0;
 	/* (default off: see h2_ai_actors_activation_by_location's stand-in) */
 	rt.actor_activation = getenv("HALO_H2_ACTOR_ACTIVATION") && atoi(getenv("HALO_H2_ACTOR_ACTIVATION")) != 0;
