@@ -766,8 +766,12 @@ void rasterizer_bitmap_changed_rect(
 					checked++;
 					if (memcmp(whole, d3d_locked_rect.pBits, bytes))
 						different++;
-					if (different == 1 || (checked & 255) == 0)
-						error(_error_silent, "text swizzle rect check: %lu checked, %lu different", checked, different);
+					if (different == 1 || (checked & 63) == 0)
+					{
+						void platform_log(const char *format, ...);
+
+						platform_log("text swizzle rect check: %lu checked, %lu different", checked, different);
+					}
 					free(whole);
 				}
 			}
