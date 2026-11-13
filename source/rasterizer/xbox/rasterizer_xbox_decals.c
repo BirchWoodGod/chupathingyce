@@ -1156,6 +1156,26 @@ static void decal_batch_flush(void)
 		decal_split_us[2] += vita_host_time_us() - split_at;
 }
 
+/* (port) HALO_DECAL_BATCH_CLUSTERS=1 (the default): a batch goes on from one
+cluster's decals into the next one's (it ended with each cluster: Zanzibar's
+gate view drew the same few decal kinds as ~40 draws over 5 layers); 0 = a
+flush at each cluster's end, as before */
+static int decal_batch_clusters_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int enabled = 1;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_DECAL_BATCH_CLUSTERS");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+
 static void decal_batch_ensure(void)
 {
 	if (!decal_batch_buffer)
@@ -1565,8 +1585,16 @@ void _rasterizer_decals_draw(
 		decal_index = decal->next_decal_index;
 	}
 #ifdef HALO_LINUX
-	decal_batch_flush();
-	decal_batch_open = FALSE;
+	/* (the batch stays open into the next cluster's decals of this layer:
+	nothing else draws between the clusters' calls - render.c's layer loops
+	- and a decal of another blend function or bitmap flushes it first, so
+	the same quads go out in the same order with the same states, in fewer
+	draws; _rasterizer_decals_end flushes it) */
+	if (!decal_batch_clusters_enabled())
+	{
+		decal_batch_flush();
+		decal_batch_open = FALSE;
+	}
 	/* (the loop's time less the draws made in it) */
 	if (split_at)
 		decal_split_us[1] += vita_host_time_us() - split_at - (decal_split_us[2] - split_draws);
@@ -1578,6 +1606,11 @@ void _rasterizer_decals_draw(
 void _rasterizer_decals_end(
 	void)
 {
+#ifdef HALO_LINUX
+	/* (the layer's last batch, kept open across its clusters) */
+	decal_batch_flush();
+	decal_batch_open = FALSE;
+#endif
 	if (local_layer == _decal_layer_alpha_tested)
 		rasterizer_set_stencil_mode(RASTERIZER_STENCIL_MODE_REJECT);
 
