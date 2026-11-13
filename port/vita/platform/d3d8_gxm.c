@@ -4314,10 +4314,7 @@ static void worker_texture_scale_markers(const struct record_state *state, float
 		values[VITA_FU_TEXTURE_SCALE + stage][3] = 1.0f;
 		if (texture)
 		{
-			struct xgpu_texture_description description;
-
-			xgpu_texture_describe(texture->format, texture->size, &description);
-			if (description.linear)
+			if (xgpu_texture_linear(texture->format, texture->size))
 			{
 				/* (identity markers, as fragment_uniforms_update: the
 				worker writes the real scale in execute_draw) */
@@ -4405,10 +4402,7 @@ static int worker_texture_bits(struct render_command *command, const struct reco
 		{
 			if (raw_texcoords && mode == 1)
 			{
-				struct xgpu_texture_description description;
-
-				xgpu_texture_describe(texture->format, texture->size, &description);
-				if (!description.linear && !description.cube_map)
+				if (!xgpu_texture_linear(texture->format, texture->size) && !(texture->format & D3DFORMAT_CUBEMAP))
 				{
 					if (!(program->texcoord_w_mask & (1UL << stage)))
 					{

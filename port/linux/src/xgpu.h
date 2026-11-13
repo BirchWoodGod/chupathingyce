@@ -171,6 +171,8 @@ struct xgpu_texture_description
 };
 
 void xgpu_texture_describe(DWORD format_word, DWORD size_word, struct xgpu_texture_description *description);
+/* (vita_textures.c) the description's linear flag alone, as xgpu_texture_describe sets it */
+BOOL xgpu_texture_linear(DWORD format_word, DWORD size_word);
 /* bytes of one face, mip levels included (cube faces are padded) */
 unsigned long xgpu_texture_face_size(const struct xgpu_texture_description *description);
 unsigned long xgpu_texture_level_offset(const struct xgpu_texture_description *description, unsigned long level);
