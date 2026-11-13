@@ -22516,8 +22516,8 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 		write32(region_at(r, w->vertex_table + 12 * vb + 4), r->link + vertices);
 		write32(region_at(r, w->index_table + 12 * ib + 4), r->link + strip);
 		if (getenv("HALO_H2_DEBUG"))
-			platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
-				model->regions ? model->regions->names[part->region] : "-", part->permutation, part->shader,
+			platform_log("h2 level: model %ld part %ld: region %s permutation %d levels %02x shader %d %s (%.4s)", i, k,
+				model->regions ? model->regions->names[part->region] : "-", part->permutation, part->levels, part->shader,
 				build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) :
 				build->shaders[part->shader].path,
 				(char const *)&build->shaders[part->shader].group);

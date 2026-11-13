@@ -123,6 +123,14 @@ void lruv_block_touch(
 void *lruv_block_get_address(
 	struct lruv_cache *cache,
 	long block_index);
+#ifdef HALO_LINUX
+/* (port) lruv_block_get_address for a caller that holds the cache lock
+(halo_cache_lock_acquire, render_epoch.h) round its calls: no lock taken
+again for each */
+void *lruv_block_get_address_held(
+	struct lruv_cache *cache,
+	long block_index);
+#endif
 
 boolean lruv_block_touched(
 	struct lruv_cache *cache,

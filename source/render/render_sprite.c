@@ -568,6 +568,76 @@ void build_sprites_begin(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/zan-render) HALO_SPRITE_VIEW_CULL=1 (the default): a batch of sprites
+whose every vertex is beyond one side of the view (the frustum's world
+planes, a thousandth of a unit kept) is not drawn - none of its quads can
+reach the screen (Zanzibar: the Gauss Warthog's effects' sprites out of view,
+~19 batches a frame at two of the fixed views, each a transparent group's
+setup and draw). Built and their particles marked drawn as before (the
+game's particles_update reads that), only the draw left out. Not the
+first-person weapon's (its own depth range) nor a particle model's batch.
+0: every batch drawn, as before (re-read at @set) */
+static int build_sprites_view_cull_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int enabled = 1;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_SPRITE_VIEW_CULL");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+
+void platform_log(const char *format, ...);
+static unsigned long build_sprites_culled, build_sprites_kept;
+
+/* the batch's view-space vertices all beyond one of the frustum's planes */
+static boolean build_sprites_group_outside(struct build_sprite_group const *group, long vertex_count)
+{
+	struct build_sprite_vertex const *vertices = (struct build_sprite_vertex const *)group->vertices;
+	short plane_index;
+	long vertex;
+	static real_point3d world[4 * 512];
+
+	if (!vertices || vertex_count <= 0 || vertex_count > (long)NUMBEROF(world))
+		return FALSE;
+	for (vertex = 0; vertex < vertex_count; vertex++)
+		matrix4x3_transform_point(&render.frustum.view_to_world, &vertices[vertex].point, &world[vertex]);
+	for (plane_index = 0; plane_index < 6; plane_index++)
+	{
+		real_plane3d const *plane = &render.frustum.world_planes[plane_index];
+
+		for (vertex = 0; vertex < vertex_count; vertex++)
+		{
+			if (!(plane->n.i * world[vertex].x + plane->n.j * world[vertex].y + plane->n.k * world[vertex].z - plane->d > 0.001f))
+				break;
+		}
+		if (vertex == vertex_count)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void build_sprites_view_cull_report(void)
+{
+	static unsigned long frames;
+
+	if (++frames % 300 == 0)
+	{
+		if (getenv("HALO_RENDER_PROFILE") && atoi(getenv("HALO_RENDER_PROFILE")))
+			platform_log("sprite view cull: %.1f batches a frame drawn, %.1f out of view left out",
+				build_sprites_kept / 300.0, build_sprites_culled / 300.0);
+		build_sprites_kept = build_sprites_culled = 0;
+	}
+}
+#endif
+
 void build_sprites_end(
 	struct build_sprite_data *data)
 {
@@ -634,6 +704,19 @@ void build_sprites_end(
 			{
 				unsigned long geometry_flags = FLAG(_rasterizer_geometry_viewspace_bit);
 
+#ifdef HALO_LINUX
+				if (!TEST_FLAG(data->flags, _build_sprites_first_person_bit) && build_sprites_view_cull_enabled())
+				{
+					if (build_sprites_group_outside(group,
+						NUMBER_OF_VERTICES_PER_QUADRILATERAL * (long)(group->sprite_count + group->pad0A)))
+					{
+						build_sprites_culled++;
+						rasterizer_dynamic_vertices_delete(group->vertex_buffer_index);
+						continue;
+					}
+					build_sprites_kept++;
+				}
+#endif
 				SET_FLAG(
 					geometry_flags,
 					_rasterizer_geometry_first_person_bit,
@@ -1232,6 +1315,8 @@ void build_sprite_mesh(
 void build_sprite_prepare_for_window(void)
 {
 	char string[512];
+
+	build_sprites_view_cull_report();
 
 	if (debug_sprites)
 	{

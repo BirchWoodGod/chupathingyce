@@ -1354,10 +1354,52 @@ static boolean world_pass_cache_visible_holds(boolean all_clusters)
 	return FALSE;
 }
 
+/* (perf/zan-render) HALO_H2_RANGE_BOX=1 (the default): a range whose sphere
+the frustum's sides cut is also tried by its box - wholly beyond one side,
+every vertex of it is, so its triangles draw nothing (the sphere, around the
+box's corners, is up to 1.7 times its half size: Zanzibar's gate view drew 8
+of its 56 lightmap draws, and the diffuse and fog passes' same, with no
+triangle in view). A hundredth of a unit kept (the box's float rounding). 0:
+the sphere alone, as before (re-read at @set) */
+static boolean structure_render_world_range_box_on(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long seen = ~0UL;
+	static boolean on = TRUE;
+
+	if (seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_H2_RANGE_BOX");
+
+		seen = halo_settings_generation;
+		on = !setting || !*setting || atoi(setting) != 0;
+	}
+	return on;
+}
+
+static boolean structure_render_world_range_box_outside(struct h2_world_range const *range)
+{
+	short plane_index;
+
+	for (plane_index = 0; plane_index < 6; plane_index++)
+	{
+		real_plane3d const *plane = &render.frustum.world_planes[plane_index];
+		real distance = plane->n.i * range->center[0] + plane->n.j * range->center[1] + plane->n.k * range->center[2] - plane->d;
+		real extent = (plane->n.i < 0.0f ? -plane->n.i : plane->n.i) * range->half[0] +
+			(plane->n.j < 0.0f ? -plane->n.j : plane->n.j) * range->half[1] +
+			(plane->n.k < 0.0f ? -plane->n.k : plane->n.k) * range->half[2];
+
+		if (distance - extent > 0.01f)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* a range's visibility without the filter (the cluster flag and the frustum) */
 static boolean structure_render_world_range_visible_unfiltered(struct h2_world_range const *range, boolean all_clusters)
 {
 	real_point3d center;
+	short sphere;
 
 	if (!all_clusters && range->cluster >= 0 && range->cluster < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
 		!BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, range->cluster))
@@ -1367,7 +1409,10 @@ static boolean structure_render_world_range_visible_unfiltered(struct h2_world_r
 	center.x = range->center[0];
 	center.y = range->center[1];
 	center.z = range->center[2];
-	return render_frustum_sphere_visible(&render.frustum, &center, range->radius) != 0;
+	sphere = render_frustum_sphere_visible(&render.frustum, &center, range->radius);
+	if (sphere == 1 && structure_render_world_range_box_on() && structure_render_world_range_box_outside(range))
+		return FALSE;
+	return sphere != 0;
 }
 
 /* the filter's own test (structure_render_world_range_visible's) */
@@ -1456,14 +1501,33 @@ static void world_fog_near_set(void)
 /* a range the fog pass draws nothing over (world_fog_near_set) */
 static boolean world_fog_near_range(struct h2_world_range const *range)
 {
-	real depth = range->center[0] * world_fog_near.forward.i + range->center[1] * world_fog_near.forward.j +
-		range->center[2] * world_fog_near.forward.k + range->radius;
+	/* (perf/zan-render: the range's box's reach along the view and from the
+	plane, when it is less than the sphere's - HALO_H2_RANGE_BOX) */
+	boolean box = structure_render_world_range_box_on();
+	real reach = range->radius, plane_reach = range->radius;
+	real depth;
 
+	if (box)
+	{
+		real_vector3d const *f = &world_fog_near.forward;
+		real_vector3d const *n = &world_fog_near.plane.n;
+		real along = (f->i < 0.0f ? -f->i : f->i) * range->half[0] + (f->j < 0.0f ? -f->j : f->j) * range->half[1] +
+			(f->k < 0.0f ? -f->k : f->k) * range->half[2] + 0.01f;
+		real across = (n->i < 0.0f ? -n->i : n->i) * range->half[0] + (n->j < 0.0f ? -n->j : n->j) * range->half[1] +
+			(n->k < 0.0f ? -n->k : n->k) * range->half[2] + 0.01f;
+
+		if (along < reach)
+			reach = along;
+		if (across < plane_reach)
+			plane_reach = across;
+	}
+	depth = range->center[0] * world_fog_near.forward.i + range->center[1] * world_fog_near.forward.j +
+		range->center[2] * world_fog_near.forward.k + reach;
 	if (!(depth <= world_fog_near.depth_limit))
 		return FALSE;
 	if (world_fog_near.planar &&
 		!(range->center[0] * world_fog_near.plane.n.i + range->center[1] * world_fog_near.plane.n.j +
-			range->center[2] * world_fog_near.plane.n.k - world_fog_near.plane.d - range->radius > 0.25f))
+			range->center[2] * world_fog_near.plane.n.k - world_fog_near.plane.d - plane_reach > 0.25f))
 	{
 		return FALSE;
 	}

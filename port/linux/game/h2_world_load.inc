@@ -1038,6 +1038,7 @@ H2_ALIGN static boolean world_take(struct build *build)
 					for (c3 = 0; c3 < 3; c3++)
 					{
 						range->center[c3] = 0.5f * (lo[c3] + hi[c3]);
+						range->half[c3] = 0.5f * (hi[c3] - lo[c3]);
 						range->radius += 0.25f * (hi[c3] - lo[c3]) * (hi[c3] - lo[c3]);
 					}
 					range->radius = (float)sqrt(range->radius);

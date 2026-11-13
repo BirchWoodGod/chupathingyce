@@ -1482,6 +1482,15 @@ void *lruv_block_get_address(
 	return result;
 }
 
+#ifdef HALO_LINUX
+void *lruv_block_get_address_held(
+	struct lruv_cache *cache,
+	long block_index)
+{
+	return lruv_block_get_address_unlocked(cache, block_index);
+}
+#endif
+
 boolean lruv_block_touched(
 	struct lruv_cache *cache,
 	long block_index)

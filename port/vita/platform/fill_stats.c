@@ -50,6 +50,8 @@ static double main_area;
 struct fill_phase
 {
 	double draws, triangles, covered, passed, blended, hidden_draws, offscreen_draws;
+	/* (of the offscreen ones) every triangle beyond one side of the view: a draw a tighter cull leaves out */
+	double outside_draws;
 };
 static struct fill_phase phases[FILL_PHASES][2];
 /* the main target's samples shaded by draws whose fragment program keeps a
@@ -399,6 +401,8 @@ struct fill_vertex
 	float screen_x, screen_y;
 	/* oD0's alpha, saturated as the Cg does */
 	float alpha;
+	/* (the view's sides it is beyond: 1 left 2 right 4 bottom 8 top 16 behind the eye) */
+	unsigned char outcode;
 };
 
 static unsigned long *vertex_stamp;
@@ -563,6 +567,7 @@ void halo_fill_stats_draw(const struct vgxm_draw *draw, const DWORD *instruction
 	struct raster_context raster;
 	struct fill_phase *stats;
 	unsigned long i, n = draw->index_count, triangles = 0;
+	int any_inside = 0;
 	const unsigned short *x = draw->indices;
 	int main_target;
 	float scale[3], offset[3], misc_y;
@@ -642,10 +647,14 @@ void halo_fill_stats_draw(const struct vgxm_draw *draw, const DWORD *instruction
 				vertex->clip[3] = position[3];
 				vertex->screen_x = position[0];
 				vertex->screen_y = position[1];
+				vertex->outcode = position[3] <= 0.0f ? 16 : (unsigned char)((ndc[0] < -1.0f ? 1 : 0) | (ndc[0] > 1.0f ? 2 : 0) |
+					(ndc[1] < -1.0f ? 4 : 0) | (ndc[1] > 1.0f ? 8 : 0));
 				vertex_stamp[index[k]] = vertex_generation;
 			}
 			v[k] = vertex;
 		}
+		if (!(v[0]->outcode & v[1]->outcode & v[2]->outcode))
+			any_inside = 1;
 		/* the winding as the Xbox saw it (its screen, y down); behind the
 		eye (w < 0) the screen position flips, so only for triangles in front */
 		if (draw->cull && v[0]->clip[3] > 0.0f && v[1]->clip[3] > 0.0f && v[2]->clip[3] > 0.0f)
@@ -678,7 +687,11 @@ void halo_fill_stats_draw(const struct vgxm_draw *draw, const DWORD *instruction
 			discard_samples += raster.passed;
 	}
 	if (!raster.covered)
+	{
 		stats->offscreen_draws++;
+		if (!any_inside)
+			stats->outside_draws++;
+	}
 	else if (!raster.passed)
 		stats->hidden_draws++;
 }
@@ -737,12 +750,13 @@ void halo_fill_stats_present(unsigned long color_id, unsigned long width, unsign
 
 				if (!p->draws)
 					continue;
-				length += snprintf(line + length, sizeof(line) - length, " %s %.0f/%.0f/%.2f/%.2f/%.2f/%.0f/%.0f",
+				length += snprintf(line + length, sizeof(line) - length, " %s %.0f/%.0f/%.2f/%.2f/%.2f/%.0f/%.0f/%.0f",
 					name ? name : "?", p->draws / fill_sampled_frames, p->triangles / fill_sampled_frames,
 					p->covered / samples_per_screen, p->passed / samples_per_screen, p->blended / samples_per_screen,
-					p->hidden_draws / fill_sampled_frames, p->offscreen_draws / fill_sampled_frames);
+					p->hidden_draws / fill_sampled_frames, p->offscreen_draws / fill_sampled_frames,
+					p->outside_draws / fill_sampled_frames);
 			}
-			platform_log("fill-phases %s (draws/triangles/covered/shaded/blended screens/hidden draws/offscreen draws, per frame):%s",
+			platform_log("fill-phases %s (draws/triangles/covered/shaded/blended screens/hidden draws/offscreen draws/of them outside the view, per frame):%s",
 				target ? "other targets" : "main", line);
 		}
 		length = 0;

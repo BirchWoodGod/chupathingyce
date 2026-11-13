@@ -43,7 +43,9 @@ struct h2_world_group
 	256 triangles: each range's cluster, first triangle, count and bounding
 	sphere; the frame's visible clusters' ranges in the view are drawn */
 	long range_count;
-	struct h2_world_range { short cluster; long first, count; float center[3], radius; boolean pad_visible; } *ranges;
+	/* (perf/zan-render) half: its box's half sizes (centre +- half holds every
+	vertex), the passes' tighter cull and the fog pass's near test */
+	struct h2_world_range { short cluster; long first, count; float center[3], radius, half[3]; boolean pad_visible; } *ranges;
 	long visible_triangles;
 	/* (the renderer's) its triangles in an index buffer of its own, drawn
 	through a dynamic triangle buffer standing for it each frame */
