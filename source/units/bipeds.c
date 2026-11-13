@@ -1259,7 +1259,10 @@ static void biped_melee_move_turn(
 
 /* (function_dc5c0 case 6, function_1e55d0 case 6) the move's velocity this
 tick, a tick's (this engine's units), in *velocity; TRUE while it moves */
-static boolean biped_melee_move_velocity(
+/* (perf/ce-floor-2) noinline: not part of biped_update_moving's code (every
+biped's move, every level; Halo 2's melee move only, its first test FALSE
+otherwise) - I-cache */
+__attribute__((noinline)) static boolean biped_melee_move_velocity(
 	long biped_index,
 	real_vector3d *velocity)
 {
@@ -1334,7 +1337,10 @@ static boolean biped_melee_move_velocity(
 
 /* (function_e24f0's mode 6 end) the move over: its planner done, unless
 its melee is before its end frame */
-static void biped_melee_move_finish(
+/* (perf/ce-floor-2) noinline: not part of biped_update_moving's code (every
+biped's move, every level; Halo 2's melee move only, its first test FALSE
+otherwise) - I-cache */
+__attribute__((noinline)) static void biped_melee_move_finish(
 	long biped_index)
 {
 	struct biped_datum *biped = biped_get(biped_index);
@@ -5839,7 +5845,7 @@ static void biped_update_moving(
 	{
 		real_vector3d move_velocity;
 
-		if (biped_melee_move_velocity(biped_index, &move_velocity))
+		if (biped_melee_moving(biped_index) && biped_melee_move_velocity(biped_index, &move_velocity))
 		{
 			SET_FLAG(physics.in_flags, _biped_physics_in_melee_move_bit, TRUE);
 			physics.movement_desired = move_velocity;
@@ -5912,7 +5918,8 @@ static void biped_update_moving(
 	else
 #endif
 	{ HALO_DETAIL_BEGIN(); biped_update_physics(&physics); HALO_DETAIL_END("biped:physics"); }
-	biped_melee_move_finish(biped_index);
+	if (biped_melee_moving(biped_index)) /* (the function's own first test, inline) */
+		biped_melee_move_finish(biped_index);
 
 	if (physics.elevator_object_index == NONE)
 	{
