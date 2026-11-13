@@ -4321,7 +4321,8 @@ void object_compute_node_matrices(
 				object->object.animation.interpolation_frame_count);
 		}
 #ifdef HALO_LINUX
-		h2_render_only_end();
+		if (h2_render_only_skip_mask) /* (perf/ce-floor-2: all it does is clear it) */
+			h2_render_only_end();
 #endif
 
 		if (!world_relative)

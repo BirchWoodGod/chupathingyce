@@ -3024,12 +3024,13 @@ boolean actor_action_handle_lost_contact(
 	if (should_return_to_idle && actor->target.target_prop_index != NONE)
 	{
 		extern boolean h2_ai_running(void);
+		extern boolean h2_ai_loaded; /* (perf/ce-floor-2: h2_ai_running's answer, h2_ai.c) */
 		static int stand_down_kept = -1;
 		struct prop_datum *target_prop = prop_get(actor->target.target_prop_index);
 
 		if (stand_down_kept < 0)
 			stand_down_kept = getenv("HALO_H2_ORPHAN_STAND_DOWN") ? 1 : 0;
-		if (!stand_down_kept && h2_ai_running() && target_prop->enemy && !target_prop->dead && !target_prop->abandoned_search &&
+		if (!stand_down_kept && h2_ai_loaded && target_prop->enemy && !target_prop->dead && !target_prop->abandoned_search &&
 			target_prop->state >= _prop_state_uninspected_orphan && target_prop->state <= _prop_state_inspected_orphan)
 		{
 			should_return_to_idle = FALSE;
