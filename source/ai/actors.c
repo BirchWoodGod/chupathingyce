@@ -2006,7 +2006,7 @@ static void actor_decision_loop(
 		iteration++;
 		history_index = (history_index + 1) % NUMBER_OF_DECISION_LOOP_HISTORY_ENTRIES;
 		actor->state.action_changed = FALSE;
-		actor_type_decide_action(actor_index);
+		{ HALO_DETAIL_BEGIN(); actor_type_decide_action(actor_index); HALO_DETAIL_END("ai+:decide"); }
 		actor_stimulus_clear(actor_index);
 
 		if ((action_performed && !actor->state.action_changed) ||
@@ -2015,7 +2015,15 @@ static void actor_decision_loop(
 			break;
 		}
 
-		action_performed = actor_action_perform(actor_index);
+		{
+			HALO_DETAIL_BEGIN();
+			short performed_action = actor->state.action;
+
+			action_performed = actor_action_perform(actor_index);
+			HALO_DETAIL_END("ai+:perform");
+			/* (the action by its name: a string of the actions' table) */
+			HALO_DETAIL_END(actor_action_name(performed_action));
+		}
 		if (!action_performed && !actor->state.action_changed)
 		{
 			return;

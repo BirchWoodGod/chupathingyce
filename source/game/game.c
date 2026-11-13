@@ -468,6 +468,20 @@ static void tick_profile_check(void)
 the first tick's first phase counted from the clock's zero - the start-up,
 "tick 0 took 4491.8 ms: remove_quitting_players_from_game 4489.6" on the
 hardware) */
+/* (perf/grunt-tick-2) a slow tick's threshold, us: HALO_TICK_HITCH_MS (default
+100) - the Pi's and the PC's spikes are a few ms (objects_phases.c reads it too) */
+unsigned long long halo_tick_hitch_us(void)
+{
+	static unsigned long long threshold;
+
+	if (!threshold)
+	{
+		const char *setting = getenv("HALO_TICK_HITCH_MS");
+
+		threshold = setting && atof(setting) > 0 ? (unsigned long long)(atof(setting) * 1000.0) : 100000ULL;
+	}
+	return threshold;
+}
 static void tick_phase_begin(void) { tick_profile_check(); if (tick_profile_enabled > 0) tick_phase_started = tick_now(); }
 static void tick_phase_end(int phase, const char *name)
 {
@@ -488,9 +502,9 @@ static void tick_phase_report(void)
 	/* a tick of over 100 ms (a hitch the frame timing's averages hide) is
 	logged with its own phases */
 	for (i = 0; i < 16; i++) this_tick += tick_phase_this_tick_us[i];
-	if (this_tick > 100000)
+	if (this_tick > halo_tick_hitch_us())
 	{
-		for (i = 0; i < 16; i++) { if (!tick_phase_name[i] || tick_phase_this_tick_us[i] < 1000) continue;
+		for (i = 0; i < 16; i++) { if (!tick_phase_name[i] || tick_phase_this_tick_us[i] < halo_tick_hitch_us() / 100) continue;
 			n += snprintf(line + n, sizeof(line) - n, " %s %.1f", tick_phase_name[i], tick_phase_this_tick_us[i] / 1000.0); }
 		platform_log("tick-hitch: tick %ld took %.1f ms:%s", (long)game_time_get(), this_tick / 1000.0, line);
 		n = 0;
