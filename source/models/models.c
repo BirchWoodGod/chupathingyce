@@ -1612,6 +1612,25 @@ void render_model(
 				}
 			}
 		}
+		{
+			/* (port, perf/h2-object-lods) a Halo 2 model made with Halo 2's
+			own levels of detail (a vehicle's, a weapon's, a scenery's...):
+			its cutoffs are the pixels a sphere of its radius spans at Halo 2's
+			distances ('h2lr' in the unused words at 0x94, the radius at 0x98:
+			h2_level.c model_level_cutoffs); this object's pixels scaled to that
+			sphere, so each level is drawn nearer than Halo 2's distance
+			whatever sphere the object has */
+			unsigned long const *words = (unsigned long const *)model->unused2;
+
+			if (words[23] == 0x68326C72UL && radius > 0.0f && ((real const *)words)[24] > 0.0f)
+			{
+				real to_model = ((real const *)words)[24] / radius;
+
+				level_of_detail_pixels *= to_model;
+				if (game_level_of_detail_pixels >= 0.0f)
+					game_level_of_detail_pixels *= to_model;
+			}
+		}
 #endif
 		geometry_detail_level_index = NUMBER_OF_DETAIL_LEVELS_PER_MODEL-1;
 		while (geometry_detail_level_index>0 &&

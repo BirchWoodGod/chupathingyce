@@ -197,6 +197,11 @@ struct h2w_model
 	boolean regioned;
 	char const *const *merge;
 	char const *piece_region;
+	/* (perf/h2-object-lods) levels: made at Halo 2's own levels of detail
+	(an object's world model: a vehicle's, a weapon's, equipment's, debris'),
+	its first render model's distances the object's (made.h2_reduce, once
+	reduce_known) */
+	boolean levels, reduce_known;
 };
 
 /* a render model section's vertices, skinned */
@@ -2410,6 +2415,74 @@ H2_ALIGN static void h2w_model_add_section(struct h2w_model *m, struct h2w_secti
 	free(remap);
 }
 
+/* (perf/h2-object-lods) a render model's section (section_index of its
+sections) added, its vertices moved by offset: its finest (its bounds m's),
+or a coarser level's (m's bounds kept its finest's); FALSE if unread */
+struct h2w_section_adder
+{
+	struct build *build;
+	struct h2w_model *m;
+	unsigned long render_model, sections;
+	short const *materials;
+	long material_count;
+	short const *node_map;
+	long node_map_count;
+	float const *offset;
+};
+
+H2_ALIGN static boolean h2w_model_add_section_at(struct h2w_section_adder const *a, short section_index, boolean finest)
+{
+	struct h2w_model *m = a->m;
+	struct h2w_section s;
+	float radius = m->made.radius, extent[6];
+
+	if (!h2w_section_read(a->build, a->render_model, a->sections + 0x5C * section_index, &s))
+		return FALSE;
+	if (a->offset)
+	{
+		long v;
+
+		for (v = 0; v < s.vertex_count; v++)
+		{
+			s.positions[3 * v] += a->offset[0];
+			s.positions[3 * v + 1] += a->offset[1];
+			s.positions[3 * v + 2] += a->offset[2];
+		}
+	}
+	memcpy(extent, m->made.extent, sizeof(extent));
+	h2w_model_add_section(m, &s, a->materials, a->material_count, a->node_map, a->node_map_count);
+	h2w_section_free(&s);
+	if (!finest)
+	{
+		m->made.radius = radius;
+		memcpy(m->made.extent, extent, sizeof(extent));
+	}
+	return TRUE;
+}
+
+H2_ALIGN static boolean h2w_model_add_coarser(void *context, short section)
+{
+	return h2w_model_add_section_at(context, section, FALSE);
+}
+
+/* (perf/h2-object-lods) the sections of render model tag's permutation
+(its address) m's levels draw (h2_level.c model_level_sections: level 4
+the detail asked for; every level it without levels) */
+H2_ALIGN static void h2w_level_sections(struct build *build, struct h2w_model *m, long tag, unsigned long permutation, short detail,
+	long section_count, short sections[5])
+{
+	float reduce[5];
+	boolean have = m->levels && model_reduce_distances(build->cache, tag, reduce);
+	int c;
+
+	model_level_sections(build->cache, permutation, detail, m->made.h2_reduce, reduce, have, sections);
+	for (c = 0; c < 4; c++)
+	{
+		if (sections[c] < 0 || sections[c] >= section_count)
+			sections[c] = sections[4];
+	}
+}
+
 /* (a vehicle's model, m->regioned) the region of m's regions named name,
 added (its first permutation "base") if new; NONE if there is no room */
 H2_ALIGN static long h2w_model_region(struct h2w_model *m, char const *name)
@@ -2458,13 +2531,32 @@ section of that detail each, its parts that region's and permutation's;
 the piece's (m->piece_region) all one region's, in each of its
 permutations; and every region a permutation "gone" of nothing (a part
 come off) */
-H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model *m, struct h2_cache_tag const *t, unsigned long regions,
-	long region_count, unsigned long sections, long section_count, short const *shaders, long material_count, short const *node_map,
-	long node_count, short detail, float const *offset)
+H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model *m, long tag, struct h2_cache_tag const *t,
+	unsigned long regions, long region_count, unsigned long sections, long section_count, short const *shaders, long material_count,
+	short const *node_map, long node_count, short detail, float const *offset)
 {
 	struct h2_cache *cache = build->cache;
-	long i, j;
+	long i, j, e;
+	/* (perf/h2-object-lods) each permutation added: its region and
+	permutation, its sections at this engine's levels, its finest's parts */
+	struct h2w_region_entry
+	{
+		long r, p;
+		short sections[5];
+		long begin, end;
+	} *entries = NULL;
+	long entry_count = 0, finest_from = m->made.part_count, finest_end;
+	struct h2w_section_adder adder;
 
+	adder.build = build;
+	adder.m = m;
+	adder.render_model = t->address;
+	adder.sections = sections;
+	adder.materials = shaders;
+	adder.material_count = material_count;
+	adder.node_map = node_map;
+	adder.node_map_count = node_count < 256 ? node_count : 256;
+	adder.offset = offset;
 	for (i = 0; i < region_count; i++)
 	{
 		long permutation_count, r;
@@ -2507,7 +2599,7 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 			char permutation_name[32];
 			short section;
 			long p, before = m->made.part_count, k;
-			struct h2w_section s;
+			struct h2w_region_entry *grown;
 
 			h2w_name(cache, h2_cache_read32(cache, permutations + 0x10 * j), permutation_name, sizeof(permutation_name));
 			if (strstr(permutation_name, "blur") || (whole && (has_base ? strcmp(permutation_name, "base") != 0 : j != 0)))
@@ -2521,31 +2613,66 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 				snprintf(permutation_name, sizeof(permutation_name), "%s", "base");
 			p = whole ? MODEL_PERMUTATION_ALL : h2w_model_permutation(m, r, permutation_name);
 			section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0x10 * j + 4 + 2 * detail, 2));
-			if (p == NONE || section < 0 || section >= section_count ||
-				!h2w_section_read(build, t->address, sections + 0x5C * section, &s))
-			{
+			if (p == NONE || section < 0 || section >= section_count || !h2w_model_add_section_at(&adder, section, TRUE))
 				continue;
-			}
-			if (offset)
-			{
-				long v;
-
-				for (v = 0; v < s.vertex_count; v++)
-				{
-					s.positions[3 * v] += offset[0];
-					s.positions[3 * v + 1] += offset[1];
-					s.positions[3 * v + 2] += offset[2];
-				}
-			}
-			h2w_model_add_section(m, &s, shaders, material_count, node_map, node_count < 256 ? node_count : 256);
-			h2w_section_free(&s);
 			for (k = before; k < m->made.part_count; k++)
 			{
 				m->made.parts[k].region = (unsigned char)r;
 				m->made.parts[k].permutation = (unsigned char)p;
 			}
+			/* (its sections at this engine's levels, its coarser ones added
+			after every finest one - perf/h2-object-lods) */
+			if ((grown = realloc(entries, (unsigned long)(entry_count + 1) * sizeof(*entries))) != NULL)
+			{
+				entries = grown;
+				entries[entry_count].r = r;
+				entries[entry_count].p = p;
+				entries[entry_count].begin = before;
+				entries[entry_count].end = m->made.part_count;
+				h2w_level_sections(build, m, tag, permutations + 0x10 * j, detail, section_count, entries[entry_count].sections);
+				entries[entry_count].sections[4] = section;
+				entry_count++;
+			}
 		}
 	}
+	finest_end = m->made.part_count;
+	/* (each permutation's coarser sections: model_level_effective - one
+	drawing with the finest's shaders alone, else the next finer level's) */
+	{
+		long *begin = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		long *end = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		unsigned char *tried = malloc((unsigned long)section_count + 1);
+
+		for (e = 0; begin && end && tried && e < entry_count; e++)
+		{
+			struct h2w_region_entry const *entry = &entries[e];
+			short effective[5];
+			long before = m->made.part_count, k;
+
+			for (k = 0; k <= section_count; k++)
+				begin[k] = end[k] = -1;
+			memset(tried, 0, (unsigned long)section_count + 1);
+			begin[entry->sections[4]] = entry->begin;
+			end[entry->sections[4]] = entry->end;
+			tried[entry->sections[4]] = 1;
+			if (m->levels && model_levels_wanted())
+				model_level_effective(&m->made, entry->sections, section_count, finest_from, finest_end, begin, end, tried,
+					h2w_model_add_coarser, &adder, effective);
+			else
+				effective[0] = effective[1] = effective[2] = effective[3] = effective[4] = entry->sections[4];
+			for (k = before; k < m->made.part_count; k++)
+			{
+				m->made.parts[k].region = (unsigned char)entry->r;
+				m->made.parts[k].permutation = (unsigned char)entry->p;
+			}
+			model_level_mark(&m->made, effective, section_count, begin, end);
+		}
+		free(begin);
+		free(end);
+		free(tried);
+	}
+	model_level_normalize(&m->made, finest_from);
+	free(entries);
 	if (m->made.regions)
 	{
 		for (i = 0; i < m->made.regions->count; i++)
@@ -2640,6 +2767,16 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 		!h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes))
 	{
 		return FALSE;
+	}
+	/* (perf/h2-object-lods: the first render model's distances the
+	object's - a vehicle's hull's, its turret then drawn by them) */
+	if (m->levels && !m->reduce_known)
+	{
+		float reduce[5];
+
+		m->reduce_known = TRUE;
+		if (model_reduce_distances(cache, tag, reduce))
+			memcpy(m->made.h2_reduce, reduce, sizeof(m->made.h2_reduce));
 	}
 	/* nodes */
 	for (i = 0; i < node_count && i < 256; i++)
@@ -2849,38 +2986,74 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 	}
 	if (m->regioned)
 	{
-		h2w_model_add_regions(build, m, &t, regions, region_count, sections, section_count, shaders, material_count, node_map,
+		h2w_model_add_regions(build, m, tag, &t, regions, region_count, sections, section_count, shaders, material_count, node_map,
 			node_count, detail, offset);
 		region_count = 0;
 	}
-	for (i = 0; i < region_count; i++)
+	/* (each region's first permutation's sections at m's levels - level 4
+	the detail asked for -, each section once: the finest sections added
+	first, in the regions' order as before, then each coarser one
+	(model_level_effective: one drawing with the finest's shaders alone,
+	else the next finer level's drawn there) - perf/h2-object-lods) */
 	{
-		long permutation_count;
-		unsigned long permutations;
-		short section;
-		struct h2w_section s;
+		short (*level_sections)[5] = region_count > 0 ? calloc((unsigned long)region_count, sizeof(*level_sections)) : NULL;
+		long *begin = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		long *end = malloc(((unsigned long)section_count + 1) * sizeof(long));
+		long finest_from = m->made.part_count, finest_end, k;
+		struct h2w_section_adder adder;
+		int c;
 
-		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
-			continue;
-		section = read16((unsigned char const *)h2_cache_at(cache, permutations + 4 + 2 * detail, 2));
-		if (section < 0 || section >= section_count || done[section])
-			continue;
-		done[section] = 1;
-		if (!h2w_section_read(build, t.address, sections + 0x5C * section, &s))
-			continue;
-		if (offset)
+		adder.build = build;
+		adder.m = m;
+		adder.render_model = t.address;
+		adder.sections = sections;
+		adder.materials = shaders;
+		adder.material_count = material_count;
+		adder.node_map = node_map;
+		adder.node_map_count = node_count < 256 ? node_count : 256;
+		adder.offset = offset;
+		for (k = 0; begin && end && k <= section_count; k++)
+			begin[k] = end[k] = -1;
+		for (i = 0; level_sections && begin && end && i < region_count; i++)
 		{
-			long v;
+			long permutation_count;
+			unsigned long permutations;
+			short section;
 
-			for (v = 0; v < s.vertex_count; v++)
-			{
-				s.positions[3 * v] += offset[0];
-				s.positions[3 * v + 1] += offset[1];
-				s.positions[3 * v + 2] += offset[2];
-			}
+			for (c = 0; c < 5; c++)
+				level_sections[i][c] = -1;
+			if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
+				continue;
+			section = read16((unsigned char const *)h2_cache_at(cache, permutations + 4 + 2 * detail, 2));
+			if (section < 0 || section >= section_count)
+				continue;
+			h2w_level_sections(build, m, tag, permutations, detail, section_count, level_sections[i]);
+			level_sections[i][4] = section;
+			if (done[section])
+				continue;
+			done[section] = 1;
+			begin[section] = m->made.part_count;
+			h2w_model_add_section_at(&adder, section, TRUE);
+			end[section] = m->made.part_count;
 		}
-		h2w_model_add_section(m, &s, shaders, material_count, node_map, node_count < 256 ? node_count : 256);
-		h2w_section_free(&s);
+		finest_end = m->made.part_count;
+		for (i = 0; level_sections && begin && end && i < region_count; i++)
+		{
+			short effective[5];
+
+			if (level_sections[i][4] < 0 || level_sections[i][4] >= section_count)
+				continue;
+			if (m->levels && model_levels_wanted())
+				model_level_effective(&m->made, level_sections[i], section_count, finest_from, finest_end, begin, end, done,
+					h2w_model_add_coarser, &adder, effective);
+			else
+				effective[0] = effective[1] = effective[2] = effective[3] = effective[4] = level_sections[i][4];
+			model_level_mark(&m->made, effective, section_count, begin, end);
+		}
+		model_level_normalize(&m->made, finest_from);
+		free(level_sections);
+		free(begin);
+		free(end);
 	}
 	free(shaders);
 	free(done);
@@ -2907,18 +3080,34 @@ H2_ALIGN static boolean h2w_model_finish(struct build *build, struct h2w_model *
 
 	if (!model->part_count)
 		return FALSE;
-	for (p = 0; p < model->part_count; p++)
+	/* (its finest level's parts' first - perf/h2-object-lods: the scale as
+	before -, then a coarser one's past it grows it) */
+	for (p = 0; p < 2 * model->part_count; p++)
 	{
-		for (n = 0; n < model->parts[p].vertex_count; n++)
+		struct model_part_made const *part = &model->parts[p % model->part_count];
+		boolean finest = !part->levels || (part->levels & 0x10);
+
+		if (p == model->part_count)
 		{
-			unsigned char *v = model->parts[p].vertices + 32 * n;
+			for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+				;
+		}
+		if (finest != (p < model->part_count))
+			continue;
+		for (n = 0; n < part->vertex_count; n++)
+		{
+			unsigned char *v = part->vertices + 32 * n;
 			float u = fabsf(readf(v + 24)), w = fabsf(readf(v + 28));
 
 			largest = u > largest ? u : largest;
 			largest = w > largest ? w : largest;
 		}
 	}
-	for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+	/* (a coarser level's past the finest's scale by a hair - 1.00001 -
+	clamped, compress_model_real: the finest's scale kept) */
+	if (largest > 1.01f * model->scale && getenv("HALO_H2_DEBUG_LODS"))
+		platform_log("h2 lods: a model's coarser levels' texture coordinates up to %.3f (its finest's scale %.0f)", largest, model->scale);
+	for (; 1.01f * model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
 		;
 	for (p = 0; p < model->part_count; p++)
 	{
@@ -4651,6 +4840,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->base_weapon = NONE;
 	w->ammo_tag = w->ammo_slot = NONE;
 	h2w_model_begin(&w->ammo_model);
+	w->ammo_model.levels = TRUE;
 	w->damage_tag = w->hit_tags[0] = w->hit_tags[1] = NONE;
 	h2w_projectile_read(cache, NONE, &w->projectiles[0]);
 	h2w_projectile_read(cache, NONE, &w->projectiles[1]);
@@ -4658,6 +4848,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->tracking = h2w_read_short(cache, t.address + 0x294);
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
+	w->world.levels = TRUE;
 	h2w_model_begin(&w->first_person);
 	/* (the Elite's set begun below only where there is one: its model NONE
 	before that, not 0 - h2_models_load.inc pairs the models by that) */
@@ -5521,6 +5712,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		long i, tag = NONE;
 
 		h2w_model_begin(&h2w.grenades[k]);
+		h2w.grenades[k].levels = TRUE;
 		for (i = 0; i < h2_cache_tag_count(build->cache) && tag == NONE; i++)
 		{
 			struct h2_cache_tag c;
@@ -5554,6 +5746,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		long tag = h2_cache_tag_find(build->cache, 'eqip', h2w_powerups[k].h2);
 
 		h2w_model_begin(&h2w.powerups[k]);
+		h2w.powerups[k].levels = TRUE;
 		h2w.powerup_sound[k] = NONE;
 		h2w.powerup_scale[k] = 0.0f;
 		if (getenv("HALO_H2_NO_POWERUP_MODELS") || tag == NONE || !h2_cache_tag_get(build->cache, tag, &e) ||
