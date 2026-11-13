@@ -8649,28 +8649,37 @@ static BOOL material_in_pool(const struct record_material *material)
 are more than MATERIAL_PATCH_MAX */
 static BOOL material_patch_current(unsigned short *word, DWORD *value, unsigned short *count)
 {
+	/* (word order from a bit per word: a log's words are each there once,
+	and the insertion sort that was here moved ~25 words a part, ~1% of
+	the game thread's render at Zanzibar's gate view) */
+	unsigned long changed[(MATERIAL_STATE_WORDS + 31) / 32] = { 0 };
 	unsigned int index, found = 0;
 
 	for (index = 0; index < material_log_count; index++)
 	{
 		unsigned short at = material_log[index];
-		DWORD current = material_word_current(at);
 
-		if (current != material_log_old[index])
+		if (material_word_current(at) != material_log_old[index])
 		{
-			unsigned int place = found;
-
 			if (found >= MATERIAL_PATCH_MAX)
 				return FALSE;
-			while (place > 0 && word[place - 1] > at)
-			{
-				word[place] = word[place - 1];
-				value[place] = value[place - 1];
-				place--;
-			}
-			word[place] = at;
-			value[place] = current;
+			changed[at >> 5] |= 1UL << (at & 31);
 			found++;
+		}
+	}
+	found = 0;
+	for (index = 0; index < sizeof(changed) / sizeof(changed[0]); index++)
+	{
+		unsigned long bits = changed[index];
+
+		while (bits)
+		{
+			unsigned short at = (unsigned short)(index * 32 + (unsigned int)__builtin_ctzl(bits));
+
+			word[found] = at;
+			value[found] = material_word_current(at);
+			found++;
+			bits &= bits - 1;
 		}
 	}
 	*count = (unsigned short)found;
