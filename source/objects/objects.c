@@ -564,6 +564,86 @@ void object_iterator_new(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/ce-floor-2) object_iterator_next's walk through the type bitmaps
+(HALO_OBJECT_ITERATOR_BITS, default off), out of line: the iterator's
+plain walk is hot on every level and this was 1.4 KB of it */
+__attribute__((noinline)) static void *object_iterator_next_bits(
+	struct object_iterator *iterator,
+	short abs_index)
+{
+	struct object_header_datum *header;
+	void *result = NULL;
+	short count = object_header_data->count;
+	short start = abs_index;
+	long check_index = NONE;
+
+	while (TRUE)
+	{
+		short next = oit_next_candidate(iterator->type_flags, abs_index, count);
+
+		oit_census[4] += next - abs_index;
+		abs_index = next;
+		if (abs_index >= count)
+			break;
+		header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+		abs_index++;
+		if ((iterator->flags&header->flags)==iterator->flags &&
+			TEST_FLAG(iterator->type_flags, header->type) &&
+			OBJECT_HEADER_LIVE(header, abs_index - 1))
+		{
+			check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
+			result = header->datum;
+			break;
+		}
+	}
+	oit_census[1]++;
+	if (oit_mode != 2)
+	{
+		if (result)
+			iterator->index = check_index;
+		iterator->absolute_index = abs_index;
+		return result;
+	}
+	/* (mode 2: the walk below from the same start, compared) */
+	{
+		short fast_end = abs_index;
+		void *fast_result = result;
+
+		abs_index = start;
+		result = NULL;
+		header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+		while (abs_index<object_header_data->count)
+		{
+			long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
+
+			if ((iterator->flags&header->flags)==iterator->flags &&
+				TEST_FLAG(iterator->type_flags, header->type) &&
+				OBJECT_HEADER_LIVE(header, abs_index - 1))
+			{
+				iterator->index = index;
+				result = header->datum;
+				break;
+			}
+			++header;
+		}
+		oit_census[2]++;
+		if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
+		{
+			oit_census[3]++;
+			if (oit_census[3] <= 8)
+				platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
+					(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
+		}
+		if ((oit_census[2] & 0xffff) == 0)
+			platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
+				oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
+		iterator->absolute_index = abs_index;
+		return result;
+	}
+}
+#endif
+
 void *object_iterator_next(
 	struct object_iterator *iterator)
 {
@@ -588,77 +668,14 @@ void *object_iterator_next(
 	/* (the bitmaps pay off for one or two types: a walk for more types meets
 	their headers often enough that reading them is as cheap - Cairo's
 	all-object walks cost 3.5x the instructions through the bitmaps) */
-	if ((iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
+	/* (perf/ce-floor-2) the bitmaps' setting known off and unchanged: no
+	further test (oit_usable's answer then is FALSE) */
+	if ((oit_mode != 0 || oit_mode_seen != halo_settings_generation) &&
+		(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) &&
 		__builtin_popcountl(iterator->type_flags & ((1UL << NUMBER_OF_OBJECT_TYPES) - 1)) <= 2 &&
 		oit_usable())
 	{
-		short count = object_header_data->count;
-		short start = abs_index;
-		long check_index = NONE;
-
-		while (TRUE)
-		{
-			short next = oit_next_candidate(iterator->type_flags, abs_index, count);
-
-			oit_census[4] += next - abs_index;
-			abs_index = next;
-			if (abs_index >= count)
-				break;
-			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
-			abs_index++;
-			if ((iterator->flags&header->flags)==iterator->flags &&
-				TEST_FLAG(iterator->type_flags, header->type) &&
-				OBJECT_HEADER_LIVE(header, abs_index - 1))
-			{
-				check_index = DATUM_INDEX_NEW(abs_index - 1, header->identifier);
-				result = header->datum;
-				break;
-			}
-		}
-		oit_census[1]++;
-		if (oit_mode != 2)
-		{
-			if (result)
-				iterator->index = check_index;
-			iterator->absolute_index = abs_index;
-			return result;
-		}
-		/* (mode 2: the walk below from the same start, compared) */
-		{
-			short fast_end = abs_index;
-			void *fast_result = result;
-
-			abs_index = start;
-			result = NULL;
-			header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
-			while (abs_index<object_header_data->count)
-			{
-				long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
-
-				if ((iterator->flags&header->flags)==iterator->flags &&
-					TEST_FLAG(iterator->type_flags, header->type) &&
-					OBJECT_HEADER_LIVE(header, abs_index - 1))
-				{
-					iterator->index = index;
-					result = header->datum;
-					break;
-				}
-				++header;
-			}
-			oit_census[2]++;
-			if (result != fast_result || (result && abs_index != fast_end) || (result && iterator->index != check_index))
-			{
-				oit_census[3]++;
-				if (oit_census[3] <= 8)
-					platform_log("object iterator bits check: differ at tick %ld (types %08lx, from %d: walk %d %p, bits %d %p)",
-						(long)game_time_get(), iterator->type_flags, start, abs_index, result, fast_end, fast_result);
-			}
-			if ((oit_census[2] & 0xffff) == 0)
-				platform_log("object iterator bits: rebuilds %lu, answers %lu, checks %lu, differ %lu, slots skipped %lu",
-					oit_census[0], oit_census[1], oit_census[2], oit_census[3], oit_census[4]);
-			iterator->absolute_index = abs_index;
-			return result;
-		}
+		return object_iterator_next_bits(iterator, abs_index);
 	}
 #endif
 	while (abs_index<object_header_data->count)
