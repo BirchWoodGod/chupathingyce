@@ -387,13 +387,17 @@ OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
 	short absolute_index = (short)object_index;
 	short identifier = (short)(object_index >> 16);
 
-	if (__builtin_expect(!halo_ptick_logging, 1) && absolute_index >= 0 && absolute_index < data->count &&
-		!data->name[TAG_STRING_LENGTH])
+	if (__builtin_expect(!halo_ptick_logging, 1) && absolute_index >= 0 && absolute_index < data->count)
 	{
 		struct datum_header const *header = (struct datum_header const *)((char const *)data->data + data->size * absolute_index);
 
-		if (header->identifier && (!identifier || identifier == header->identifier))
+		/* (an array the threaded tick has marked this epoch: the marks read
+		inline too, as datum_get_inline does - the Vita's tick thread) */
+		if (header->identifier && (!identifier || identifier == header->identifier) &&
+			(!data->name[TAG_STRING_LENGTH] || datum_unmarked_inline(data, absolute_index)))
+		{
 			return ((struct object_header_datum const *)header)->datum;
+		}
 	}
 	return object_get_and_verify_type_full(object_index, valid_type_flags);
 }
