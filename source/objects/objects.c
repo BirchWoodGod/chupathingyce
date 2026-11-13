@@ -370,9 +370,42 @@ OBJECT_LOOKUP_ONE_COPY void *object_try_and_get_and_verify_type(
 	return result;
 }
 
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+/* (perf/ce-floor-2) release builds: the usual case - the header in range,
+in use with a matching identifier, nothing noted (the read log off) and the
+array carrying no epoch marks - answered with scratch registers only (no
+saved registers to push and pop: ~12k calls a tick in Halo CE's fights);
+anything else to the lookup as before (object_get_and_verify_type_full).
+datum_get's test, the same answer. */
+static void *object_get_and_verify_type_full(long object_index, unsigned long valid_type_flags);
+
 OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
 	long object_index,
 	unsigned long valid_type_flags)
+{
+	struct data_array const *data = object_header_data;
+	short absolute_index = (short)object_index;
+	short identifier = (short)(object_index >> 16);
+
+	if (__builtin_expect(!halo_ptick_logging, 1) && absolute_index >= 0 && absolute_index < data->count &&
+		!data->name[TAG_STRING_LENGTH])
+	{
+		struct datum_header const *header = (struct datum_header const *)((char const *)data->data + data->size * absolute_index);
+
+		if (header->identifier && (!identifier || identifier == header->identifier))
+			return ((struct object_header_datum const *)header)->datum;
+	}
+	return object_get_and_verify_type_full(object_index, valid_type_flags);
+}
+
+__attribute__((noinline)) static void *object_get_and_verify_type_full(
+	long object_index,
+	unsigned long valid_type_flags)
+#else
+OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
+	long object_index,
+	unsigned long valid_type_flags)
+#endif
 {
 	struct object_datum *result = object_header_get(object_index)->datum;
 
