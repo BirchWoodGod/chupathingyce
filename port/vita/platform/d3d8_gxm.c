@@ -946,18 +946,39 @@ void halo_d3d_static_indices(const void *base, unsigned long bytes)
 /* (port/linux/src/xbox_memory.c) a Halo 2 world's geometry apart from its tag cache */
 int halo_world_geometry_holds(const void *address, unsigned long size);
 
-static BOOL memory_is_static(const void *address, unsigned long size)
+/* where the tag cache is now (a Halo 2 level's large one moves it), read
+once by a draw for all its streams and indices: the two calls into
+physical_memory_map.c were made ~5 times a draw (~1700 a frame at
+Zanzibar's gate view) */
+struct static_memory
 {
-	/* (where the tag cache is now: a Halo 2 level's large one moves it) */
-	unsigned long base = (unsigned long)physical_memory_get_tag_cache_base_address();
+	unsigned long base, size;
+};
 
-	if (base && (unsigned long)address >= base &&
-		(unsigned long)address + size <= base + (unsigned long)physical_memory_tag_cache_size())
+static struct static_memory static_memory_now(void)
+{
+	struct static_memory tag;
+
+	tag.base = (unsigned long)physical_memory_get_tag_cache_base_address();
+	tag.size = tag.base ? (unsigned long)physical_memory_tag_cache_size() : 0;
+	return tag;
+}
+
+static BOOL memory_is_static_in(const struct static_memory *tag, const void *address, unsigned long size)
+{
+	if (tag->base && (unsigned long)address >= tag->base && (unsigned long)address + size <= tag->base + tag->size)
 		return TRUE;
 	if (halo_world_geometry_holds(address, size))
 		return TRUE;
 	return static_indices_bytes && (unsigned long)address >= static_indices_base &&
 		(unsigned long)address + size <= static_indices_base + static_indices_bytes;
+}
+
+static BOOL memory_is_static(const void *address, unsigned long size)
+{
+	struct static_memory tag = static_memory_now();
+
+	return memory_is_static_in(&tag, address, size);
 }
 
 /* bytes in this frame's ring; a full ring drops the draw */
@@ -9739,7 +9760,7 @@ static void declaration_layout_make(struct vertex_shader_object *declaration)
 	declaration->layout_count = (unsigned char)attributes;
 }
 
-static BOOL setup_streams(struct render_record *record, unsigned long first, unsigned long count)
+static BOOL setup_streams(struct render_record *record, unsigned long first, unsigned long count, const struct static_memory *tag)
 {
 	struct vertex_shader_object *declaration = device.vertex_shader;
 	unsigned long stream_slot[16];
@@ -9767,7 +9788,7 @@ static BOOL setup_streams(struct render_record *record, unsigned long first, uns
 				const unsigned char *start = base + first * stride;
 
 				record->draw.strides[index] = (unsigned short)stride;
-				if (device.streams[stream].in_place || memory_is_static(start, bytes))
+				if (device.streams[stream].in_place || memory_is_static_in(tag, start, bytes))
 				{
 					stats.direct_bytes += bytes;
 					record->draw.streams[index] = start;
@@ -9813,7 +9834,7 @@ static BOOL setup_streams(struct render_record *record, unsigned long first, uns
 
 			stream_slot[stream] = record->stream_count++;
 			record->draw.strides[stream_slot[stream]] = (unsigned short)stride;
-			if (device.streams[stream].in_place || memory_is_static(start, bytes))
+			if (device.streams[stream].in_place || memory_is_static_in(tag, start, bytes))
 			{
 				stats.direct_bytes += bytes;
 				record->draw.streams[stream_slot[stream]] = start;
@@ -9848,7 +9869,7 @@ static BOOL setup_streams(struct render_record *record, unsigned long first, uns
 		{
 			stream_slot[stream] = record->stream_count++;
 			record->draw.strides[stream_slot[stream]] = (unsigned short)stride;
-			if (memory_is_static(start, stride * count))
+			if (memory_is_static_in(tag, start, stride * count))
 			{
 				stats.direct_bytes += stride * count;
 				record->draw.streams[stream_slot[stream]] = start;
@@ -10059,11 +10080,13 @@ static void draw_vertices(D3DPRIMITIVETYPE primitive_type, UINT start_vertex, UI
 {
 	struct render_record *command;
 	unsigned long long profile_from;
+	struct static_memory tag;
 
 	if (!vertex_count || vertex_count > 65536 || !(command = record_draw(FALSE)))
 		return;
 	profile_from = DRAW_PROFILE_NOW();
-	if (!setup_streams(command, start_vertex, vertex_count))
+	tag = static_memory_now();
+	if (!setup_streams(command, start_vertex, vertex_count, &tag))
 		return;
 	if (needs_conversion(primitive_type))
 	{
@@ -10593,6 +10616,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	unsigned long minimum, maximum, stream;
 	BOOL streams_static = TRUE;
 	struct vertex_shader_object *declaration;
+	struct static_memory tag;
 
 	unsigned long long profile_from;
 
@@ -10622,6 +10646,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	if (!native)
 		precomputed_record_tag(command, index_data);
 	profile_from = DRAW_PROFILE_NOW();
+	tag = static_memory_now();
 	declaration = device.vertex_shader;
 	for (stream = 0; stream < declaration->element_count; stream++)
 	{
@@ -10631,11 +10656,11 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 		if (element->type == D3DVSDT_NONE || !device.streams[element->stream].data)
 			continue;
 		base = (const unsigned char *)PLATFORM_PHYSICAL_TO_VIRTUAL(device.streams[element->stream].data);
-		if (!device.streams[element->stream].in_place && !memory_is_static(base, 1))
+		if (!device.streams[element->stream].in_place && !memory_is_static_in(&tag, base, 1))
 			streams_static = FALSE;
 	}
 	if (device.extra_attribute_reg >= 0 && device.streams[device.extra_attribute_stream].data &&
-		!memory_is_static((const unsigned char *)PLATFORM_PHYSICAL_TO_VIRTUAL(device.streams[device.extra_attribute_stream].data), 1))
+		!memory_is_static_in(&tag, (const unsigned char *)PLATFORM_PHYSICAL_TO_VIRTUAL(device.streams[device.extra_attribute_stream].data), 1))
 	{
 		streams_static = FALSE;
 	}
@@ -10643,7 +10668,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	{
 		minimum = 0;
 		maximum = 0;
-		if (!setup_streams(command, device.base_vertex_index, 1))
+		if (!setup_streams(command, device.base_vertex_index, 1, &tag))
 			return 0;
 	}
 	else
@@ -10652,7 +10677,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 		if (command->draw.precomputed)
 			precomputed_record_untag(command);
 		index_extent(index_data, vertex_count, &minimum, &maximum);
-		if (!setup_streams(command, device.base_vertex_index + minimum, maximum - minimum + 1))
+		if (!setup_streams(command, device.base_vertex_index + minimum, maximum - minimum + 1, &tag))
 			return 0;
 		for (stream = 0; stream < command->stream_count; stream++)
 			command->draw.streams[stream] = (const unsigned char *)command->draw.streams[stream] - minimum * command->draw.strides[stream];
@@ -10670,7 +10695,7 @@ static int draw_indexed_common(const struct halo_native_draw *native, D3DPRIMITI
 	{
 		command->primitive = (unsigned char)gxm_primitive(primitive_type);
 		command->draw.index_count = vertex_count;
-		if (memory_is_static(index_data, vertex_count * sizeof(WORD)))
+		if (memory_is_static_in(&tag, index_data, vertex_count * sizeof(WORD)))
 		{
 			command->draw.indices = index_data;
 		}
