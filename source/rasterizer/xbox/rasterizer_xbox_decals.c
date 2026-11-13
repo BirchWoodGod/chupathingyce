@@ -850,8 +850,8 @@ static unsigned long long decal_split_us[3];
 static unsigned long decal_split_calls, decal_split_frames;
 #define DECAL_SPLIT_NOW() (decal_split_enabled > 0 ? vita_host_time_us() : 0)
 
-/* (the sort memo's, decal_sort_cluster) */
-static unsigned long decal_sort_memo_hits, decal_sort_memo_misses;
+/* (the sort memo's, decal_sort_cluster; the view cull's, decal_in_view) */
+static unsigned long decal_sort_memo_hits, decal_sort_memo_misses, decal_view_culled;
 
 void halo_decal_stats_frame(void)
 {
@@ -877,10 +877,11 @@ void halo_decal_stats_frame(void)
 	}
 	if (enabled && ++decal_stats_frames % 300 == 0)
 	{
-		platform_log("decals: %.1f decals and %.1f draws a frame; %.1f left out by the stack cap; cluster orders %.1f kept, %.1f sorted",
+		platform_log("decals: %.1f decals and %.1f draws a frame; %.1f left out by the stack cap; cluster orders %.1f kept, %.1f sorted; %.1f out of view passed over",
 			decal_stats_decals / 300.0, decal_stats_draws / 300.0, decal_stack_dropped / 300.0,
-			decal_sort_memo_hits / 300.0, decal_sort_memo_misses / 300.0);
+			decal_sort_memo_hits / 300.0, decal_sort_memo_misses / 300.0, decal_view_culled / 300.0);
 		decal_sort_memo_hits = decal_sort_memo_misses = 0;
+		decal_view_culled = 0;
 		decal_stats_decals = decal_stats_draws = 0;
 		decal_stack_dropped = 0;
 	}
@@ -1207,10 +1208,16 @@ static void decal_sort_memo_order(struct decal_sort_memo *memo, struct decal_sor
 	memo->count = count;
 }
 
-static long decal_sort_cluster(long decal_index, short cluster_index)
+#ifdef HALO_LINUX
+static boolean decal_in_view(long decal_index, struct decal_datum const *decal, boolean lock_held);
+#endif
+
+/* (the cluster's decals in view, sorted; 0 unsorted - the list walked as it
+is -, -1 none in view) */
+static long decal_sort_cluster(long decal_index, short cluster_index, boolean lock_held)
 {
 	static int enabled = -1;
-	long count = 0;
+	long count = 0, culled = 0;
 
 	if (enabled < 0)
 	{
@@ -1228,6 +1235,14 @@ static long decal_sort_cluster(long decal_index, short cluster_index)
 
 		if (count == DECAL_SORT_MAXIMUM)
 			return 0;
+#ifdef HALO_LINUX
+		if (!decal_in_view(decal_index, decal, lock_held))
+		{
+			decal_index = decal->next_decal_index;
+			culled++;
+			continue;
+		}
+#endif
 		entry = &decal_sorted[count];
 		entry->key[0] = DECAL_BLEND_STATE(&definition->shader);
 		entry->key[1] = definition->shader.map.index;
@@ -1240,6 +1255,8 @@ static long decal_sort_cluster(long decal_index, short cluster_index)
 		count++;
 		decal_index = decal->next_decal_index;
 	}
+	if (!count && culled)
+		return -1;
 	if (count > 1)
 		count = decal_stack_cap(count);
 	if (count > 1)
@@ -1362,9 +1379,9 @@ static void decal_batch_ensure(void)
 }
 #endif
 
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#ifdef HALO_LINUX
 /* (perf/vita-gpu-effects) each decal's reach for the merged passes' marks,
-by its slot (below) */
+by its slot (below); (perf/zan-render) and the view cull's */
 struct decal_radius_memo
 {
 	long decal_index;
@@ -1376,6 +1393,77 @@ struct decal_radius_memo
 };
 static struct decal_radius_memo decal_radius_memos[MAXIMUM_DECALS_PER_MAP];
 int halo_vita_gpu_particles(void);
+
+/* (perf/zan-render) HALO_DECAL_VIEW_CULL=1 (the default): a decal whose
+vertices' sphere (round its position, the farthest vertex and a twentieth of
+a unit, kept by its slot while its creation time, place in the vertex cache,
+quads and position stay) is wholly outside the view is passed over - not
+sorted, copied or drawn: none of its quads reach the screen (Zanzibar: the
+decals of the clusters in view but behind or beside the camera, ~14 draws a
+frame at two of the fixed views). A decal whose vertices are not where they
+are read is kept. 0: every decal of the clusters drawn, as before */
+static int decal_view_cull_enabled(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen = ~0UL;
+	static int enabled = 1;
+
+	if (settings_seen != halo_settings_generation)
+	{
+		const char *setting = getenv("HALO_DECAL_VIEW_CULL");
+
+		settings_seen = halo_settings_generation;
+		enabled = !setting || !*setting || atoi(setting) != 0;
+	}
+	return enabled;
+}
+
+short render_frustum_sphere_visible(struct render_frustum const *frustum, real_point3d const *point, real radius);
+
+static boolean decal_in_view(long decal_index, struct decal_datum const *decal, boolean lock_held)
+{
+	unsigned long offset;
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(decal_index);
+	struct decal_radius_memo *memo;
+
+	if (!decal_view_cull_enabled() || decal->quad_count <= 0 || slot < 0 || slot >= MAXIMUM_DECALS_PER_MAP)
+		return TRUE;
+	offset = (unsigned long)(lock_held ? lruv_block_get_address_held(local_vertex_cache, decal_index) :
+		lruv_block_get_address(local_vertex_cache, decal_index));
+	if (!(offset < DECAL_VERTEX_CACHE_SIZE && offset + decal->quad_count * 4 * sizeof(struct decal_vertex) <= DECAL_VERTEX_CACHE_SIZE))
+		return TRUE;
+	memo = &decal_radius_memos[slot];
+	if (memo->creation_time != decal->creation_time || memo->offset != offset || memo->quad_count != decal->quad_count ||
+		memo->position.x != decal->position.x || memo->position.y != decal->position.y || memo->position.z != decal->position.z ||
+		memo->decal_index != decal_index)
+	{
+		const struct decal_vertex *quads = (const struct decal_vertex *)
+			((const byte *)halo_d3d_resource_pointer(local_d3d_vertex_buffer) + offset);
+		real radius_squared = 0.0f;
+		long vertex;
+
+		for (vertex = 0; vertex < decal->quad_count * 4; vertex++)
+		{
+			real dx = quads[vertex].position.x - decal->position.x;
+			real dy = quads[vertex].position.y - decal->position.y;
+			real dz = quads[vertex].position.z - decal->position.z;
+			real d = dx * dx + dy * dy + dz * dz;
+
+			if (d > radius_squared)
+				radius_squared = d;
+		}
+		memo->decal_index = decal_index;
+		memo->creation_time = decal->creation_time;
+		memo->offset = offset;
+		memo->quad_count = decal->quad_count;
+		memo->position = decal->position;
+		memo->radius = square_root(radius_squared) + 0.05f;
+	}
+	if (render_frustum_sphere_visible(&global_window_parameters.frustum, &decal->position, memo->radius))
+		return TRUE;
+	decal_view_culled++;
+	return FALSE;
+}
 #endif
 
 void _rasterizer_decals_draw(
@@ -1408,8 +1496,14 @@ void _rasterizer_decals_draw(
 
 	decal_split_calls++;
 	/* the cluster's decals in batch order (decal_sort_cluster) */
-	decal_sorted_count = decal_sort_cluster(decal_index, cluster_index);
+	decal_sorted_count = decal_sort_cluster(decal_index, cluster_index, lock_held);
 	decal_sorted_cursor = 0;
+	if (decal_sorted_count < 0)
+	{
+		/* (none in view) */
+		decal_sorted_count = 0;
+		decal_index = NONE;
+	}
 	if (decal_sorted_count > 0)
 		decal_index = decal_sorted[0].decal_index;
 	if (split_at)
@@ -1424,6 +1518,13 @@ void _rasterizer_decals_draw(
 	{
 #ifdef HALO_LINUX
 		struct decal_datum *decal = decal_sorted_count > 0 ? decal_sorted[decal_sorted_cursor].decal : DECAL_GET(decal_index);
+
+		/* (the list walked unsorted: the view cull here) */
+		if (decal_sorted_count <= 0 && !decal_in_view(decal_index, decal, lock_held))
+		{
+			decal_index = decal->next_decal_index;
+			continue;
+		}
 		struct decal_definition *definition = decal_sorted_count > 0 ? decal_sorted[decal_sorted_cursor].definition :
 			decal_definition_get(decal->definition_index);
 #else
