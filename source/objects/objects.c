@@ -95,6 +95,9 @@ objects_phases.h */
 #include "units/bipeds.h"
 #include "h2_object_sleep.h" /* port: Halo 2's object sleep, port/linux/game/h2_object_sleep.c */
 #include "ptick.h" /* port: the parallel tick's speculative runs, port/linux/game/ptick.c */
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 #endif
 
 /* ---------- constants */
@@ -2975,7 +2978,7 @@ static boolean object_carrier_location(
 	real_matrix4x3 const *matrix;
 	long i;
 
-	if (!h2_rules_level() || definition->object.model.index!=NONE || definition->object.collision_model.index==NONE)
+	if (!h2_rules_level_fast() || definition->object.model.index!=NONE || definition->object.collision_model.index==NONE)
 		return FALSE;
 	collision = collision_model_definition_get(definition->object.collision_model.index);
 	if (collision->nodes.count<1)

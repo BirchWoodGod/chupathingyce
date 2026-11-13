@@ -39,6 +39,7 @@ symbols in this file:
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
 #endif
 #ifdef HALO_LINUX
 /* port/linux/game/network_coop.c: a group's value changed (the co-op host lists the groups again) */
@@ -217,7 +218,7 @@ from a time, machine_update) */
 static struct machine_datum *machine_port_gear(
 	long object_index)
 {
-	struct machine_datum *machine = object_index != NONE && h2_rules_level() ?
+	struct machine_datum *machine = object_index != NONE && h2_rules_level_fast() ?
 		(struct machine_datum *)object_try_and_get_and_verify_type(object_index, _object_mask_machine) : NULL;
 	struct machine_definition *definition = machine ? machine_definition_get(machine->definition_index) : NULL;
 
@@ -597,7 +598,7 @@ boolean machine_update(
 			/* (a Halo 2 level's gear made since: from when it was made,
 			machine_port_made_by_name - its door ticks, which only a door
 			counts, hold that time) */
-			long origin = h2_rules_level() ? machine->machine.door_open_ticks : 0;
+			long origin = h2_rules_level_fast() ? machine->machine.door_open_ticks : 0;
 			double turn = fmod((double)(network_shared_game_time() - origin) *
 				(double)definition->device.runtime_maximum_powered_position_velocity, 1.0);
 
@@ -639,7 +640,7 @@ boolean machine_update(
 			: definition->device.automatic_activation_radius;
 #ifdef HALO_LINUX
 		/* (port) a Halo 2 level's door: Halo 2's own test (machine_door_h2_opener) */
-		if (h2_rules_level())
+		if (h2_rules_level_fast())
 		{
 			/* (Halo 2's sphere: the definition's bounding radius and offset
 			from the root node, times the scale - this engine's object

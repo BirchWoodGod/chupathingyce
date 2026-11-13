@@ -107,7 +107,7 @@ boolean h2_object_sleep_active(
 		if (enabled)
 			h2_object_sleep_reset();
 	}
-	return enabled && h2_rules_level();
+	return enabled && h2_rules_level_fast();
 }
 
 void h2_object_sleep_reset(

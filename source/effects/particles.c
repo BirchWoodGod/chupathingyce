@@ -103,6 +103,9 @@ symbols in this file:
 /* (HALO_ENV_ONCE: the diagnostics' switches read once a settings change - getenv walked
 the whole environment for every particle refused, on the tick) */
 #include "render_epoch.h"
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 #endif
 
 /* ---------- constants */
@@ -1178,7 +1181,7 @@ void particle_new(
 	{
 		extern boolean h2_rules_level(void);
 
-		if (h2_rules_level())
+		if (h2_rules_level_fast())
 		{
 			struct location effect_location;
 
@@ -1451,7 +1454,7 @@ void particles_update(
 	profiled) */
 	int halo_tick_detail_enabled(void);
 	boolean h2_rules_level(void);
-	int split_on = halo_lines_profile_enabled() && vita_host_time_us && (halo_tick_detail_enabled() || h2_rules_level());
+	int split_on = halo_lines_profile_enabled() && vita_host_time_us && (halo_tick_detail_enabled() || h2_rules_level_fast());
 	int halo_vita_gpu_particles(void);
 	int prefetch = halo_vita_gpu_particles();
 	unsigned long split_counter = 0;

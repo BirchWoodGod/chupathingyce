@@ -150,7 +150,7 @@ static long cluster_partition_next_ready_datum(
 {
 	long datum_index = reference_list_walk_next(partition->data_reference_data, reference_index);
 
-	while (datum_index != NONE && partition->datum_data && !halo_epoch_sees_tick() &&
+	while (datum_index != NONE && partition->datum_data && !halo_epoch_sees_tick_inline() &&
 		halo_epoch_datum_state(partition->datum_data, datum_index & 0xFFFF) == _halo_epoch_datum_created)
 	{
 		datum_index = reference_list_walk_next(partition->data_reference_data, reference_index);
@@ -745,7 +745,7 @@ long cluster_partition_get_cluster_datums(
 
 	/* (the render's skip of the tick's new datums: those exist only while a
 	tick's epoch is open, until its join) */
-	if (partition->datum_data && halo_epoch_active && !halo_epoch_sees_tick())
+	if (partition->datum_data && halo_epoch_active && !halo_epoch_sees_tick_inline())
 		return NONE;
 	if (cached)
 	{
@@ -1033,7 +1033,7 @@ long cluster_partition_walk_datums(
 	long *references_after,
 	long maximum)
 {
-	boolean skip_constructing = partition->datum_data && !halo_epoch_sees_tick();
+	boolean skip_constructing = partition->datum_data && !halo_epoch_sees_tick_inline();
 	long count = 0;
 
 	if (*reference_index == NONE && cluster_index != NONE)

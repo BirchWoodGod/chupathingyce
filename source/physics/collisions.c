@@ -134,6 +134,9 @@ symbols in this file:
 (cluster_object_types.c) */
 #include "cluster_object_types.h"
 #include <string.h>
+#ifdef HALO_LINUX
+#include "../../port/linux/game/h2_rules.h" /* (perf/ce-floor-2) h2_rules_level_fast */
+#endif
 
 #ifdef HALO_LINUX
 /* (port) a Halo 2 level; a water material (28 deep, 18 the shallow slot:
@@ -539,7 +542,7 @@ static boolean ray_memo_test_vector(
 		ce_mode = setting && *setting && atoi(setting) != 0;
 		ce_mode_seen = halo_settings_generation;
 	}
-	if (!mode || (!ce_mode && !h2_rules_level()) || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	if (!mode || (!ce_mode && !h2_rules_level_fast()) || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
 	{
 		return collision_bsp_test_vector(bsp_flags, global_collision_bsp_get(), MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			flags, point, vector, REAL_MAX, result);
