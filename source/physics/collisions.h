@@ -142,6 +142,13 @@ boolean collision_test_pill_new(
 	real radius,
 	long ignore_object_index,
 	struct collision_result *collision);
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2) many short lines inside one sphere: the clusters' far
+objects left out once (collisions.c, HALO_COLLISION_SCOPE) */
+void collision_vector_scope_begin(real_point3d const *center, real radius, unsigned long flags, long ignore_object_index);
+void collision_vector_scope_end(void);
+void collision_vector_scope_suspend(boolean suspend);
+#endif
 boolean collision_test_vector(
 	unsigned long flags,
 	real_point3d const *point,

@@ -251,6 +251,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 */
 
 #include "cseries.h"
+#include "render_epoch.h" /* HALO_ENV_ONCE (perf/grunt-tick-2: the switches read again only when the settings change) */
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/game_engine_king.h"
@@ -1279,7 +1280,7 @@ static int bots_profile_enabled(void)
 {
 	if (bots_profile.enabled < 0)
 	{
-		char const *setting = getenv("HALO_TICK_PROFILE");
+		char const *setting = HALO_ENV_ONCE("HALO_TICK_PROFILE");
 
 		bots_profile.enabled = setting && atoi(setting) ? 1 : 0;
 	}
@@ -1403,7 +1404,7 @@ static boolean bots_peaceful(void)
 
 	if (peaceful < 0)
 	{
-		char const *setting = getenv("HALO_BOT_PEACEFUL");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_PEACEFUL");
 
 		peaceful = setting && atoi(setting) ? 1 : 0;
 	}
@@ -1420,7 +1421,7 @@ static boolean bots_peaceful_player(long player_index)
 		return TRUE;
 	if (humans < 0)
 	{
-		char const *setting = getenv("HALO_BOT_PEACEFUL_HUMANS");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_PEACEFUL_HUMANS");
 
 		humans = setting && atoi(setting) ? 1 : 0;
 	}
@@ -1895,7 +1896,7 @@ static short bots_weapon_precision_compute(long definition_index)
 		return _bots_precision_none;
 	projectile = projectile_definition_get(trigger->projectile.index);
 	speed = 0.5f * (projectile->projectile.initial_velocity + projectile->projectile.final_velocity);
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace weapon %s: zoom %d x%.1f-%.1f, %d a shot, projectile %s speed %.2f, error %.3f-%.3f",
 			tag_get_name(definition_index), (int)definition->weapon.zoom_level_count,
 			definition->weapon.zoom_magnification_minimum, definition->weapon.zoom_magnification_maximum,
@@ -2106,7 +2107,7 @@ static void bots_item_set_unreachable(struct bots_bot *bot, long item_index)
 
 	bot->unreachable_item_indices[slot] = item_index;
 	bot->unreachable_item_until_ticks[slot] = game_time_get() + TICKS_PER_SECOND * 30;
-	bot->unreachable_item_next = (slot + 1) % BOTS_UNREACHABLE_ITEMS;	if (getenv("HALO_BOT_TRACE"))
+	bot->unreachable_item_next = (slot + 1) % BOTS_UNREACHABLE_ITEMS;	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 	{
 		struct object_datum *item = object_try_and_get(item_index);
 
@@ -2287,7 +2288,7 @@ static void bots_spawns_prepare(void)
 			continue;
 		}
 		bots_spawns.count++;
-		if (getenv("HALO_BOT_NAV_LOG"))
+		if (HALO_ENV_ONCE("HALO_BOT_NAV_LOG"))
 		{
 			struct collision_result collision;
 			real_point3d from = bots_spawns.spawns[spawn].ground;
@@ -2628,7 +2629,7 @@ static boolean bots_line_meets_object(unsigned long flags, real_point3d const *s
 
 	if (skip < 0)
 	{
-		char const *setting = getenv("HALO_BOT_SPHERE_SKIP");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_SPHERE_SKIP");
 
 		skip = setting && *setting ? atoi(setting) != 0 : 1;
 	}
@@ -2718,7 +2719,7 @@ static boolean bots_paths_copy(void)
 		bots_paths.walkable = bots_paths.vehicle_walkable = NULL;
 		return FALSE;
 	}
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 	{
 		bots_paths.closed_by = (long *)malloc((size_t)count * sizeof(long));
 		if (bots_paths.closed_by)
@@ -2775,7 +2776,7 @@ static boolean bots_h2_marking(void)
 	static long old = -1;
 
 	if (old < 0)
-		old = getenv("HALO_BOT_OLDMARK") != NULL;
+		old = HALO_ENV_ONCE("HALO_BOT_OLDMARK") != NULL;
 	return h2_rules_level() && !old;
 }
 
@@ -3107,7 +3108,7 @@ static void bots_paths_surface_spheres_make(struct collision_bsp const *bsp)
 		return;
 	if (skip < 0)
 	{
-		char const *setting = getenv("HALO_BOT_SPHERE_SKIP");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_SPHERE_SKIP");
 
 		skip = setting && *setting ? atoi(setting) != 0 : 1;
 	}
@@ -3151,7 +3152,7 @@ static void bots_paths_close_object(long object_index, char const *why, boolean 
 			bots_surface_blocked(object_index, corners, corner_count, &middle) &&
 			!(by_footprint && bots_h2_marking() && bots_surface_passable(surface_index, object_index, corners, corner_count)))
 		{
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace closed s%ld at (%.1f %.1f %.1f) by %ld (t %.2f)", surface_index, middle.x, middle.y, middle.z,
 					bots_blocked_why, bots_blocked_t);
 			bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
@@ -3701,7 +3702,7 @@ static void bots_door_survey(struct bots_door *door)
 		{
 			if (door->middles[index].z > lowest + 1.5f)
 				continue;
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace door surface %ld at (%.1f %.1f %.1f)", door->surfaces[index], door->middles[index].x,
 					door->middles[index].y, door->middles[index].z);
 			door->surfaces[kept] = door->surfaces[index];
@@ -4101,7 +4102,7 @@ static void bots_prepare_ladders(struct collision_bsp const *bsp)
 				}
 			}
 		}
-		if (getenv("HALO_BOT_TRACE"))
+		if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		{
 			platform_log("bots: trace ladder at (%.1f %.1f) z %.1f to %.1f normal (%.2f %.2f): foot %s (%.1f %.1f %.1f), "
 				"landing %s (%.1f %.1f %.1f)", pieces[index].middle.x, pieces[index].middle.y, pieces[index].low,
@@ -4230,7 +4231,7 @@ static void bots_prepare_map(void)
 	}
 	/* (debug: HALO_BOT_TRACE, the map's starting locations and netgame
 	flags) */
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 	{
 		for (index = 0; index < scenario->players.count; index++)
 		{
@@ -4282,7 +4283,7 @@ static void bots_prepare_map(void)
 				{
 					bots_globals.climbable_surfaces++;
 					/* (debug: HALO_BOT_TRACE, each one's middle, size and slope) */
-					if (getenv("HALO_BOT_TRACE"))
+					if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 					{
 						real_point3d corners[BOTS_SURFACE_CORNERS], middle = { 0.0f, 0.0f, 0.0f };
 						long corner, count = bots_surface_corners(bsp, index, corners);
@@ -4493,7 +4494,7 @@ static boolean bots_smooth_ahead(void)
 	static int enabled = -1;
 
 	if (enabled < 0)
-		enabled = !getenv("HALO_BOT_SMOOTH_AHEAD") || atoi(getenv("HALO_BOT_SMOOTH_AHEAD")) != 0;
+		enabled = !HALO_ENV_ONCE("HALO_BOT_SMOOTH_AHEAD") || atoi(HALO_ENV_ONCE("HALO_BOT_SMOOTH_AHEAD")) != 0;
 	return enabled > 0;
 }
 
@@ -4649,7 +4650,7 @@ left be, the game's goals rested from, an enemy's place, a roaming place
 static void bots_goal_unreachable(struct bots_bot *bot, long now)
 {
 	bots_globals.play.goals_unreachable++;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld finds no way to its goal %d at (%.1f %.1f %.1f) region %ld, from (%.1f %.1f %.1f) region %ld",
 			(long)(bot - bots_globals.bots) + 1, (int)bot->goal_kind, bot->goal_point.x, bot->goal_point.y, bot->goal_point.z,
 			bots_nav_region(bot->goal_surface_index), bot->last_position.x, bot->last_position.y, bot->last_position.z,
@@ -4741,7 +4742,7 @@ static boolean bots_hop_choose(struct bots_bot *bot, long start_surface_index, r
 	bot->hop_take_tick = 0;
 	bot->hop_jump_tick = 0;
 	bot->hop_straight_tries = 0;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 	{
 		hop = bots_nav_hop_get(hop_index);
 		platform_log("bots: trace bot %ld to hop %ld (kind %d) at (%.1f %.1f %.1f) for goal (%.1f %.1f %.1f), the way %.0f",
@@ -4775,7 +4776,7 @@ static void bots_search_ask(struct bots_bot *bot, long unit_index)
 		bots_unit_surface(unit_index, &start);
 	if (start_surface_index == NONE || bot->goal_surface_index == NONE)
 	{
-		if (getenv("HALO_BOT_TRACE") && game_time_get() % TICKS_PER_SECOND == 0)
+		if (HALO_ENV_ONCE("HALO_BOT_TRACE") && game_time_get() % TICKS_PER_SECOND == 0)
 			platform_log("bots: trace bot %ld searches from no ground at (%.1f %.1f %.1f): start s%ld goal s%ld",
 				(long)(bot - bots_globals.bots) + 1, start.x, start.y, start.z, start_surface_index, bot->goal_surface_index);
 		return;
@@ -4993,7 +4994,7 @@ static boolean bots_search_teleporter(struct bots_bot *bot, struct bots_search *
 	if (bots_globals.teleporters[best].ladder)
 	{
 		bots_globals.ladder_tries++;
-		if (getenv("HALO_BOT_TRACE"))
+		if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 			platform_log("bots: trace bot %ld to the ladder at (%.1f %.1f %.1f), for (%.1f %.1f %.1f)", (long)(bot - bots_globals.bots) + 1,
 				bot->via_point.x, bot->via_point.y, bot->via_point.z, search->goal_point.x, search->goal_point.y, search->goal_point.z);
 	}
@@ -5049,7 +5050,7 @@ static boolean bots_shortcuts_enabled(void)
 
 	if (enabled < 0)
 	{
-		char const *setting = getenv("HALO_BOT_SHORTCUTS");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_SHORTCUTS");
 
 		enabled = setting && setting[0] && !atoi(setting) ? 0 : 1;
 	}
@@ -5323,7 +5324,7 @@ static void bots_jump_shortcut(struct bots_bot *bot, struct bots_search *search)
 	bot->hop_take_tick = 0;
 	bot->hop_jump_tick = 0;
 	bots_globals.play.jump_shortcuts++;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld takes hop %ld (kind %d) as a shortcut: %.0f against the walk %.0f",
 			(long)(bot - bots_globals.bots) + 1, best, (int)bots_nav_hop_get(best)->kind, (double)best_through, (double)walk);
 	/* (its next search to the hop's entrance, at once) */
@@ -5347,7 +5348,7 @@ static void bots_shortcut_weigh(struct bots_bot *bot, struct bots_search *search
 		bot->goal_serial == bot->shortcut_weighed_serial || now < bot->shortcut_weigh_tick)
 	{
 		/* (debug) HALO_BOT_SHORTCUT_LOG=2: why a search's answer weighed none */
-		if (getenv("HALO_BOT_SHORTCUT_LOG") && atoi(getenv("HALO_BOT_SHORTCUT_LOG")) >= 2 && bots_globals.teleporter_shortcuts &&
+		if (HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG") && atoi(HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG")) >= 2 && bots_globals.teleporter_shortcuts &&
 			bot->goal_serial != bot->shortcut_weighed_serial && now >= bot->shortcut_weigh_tick)
 		{
 			platform_log("bots: shortcut bot %ld weighs none: phase %d purpose %d radius %.2f goal %s", bot_index + 1,
@@ -5364,7 +5365,7 @@ static void bots_shortcut_weigh(struct bots_bot *bot, struct bots_search *search
 		(tactics->lane != 0 && !tactics->lane_given_up) ||
 		(now - bot->spawn_tick < TICKS_PER_SECOND * BOTS_VEHICLE_FRESH_SECONDS && bots_shortcut_vehicle_near(&search->start_point)))
 	{
-		if (getenv("HALO_BOT_SHORTCUT_LOG") && atoi(getenv("HALO_BOT_SHORTCUT_LOG")) >= 2)
+		if (HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG") && atoi(HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG")) >= 2)
 		{
 			platform_log("bots: shortcut bot %ld weighs none: search goal %.1f off, role %d, lane %d%s, %ld s from spawn%s",
 				bot_index + 1, (double)bots_distance3d(&search->goal_point, &bot->goal_point), (int)tactics->role,
@@ -5406,7 +5407,7 @@ static void bots_shortcut_weigh(struct bots_bot *bot, struct bots_search *search
 			entrance = bots_distance3d(&search->start_point, &bots_globals.teleporters[index].entrance);
 		through = entrance + bots_distance3d(&bots_globals.teleporters[index].exit_ground, &search->goal_point);
 		/* (debug) HALO_BOT_SHORTCUT_LOG=1: each teleporter weighed */
-		if (getenv("HALO_BOT_SHORTCUT_LOG"))
+		if (HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG"))
 		{
 			platform_log("bots: shortcut bot %ld from (%.1f %.1f %.1f) to (%.1f %.1f %.1f)%s: the walk %.0f%s, teleporter %ld "
 				"%.0f to it%s and %.0f on: %s", bot_index + 1, search->start_point.x, search->start_point.y,
@@ -5473,7 +5474,7 @@ static void bots_shortcut_measured(struct bots_bot *bot, struct bots_search *sea
 		beyond = state->node_list[state->closest_node_index].path_distance_from_origin + state->closest_distance;
 	}
 	/* (debug) HALO_BOT_SHORTCUT_LOG=1: the walk from the exit */
-	if (getenv("HALO_BOT_SHORTCUT_LOG"))
+	if (HALO_ENV_ONCE("HALO_BOT_SHORTCUT_LOG"))
 	{
 		platform_log("bots: shortcut bot %ld from teleporter %ld's exit (%.1f %.1f %.1f) s%ld: %.0f on (nodes %d heap %d closest %.1f)",
 			(long)(bot - bots_globals.bots) + 1, bot->shortcut_index + 1, search->start_point.x, search->start_point.y,
@@ -5793,7 +5794,7 @@ static void bots_door_errand_end(struct bots_bot *bot, boolean pressed, char con
 		bots_doors.errands_failed++;
 		bot->door_rest_until_tick = now + TICKS_PER_SECOND * 30;
 	}
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld's switch errand for door %ld over at tick %ld: %s (%d presses, %ld ticks)",
 			(long)(bot - bots_globals.bots) + 1, bot->door_index, now, why, (int)bot->door_presses, now - bot->door_tick);
 	bot->door_index = NONE;
@@ -5850,7 +5851,7 @@ static void bots_door_errand_start(struct bots_bot *bot, struct bots_door *door,
 			best_surface_index = surface_index;
 		}
 	}
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld's way to its goal %d (%.1f %.1f %.1f) shut by door %ld at (%.1f %.1f %.1f) (%s): %s",
 			(long)(bot - bots_globals.bots) + 1, (int)bot->goal_kind, bot->goal_point.x, bot->goal_point.y, bot->goal_point.z,
 			(long)(door - bots_doors.doors), door->middle.x, door->middle.y, door->middle.z, how,
@@ -5972,7 +5973,7 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 			{
 				bot->hop_straight_tries++;
 				bots_globals.hop_straight++;
-				if (getenv("HALO_BOT_TRACE"))
+				if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 					platform_log("bots: trace bot %ld goes straight to hop %ld's entrance (%.1f %.1f %.1f) from (%.1f %.1f %.1f), try %d",
 						(long)(bot - bots_globals.bots) + 1, bot->hop_index, hop->entrance.x, hop->entrance.y, hop->entrance.z,
 						search->start_point.x, search->start_point.y, search->start_point.z, (int)bot->hop_straight_tries);
@@ -5989,9 +5990,9 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 				bots_search_set_state(search, _bots_search_idle);
 				return;
 			}
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				bots_trace_boundary(state);
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld finds no way to hop %ld's entrance (%.1f %.1f %.1f) s%ld from (%.1f %.1f %.1f) s%ld "
 					"(walkable %d/%d, level's %d/%d, ramp %d/%d, region %ld/%ld; nodes %d)",
 					(long)(bot - bots_globals.bots) + 1, bot->hop_index, search->goal_point.x, search->goal_point.y,
@@ -6042,7 +6043,7 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 		if (!reached)
 		{
 			bots_globals.search_partials++;
-			if (getenv("HALO_BOT_PATH_LOG") && atoi(getenv("HALO_BOT_PATH_LOG")) >= 2)
+			if (HALO_ENV_ONCE("HALO_BOT_PATH_LOG") && atoi(HALO_ENV_ONCE("HALO_BOT_PATH_LOG")) >= 2)
 				platform_log("bots: path short bot %ld goal %d from (%.1f %.1f %.1f) to (%.1f %.1f %.1f) s%ld: nodes %d "
 					"heap %d closest %.1f at (%.1f %.1f %.1f)", (long)(bot - bots_globals.bots) + 1, (int)bot->goal_kind,
 					search->start_point.x, search->start_point.y, search->start_point.z, search->goal_point.x,
@@ -6088,7 +6089,7 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 			bot->path.valid = FALSE;
 			bot->path_failures++;
 			bots_globals.search_failures++;
-			if (getenv("HALO_BOT_PATH_LOG"))
+			if (HALO_ENV_ONCE("HALO_BOT_PATH_LOG"))
 				bots_search_log_failure(bot, search, reached);
 		}
 		/* port: (a lane's waypoint or a vantage point it finds no way to:
@@ -6818,7 +6819,7 @@ static boolean bots_powerup_goal(struct bots_bot *bot, struct unit_datum *unit, 
 			/* (gone as the bot stood at it: taken) */
 			if (bot->item_last_distance < 1.5f)
 				bots_globals.powerups_taken[bot->item_powerup]++;
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld powerup %d gone, %.1f away, body %.2f", (long)(bot - bots_globals.bots) + 1,
 					(int)bot->item_powerup, bot->item_last_distance, body);
 			bot->goal_kind = _bots_goal_none;
@@ -6827,7 +6828,7 @@ static boolean bots_powerup_goal(struct bots_bot *bot, struct unit_datum *unit, 
 		}
 		distance = bots_distance3d(&item->object.position, position);
 		bot->item_last_distance = distance;
-		if (getenv("HALO_BOT_POWERUP_LOG") && distance < 2.5f && !(now % 5))
+		if (HALO_ENV_ONCE("HALO_BOT_POWERUP_LOG") && distance < 2.5f && !(now % 5))
 			platform_log("bots: powerup bot %ld kind %d at (%.2f %.2f %.2f) item (%.2f %.2f %.2f) %.2f away, goal %d path %d %d/%d",
 				(long)(bot - bots_globals.bots) + 1, (int)bot->item_powerup, position->x, position->y, position->z,
 				item->object.position.x, item->object.position.y, item->object.position.z, distance, (int)bot->goal_kind,
@@ -6848,7 +6849,7 @@ static boolean bots_powerup_goal(struct bots_bot *bot, struct unit_datum *unit, 
 			bot->item_powerup = _bots_powerup_none;
 			return FALSE;
 		}
-		if (getenv("HALO_BOT_TRACE"))
+		if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 			platform_log("bots: trace bot %ld powerup %d given up, %.1f away, body %.2f, %s", (long)(bot - bots_globals.bots) + 1,
 				(int)bot->item_powerup, distance, body, now >= bot->item_deadline_tick ? "late" :
 				bot->item_arrived_tick ? "stood at it" : "whole");
@@ -6935,7 +6936,7 @@ static boolean bots_powerup_goal(struct bots_bot *bot, struct unit_datum *unit, 
 	bot->item_last_distance = bots_distance3d(&bots_powerups.items[best].position, position);
 	bot->item_arrived_tick = 0;
 	bots_globals.powerups_sought[bot->item_powerup]++;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld goes for powerup %d at (%.1f %.1f %.1f), %.1f away, body %.2f%s",
 			(long)(bot - bots_globals.bots) + 1, (int)bot->item_powerup, bots_powerups.items[best].position.x,
 			bots_powerups.items[best].position.y, bots_powerups.items[best].position.z, bot->item_last_distance, body,
@@ -7208,7 +7209,7 @@ static boolean bots_spawn_goal(struct bots_bot *bot, struct unit_datum *unit, re
 		bots_globals.powerups_sought[_bots_powerup_overshield]++;
 	else if (bots_spawns.spawns[best].kind == _bots_spawn_camouflage)
 		bots_globals.powerups_sought[_bots_powerup_camouflage]++;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld goes for spawn %ld (%s)%s, %.1f away, score %.1f", bot_index + 1, best + 1,
 			tag_get_name(bots_spawns.spawns[best].definitions[0]), bots_spawns.spawns[best].object_index == NONE ? ", to wait" : "",
 			(double)bots_distance3d(&bots_spawns.spawns[best].ground, position), (double)best_score);
@@ -7516,7 +7517,7 @@ static void bots_hop_begin(struct bots_bot *bot, long now)
 	}
 	bot->hop_take_tick = now;
 	bot->hop_jump_tick = 0;
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 		platform_log("bots: trace bot %ld takes hop %ld (kind %d%s) at tick %ld from (%.2f %.2f %.2f) over (%.2f %.2f %.2f) to (%.2f %.2f %.2f)",
 			(long)(bot - bots_globals.bots) + 1, bot->hop_index, (int)hop->kind, hop->needs_jump ? ", jumped" : "", now,
 			hop->entrance.x, hop->entrance.y, hop->entrance.z, hop->edge.x, hop->edge.y, hop->edge.z, hop->exit.x, hop->exit.y,
@@ -7538,7 +7539,7 @@ static void bots_hop_end(struct bots_bot *bot, long hop_index, long unit_index, 
 		bots_nav_region(hop->entrance_surface_index) != bots_nav_region(hop->exit_surface_index)));
 
 	bots_nav_hop_result(hop_index, taken, now);
-	if (getenv("HALO_BOT_TRACE") && hop)
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE") && hop)
 		platform_log("bots: trace bot %ld hop %ld (kind %d) %s at (%.1f %.1f %.1f), landing (%.1f %.1f %.1f)",
 			(long)(bot - bots_globals.bots) + 1, hop_index, (int)hop->kind, taken ? "taken" : "failed", ground.x, ground.y,
 			ground.z, hop->exit.x, hop->exit.y, hop->exit.z);
@@ -7741,7 +7742,7 @@ static boolean bots_follow_path(struct bots_bot *bot, long unit_index, real_poin
 			}
 			else
 				bots_globals.teleporters[ladder].failures++;
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld off the ladder at (%.1f %.1f %.1f), top %.1f, after %.1f s", (long)(bot - bots_globals.bots) + 1,
 					position->x, position->y, position->z, bots_globals.teleporters[ladder].top_z,
 					(real)(now - bot->via_climb_tick) / TICKS_PER_SECOND);
@@ -7925,8 +7926,8 @@ static void bots_bot_reset(struct bots_bot *bot, long player_index, long bot_ind
 	bot->random = 0x2545F491UL * (unsigned long)(bot_index + 1) ^ (unsigned long)network_game_get_random_seed();
 	/* port: (debug) HALO_BOT_SEED=<n>: the bots' numbers otherwise, for runs
 	of the same input that differ (their statistics' spread) */
-	if (getenv("HALO_BOT_SEED"))
-		bot->random ^= (unsigned long)atol(getenv("HALO_BOT_SEED")) * 0x9E3779B9UL;
+	if (HALO_ENV_ONCE("HALO_BOT_SEED"))
+		bot->random ^= (unsigned long)atol(HALO_ENV_ONCE("HALO_BOT_SEED")) * 0x9E3779B9UL;
 	bot->strafe_sign = 1.0f;
 	bot->vehicle_index = NONE;
 	bot->vehicle_seat_index = NONE;
@@ -7996,7 +7997,7 @@ static long bots_think_stride(void)
 
 	if (stride < 0)
 	{
-		const char *setting = getenv("HALO_BOT_THINK_STRIDE");
+		const char *setting = HALO_ENV_ONCE("HALO_BOT_THINK_STRIDE");
 
 		stride = setting ? atol(setting) : 1;
 		if (stride < 1)
@@ -8448,7 +8449,7 @@ static void bots_grenade_update(struct bots_bot *bot, struct bots_tick *tick)
 			tick->flags |= FLAG(_unit_control_throw_grenade_bit);
 			bot->grenade_press_tick = now;
 			bots_globals.play.grenades_by_reason[bot->grenade_reason]++;
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld throws a grenade (%d, why %d) at tick %ld from (%.2f %.2f %.2f) to (%.2f %.2f %.2f) "
 					"pitch %.0f", (long)(bot - bots_globals.bots) + 1, (int)bot->grenade_type, (int)bot->grenade_reason, now,
 					tick->position.x, tick->position.y, tick->position.z, bot->grenade_point.x, bot->grenade_point.y,
@@ -8901,7 +8902,7 @@ static void bots_bot_weapons(struct bots_bot *bot, struct bots_tick *tick)
 				best_slot = slot;
 			}
 		}
-		if (getenv("HALO_BOT_WEAPON_LOG") && !(tick->now % 15))
+		if (HALO_ENV_ONCE("HALO_BOT_WEAPON_LOG") && !(tick->now % 15))
 			platform_log("bots: weapon bot %ld dist %.1f current %s %.2f other %s best %d", (long)(bot - bots_globals.bots) + 1,
 				tick->target_distance, tag_get_name(weapon_get(tick->weapon_index)->definition_index), here,
 				tick->unit->unit.weapon_object_indices[!current_slot] != NONE ?
@@ -9120,7 +9121,7 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 				bot->stuck_origin_tick = now;
 			}
 			bot->stuck_count++;
-			if (getenv("HALO_BOT_STUCK_LOG"))
+			if (HALO_ENV_ONCE("HALO_BOT_STUCK_LOG"))
 				platform_log("bots: stuck bot %ld at (%.1f %.1f %.1f) dir %.0f goal %d (%.1f %.1f %.1f) %.1f away path %s %d/%d%s%s%s obstacle %d count %d",
 					(long)(bot - bots_globals.bots) + 1, tick->position.x, tick->position.y, tick->position.z,
 					tick->move_direction / BOTS_DEGREES, (int)bot->goal_kind, bot->goal_point.x, bot->goal_point.y,
@@ -9128,7 +9129,7 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 					(int)bot->path.step_index, (int)bot->path.step_count, bot->path_short ? " short" : "",
 					bot->via_teleporter ? " via" : "", bot->climb_until_tick ? " climbing" : "",
 					(int)obstacle, (int)bot->stuck_count);
-			if (getenv("HALO_BOT_STUCK_LOG") && bot->path.valid)
+			if (HALO_ENV_ONCE("HALO_BOT_STUCK_LOG") && bot->path.valid)
 				platform_log("bots: stuck bot %ld: hop %ld (kind %d)%s, step (%.1f %.1f %.1f), path tick %ld ago, shortcut %d",
 					(long)(bot - bots_globals.bots) + 1, bot->hop_index,
 					bot->hop_index != NONE ? (int)bots_nav_hop_get(bot->hop_index)->kind : -1, bot->via_teleporter ? " via" : "",
@@ -9736,7 +9737,7 @@ static void bots_bot_drive(struct bots_bot *bot, struct bots_tick *tick, long ve
 			too, as a bot on foot learns them when its path finds no way) */
 			if (bot->ride_stuck_count >= 1)
 				bots_paths_learn(&vehicle->object.position, &bot->goal_point);
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 			{
 				platform_log("bots: trace bot %ld stuck %d driving at (%.1f %.1f %.1f) heading %.0f yaw %.0f: %s %s %s",
 					(long)(bot - bots_globals.bots) + 1, (int)bot->ride_stuck_count + 1, vehicle->object.position.x,
@@ -9972,7 +9973,7 @@ static void bots_bot_ride(struct bots_bot *bot, struct bots_tick *tick, long veh
 		static int still = -1;
 
 		if (still < 0)
-			still = getenv("HALO_BOT_STILL") && atoi(getenv("HALO_BOT_STILL")) ? 1 : 0;
+			still = HALO_ENV_ONCE("HALO_BOT_STILL") && atoi(HALO_ENV_ONCE("HALO_BOT_STILL")) ? 1 : 0;
 		if (still)
 		{
 			tick->moving = FALSE;
@@ -10000,7 +10001,7 @@ static void bots_bot_ride(struct bots_bot *bot, struct bots_tick *tick, long veh
 		if (bot->ride_turret)
 			bots_globals.turret_entries++;
 		/* (debug: HALO_BOT_TRACE, a turret's gun) */
-		if (bot->ride_turret && getenv("HALO_BOT_TRACE") && bots_current_weapon(vehicle) != NONE)
+		if (bot->ride_turret && HALO_ENV_ONCE("HALO_BOT_TRACE") && bots_current_weapon(vehicle) != NONE)
 		{
 			long gun_index = bots_current_weapon(vehicle);
 			struct weapon_definition *gun = weapon_definition_get(weapon_get(gun_index)->definition_index);
@@ -10193,7 +10194,7 @@ static void bots_vehicle_list(void)
 		}
 		if (index < kinds)
 			counts[index]++;
-		if (getenv("HALO_BOT_TRACE"))
+		if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 			platform_log("bots: trace vehicle %s at (%.1f %.1f %.1f), bounding radius %.2f, pathfinding radius %.2f",
 				tag_get_name(vehicle->definition_index), vehicle->object.position.x, vehicle->object.position.y,
 				vehicle->object.position.z, vehicle->object.bounding_sphere_radius,
@@ -10245,7 +10246,7 @@ static void bots_vehicle_census(void)
 	}
 	for (index = 0; index < NUMBER_OF_BOTS_EXITS; index++)
 		exits += bots_globals.vehicle_exits[index];
-	if (getenv("HALO_BOT_TRACE"))
+	if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 	{
 		char line[200];
 		int length = 0;
@@ -10287,7 +10288,7 @@ static void bots_bot_trace(struct bots_bot *bot, long bot_index, struct bots_tic
 
 	if (trace < 0)
 	{
-		char const *setting = getenv("HALO_BOT_TRACE");
+		char const *setting = HALO_ENV_ONCE("HALO_BOT_TRACE");
 
 		trace = setting ? atol(setting) * TICKS_PER_SECOND : 0;
 	}
@@ -10638,7 +10639,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 	}
 	/* (debug) HALO_BOT_STILL=2: a bot on foot stands where it is put too,
 	doing nothing (the weapons tests' target: @pos) */
-	else if (getenv("HALO_BOT_STILL") && atoi(getenv("HALO_BOT_STILL")) == 2)
+	else if (HALO_ENV_ONCE("HALO_BOT_STILL") && atoi(HALO_ENV_ONCE("HALO_BOT_STILL")) == 2)
 		tick.moving = FALSE;
 	else
 	{
@@ -10761,7 +10762,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 			bots_nav_hop_result(bot->hop_via, bots_distance3d(&tick.position, &hop->exit) < 2.5f ||
 				(bots_nav_region(surface_index) != NONE &&
 					bots_nav_region(surface_index) == bots_nav_region(hop->exit_surface_index)), tick.now);
-			if (getenv("HALO_BOT_TRACE"))
+			if (HALO_ENV_ONCE("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld through hop %ld (kind %d) at (%.1f %.1f %.1f) region %ld, its exit's %ld",
 					bot_index + 1, bot->hop_via, (int)hop->kind, tick.position.x, tick.position.y, tick.position.z,
 					bots_nav_region(surface_index), bots_nav_region(hop->exit_surface_index));
@@ -10889,7 +10890,7 @@ static void bots_report(void)
 		bots_globals.play.grenades_by_reason[_bots_grenade_reason_stick], bots_globals.play.grenades_by_reason[_bots_grenade_reason_range],
 		bots_globals.play.grenades_held_back);
 	bots_nav_report(now);
-	if (now > 0 && now % 600 == 0 && getenv("HALO_BOT_CONNECT"))
+	if (now > 0 && now % 600 == 0 && HALO_ENV_ONCE("HALO_BOT_CONNECT"))
 		bots_trace_connect(now);
 	/* port: (a Halo 2 level's doors a switch opens) */
 	if (h2_rules_level())

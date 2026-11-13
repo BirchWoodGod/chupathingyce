@@ -2615,11 +2615,11 @@ void h2_sounds_map_loaded(
 		}
 	}
 	/* (HALO_H2_SOUND_ROWS="<stand-in tag>=<Halo 2 sound>;...": rows of the player's own, for trying one) */
-	if (getenv("HALO_H2_SOUND_ROWS"))
+	if (HALO_ENV_ONCE("HALO_H2_SOUND_ROWS"))
 	{
 		char *cursor;
 
-		snprintf(extra_rows, sizeof(extra_rows), "%s", getenv("HALO_H2_SOUND_ROWS"));
+		snprintf(extra_rows, sizeof(extra_rows), "%s", HALO_ENV_ONCE("HALO_H2_SOUND_ROWS"));
 		for (cursor = extra_rows; cursor && *cursor && row_count < MAXIMUM_ROWS - 1;)
 		{
 			char *end = strchr(cursor, ';');
@@ -3505,8 +3505,8 @@ void h2_sounds_map_loaded(
 	h2_load_step("sounds: the emitters and looping sounds");
 	/* (a check: HALO_H2_SOUND_TABLES_DUMP=<file>: the loaded tables written,
 	the arena's words that point into it made offsets - two loads compared) */
-	if (getenv("HALO_H2_SOUND_TABLES_DUMP"))
-		sound_tables_dump(getenv("HALO_H2_SOUND_TABLES_DUMP"), map_name);
+	if (HALO_ENV_ONCE("HALO_H2_SOUND_TABLES_DUMP"))
+		sound_tables_dump(HALO_ENV_ONCE("HALO_H2_SOUND_TABLES_DUMP"), map_name);
 	/* (test: HALO_H2_MUSIC_SOLO=1 - every sound but the music silent, to
 	hear and record it alone) */
 	if (setting("HALO_H2_MUSIC_SOLO", 0))
@@ -3526,11 +3526,11 @@ void h2_sounds_map_loaded(
 	/* (test: HALO_H2_SOUND_SOLO_CLASS="<class>,<class>,..." - every sound
 	not of those classes (this engine's numbers, Halo 2's for the first 36)
 	silent, to measure a class's part of the mix) */
-	if (getenv("HALO_H2_SOUND_SOLO_CLASS"))
+	if (HALO_ENV_ONCE("HALO_H2_SOUND_SOLO_CLASS"))
 	{
 		struct tag_iterator iterator;
 		long tag_index;
-		char const *list = getenv("HALO_H2_SOUND_SOLO_CLASS");
+		char const *list = HALO_ENV_ONCE("HALO_H2_SOUND_SOLO_CLASS");
 
 		tag_iterator_new(&iterator, SOUND_DEFINITION_TAG);
 		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
@@ -3949,7 +3949,7 @@ void h2_sounds_update(
 	{
 		static char const *test;
 		static long test_cue;
-		char const *setting_text = getenv("HALO_H2_LOOP_TEST");
+		char const *setting_text = HALO_ENV_ONCE("HALO_H2_LOOP_TEST");
 
 		if (setting_text && test != setting_text)
 		{
@@ -4434,7 +4434,7 @@ long h2_sound_voice_play(
 			if (source == NONE)
 			{
 				h2_voice.refused++;
-				if (getenv("HALO_H2_VOICE_LOG"))
+				if (HALO_ENV_ONCE("HALO_H2_VOICE_LOG"))
 					platform_log("h2 sound: voice line %s: no source: %s", h2_cache_tag_name(cache, sound_tag), source_why);
 				return NONE;
 			}
@@ -4486,7 +4486,7 @@ long h2_sound_voice_play(
 	if (last_permutation)
 		*last_permutation = (short)k;
 	h2_voice.plays++;
-	if (getenv("HALO_H2_VOICE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_VOICE_LOG"))
 		platform_log("h2 voice: %s permutation %ld in slot %ld (%s)", h2_cache_tag_name(cache, sound_tag), k, (long)(slot - h2_voice.slots),
 			sound != NONE ? "playing" : "not heard");
 	return sound;

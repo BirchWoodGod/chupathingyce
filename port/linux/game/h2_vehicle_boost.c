@@ -27,6 +27,7 @@ vent's flash and contrail, h2_effects.c - scale by it. HALO_H2_NO_BOOST: none.
 */
 
 #include "cseries.h"
+#include "render_epoch.h" /* HALO_ENV_ONCE (perf/grunt-tick-2: the switches read again only when the settings change) */
 #include "game/game.h"
 #include "game/players.h"
 #include "objects/objects.h"
@@ -128,7 +129,7 @@ static void h2vb_level(void)
 	h2vb.scenario = global_scenario_index;
 	h2vb.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
-	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_BOOST");
+	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !HALO_ENV_ONCE("HALO_H2_NO_BOOST");
 	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
 	{
 		h2vb.vehicles[i].vehicle = NONE;
@@ -210,7 +211,7 @@ static void h2vb_sound_update(long slot, long vehicle_index, boolean boosting)
 	long now = game_time_get();
 	int side;
 
-	if (getenv("HALO_H2_NO_BOOST_SOUND"))
+	if (HALO_ENV_ONCE("HALO_H2_NO_BOOST_SOUND"))
 		return;
 	if (!boosting)
 	{
@@ -245,7 +246,7 @@ static void h2vb_sound_update(long slot, long vehicle_index, boolean boosting)
 			if (seconds > longest)
 				longest = seconds;
 		}
-		if (getenv("HALO_H2_BOOST_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_BOOST_LOG"))
 			platform_log("h2 boost: %08lx sound %s%s: %08lx %08lx, %.2f s", (unsigned long)vehicle_index, kind->sounds[0], part,
 				(unsigned long)h2vb.vehicles[slot].sounds[0], (unsigned long)h2vb.vehicles[slot].sounds[1], longest);
 		h2vb.vehicles[slot].sounding = TRUE;
@@ -342,7 +343,7 @@ void h2_vehicle_boost_update(long unit_index)
 		SET_FLAG(unit->unit.control_flags, _unit_control_weapon_primary_trigger_bit, FALSE);
 		SET_FLAG(unit->unit.control_flags, _unit_control_weapon_secondary_trigger_bit, FALSE);
 	}
-	if (getenv("HALO_H2_BOOST_LOG") && (now % 15) == 0 && unit->unit.driver_object_index != NONE)
+	if (HALO_ENV_ONCE("HALO_H2_BOOST_LOG") && (now % 15) == 0 && unit->unit.driver_object_index != NONE)
 		platform_log("h2 boost: %08lx power %.2f speed %.4f (a tick's), controls %08lx throttle %.2f, driver's %08lx",
 			(unsigned long)unit_index, h2vb.vehicles[slot].power, magnitude3d(&unit->object.translational_velocity),
 			(unsigned long)unit->unit.control_flags, unit->unit.throttle.i,
@@ -453,7 +454,7 @@ static void h2vb_hatch_update(long unit_index, struct unit_datum *unit)
 		real was = h2vb.hatches[slot].open;
 
 		h2vb.hatches[slot].open = opening ? MIN(1.0f, was + rate) : MAX(0.0f, was - rate);
-		if (h2vb.hatches[slot].open != was && getenv("HALO_H2_VEHICLE_LOG"))
+		if (h2vb.hatches[slot].open != was && HALO_ENV_ONCE("HALO_H2_VEHICLE_LOG"))
 			platform_log("h2 hatch: vehicle %08lx %s %.2f", (unsigned long)unit_index, (definition->has_hatch == 2) == opening ? "closing" : "opening",
 				h2vb.hatches[slot].open);
 	}
@@ -543,8 +544,8 @@ real h2_vehicle_boost_value(long vehicle_index)
 	long slot;
 
 	/* (a test's: HALO_H2_BOOST_SHOW 0..1 the glow's power whatever the driver does) */
-	if (getenv("HALO_H2_BOOST_SHOW"))
-		return (real)atof(getenv("HALO_H2_BOOST_SHOW"));
+	if (HALO_ENV_ONCE("HALO_H2_BOOST_SHOW"))
+		return (real)atof(HALO_ENV_ONCE("HALO_H2_BOOST_SHOW"));
 	if (!h2vb.halo2 || h2vb.scenario != global_scenario_index || (slot = h2vb_slot(vehicle_index, FALSE)) == NONE)
 		return 0.0f;
 	return h2vb.vehicles[slot].power;
@@ -605,7 +606,7 @@ void h2_vehicle_flashlights_set(boolean allowed)
 	{
 		h2vb.flashlights = allowed;
 		h2vb.flashlights_time = game_time_get();
-		if (getenv("HALO_H2_DEBUG"))
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 			platform_log("h2 vehicles: flashlights %s", allowed ? "allowed" : "not allowed");
 	}
 }

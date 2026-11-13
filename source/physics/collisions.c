@@ -184,6 +184,172 @@ static boolean collision_object_carries_collision(
 #define COLLISION_CLUSTER_OBJECT_BATCH 512
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2) a vector test scope: many short lines inside one small
+sphere (a limp body's relaxation, biped_limp_noodle.c: ~77 lines of its bones
+a tick for ~20 ticks after each death, each line ~19k instructions, most of
+them its clusters' far objects passed over one by one). For the scope's
+duration (one relaxation call: nothing but the body's own nodes move) each
+cluster's collideable objects are taken once, in their list's order, leaving
+out every object whose bounding sphere lies more than SCOPE_GAP beyond the
+scope's sphere; a line wholly inside the scope's inner sphere (its radius
+SCOPE_GAP less) walks those lists. An object left out cannot meet such a line
+(its sphere test fails with room to spare; a hit needs it to pass), so the
+same objects are tested in the same order, the same answer. Children and an
+object with siblings are kept. Any other line, flags or ignored object,
+a cluster the scope did not take, or a list too long, walks as before.
+HALO_COLLISION_SCOPE=0 as before; 2 both, compared (biped_limp_noodle.c). */
+#define COLLISION_SCOPE_CLUSTERS 16
+#define COLLISION_SCOPE_OBJECTS 768
+#define COLLISION_SCOPE_GAP 1.0f
+static struct
+{
+	boolean active;
+	unsigned long flags;
+	long ignore_object_index;
+	real_point3d center;
+	real inner_radius_squared;
+	real outer_radius;
+	short cluster_count;
+	short cluster_indices[COLLISION_SCOPE_CLUSTERS];
+	short cluster_first[COLLISION_SCOPE_CLUSTERS];
+	short cluster_counts[COLLISION_SCOPE_CLUSTERS];
+	short object_count;
+	long object_indices[COLLISION_SCOPE_OBJECTS];
+} collision_scope;
+unsigned long collision_scope_census[3]; /* lines walked in a scope, clusters taken, objects left out */
+
+void collision_vector_scope_begin(
+	real_point3d const *center,
+	real radius,
+	unsigned long flags,
+	long ignore_object_index)
+{
+	collision_scope.active = halo_epoch_mutator_alone_inline() && !halo_ptick_speculating && radius >= 0.0f && radius < 64.0f;
+	collision_scope.flags = flags;
+	collision_scope.ignore_object_index = ignore_object_index;
+	collision_scope.center = *center;
+	collision_scope.inner_radius_squared = radius * radius;
+	collision_scope.outer_radius = radius + COLLISION_SCOPE_GAP;
+	collision_scope.cluster_count = 0;
+	collision_scope.object_count = 0;
+}
+
+void collision_vector_scope_end(
+	void)
+{
+	collision_scope.active = FALSE;
+}
+
+void collision_vector_scope_suspend(
+	boolean suspend)
+{
+	static boolean was;
+
+	if (suspend)
+	{
+		was = collision_scope.active;
+		collision_scope.active = FALSE;
+	}
+	else
+		collision_scope.active = was;
+}
+
+/* the line in the scope: both ends inside its inner sphere */
+static boolean collision_scope_holds(
+	unsigned long flags,
+	long ignore_object_index,
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	real dx, dy, dz;
+
+	if (!collision_scope.active || flags != collision_scope.flags || ignore_object_index != collision_scope.ignore_object_index ||
+		halo_ptick_speculating)
+	{
+		return FALSE;
+	}
+	dx = point->x - collision_scope.center.x;
+	dy = point->y - collision_scope.center.y;
+	dz = point->z - collision_scope.center.z;
+	if (!(dx*dx + dy*dy + dz*dz <= collision_scope.inner_radius_squared))
+		return FALSE;
+	dx += vector->i;
+	dy += vector->j;
+	dz += vector->k;
+	return dx*dx + dy*dy + dz*dz <= collision_scope.inner_radius_squared;
+}
+
+/* the cluster's objects kept for the scope (taken now the first time), NULL: walk as before */
+static long const *collision_scope_cluster(
+	short cluster_index,
+	long *count)
+{
+	long objects[COLLISION_CLUSTER_OBJECT_BATCH];
+	long taken, slot;
+	short index, first;
+
+	for (index = 0; index < collision_scope.cluster_count; index++)
+	{
+		if (collision_scope.cluster_indices[index] == cluster_index)
+		{
+			if (collision_scope.cluster_first[index] == NONE)
+				return NULL;
+			*count = collision_scope.cluster_counts[index];
+			return &collision_scope.object_indices[collision_scope.cluster_first[index]];
+		}
+	}
+	if (cluster_index == NONE || collision_scope.cluster_count >= COLLISION_SCOPE_CLUSTERS)
+		return NULL;
+	index = collision_scope.cluster_count++;
+	collision_scope.cluster_indices[index] = cluster_index;
+	collision_scope.cluster_first[index] = NONE;
+	taken = cluster_get_collideable_objects(cluster_index, objects, NUMBEROF(objects));
+	if (taken == NONE)
+		return NULL;
+	first = collision_scope.object_count;
+	for (slot = 0; slot < taken; slot++)
+	{
+		struct object_header_datum const *header = (struct object_header_datum const *)datum_try_and_get(object_header_data, objects[slot]);
+		boolean keep = TRUE;
+
+		if (header && !TEST_FLAG(header->flags, _object_header_child_bit) && TEST_FLAG(_object_mask_all, header->type))
+		{
+			struct object_datum const *object = (struct object_datum const *)header->datum;
+
+			if (object->object.next_object_index == NONE)
+			{
+				real dx = object->object.bounding_sphere_center.x - collision_scope.center.x;
+				real dy = object->object.bounding_sphere_center.y - collision_scope.center.y;
+				real dz = object->object.bounding_sphere_center.z - collision_scope.center.z;
+				real reach = object->object.bounding_sphere_radius + collision_scope.outer_radius;
+
+				/* (NaN keeps it) */
+				if (reach >= 0.0f && dx*dx + dy*dy + dz*dz > reach * reach)
+					keep = FALSE;
+			}
+		}
+		if (!keep)
+		{
+			collision_scope_census[2]++;
+			continue;
+		}
+		if (collision_scope.object_count >= COLLISION_SCOPE_OBJECTS)
+		{
+			/* (too many: this cluster walks as before) */
+			collision_scope.object_count = first;
+			return NULL;
+		}
+		collision_scope.object_indices[collision_scope.object_count++] = objects[slot];
+	}
+	collision_scope.cluster_first[index] = first;
+	collision_scope.cluster_counts[index] = (short)(collision_scope.object_count - first);
+	collision_scope_census[1]++;
+	*count = collision_scope.cluster_counts[index];
+	return &collision_scope.object_indices[first];
+}
+#endif
+
 /* ---------- macros */
 
 /* Preserve January's in-TU scalar expansion without selecting the external
@@ -676,6 +842,10 @@ boolean collision_test_vector(
 {
 	HALO_OBJECTS_PHASE_PUSH(_objects_phase_collision);
 	boolean hit = FALSE;
+#ifdef HALO_LINUX
+	/* (the caller's flags, as a collision scope holds them) */
+	unsigned long const caller_flags = flags;
+#endif
 	boolean test_environment = TEST_FLAG(flags, _collision_test_structure_bit) ||
 		TEST_FLAG(flags, _collision_test_media_bit) ||
 		TEST_FLAG(flags, _collision_test_objects_bit);
@@ -1000,6 +1170,7 @@ boolean collision_test_vector(
 			real_point3d point_value;
 			real_vector3d vector_value;
 			boolean use_bounds_cache;
+			boolean scoped_line;
 #endif
 
 			collision_log_usage(_collision_function_vector_objects);
@@ -1020,6 +1191,10 @@ boolean collision_test_vector(
 			vector_value = *vector;
 			use_bounds_cache = object_bounds_cache_usable();
 			halo_ptick_query_segment(point, vector); /* (ptick.h) a speculative run's query volume */
+			/* (perf/grunt-tick-2: a limp body's line inside its scope) */
+			scoped_line = !any_hit && key == NONE && collision_scope_holds(caller_flags, ignore_object_index, &point_value, &vector_value);
+			if (scoped_line)
+				collision_scope_census[0]++;
 #endif
 			for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
 			{
@@ -1051,11 +1226,13 @@ boolean collision_test_vector(
 					child flags their headers hold: cluster_object_types.c),
 					the headers read for the objects that get past them) */
 					long object_indices[COLLISION_CLUSTER_OBJECT_BATCH];
-					struct cluster_object_type_table const *table = use_bounds_cache ?
+					long scoped_count = 0;
+					long const *scoped = scoped_line ? collision_scope_cluster((short)cluster_index, &scoped_count) : NULL;
+					struct cluster_object_type_table const *table = !scoped && use_bounds_cache ?
 						cluster_object_types_get((short)cluster_index) :
 						NULL;
-					long const *objects = table ? table->object_indices : object_indices;
-					long object_count = table ?
+					long const *objects = scoped ? scoped : table ? table->object_indices : object_indices;
+					long object_count = scoped ? scoped_count : table ?
 						table->count :
 						cluster_get_collideable_objects(
 							(short)cluster_index,
