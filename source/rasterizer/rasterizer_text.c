@@ -898,8 +898,14 @@ cache_hardware_format_character(
 				}
 			}
 		}
-#endif
+		/* (the glyph's cell and the ring round it the only texels written:
+		those swizzled into the texture, not the whole cache) */
+		rasterizer_bitmap_changed_rect(hardware_character_cache.bitmap, (short)(hardware_character->x0 - 1),
+			(short)(hardware_character->y0 - 1), (short)(hardware_character->x0 + font_character->bitmap_width + 1),
+			(short)(hardware_character->y0 + font_character->bitmap_height + 1));
+#else
 		rasterizer_bitmap_changed(hardware_character_cache.bitmap);
+#endif
 
 		hardware_character_cache.x0 += cell_width;
 		hardware_character_cache.write_index = (hardware_character_cache.write_index + 1) & (MAXIMUM_HARDWARE_CHARACTERS - 1);

@@ -249,6 +249,65 @@ void rasterizer_xbox_bitmap_swizzle2d_word(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) the low bits of value spread into mask's bits, lowest first: a
+texel coordinate's place in the swizzled order (as the loops above reach it
+by counting) */
+static unsigned long swizzle_deposit(
+	unsigned long value,
+	unsigned long mask)
+{
+	unsigned long result = 0;
+	unsigned long bit;
+
+	for (bit = 1; bit && mask; bit <<= 1)
+	{
+		if (mask & bit)
+		{
+			if (value & 1)
+				result |= bit;
+			value >>= 1;
+			mask &= ~bit;
+		}
+	}
+	return result;
+}
+
+/* (port) rasterizer_xbox_bitmap_swizzle2d_word for the texels of one
+rectangle (x0..x1-1, y0..y1-1) of a width by height bitmap only: the same
+bytes where they go, the rest of the destination left as it is - the text
+cache's glyph written (rasterizer_text.c), not the whole 512 by 256 */
+void rasterizer_xbox_bitmap_swizzle2d_word_rect(
+	void *dst,
+	void const *src,
+	short width,
+	short height,
+	short x0,
+	short y0,
+	short x1,
+	short y1)
+{
+	unsigned long x_start, y_swizzle;
+	short x, y;
+
+	compute_swizzle_masks(width, height, 1);
+	x_start = swizzle_deposit((unsigned long)x0, rasterizer_swizzle_x_mask);
+	y_swizzle = swizzle_deposit((unsigned long)y0, rasterizer_swizzle_y_mask);
+	for (y = y0; y < y1; y++)
+	{
+		unsigned long x_swizzle = x_start;
+		word const *row = (word const *)src + (long)y * width;
+
+		for (x = x0; x < x1; x++)
+		{
+			((word *)dst)[y_swizzle | x_swizzle] = row[x];
+			x_swizzle = (x_swizzle - rasterizer_swizzle_x_mask) & rasterizer_swizzle_x_mask;
+		}
+		y_swizzle = (y_swizzle - rasterizer_swizzle_y_mask) & rasterizer_swizzle_y_mask;
+	}
+}
+#endif
+
 void rasterizer_xbox_bitmap_swizzle2d_long(
 	void *dst,
 	void const *src,

@@ -46,6 +46,17 @@ void rasterizer_xbox_bitmap_swizzle2d_word(
 	void const *source,
 	short width,
 	short height);
+#ifdef HALO_LINUX
+void rasterizer_xbox_bitmap_swizzle2d_word_rect(
+	void *destination,
+	void const *source,
+	short width,
+	short height,
+	short x0,
+	short y0,
+	short x1,
+	short y1);
+#endif
 void rasterizer_xbox_bitmap_swizzle2d_long(
 	void *destination,
 	void const *source,

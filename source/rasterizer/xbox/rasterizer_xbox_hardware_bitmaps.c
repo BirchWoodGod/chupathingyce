@@ -701,6 +701,90 @@ void rasterizer_bitmap_delete(
 	return;
 }
 
+#ifdef HALO_LINUX
+#include <stdlib.h>
+#include <string.h>
+#include "render_epoch.h" /* HALO_ENV_ONCE */
+
+/* (port) a 2D bitmap's texels changed in one rectangle only (x0..x1-1,
+y0..y1-1): that rectangle swizzled into the texture, the rest left as it
+is - the same texture bytes as rasterizer_bitmap_changed's whole swizzle
+when nothing outside the rectangle changed since the last one. The text
+cache's glyph writes (rasterizer_text.c): the whole 512 by 256 texture
+was swizzled again for each new glyph, ~1.8 M instructions (a few ms on the
+Vita's game thread), several times in the frame a new line of text came.
+HALO_TEXT_SWIZZLE_RECT=0 swizzles the whole bitmap as before; =2 (check)
+swizzles the rectangle, then the whole bitmap into a copy, compared */
+void rasterizer_bitmap_changed_rect(
+	struct bitmap_data *bitmap,
+	short x0,
+	short y0,
+	short x1,
+	short y1)
+{
+	char const *setting = HALO_ENV_ONCE("HALO_TEXT_SWIZZLE_RECT");
+	int mode = setting ? atoi(setting) : 1;
+	D3DLOCKED_RECT d3d_locked_rect;
+	short width, height;
+
+	if (!mode || !bitmap || bitmap->type != _bitmap_type_2d || TEST_FLAG(bitmap->flags, _bitmap_compressed_bit) ||
+		bitmap->mipmap_count != 0 || bitmap_format_get_bits_per_pixel(bitmap->format) != 16 ||
+		!global_d3d_device || !bitmap->base_address || !bitmap->hardware_format)
+	{
+		rasterizer_bitmap_changed(bitmap);
+		return;
+	}
+	width = bitmap_mipmap_get_width(bitmap, 0);
+	height = bitmap_mipmap_get_height(bitmap, 0);
+	if (x0 < 0)
+		x0 = 0;
+	if (y0 < 0)
+		y0 = 0;
+	if (x1 > width)
+		x1 = width;
+	if (y1 > height)
+		y1 = height;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	rasterizer_globals.current_lock_operation = _rasterizer_lock_texture_changed;
+	if (IDirect3DTexture8_LockRect((IDirect3DTexture8 *)bitmap->hardware_format, 0, &d3d_locked_rect, NULL,
+			D3DLOCK_NOOVERWRITE) >= 0)
+	{
+		if (d3d_locked_rect.pBits)
+		{
+			rasterizer_xbox_bitmap_swizzle2d_word_rect(d3d_locked_rect.pBits, bitmap_mipmap_address(bitmap, 0), width,
+				height, x0, y0, x1, y1);
+			if (mode == 2)
+			{
+				static unsigned long checked, different;
+				unsigned long bytes = (unsigned long)width * (unsigned long)height * 2;
+				void *whole = malloc(bytes);
+
+				if (whole)
+				{
+					rasterizer_xbox_bitmap_swizzle2d_word(whole, bitmap_mipmap_address(bitmap, 0), width, height);
+					checked++;
+					if (memcmp(whole, d3d_locked_rect.pBits, bytes))
+						different++;
+					if (different == 1 || (checked & 255) == 0)
+						error(_error_silent, "text swizzle rect check: %lu checked, %lu different", checked, different);
+					free(whole);
+				}
+			}
+		}
+		if (IDirect3DTexture8_UnlockRect((IDirect3DTexture8 *)bitmap->hardware_format, 0) < 0)
+		{
+			rasterizer_error(0, "IDirect3DTexture8_UnlockRect((IDirect3DTexture8*)bitmap->hardware_format, mipmap_index)");
+		}
+	}
+	else
+	{
+		rasterizer_error(0, "IDirect3DTexture8_LockRect((IDirect3DTexture8*)bitmap->hardware_format, mipmap_index, &d3d_locked_rect, NULL, D3DLOCK_NOOVERWRITE)");
+	}
+	rasterizer_globals.current_lock_operation = _rasterizer_lock_none;
+}
+#endif
+
 void rasterizer_bitmap_changed(
 	struct bitmap_data *bitmap)
 {
