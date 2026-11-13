@@ -2379,12 +2379,20 @@ static void path_state_verify_compare(
 	free(copy);
 }
 
+/* (perf/grunt-tick-2, HALO_TICK_PROFILE=3) timed for the slow ticks' lines (tick_detail.c) */
+unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state;
+void halo_tick_detail_end(const char *name, unsigned long long started);
 boolean path_state_find(
 	struct path_state *state)
 {
 	struct path_state *copy = path_state_verify_copy(state);
 	unsigned long long started = path_search_on_helper_thread ? 0 : halo_lines_now();
+	unsigned long long detail_started = halo_tick_detail_state > 0 && !path_search_on_helper_thread ? halo_tick_detail_begin() : 0ULL;
 	boolean result = path_state_find_once(state);
+
+	if (detail_started)
+		halo_tick_detail_end("ai+:path_find", detail_started);
 
 	path_search_profile(state, started);
 	if (copy)

@@ -2203,7 +2203,42 @@ static boolean firing_los_futures_on(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2, HALO_TICK_PROFILE=3) timed for the slow ticks' lines (tick_detail.c) */
+unsigned long long halo_tick_detail_begin(void);
+extern int halo_tick_detail_state;
+void halo_tick_detail_end(const char *name, unsigned long long started);
+#endif
+#ifdef HALO_LINUX
+static short actor_select_firing_position_body(
+	long actor_index,
+	struct firing_position_evaluation_context *evaluation_context,
+	struct firing_position *best_firing_position,
+	long *current_owner,
+	struct path_state *area_path_state,
+	boolean *area_path_state_valid);
+
 short actor_select_firing_position(
+	long actor_index,
+	struct firing_position_evaluation_context *evaluation_context,
+	struct firing_position *best_firing_position,
+	long *current_owner,
+	struct path_state *area_path_state,
+	boolean *area_path_state_valid)
+{
+	unsigned long long started = halo_tick_detail_state > 0 ? halo_tick_detail_begin() : 0ULL;
+	short result = actor_select_firing_position_body(actor_index, evaluation_context, best_firing_position, current_owner,
+		area_path_state, area_path_state_valid);
+
+	if (started)
+		halo_tick_detail_end("ai+:firing_select", started);
+	return result;
+}
+
+static short actor_select_firing_position_body(
+#else
+short actor_select_firing_position(
+#endif
 	long actor_index,
 	struct firing_position_evaluation_context *evaluation_context,
 	struct firing_position *best_firing_position,

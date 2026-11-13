@@ -26,6 +26,7 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 */
 
 #include "cseries.h"
+#include "render_epoch.h" /* HALO_ENV_ONCE (perf/grunt-tick-2: the switches read again only when the settings change) */
 #include "game/game.h"
 #include "models/model_definitions.h"
 #include "objects/damage.h"
@@ -240,7 +241,7 @@ static void h2vd_level(void)
 	h2vd.scenario = global_scenario_index;
 	h2vd.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
-	h2vd.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_VEHICLE_DAMAGE");
+	h2vd.halo2 = name && !strncmp(name, "h2\\", 3) && !HALO_ENV_ONCE("HALO_H2_NO_VEHICLE_DAMAGE");
 	for (i = 0; i < H2VD_MAXIMUM_VEHICLES; i++)
 		h2vd.vehicles[i].vehicle = NONE;
 	for (i = 0; i < H2VD_MAXIMUM_DEBRIS; i++)
@@ -358,7 +359,7 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 	if (definition == NONE)
 		return;
 	object_placement_data_new(&data, definition, NONE);
-	at_marker = piece && piece->marker[0] && !getenv("HALO_H2_DEBRIS_OLD") &&
+	at_marker = piece && piece->marker[0] && !HALO_ENV_ONCE("HALO_H2_DEBRIS_OLD") &&
 		object_get_marker_by_name(vehicle_index, piece->marker, &marker, 1) > 0;
 	if (at_marker)
 	{
@@ -458,7 +459,7 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 			h2vd.motion[free_motion].launch = magnitude3d(&data.translational_velocity);
 		}
 	}
-	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG") || HALO_ENV_ONCE("HALO_H2_VEHICLE_DAMAGE_LOG"))
 		platform_log("h2 vehicle damage: %08lx threw %s (%08lx) from %s at %.2f %.2f %.2f, %.2f wu/s (%.2f %.2f %.2f), spin %.0f deg/s",
 			(unsigned long)vehicle_index, name, (unsigned long)made, at_marker ? piece->marker : "its region's middle",
 			data.position.x, data.position.y, data.position.z, magnitude3d(&data.translational_velocity) * 30.0f,
@@ -494,7 +495,7 @@ static void h2vd_respond(long vehicle_index, struct object_datum *object, struct
 	}
 	if (response->debris)
 		h2vd_debris(vehicle_index, object, model, region, response->debris, NULL);
-	if (getenv("HALO_H2_DEBUG"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 		platform_log("h2 vehicle damage: %08lx %s -> %s", (unsigned long)vehicle_index, response->region,
 			response->permutation ? response->permutation : "(as it is)");
 }
@@ -522,7 +523,7 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 		the level's) */
 		if (d == h2vd_definition_count)
 			d = h2vd_definition_from_level(object->definition_index);
-		definition = d >= 0 && d < h2vd_definition_count && !getenv("HALO_H2_VEHICLE_DAMAGE_OLD") ? (short)d : NONE;
+		definition = d >= 0 && d < h2vd_definition_count && !HALO_ENV_ONCE("HALO_H2_VEHICLE_DAMAGE_OLD") ? (short)d : NONE;
 	}
 	for (kind = 0; kind < (short)NUMBEROF(h2vd_kinds) && h2vd_region(model, h2vd_kinds[kind].region) == NONE; kind++)
 		;
@@ -538,7 +539,7 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 	for (i = 0; i < H2VD_MAXIMUM_SECTIONS; i++)
 		h2vd.vehicles[free_slot].health[i] = 1.0f;
 	h2vd.seed ^= (unsigned long)vehicle_index * 2654435761UL;
-	if (getenv("HALO_H2_DEBUG"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 	{
 		short r;
 
@@ -726,7 +727,7 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 		gone with it: models.c) */
 		else if (strstr(d->vehicle, "insertion_pod"))
 			object->object.region_permutations[region] = (byte)NONE;
-		if (getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_VEHICLE_DAMAGE_LOG"))
 			platform_log("h2 vehicle damage: %08lx region %d (%s) permutation %d", (unsigned long)vehicle_index, (int)region, response->region, (int)p);
 	}
 	if (h2vd.vehicles[slot].effects_tick != now)
@@ -749,7 +750,7 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 	/* (its transition damage effect: Halo 2's blast - the Scorpion's
 	large_trans_damage as it blows up - an area damage at its region,
 	its wreck left alone; owned by whoever killed it) */
-	if (response->damage_effect != NONE && !getenv("HALO_H2_NO_VEHICLE_BLASTS"))
+	if (response->damage_effect != NONE && !HALO_ENV_ONCE("HALO_H2_NO_VEHICLE_BLASTS"))
 	{
 		char path[96];
 		long blast;
@@ -776,7 +777,7 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 			damage.direction = object->object.up;
 			scenario_location_from_point(&damage.location, &damage.origin);
 			area_of_effect_cause_damage(&damage, vehicle_index);
-			if (getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+			if (HALO_ENV_ONCE("HALO_H2_VEHICLE_DAMAGE_LOG"))
 				platform_log("h2 vehicle damage: %08lx blast %s at %.2f %.2f %.2f", (unsigned long)vehicle_index, path, point.x, point.y, point.z);
 		}
 	}
@@ -803,7 +804,7 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 	{
 		object->object.body_vitality = -0.001f;
 	}
-	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_DEBUG") || HALO_ENV_ONCE("HALO_H2_VEHICLE_DAMAGE_LOG"))
 		platform_log("h2 vehicle damage: %08lx %s -> state %d%s%s%s", (unsigned long)vehicle_index, response->region[0] ? response->region : "(none)",
 			(int)response->state, response->effect != NONE ? ", effect " : "", response->effect != NONE ? d->names[response->effect] + 1 : "",
 			kill && TEST_FLAG(response->flags, _h2vd_response_kills_object_bit) ? ", kills it" : "");
@@ -827,7 +828,7 @@ static void h2vd_definition_fire(long slot, struct object_datum *object, struct 
 		extern boolean h2_vehicle_warmup_begin(long vehicle_index, real damage);
 		boolean held = h2_vehicle_warmup_begin(h2vd.vehicles[slot].vehicle, 0.0f);
 
-		if (getenv("HALO_H2_WRECK_TRACE"))
+		if (HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 			platform_log("h2 vehicle damage: %08lx ghost response %d of section %d (delay %.1f s): warm-up %s",
 				(unsigned long)h2vd.vehicles[slot].vehicle, (int)response_index, (int)section, (double)response->delay, held ? "started" : "refused");
 		if (held)
@@ -910,7 +911,7 @@ static void h2vd_definition_damage(long slot, struct object_datum *object, struc
 			effect damage" responses, and throw its sail panels and winch, the
 			owner's MCC frames. HALO_H2_RESPONSE_TYPES: only the damage its
 			type names, as before) */
-			boolean kind = !getenv("HALO_H2_RESPONSE_TYPES") || response->type == _h2vd_response_all_damage ||
+			boolean kind = !HALO_ENV_ONCE("HALO_H2_RESPONSE_TYPES") || response->type == _h2vd_response_all_damage ||
 				(response->type == _h2vd_response_area_damage && area) || (response->type == _h2vd_response_local_damage && !area);
 			boolean due = response->total_threshold > 0.0f ? damage >= response->total_threshold :
 				hit != main && h2vd.vehicles[slot].definition_health[hit] <= response->threshold;
@@ -1029,7 +1030,7 @@ boolean h2_vehicle_damage_owns_death(long vehicle_index)
 	char const *name;
 	long d;
 
-	if (!object || object->object.type != _object_type_vehicle || getenv("HALO_H2_KIT_DEATH_EFFECT"))
+	if (!object || object->object.type != _object_type_vehicle || HALO_ENV_ONCE("HALO_H2_KIT_DEATH_EFFECT"))
 		return FALSE;
 	h2vd_level();
 	if (!h2vd.halo2)
@@ -1155,7 +1156,7 @@ anything read from a file is: its sizes, its counts within their room, its
 names' indices within its names, its text ended. FALSE: not one */
 static boolean h2vd_unpack(unsigned char const *in, long size, struct h2vd_definition *d)
 {
-#define H2VD_UNPACK_FAIL(n) do { if (getenv("HALO_H2_DEBUG")) platform_log("h2 vehicle damage: a packed definition not one (%d)", n); return FALSE; } while (0)
+#define H2VD_UNPACK_FAIL(n) do { if (HALO_ENV_ONCE("HALO_H2_DEBUG")) platform_log("h2 vehicle damage: a packed definition not one (%d)", n); return FALSE; } while (0)
 	unsigned char *out = (unsigned char *)d;
 	long length = (long)sizeof(*d), i = H2VD_PACKED_HEADER, n = 0, s, k, q;
 	unsigned long header[3];
@@ -1175,7 +1176,7 @@ static boolean h2vd_unpack(unsigned char const *in, long size, struct h2vd_defin
 
 			if (i + 1 >= size || (run = in[i + 1]) == 0 || n + run > length)
 			{
-				if (getenv("HALO_H2_DEBUG"))
+				if (HALO_ENV_ONCE("HALO_H2_DEBUG"))
 					platform_log("h2 vehicle damage: unpack stopped at %ld of %ld (out %ld of %ld): %02x %02x %02x %02x", i, size, n, length,
 						in[i], i + 1 < size ? in[i + 1] : 0, i + 2 < size ? in[i + 2] : 0, i + 3 < size ? in[i + 3] : 0);
 				H2VD_UNPACK_FAIL(3);
@@ -1488,7 +1489,7 @@ void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index
 	{
 		real_vector3d normal = { -damage.direction.i, -damage.direction.j, -damage.direction.k };
 
-		object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, getenv("HALO_TEST_HIT_AREA") ? NULL : &normal);
+		object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, HALO_ENV_ONCE("HALO_TEST_HIT_AREA") ? NULL : &normal);
 	}
 }
 
@@ -1536,7 +1537,7 @@ void h2_vehicle_damage_debris_update(void)
 {
 	long m, now = game_time_get();
 	/* (HALO_H2_DEBRIS_FREE: none of it, a test's - the trace alone) */
-	boolean free_flight = getenv("HALO_H2_DEBRIS_FREE") != NULL;
+	boolean free_flight = HALO_ENV_ONCE("HALO_H2_DEBRIS_FREE") != NULL;
 
 	if (!h2vd.halo2 || h2vd.scenario != global_scenario_index || h2vd.generation != halo_map_generation)
 		return;
@@ -1598,7 +1599,7 @@ void h2_vehicle_damage_debris_update(void)
 			object->object.angular_velocity.k *= 0.8f;
 		}
 		k = v->k;
-		if (getenv("HALO_H2_DEBRIS_TRACE") && ((now - h2vd.motion[m].born) % 5) == 0)
+		if (HALO_ENV_ONCE("HALO_H2_DEBRIS_TRACE") && ((now - h2vd.motion[m].born) % 5) == 0)
 		{
 			real dx = object->object.position.x - h2vd.motion[m].from.x, dy = object->object.position.y - h2vd.motion[m].from.y;
 
@@ -1710,7 +1711,7 @@ static void h2vd_hull_blow(long unit_index, long occupant_index, boolean past_sh
 	if (past_shields)
 		SET_FLAG(damage.flags, _damage_bypasses_shields_bit, TRUE);
 	object_cause_damage(&damage, occupant_index, NONE, NONE, NONE, NULL);
-	if (getenv("HALO_H2_VEHICLE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_VEHICLE_LOG"))
 	{
 		struct object_definition const *od = object_definition_get(object_get(occupant_index)->definition_index);
 		struct collision_model const *cm = od->object.collision_model.index != NONE ?
@@ -1759,7 +1760,7 @@ static void h2vd_hull_grenade(long unit_index, long vehicle_index, short seat_in
 		else
 			projectile_attach_at(grenade_index, vehicle_index, marker.node_index, &marker.matrix.position);
 	}
-	if (getenv("HALO_H2_VEHICLE_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_VEHICLE_LOG"))
 		platform_log("h2 hull: %08lx drops a grenade in at '%s' of %08lx", (unsigned long)unit_index, h2vd_hull_grenade_marker(seat->label),
 			(unsigned long)vehicle_index);
 }
@@ -1846,7 +1847,7 @@ void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_ind
 		h2vd_boarders[k].action = action;
 		h2vd_boarders[k].busy_until = now + frames;
 		h2vd_boarders[k].strike_at = now + frames / 2;
-		if (getenv("HALO_H2_VEHICLE_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_VEHICLE_LOG"))
 			platform_log("h2 hull: %08lx %s (%s, %d frames)", (unsigned long)unit_index, action ? "drops a grenade" : "beats on the hatch",
 				name ? name : "no animation", (int)frames);
 	}
