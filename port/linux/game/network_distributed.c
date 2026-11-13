@@ -81,6 +81,7 @@ machine (their datum identifiers need not be).
 #include "network_anticheat.h"
 #include "network_wire.h"
 #include "forge.h"
+#include "native_switch.h" /* (perf/grunt-tick-2: HALO_DISTRIBUTED_SENDS_ROWS) */
 #include "game_chat.h"
 #include "game_chat_protocol.h"
 #include "forge_net_protocol.h"
@@ -630,6 +631,64 @@ static struct distributed_unit_state distributed_host_states[MAXIMUM_TRACKED_PLA
 static struct distributed_relayed_action distributed_host_actions[MAXIMUM_TRACKED_PLAYERS];
 static long distributed_host_update_number;
 static byte distributed_sends[HALO_PORT_MAXIMUM_NETWORK_MACHINES][MAXIMUM_TRACKED_PLAYERS];
+/* (perf/grunt-tick-2) the machines' rows written since the table was last
+cleared: the host's tick clears only those (the table is 16 KB, cleared
+whole each tick - in a game with no other machines, the bots' Zanzibar,
+nothing writes it; 1.8% of that tick's memory stall in callgrind's Vita
+model). The rows left are all zeros either way. HALO_DISTRIBUTED_SENDS_ROWS=0:
+the whole table, as before; =2: the rows, then the rest checked zero */
+static short distributed_sends_rows[HALO_PORT_MAXIMUM_NETWORK_MACHINES];
+static byte distributed_sends_row_kept[HALO_PORT_MAXIMUM_NETWORK_MACHINES];
+static short distributed_sends_row_count;
+static boolean distributed_sends_rows_known;
+
+static void distributed_sends_row_written(long machine_index)
+{
+	if (machine_index >= 0 && machine_index < HALO_PORT_MAXIMUM_NETWORK_MACHINES && !distributed_sends_row_kept[machine_index])
+	{
+		distributed_sends_row_kept[machine_index] = TRUE;
+		distributed_sends_rows[distributed_sends_row_count++] = (short)machine_index;
+	}
+}
+
+static void distributed_sends_clear(void)
+{
+	static int mode = -1;
+	static unsigned long seen;
+	short row;
+
+	halo_native_switch("HALO_DISTRIBUTED_SENDS_ROWS", &mode, &seen);
+	if (!mode || !distributed_sends_rows_known)
+		csmemset(distributed_sends, 0, sizeof(distributed_sends));
+	else
+	{
+		for (row = 0; row < distributed_sends_row_count; row++)
+			csmemset(distributed_sends[distributed_sends_rows[row]], 0, sizeof(distributed_sends[0]));
+		if (mode == 2)
+		{
+			static unsigned long checks, differ;
+			unsigned long index;
+
+			checks++;
+			for (index = 0; index < sizeof(distributed_sends); index++)
+			{
+				if (((byte const *)distributed_sends)[index])
+				{
+					if (differ++ < 8)
+						platform_log("distributed sends rows check: byte %lu not cleared (%lu of %lu clears)", index, differ, checks);
+					break;
+				}
+			}
+			if (checks % 3000 == 0)
+				platform_log("distributed sends rows check: %lu clears, %lu with a byte left", checks, differ);
+		}
+	}
+	for (row = 0; row < distributed_sends_row_count; row++)
+		distributed_sends_row_kept[distributed_sends_rows[row]] = FALSE;
+	distributed_sends_row_count = 0;
+	/* (from the first whole clear on, every row written is kept in the list) */
+	distributed_sends_rows_known = TRUE;
+}
 static long distributed_player_machines[MAXIMUM_TRACKED_PLAYERS];
 /* the host: each player's statistics as last sent (only a change is sent,
 and once a second a few players' whatever they are, round them all) */
@@ -3459,7 +3518,7 @@ static void distributed_host_plan_players(
 		recent[history] = distributed_host_update_number != NONE ?
 			update_server_update_actions(distributed_host_update_number - history, &recent_counts[history]) : NULL;
 	}
-	csmemset(distributed_sends, 0, sizeof(distributed_sends));
+	distributed_sends_clear();
 	/* (the client each player is on) */
 	for (player_index = 0; player_index < MAXIMUM_TRACKED_PLAYERS; player_index++)
 		distributed_player_machines[player_index] = NONE;
@@ -3519,6 +3578,8 @@ static void distributed_host_plan_players(
 		long machine_index = machine_indices[machine_number];
 		long *player_list = machine_get_player_list(machine_index);
 		real_point3d viewers[MAXIMUM_LOCAL_PLAYERS];
+		/* (its row of distributed_sends, written below: cleared next tick) */
+		distributed_sends_row_written(machine_index);
 		unsigned long *viewer_pvs[MAXIMUM_LOCAL_PLAYERS];
 		real_vector3d viewer_aims[MAXIMUM_LOCAL_PLAYERS];
 		boolean viewer_scoped[MAXIMUM_LOCAL_PLAYERS];
@@ -4135,7 +4196,8 @@ void network_distributed_new_game(
 	}
 	csmemset(distributed_seen, 0, sizeof(distributed_seen));
 	csmemset(distributed_viewers, 0, sizeof(distributed_viewers));
-	csmemset(distributed_sends, 0, sizeof(distributed_sends));
+	distributed_sends_rows_known = FALSE;
+	distributed_sends_clear();
 	/* (none sent: every player's the first time) */
 	csmemset(distributed_sent_statistics, 0, sizeof(distributed_sent_statistics));
 	distributed_statistics_cursor = 0;

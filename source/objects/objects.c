@@ -3656,6 +3656,78 @@ void object_inverse_kinematics(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2) objects_in_sphere's walk with the far objects passed
+over by their packed bounding spheres (object_bounds_cache.c): the walk
+below gathered every object of the clusters (each one's header read and
+marked), then kept those of the types whose sphere reaches the centre, in
+the order gathered. An object the packed copy of its sphere puts out of
+reach is out of reach by the same test on the same values, wherever it is
+met: it would never be kept, and left unmarked it is passed over again in
+the next cluster. The others are marked and tested as before, so the same
+objects are kept in the same order. Only while the gathering could not
+have been cut short (fewer live objects than its array holds). Doors'
+automatic opening (every fourth tick each), obstacles, the players' update:
+~27k instructions a call on Cairo's Grunt fight. HALO_OBJECTS_IN_SPHERE_BOUNDS=0
+as before, 2 both and compared. */
+static short objects_in_sphere_bounds(
+	unsigned long class_flags,
+	unsigned long type_flags,
+	short cluster_count,
+	short const *cluster_indices,
+	real_point3d const *center,
+	real radius,
+	long *object_indices,
+	short maximum_count)
+{
+	short cluster, result = 0;
+	real_point3d center_value = *center;
+
+	object_marker_begin();
+	for (cluster = 0; cluster < cluster_count && result < maximum_count; cluster++)
+	{
+		short cluster_num = cluster_indices[cluster];
+		int list;
+
+		for (list = 0; list < 2 && result < maximum_count; list++)
+		{
+			long reference;
+			long object_index;
+
+			if (!TEST_FLAG(class_flags, list))
+				continue;
+			for (object_index = list ? cluster_get_first_noncollideable_object(&reference, cluster_num) :
+					cluster_get_first_collideable_object(&reference, cluster_num);
+				object_index != NONE && result < maximum_count;
+				object_index = list ? cluster_get_next_noncollideable_object(&reference) :
+					cluster_get_next_collideable_object(&reference))
+			{
+				struct object_header_datum const *header = object_header_get(object_index);
+				struct object_datum *object;
+
+				if (!TEST_FLAG(header->flags, _object_header_child_bit))
+				{
+					struct object_bounds const *bounds = object_bounds_cache_get(object_index);
+
+					if (bounds && !point_in_sphere(&center_value, &bounds->center, bounds->radius + radius))
+						continue;
+				}
+				if (!object_mark_function(object_index))
+					continue;
+				object = object_get(object_index);
+				if (TEST_FLAG(type_flags, object->object.type) &&
+					point_in_sphere(center, &object->object.bounding_sphere_center, (object->object.bounding_sphere_radius)+radius))
+				{
+					object_indices[result++] = object_index;
+				}
+			}
+		}
+	}
+	object_marker_end();
+	return result;
+}
+#endif
+
 short objects_in_sphere(
 	unsigned long class_flags,
 	unsigned long type_flags,
@@ -3693,6 +3765,48 @@ short objects_in_sphere(
 		radius,
 		NUMBEROF(cluster_indices),
 		cluster_indices);
+#ifdef HALO_LINUX
+	{
+		static int bounds_mode = -1;
+		static unsigned long bounds_seen;
+
+		halo_native_switch("HALO_OBJECTS_IN_SPHERE_BOUNDS", &bounds_mode, &bounds_seen);
+		if (bounds_mode && !halo_ptick_speculating && !halo_thread_object_marks_active && object_bounds_cache_usable() &&
+			object_header_data->actual_count < (long)NUMBEROF(temporary_object_indices))
+		{
+			short kept = objects_in_sphere_bounds(class_flags ? class_flags : NONE, type_flags, cluster_count, cluster_indices,
+				center, radius, object_indices, maximum_count);
+
+			if (bounds_mode != 2)
+				return kept;
+			{
+				/* (2: the walk below too, its answer compared) */
+				static unsigned long checks, differ;
+				long kept_indices[64];
+				short kept_count = kept < (short)NUMBEROF(kept_indices) ? kept : (short)NUMBEROF(kept_indices);
+
+				memcpy(kept_indices, object_indices, kept_count * sizeof(long));
+				object_count_in_clusters = objects_in_clusters_by_indices(class_flags, cluster_count, cluster_indices,
+					NUMBEROF(temporary_object_indices), temporary_object_indices);
+				for (object_index = 0; object_index<object_count_in_clusters && result<maximum_count; ++object_index)
+				{
+					struct object_datum *object = object_get(temporary_object_indices[object_index]);
+					if (TEST_FLAG(type_flags, object->object.type) &&
+						point_in_sphere(center, &object->object.bounding_sphere_center, (object->object.bounding_sphere_radius)+radius))
+					{
+						object_indices[result++] = temporary_object_indices[object_index];
+					}
+				}
+				checks++;
+				if ((result != kept || memcmp(kept_indices, object_indices, kept_count * sizeof(long))) && differ++ < 8)
+					platform_log("objects in sphere bounds check: %d kept, the walk %d (%lu of %lu differ)", kept, result, differ, checks);
+				if (checks % 20000 == 0)
+					platform_log("objects in sphere bounds check: %lu calls, %lu differ", checks, differ);
+				return result;
+			}
+		}
+	}
+#endif
 	object_count_in_clusters = objects_in_clusters_by_indices(
 		class_flags,
 		cluster_count,

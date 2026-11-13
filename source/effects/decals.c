@@ -254,6 +254,7 @@ symbols in this file:
 #include "physics/collision_model_definitions.h"
 #include "tag_files/tag_files.h"
 #include <string.h>
+#include "native_switch.h" /* (perf/grunt-tick-2: HALO_DECAL_INPUT_USED) */
 void platform_log(const char *format, ...);
 void platform_log(const char *format, ...);
 #endif
@@ -1997,7 +1998,40 @@ static boolean decal_geometry_onto_world(struct decal_geometry *geometry, real_p
 	list->visited = h2_world_triangles_near(c, reach + tolerance, decal_world_triangle_take, list);
 	if (!list->count)
 		return FALSE;
-	*input = *geometry;
+	/* (perf/grunt-tick-2) the input's used part copied, not its 30 KB: the
+	loop below reads its surface count, the first decal_surface_count surface
+	vertex counts and indices and the vertices those counts cover, nothing
+	else (Zanzibar's fight: ~10 decals a tick, 3% of the tick's memory
+	stall in callgrind's Vita model). HALO_DECAL_INPUT_USED=0: the whole
+	struct, as before; =2: the used part, the rest filled with 0xff bytes
+	(a read of it would show in the tick hash) */
+	{
+		static int used_mode = -1;
+		static unsigned long used_seen;
+
+		halo_native_switch("HALO_DECAL_INPUT_USED", &used_mode, &used_seen);
+		if (!used_mode || geometry->decal_surface_count < 0 || geometry->decal_surface_count > MAXIMUM_DECAL_SURFACE_QUEUE_SIZE)
+			*input = *geometry;
+		else
+		{
+			short surfaces = geometry->decal_surface_count, k;
+			long vertices = geometry->decal_vertex_count > 0 ? geometry->decal_vertex_count : 0, sum = 0;
+
+			for (k = 0; k < surfaces; k++)
+				sum += geometry->decal_surface_vertex_counts[k] > 0 ? geometry->decal_surface_vertex_counts[k] : 0;
+			if (sum > vertices)
+				vertices = sum;
+			if (vertices > MAXIMUM_DECAL_VERTICES)
+				vertices = MAXIMUM_DECAL_VERTICES;
+			if (used_mode == 2)
+				memset(input, 0xff, sizeof(*input));
+			memcpy(input->decal_vertices, geometry->decal_vertices, (size_t)vertices * sizeof(input->decal_vertices[0]));
+			input->decal_vertex_count = geometry->decal_vertex_count;
+			memcpy(input->decal_surface_vertex_counts, geometry->decal_surface_vertex_counts, (size_t)surfaces * sizeof(input->decal_surface_vertex_counts[0]));
+			input->decal_surface_count = surfaces;
+			memcpy(input->decal_surface_indices, geometry->decal_surface_indices, (size_t)surfaces * sizeof(input->decal_surface_indices[0]));
+		}
+	}
 	geometry->decal_surface_count = 0;
 	geometry->decal_vertex_count = 0;
 	for (s = 0; s < input->decal_surface_count; first += input->decal_surface_vertex_counts[s], s++)

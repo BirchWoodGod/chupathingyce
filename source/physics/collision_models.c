@@ -352,6 +352,22 @@ static boolean collision_model_test_vector_internal(
 		real_vector3d const *vector,
 		real maximum_t,
 		struct collision_model_test_vector_result *result);
+static boolean collision_model_test_vector_panes(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result,
+		short given_pane_count,
+		byte const *given_pane_flags);
+static boolean model_line_memo_test(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result);
 
 boolean collision_model_test_vector(
 		struct collision_model_instance const *instance,
@@ -401,7 +417,8 @@ boolean collision_model_test_vector_before(
 
 	if (!model_line_cap_on())
 		return collision_model_test_vector_internal(instance, flags, point, vector, FLT_MAX, result);
-	hit = collision_model_test_vector_internal(instance, flags, point, vector, maximum_t, result);
+	/* (perf/grunt-tick-2: the same line at the same object asked again, model_line_memo_test) */
+	hit = model_line_memo_test(instance, flags, point, vector, maximum_t, result);
 	if (collision_bsp_packed_mode() == 2 && halo_epoch_mutator_alone_inline())
 	{
 		static unsigned long checks, differ;
@@ -433,6 +450,20 @@ static boolean collision_model_test_vector_internal(
 		real_vector3d const *vector,
 		real maximum_t,
 		struct collision_model_test_vector_result *result)
+{
+	return collision_model_test_vector_panes(instance, flags, point, vector, maximum_t, result, NONE, NULL);
+}
+
+/* (the panes broken already found: given_pane_count NONE finds them) */
+static boolean collision_model_test_vector_panes(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result,
+		short given_pane_count,
+		byte const *given_pane_flags)
 #else
 boolean collision_model_test_vector(
 		struct collision_model_instance const *instance,
@@ -447,8 +478,10 @@ boolean collision_model_test_vector(
 #ifdef HALO_LINUX
 	/* port: a Halo 2 instance's broken panes let through
 	(breakable_surface_port_object_flags) */
-	byte pane_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
-	short pane_count = breakable_surface_port_object_flags(instance->object_index, pane_flags, (short)sizeof(pane_flags));
+	byte own_pane_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	short pane_count = given_pane_count != NONE ? given_pane_count :
+		breakable_surface_port_object_flags(instance->object_index, own_pane_flags, (short)sizeof(own_pane_flags));
+	byte const *pane_flags = given_pane_count != NONE ? given_pane_flags : own_pane_flags;
 #else
 	short pane_count = 0;
 	byte *pane_flags = NULL;
@@ -744,6 +777,249 @@ static boolean model_sphere_memo_test(
 		entry->valid = TRUE;
 	}
 	return found;
+}
+#endif
+
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2) an object's collision model's line test kept from one
+tick to the next: object_test_vector's test of a line at an object
+(collision_model_test_vector_before) is a function of the object's model
+(its datum index - an object made in the slot is another index - and the
+model's tag: halo_map_generation), its node matrices (the first node_count),
+its region permutations, its panes broken (count and bits), the line's
+point and vector, the test's flags and its cap (the nearest stop so far):
+asked again with all of those the same bits, it gives the answer the first
+one found. The lines asked again are the AI's lines of sight to targets
+that stood still past crates and machines at rest, the bots', the sounds'
+obstruction lines: callgrind census, Cairo's Grunt fight 35% of the model
+tests, Zanzibar's 15 bots 51% (nearly all from the tick before), every kept
+answer the same. Objects of up to MODEL_LINE_MEMO_NODES nodes (scenery,
+machines, crates; a biped moves anyway); the tick's own thread, not while
+it speculates. Static tables (not the Vita's C heap): 2-way, 256 object
+states and 4096 lines, ~310 KB. HALO_MODEL_LINE_MEMO=0 as before, 2 both and
+compared. */
+#define MODEL_LINE_MEMO_OBJECT_SETS 128
+#define MODEL_LINE_MEMO_LINE_SETS 2048
+#define MODEL_LINE_MEMO_WAYS 2
+#define MODEL_LINE_MEMO_NODES 3
+#define MODEL_LINE_MEMO_PANE_BYTES 8
+/* an object's state the answers were found in: kept under an epoch, a number
+never given twice (a line kept under it was asked of these values) */
+struct model_line_memo_object
+{
+	long object_index;
+	struct collision_model const *model;
+	unsigned long generation, settings, epoch, used;
+	short node_count, pane_count;
+	byte panes[MODEL_LINE_MEMO_PANE_BYTES];
+	byte permutations[MAXIMUM_REGIONS_PER_OBJECT];
+	real_matrix4x3 matrices[MODEL_LINE_MEMO_NODES];
+};
+struct model_line_memo_line
+{
+	unsigned long epoch, flags; /* (epoch 0: empty) */
+	unsigned long point_bits[3], vector_bits[3], maximum_t_bits;
+	/* (the answer: what object_test_vector reads of it) */
+	byte hit, result_flags, breakable_surface_index, pad;
+	short node_index, region_index, bsp_index, material_index;
+	real t;
+	real_plane3d const *plane;
+	long surface_index, plane_designator;
+};
+/* (64 bytes, two of the Vita's cache lines) */
+typedef char model_line_memo_line_size_check[sizeof(struct model_line_memo_line) == 64 ? 1 : -1];
+static struct model_line_memo_object model_line_memo_objects[MODEL_LINE_MEMO_OBJECT_SETS][MODEL_LINE_MEMO_WAYS];
+static struct model_line_memo_line model_line_memo_lines[MODEL_LINE_MEMO_LINE_SETS][MODEL_LINE_MEMO_WAYS] __attribute__((aligned(64)));
+/* (each set's way used last) */
+static byte model_line_memo_line_last[MODEL_LINE_MEMO_LINE_SETS];
+static unsigned long model_line_memo_epoch, model_line_memo_clock;
+unsigned long model_line_memo_census[5]; /* asked, kept answers used, compared, different, objects found */
+
+static boolean model_line_memo_test(
+		struct collision_model_instance const *instance,
+		unsigned long flags,
+		real_point3d const *point,
+		real_vector3d const *vector,
+		real maximum_t,
+		struct collision_model_test_vector_result *result)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static int mode = -1, log_on = -1;
+	static unsigned long mode_seen;
+	byte pane_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	short pane_count, pane_bytes, way;
+	unsigned long point_bits[3], vector_bits[3], maximum_t_bits, slot, epoch;
+	struct model_line_memo_object *objects, *object;
+	struct model_line_memo_line *lines, *line;
+	boolean hit;
+
+	if (halo_native_switch("HALO_MODEL_LINE_MEMO", &mode, &mode_seen))
+	{
+		/* (turned on again: forgotten) */
+		memset(model_line_memo_objects, 0, sizeof(model_line_memo_objects));
+		memset(model_line_memo_lines, 0, sizeof(model_line_memo_lines));
+		memset(model_line_memo_line_last, 0, sizeof(model_line_memo_line_last));
+	}
+	if (!mode || instance->node_count <= 0 || instance->node_count > MODEL_LINE_MEMO_NODES ||
+		halo_line_ab_off || !halo_epoch_mutator_alone_inline() || halo_ptick_speculating)
+	{
+		return collision_model_test_vector_internal(instance, flags, point, vector, maximum_t, result);
+	}
+	/* (a node of a region past the object's own permutations reads them
+	elsewhere, object_region_permutation_get: not kept) */
+	{
+		short node_index;
+
+		for (node_index = 0; node_index < instance->node_count; node_index++)
+		{
+			if (TAG_BLOCK_GET_ELEMENT(&instance->model->nodes, node_index, struct collision_node)->region_index >= MAXIMUM_REGIONS_PER_OBJECT)
+				return collision_model_test_vector_internal(instance, flags, point, vector, maximum_t, result);
+		}
+	}
+	pane_count = breakable_surface_port_object_flags(instance->object_index, pane_flags, (short)sizeof(pane_flags));
+	pane_bytes = (short)((pane_count + 7) / 8);
+	if (pane_bytes > MODEL_LINE_MEMO_PANE_BYTES)
+		return collision_model_test_vector_panes(instance, flags, point, vector, maximum_t, result, pane_count, pane_flags);
+	if (log_on < 0)
+		log_on = getenv("HALO_MODEL_LINE_MEMO_LOG") != NULL;
+	model_line_memo_census[0]++;
+	if (log_on && (model_line_memo_census[0] & 0xffff) == 0)
+		platform_log("model line memo: %lu asked, %lu answered from what was kept, %lu compared, %lu different, objects found %lu",
+			model_line_memo_census[0], model_line_memo_census[1], model_line_memo_census[2], model_line_memo_census[3], model_line_memo_census[4]);
+
+	/* the object's state: as kept (its epoch), or kept now under a new one */
+	objects = model_line_memo_objects[(unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(instance->object_index) % MODEL_LINE_MEMO_OBJECT_SETS];
+	object = NULL;
+	for (way = 0; way < MODEL_LINE_MEMO_WAYS; way++)
+	{
+		struct model_line_memo_object *candidate = &objects[way];
+
+		if (candidate->epoch && candidate->object_index == instance->object_index && candidate->model == instance->model &&
+			candidate->generation == halo_map_generation && candidate->settings == halo_settings_generation &&
+			candidate->node_count == instance->node_count && candidate->pane_count == pane_count &&
+			(!pane_bytes || !memcmp(candidate->panes, pane_flags, pane_bytes)) &&
+			!memcmp(candidate->permutations, instance->region_permutation_indices, sizeof(candidate->permutations)) &&
+			!memcmp(candidate->matrices, instance->matrices, sizeof(real_matrix4x3) * instance->node_count))
+		{
+			object = candidate;
+			break;
+		}
+	}
+	if (object)
+		model_line_memo_census[4]++;
+	else
+	{
+		/* (the slot of this object if it has one - its state changed -, else the older) */
+		object = &objects[0];
+		for (way = 0; way < MODEL_LINE_MEMO_WAYS; way++)
+		{
+			if (objects[way].epoch && objects[way].object_index == instance->object_index)
+			{
+				object = &objects[way];
+				break;
+			}
+			if (!objects[way].epoch || objects[way].used < object->used)
+				object = &objects[way];
+		}
+		if (++model_line_memo_epoch == 0)
+		{
+			/* (the numbers came round: all forgotten, from the start) */
+			memset(model_line_memo_objects, 0, sizeof(model_line_memo_objects));
+			memset(model_line_memo_lines, 0, sizeof(model_line_memo_lines));
+			model_line_memo_epoch = 1;
+		}
+		object->object_index = instance->object_index;
+		object->model = instance->model;
+		object->generation = halo_map_generation;
+		object->settings = halo_settings_generation;
+		object->node_count = instance->node_count;
+		object->pane_count = pane_count;
+		memset(object->panes, 0, sizeof(object->panes));
+		if (pane_bytes)
+			memcpy(object->panes, pane_flags, pane_bytes);
+		memcpy(object->permutations, instance->region_permutation_indices, sizeof(object->permutations));
+		memcpy(object->matrices, instance->matrices, sizeof(real_matrix4x3) * instance->node_count);
+		object->epoch = model_line_memo_epoch;
+	}
+	object->used = ++model_line_memo_clock;
+	epoch = object->epoch;
+
+	/* the line, asked of that state */
+	memcpy(point_bits, point, sizeof(point_bits));
+	memcpy(vector_bits, vector, sizeof(vector_bits));
+	memcpy(&maximum_t_bits, &maximum_t, sizeof(maximum_t_bits));
+	slot = epoch * 2654435761UL ^ point_bits[0] * 40503UL ^ point_bits[1] * 9973UL ^ point_bits[2] * 31337UL ^
+		vector_bits[0] * 2246822519UL ^ vector_bits[1] * 3266489917UL ^ vector_bits[2] * 668265263UL ^
+		maximum_t_bits * 374761393UL ^ flags;
+	slot = (slot ^ (slot >> 15) ^ (slot >> 23)) % MODEL_LINE_MEMO_LINE_SETS;
+	lines = model_line_memo_lines[slot];
+	/* (an empty way, else the one not used last) */
+	line = !lines[0].epoch ? &lines[0] : !lines[1].epoch ? &lines[1] : &lines[!model_line_memo_line_last[slot]];
+	for (way = 0; way < MODEL_LINE_MEMO_WAYS; way++)
+	{
+		struct model_line_memo_line *candidate = &lines[way];
+
+		if (candidate->epoch == epoch && candidate->flags == flags &&
+			candidate->point_bits[0] == point_bits[0] && candidate->point_bits[1] == point_bits[1] && candidate->point_bits[2] == point_bits[2] &&
+			candidate->vector_bits[0] == vector_bits[0] && candidate->vector_bits[1] == vector_bits[1] && candidate->vector_bits[2] == vector_bits[2] &&
+			candidate->maximum_t_bits == maximum_t_bits)
+		{
+			model_line_memo_line_last[slot] = (byte)way;
+			model_line_memo_census[1]++;
+			if (mode == 2)
+			{
+				hit = collision_model_test_vector_panes(instance, flags, point, vector, maximum_t, result, pane_count, pane_flags);
+				model_line_memo_census[2]++;
+				if ((hit != candidate->hit || (hit && (result->bsp_result.t != candidate->t || result->node_index != candidate->node_index ||
+					result->region_index != candidate->region_index || result->bsp_index != candidate->bsp_index ||
+					result->bsp_result.plane != candidate->plane || result->bsp_result.surface_index != candidate->surface_index ||
+					result->bsp_result.plane_designator != candidate->plane_designator || result->bsp_result.flags != candidate->result_flags ||
+					result->bsp_result.material_index != candidate->material_index ||
+					result->bsp_result.breakable_surface_index != candidate->breakable_surface_index))) &&
+					model_line_memo_census[3]++ < 8)
+				{
+					platform_log("model line memo: a kept answer differs (%lu of %lu compared)", model_line_memo_census[3], model_line_memo_census[2]);
+				}
+				return hit;
+			}
+			result->bsp_result.t = candidate->hit ? candidate->t : maximum_t;
+			if (candidate->hit)
+			{
+				result->node_index = candidate->node_index;
+				result->region_index = candidate->region_index;
+				result->bsp_index = candidate->bsp_index;
+				result->bsp_result.plane = candidate->plane;
+				result->bsp_result.surface_index = candidate->surface_index;
+				result->bsp_result.plane_designator = candidate->plane_designator;
+				result->bsp_result.flags = candidate->result_flags;
+				result->bsp_result.material_index = candidate->material_index;
+				result->bsp_result.breakable_surface_index = candidate->breakable_surface_index;
+			}
+			return candidate->hit;
+		}
+	}
+	hit = collision_model_test_vector_panes(instance, flags, point, vector, maximum_t, result, pane_count, pane_flags);
+	line->epoch = epoch;
+	line->flags = flags;
+	model_line_memo_line_last[slot] = (byte)(line - lines);
+	memcpy(line->point_bits, point_bits, sizeof(point_bits));
+	memcpy(line->vector_bits, vector_bits, sizeof(vector_bits));
+	line->maximum_t_bits = maximum_t_bits;
+	line->hit = (byte)hit;
+	if (hit)
+	{
+		line->t = result->bsp_result.t;
+		line->node_index = result->node_index;
+		line->region_index = result->region_index;
+		line->bsp_index = result->bsp_index;
+		line->plane = result->bsp_result.plane;
+		line->surface_index = result->bsp_result.surface_index;
+		line->plane_designator = result->bsp_result.plane_designator;
+		line->result_flags = result->bsp_result.flags;
+		line->material_index = result->bsp_result.material_index;
+		line->breakable_surface_index = result->bsp_result.breakable_surface_index;
+	}
+	return hit;
 }
 #endif
 
