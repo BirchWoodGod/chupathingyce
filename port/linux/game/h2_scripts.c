@@ -925,6 +925,10 @@ static struct
 	boolean hud_fade_pending, hud_fade_show;
 	long hud_fade_at;
 } h2_scripts_globals;
+/* (perf/ce-floor-2) object_set_function_variable's values' count, read by
+object_export_function_values (objects.c) before its per-object walk: with
+none - a Halo CE level - no function value is ever found */
+long const *const h2_scripts_variable_count = &h2_scripts_globals.variable_count;
 
 static struct h2_function *function_from_index(short function_index)
 {

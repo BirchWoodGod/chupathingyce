@@ -3893,21 +3893,27 @@ void object_export_function_values(
 		extern boolean h2_scripts_object_function_value(long object_index, char const *name, real *value);
 		short function_count = (short)MIN(object_definition->object.functions.count, NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS);
 
-		h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
-		for (i = 0; i < function_count; i++)
-		{
-			struct object_function_definition *function = TAG_BLOCK_GET_ELEMENT(
-				&object_definition->object.functions,
-				i,
-				struct object_function_definition);
-			real value;
-			short slot = function->scale_function_by_function_index - 1;
+		extern long const *const h2_scripts_variable_count;
 
-			if (function->usage[0] == 'h' && function->usage[1] == '2' && function->usage[2] == ':' &&
-				slot >= 0 && slot < (short)NUMBEROF(object->object.incoming_function_values) &&
-				h2_scripts_object_function_value(object_index, function->usage + 3, &value))
+		/* (perf/ce-floor-2) no variable set: neither finds a value */
+		if (*h2_scripts_variable_count)
+		{
+			h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
+			for (i = 0; i < function_count; i++)
 			{
-				object->object.incoming_function_values[slot] = value;
+				struct object_function_definition *function = TAG_BLOCK_GET_ELEMENT(
+					&object_definition->object.functions,
+					i,
+					struct object_function_definition);
+				real value;
+				short slot = function->scale_function_by_function_index - 1;
+
+				if (function->usage[0] == 'h' && function->usage[1] == '2' && function->usage[2] == ':' &&
+					slot >= 0 && slot < (short)NUMBEROF(object->object.incoming_function_values) &&
+					h2_scripts_object_function_value(object_index, function->usage + 3, &value))
+				{
+					object->object.incoming_function_values[slot] = value;
+				}
 			}
 		}
 	}
