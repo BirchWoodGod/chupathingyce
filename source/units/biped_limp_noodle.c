@@ -54,6 +54,8 @@ symbols in this file:
 #ifdef HALO_LINUX
 /* (HALO_TICK_PROFILE=2) objects_update's phases: objects_phases.h */
 #include "objects_phases.h"
+#include "native_switch.h" /* (perf/grunt-tick-2: HALO_COLLISION_SCOPE) */
+void platform_log(const char *format, ...);
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
 #define HALO_OBJECTS_PHASE_POP() ((void)0)
@@ -158,6 +160,11 @@ struct limp_noodle_sphere_test
 };
 
 static struct limp_noodle_vector_test limp_noodle_vector_tests[LIMP_NOODLE_REMEMBERED_TESTS];
+/* (perf/grunt-tick-2) HALO_COLLISION_SCOPE: the relaxation's lines walk only
+the objects near the body (collisions.c collision_vector_scope_begin); read
+once a call */
+static int limp_noodle_scope_mode = -1;
+static unsigned long limp_noodle_scope_seen;
 static long limp_noodle_vector_test_count;
 static struct limp_noodle_sphere_test limp_noodle_sphere_tests[LIMP_NOODLE_REMEMBERED_TESTS];
 static long limp_noodle_sphere_test_count;
@@ -200,6 +207,50 @@ static boolean limp_noodle_test_vector(
 	}
 
 	hit = collision_test_vector(flags, point, vector, ignore_object_index, collision);
+	if (limp_noodle_scope_mode == 2)
+	{
+		/* (HALO_COLLISION_SCOPE=2: the line again without the scope, compared) */
+		static unsigned long checks, differ;
+		extern unsigned long collision_scope_census[3];
+		struct collision_result whole;
+		boolean whole_hit;
+
+		collision_vector_scope_suspend(TRUE);
+		whole_hit = collision_test_vector(flags, point, vector, ignore_object_index, &whole);
+		collision_vector_scope_suspend(FALSE);
+		checks++;
+		/* (a structure hit leaves the object's fields as they were - the
+		caller's stack -, an object hit the structure's: each kind compared
+		on what it writes) */
+		boolean object_hit = hit && collision->type == _collision_result_object;
+
+		if ((whole_hit != hit || (hit && (whole.type != collision->type || whole.t != collision->t ||
+			(object_hit && (whole.object_index != collision->object_index || whole.region_index != collision->region_index ||
+				whole.node_index != collision->node_index || whole.bsp_index != collision->bsp_index)) ||
+			whole.surface_index != collision->surface_index ||
+			whole.plane.n.i != collision->plane.n.i || whole.plane.n.j != collision->plane.n.j || whole.plane.n.k != collision->plane.n.k ||
+			whole.plane.d != collision->plane.d || whole.point.x != collision->point.x || whole.point.y != collision->point.y ||
+			whole.point.z != collision->point.z || whole.material_type != collision->material_type ||
+			whole.plane_designator != collision->plane_designator ||
+			whole.flags != collision->flags || whole.breakable_surface_index != collision->breakable_surface_index ||
+			whole.material_index != collision->material_index ||
+			whole.location.leaf_index != collision->location.leaf_index || whole.location.cluster_index != collision->location.cluster_index ||
+			whole.start_location.leaf_index != collision->start_location.leaf_index ||
+			whole.start_location.cluster_index != collision->start_location.cluster_index))) && differ++ < 8)
+		{
+			platform_log("collision scope check: a limp body's line differs (%lu of %lu): hit %d/%d type %d/%d t %.9g/%.9g object %08lx/%08lx surface %ld/%ld leaf %ld/%ld cluster %d/%d start leaf %ld/%ld node %d/%d; scope lines %lu",
+				differ, checks, hit, whole_hit, collision->type, whole.type, collision->t, whole.t, (unsigned long)collision->object_index,
+				(unsigned long)whole.object_index, (long)collision->surface_index, (long)whole.surface_index, (long)collision->location.leaf_index,
+				(long)whole.location.leaf_index, collision->location.cluster_index, whole.location.cluster_index,
+				(long)collision->start_location.leaf_index, (long)whole.start_location.leaf_index, collision->node_index, whole.node_index,
+				collision_scope_census[0]);
+		}
+		if (checks % 20000 == 0)
+		{
+			platform_log("collision scope check: %lu lines, %lu differ; %lu lines walked in a scope, %lu clusters taken, %lu objects left out",
+				checks, differ, collision_scope_census[0], collision_scope_census[1], collision_scope_census[2]);
+		}
+	}
 	if (limp_noodle_vector_test_count < LIMP_NOODLE_REMEMBERED_TESTS)
 	{
 		struct limp_noodle_vector_test *test = &limp_noodle_vector_tests[limp_noodle_vector_test_count++];
@@ -481,6 +532,38 @@ static void biped_limp_noodle_move_relax_and_constrain_positions(
 		biped_index,
 		&features);
 	csmemset(moved_node_flags, 0, sizeof(moved_node_flags));
+#ifdef HALO_LINUX
+	/* (perf/grunt-tick-2) the bones' lines below lie about the body's nodes:
+	a scope a metre past the farthest node from their box's middle (a line
+	outside it walks as before) */
+	halo_native_switch("HALO_COLLISION_SCOPE", &limp_noodle_scope_mode, &limp_noodle_scope_seen);
+	if (limp_noodle_scope_mode && animation_graph->nodes.count > 0)
+	{
+		real_point3d low = node_matrices[0].position, high = node_matrices[0].position, middle;
+		real farthest = 0.0f;
+		long node_index;
+
+		for (node_index = 1; node_index < animation_graph->nodes.count; node_index++)
+		{
+			real_point3d const *p = &node_matrices[node_index].position;
+
+			low.x = MIN(low.x, p->x); low.y = MIN(low.y, p->y); low.z = MIN(low.z, p->z);
+			high.x = MAX(high.x, p->x); high.y = MAX(high.y, p->y); high.z = MAX(high.z, p->z);
+		}
+		middle.x = (low.x + high.x) * 0.5f;
+		middle.y = (low.y + high.y) * 0.5f;
+		middle.z = (low.z + high.z) * 0.5f;
+		for (node_index = 0; node_index < animation_graph->nodes.count; node_index++)
+		{
+			real d = distance3d(&middle, &node_matrices[node_index].position);
+
+			if (d > farthest)
+				farthest = d;
+		}
+		collision_vector_scope_begin(&middle, farthest + 1.0f,
+			_collision_test_for_bipeds_dead_flags | FLAG(_collision_test_ignore_invisible_surfaces_bit), biped_index);
+	}
+#endif
 
 	for (iteration = 0; iteration < 4; iteration++)
 	{
@@ -718,6 +801,9 @@ next_node:
 	}
 
 collision_user_end:
+#ifdef HALO_LINUX
+	collision_vector_scope_end();
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\units\\biped_limp_noodle.c",
 		530,

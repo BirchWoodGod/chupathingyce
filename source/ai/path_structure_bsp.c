@@ -270,6 +270,36 @@ boolean structure_surfaces_are_equivalent(
 	return result;
 }
 
+#ifdef HALO_LINUX
+/* (perf/grunt-tick-2) the line's per-edge and per-surface checks made here,
+inline: the same conditions as collision_surface_edge_ring_continues and
+collision_bsp_valid_surface_index (collision_bsp.c), which are called only
+for the warning when one fails. A smoothed path's lines walk ~100 edges each
+(Zanzibar's bots: ~3300 checks a tick, 16% of the walk's instructions in the
+calls alone) */
+static __inline__ boolean path_edge_ring_continues(
+	struct collision_bsp const *bsp,
+	long edge_index,
+	short edge_count)
+{
+	if (edge_index >= 0 && edge_index < bsp->edges.count && edge_count < MAXIMUM_EDGES_PER_COLLISION_SURFACE)
+		return TRUE;
+	return collision_surface_edge_ring_continues(bsp, edge_index, edge_count);
+}
+
+static __inline__ boolean path_valid_surface_index(
+	struct collision_bsp const *bsp,
+	long surface_index)
+{
+	if (surface_index >= 0 && surface_index < bsp->surfaces.count)
+		return TRUE;
+	return collision_bsp_valid_surface_index(bsp, surface_index);
+}
+#else
+#define path_edge_ring_continues collision_surface_edge_ring_continues
+#define path_valid_surface_index collision_bsp_valid_surface_index
+#endif
+
 boolean structure_test_line2d(
 	struct structure_bsp const *structure,
 	boolean ignore_broken_surfaces,
@@ -307,7 +337,7 @@ boolean structure_test_line2d(
 		map's index across an edge) */
 		surface_step_count++;
 		if (surface_step_count > 2 * bsp->surfaces.count ||
-			!collision_bsp_valid_surface_index(bsp, surface_index))
+			!path_valid_surface_index(bsp, surface_index))
 		{
 			collision_surface_project_point2d(
 				bsp,
@@ -342,7 +372,7 @@ boolean structure_test_line2d(
 			vertices that are the bsp's (a map's indices; the retail rings
 			all close within 3 to 8 edges): a ring that doesn't blocks it,
 			as when it can't get back to p0 */
-			if (!collision_surface_edge_ring_continues(bsp, edge_index, edge_count) ||
+			if (!path_edge_ring_continues(bsp, edge_index, edge_count) ||
 				!path_collision_edge_vertices_valid(bsp, edge_index))
 			{
 				collision_surface_project_point2d(

@@ -26,6 +26,13 @@ static const char *names[DETAIL_SLOTS];
 static unsigned long long totals[DETAIL_SLOTS];
 static unsigned long counts[DETAIL_SLOTS];
 static unsigned long ticks;
+/* (perf/grunt-tick-2) this tick's part of each step: a slow tick's steps named
+alone ("tick-detail-hitch", HALO_TICK_HITCH_MS, game.c) */
+static unsigned long long tick_totals[DETAIL_SLOTS];
+static unsigned long tick_counts[DETAIL_SLOTS];
+static unsigned long hitch_lines;
+unsigned long long halo_tick_hitch_us(void);
+long game_time_get(void);
 
 int halo_tick_detail_enabled(void)
 {
@@ -78,7 +85,47 @@ void halo_tick_detail_report(void)
 	static struct halo_fine_mark mark;
 	unsigned long timed;
 
-	if (!halo_tick_detail_enabled() || ++ticks % 300)
+	if (!halo_tick_detail_enabled())
+		return;
+	{
+		unsigned long long threshold = halo_tick_hitch_us() * 2 / 5, best_us = 0;
+
+		for (slot = 0; slot < DETAIL_SLOTS && names[slot]; slot++)
+			if (totals[slot] - tick_totals[slot] > best_us)
+				best_us = totals[slot] - tick_totals[slot];
+		if (best_us >= threshold && hitch_lines < 512)
+		{
+			int k;
+			unsigned char taken[DETAIL_SLOTS] = { 0 };
+
+			hitch_lines++;
+			n += snprintf(line + n, sizeof(line) - n, "tick-detail-hitch: tick %ld:", game_time_get());
+			for (k = 0; k < 10; k++)
+			{
+				int best = -1;
+				unsigned long long most = 0;
+
+				for (slot = 0; slot < DETAIL_SLOTS && names[slot]; slot++)
+					if (!taken[slot] && totals[slot] - tick_totals[slot] > most)
+					{
+						most = totals[slot] - tick_totals[slot];
+						best = slot;
+					}
+				if (best < 0 || most < 200)
+					break;
+				taken[best] = 1;
+				n += snprintf(line + n, sizeof(line) - n, " %s %.2f(%lu)", names[best], most / 1000.0, counts[best] - tick_counts[best]);
+			}
+			platform_log("%s", line);
+			n = 0;
+		}
+		for (slot = 0; slot < DETAIL_SLOTS && names[slot]; slot++)
+		{
+			tick_totals[slot] = totals[slot];
+			tick_counts[slot] = counts[slot];
+		}
+	}
+	if (++ticks % 300)
 		return;
 	timed = halo_fine_tick_since(&mark);
 	if (!timed)
@@ -89,6 +136,8 @@ void halo_tick_detail_report(void)
 			(double)counts[slot] / timed);
 		totals[slot] = 0;
 		counts[slot] = 0;
+		tick_totals[slot] = 0;
+		tick_counts[slot] = 0;
 	}
 	{
 		/* (perf/cairo-tick, Vita) emulated TLS calls, all threads, a tick (vita_main.c) */

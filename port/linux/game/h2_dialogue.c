@@ -450,7 +450,7 @@ static boolean logging(void)
 	static int state = -1;
 
 	if (state < 0)
-		state = getenv("HALO_H2_DIALOGUE_LOG") != NULL;
+		state = HALO_ENV_ONCE("HALO_H2_DIALOGUE_LOG") != NULL;
 	return state != 0;
 }
 
@@ -1053,7 +1053,7 @@ void h2_dialogue_map_loaded(char const *map_name)
 	h2_dialogue_dispose();
 	if (!cache || !h2_ai_running())
 		return;
-	env = getenv("HALO_H2_DIALOGUE");
+	env = HALO_ENV_ONCE("HALO_H2_DIALOGUE");
 	if (env && !strcmp(env, "0"))
 	{
 		dlg.off = TRUE;
@@ -1080,10 +1080,10 @@ void h2_dialogue_map_loaded(char const *map_name)
 		dlg.units[i].listener_unit_index = NONE;
 	}
 	models_read(cache);
-	dlg.minor_damage_chance = getenv("HALO_H2_DIALOGUE_MINOR_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_MINOR_CHANCE")) : 0.45f;
+	dlg.minor_damage_chance = HALO_ENV_ONCE("HALO_H2_DIALOGUE_MINOR_CHANCE") ? (real)atof(HALO_ENV_ONCE("HALO_H2_DIALOGUE_MINOR_CHANCE")) : 0.45f;
 	dlg.dying_unit_index = NONE;
-	dlg.death_chance = getenv("HALO_H2_DIALOGUE_DEATH_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_DEATH_CHANCE")) : 0.08f;
-	dlg.strike_chance = getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(getenv("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.012f;
+	dlg.death_chance = HALO_ENV_ONCE("HALO_H2_DIALOGUE_DEATH_CHANCE") ? (real)atof(HALO_ENV_ONCE("HALO_H2_DIALOGUE_DEATH_CHANCE")) : 0.08f;
+	dlg.strike_chance = HALO_ENV_ONCE("HALO_H2_DIALOGUE_STRIKE_CHANCE") ? (real)atof(HALO_ENV_ONCE("HALO_H2_DIALOGUE_STRIKE_CHANCE")) : 0.012f;
 	dlg.loaded = TRUE;
 	{
 		long lines = 0;
@@ -1383,7 +1383,7 @@ static boolean team_queue_busy(long unit_index, short vocalization)
 	static int off = -1;
 
 	if (off < 0)
-		off = getenv("HALO_H2_DIALOGUE_NO_TEAM_QUEUE") != NULL;
+		off = HALO_ENV_ONCE("HALO_H2_DIALOGUE_NO_TEAM_QUEUE") != NULL;
 	if (off || team < 0 || team >= (short)NUMBEROF(dlg.team_line) || dlg.team_line[team].unit_index == NONE ||
 		dlg.team_line[team].unit_index == unit_index || game_time_get() >= dlg.team_line[team].until ||
 		!unit_alive(dlg.team_line[team].unit_index) || v->priority > dlg.team_line[team].priority)

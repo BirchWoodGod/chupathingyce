@@ -2506,6 +2506,14 @@ void area_of_effect_cause_damage(
 #endif
 	short object_count;
 
+#ifdef HALO_LINUX
+	/* (perf/grunt-tick-2, HALO_TICK_PROFILE=3) an explosion's parts timed for the slow ticks' lines (tick_detail.c) */
+	extern int halo_tick_detail_state;
+	unsigned long long halo_tick_detail_begin(void);
+	void halo_tick_detail_end(const char *name, unsigned long long started);
+	unsigned long long detail_started = halo_tick_detail_state > 0 ? halo_tick_detail_begin() : 0ULL;
+#endif
+
 	object_count = objects_in_sphere(
 		0,
 		0,
@@ -2514,12 +2522,19 @@ void area_of_effect_cause_damage(
 		definition->cutoff_radius,
 		object_indices,
 		NUMBEROF(object_indices));
+#ifdef HALO_LINUX
+	if (detail_started)
+		halo_tick_detail_end("aoe:objects_in_sphere", detail_started);
+#endif
 	if (object_count > 0)
 	{
 		short object_number;
 
 		for (object_number = 0; object_number < object_count; object_number++)
 		{
+#ifdef HALO_LINUX
+			unsigned long long object_started = halo_tick_detail_state > 0 ? halo_tick_detail_begin() : 0ULL;
+#endif
 #ifdef HALO_LINUX
 			/* port: the object given left alone (every caller but a Halo 2
 			level's vehicle's death explosion, its own wreck, gives none:
@@ -2531,6 +2546,10 @@ void area_of_effect_cause_damage(
 				damage,
 				object_indices[object_number],
 				FALSE);
+#ifdef HALO_LINUX
+			if (object_started)
+				halo_tick_detail_end("aoe:object", object_started);
+#endif
 		}
 	}
 

@@ -618,7 +618,7 @@ static short props_tier(
 
 	if (props_tier_value < 0 || settings_seen != halo_settings_generation)
 	{
-		char const *setting = getenv("HALO_H2_PHYSICS");
+		char const *setting = HALO_ENV_ONCE("HALO_H2_PHYSICS");
 
 		settings_seen = halo_settings_generation;
 		if (!setting || !*setting)
@@ -644,7 +644,7 @@ static short props_tier(
 static short props_active_cap(
 	void)
 {
-	char const *setting = getenv("HALO_H2_PHYSICS_ACTIVE");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_PHYSICS_ACTIVE");
 
 	if (setting && *setting)
 		return (short)PIN(atoi(setting), 1, props_jolt_on() ? PROPS_MAXIMUM : PROPS_BODIES);
@@ -662,7 +662,7 @@ static int props_log_level(
 
 	if (level < 0)
 	{
-		char const *setting = getenv("HALO_H2_PHYSICS_LOG");
+		char const *setting = HALO_ENV_ONCE("HALO_H2_PHYSICS_LOG");
 
 		level = setting ? atoi(setting) : 0;
 	}
@@ -1885,7 +1885,7 @@ void ragdolls_props_map_loaded(
 				props_shapes.point_count = points_before;
 				continue;
 			}
-			if (props_log_level() >= 2 || getenv("HALO_H2_DEBUG"))
+			if (props_log_level() >= 2 || HALO_ENV_ONCE("HALO_H2_DEBUG"))
 			{
 				short j;
 
@@ -2112,7 +2112,7 @@ static boolean props_shape(
 		Havok's polyhedron does: the rings of 24 rolled down 7.5 - the
 		beach's tire and fusion coil rolled into the sea as the map began.
 		HALO_H2_PROPS_ROUND=1: the rings, rolling on a round contact) */
-		else if (round != NONE && kind->hull_count >= 8 && !getenv("HALO_H2_PROPS_ROUND") && props_hull_fits(kind, low, high))
+		else if (round != NONE && kind->hull_count >= 8 && !HALO_ENV_ONCE("HALO_H2_PROPS_ROUND") && props_hull_fits(kind, low, high))
 		{
 			real_point3d centre = { 0.f, 0.f, 0.f };
 			short k;
@@ -2294,7 +2294,7 @@ static struct props_prop *props_add(
 		return NULL;
 	}
 	props.slot_by_object[absolute_index] = (unsigned char)(slot + 1);
-	prop->settled = getenv("HALO_H2_PHYSICS_NO_SETTLE") != NULL;
+	prop->settled = HALO_ENV_ONCE("HALO_H2_PHYSICS_NO_SETTLE") != NULL;
 	if (!prop->settled)
 		props.unsettled++;
 	if (props_log_level() >= 2)
@@ -4138,7 +4138,7 @@ static boolean props_jolt_on(
 
 	if (on < 0)
 	{
-		char const *setting = getenv("HALO_PHYSICS_ENGINE");
+		char const *setting = HALO_ENV_ONCE("HALO_PHYSICS_ENGINE");
 
 		/* (Jolt, each prop Halo 2's own shapes, unless HALO_PHYSICS_ENGINE
 		names the particle solver: "particles" or "ours") */
@@ -4766,7 +4766,7 @@ static void props_jolt_build(
 			if (prop->jolt_body != NONE)
 				continue;
 		}
-		if (prop->round_axis >= 0 && !getenv("HALO_JOLT_HULLS_ONLY"))
+		if (prop->round_axis >= 0 && !HALO_ENV_ONCE("HALO_JOLT_HULLS_ONLY"))
 		{
 			desc.cylinder_axis = prop->round_axis;
 			desc.radius = prop->round_radius * scale * PROPS_JOLT_METRES;
@@ -6376,7 +6376,7 @@ static void props_swing_light(
 {
 	struct props_kind const *kind = &props.kinds[swing->kind];
 	boolean wanted = props_tier() == _props_tier_full && strstr(kind->name, "hinge_light") && swing->joint_count > 0 &&
-		!getenv("HALO_H2_NO_LAMP_LIGHTS");
+		!HALO_ENV_ONCE("HALO_H2_NO_LAMP_LIGHTS");
 	long definition = wanted ? props_lamp_light_definition() : NONE;
 
 	if (swing->light_index != NONE && !light_valid(swing->light_index, swing->light_definition))
@@ -6727,7 +6727,7 @@ void ragdolls_props_swing_nodes_apply(
 
 	/* (HALO_H2_SWING_COLLISION=0: the picture only, as before) */
 	if (setting < 0)
-		setting = !getenv("HALO_H2_SWING_COLLISION") || atoi(getenv("HALO_H2_SWING_COLLISION")) != 0;
+		setting = !HALO_ENV_ONCE("HALO_H2_SWING_COLLISION") || atoi(HALO_ENV_ONCE("HALO_H2_SWING_COLLISION")) != 0;
 	if (!setting || !props_swings.count || !(swing = props_swing_of_object(object_index)) || !swing->posed ||
 		!(object = object_try_and_get_and_verify_type(object_index, _object_mask_machine)) ||
 		swing->node_count != (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)))

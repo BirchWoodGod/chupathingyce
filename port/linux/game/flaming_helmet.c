@@ -124,8 +124,8 @@ static long flame_particle(void)
 		flaming_helmet.particle = tag_loaded(PARTICLE_TAG, FLAME_PARTICLE);
 #ifndef HALO_RELEASE
 		/* (debug: another particle tried, HALO_TEST_FLAME_PARTICLE) */
-		if (getenv("HALO_TEST_FLAME_PARTICLE"))
-			flaming_helmet.particle = tag_loaded(PARTICLE_TAG, getenv("HALO_TEST_FLAME_PARTICLE"));
+		if (HALO_ENV_ONCE("HALO_TEST_FLAME_PARTICLE"))
+			flaming_helmet.particle = tag_loaded(PARTICLE_TAG, HALO_ENV_ONCE("HALO_TEST_FLAME_PARTICLE"));
 #endif
 		/* (a map without it: the Covenant flash, also made to be tinted) */
 		if (flaming_helmet.particle == NONE)
@@ -308,7 +308,7 @@ void flaming_helmet_tick(void)
 		unsigned long now = system_milliseconds();
 
 		if (test_log < 0)
-			test_log = getenv("HALO_TEST_FLAME_LOG") && getenv("HALO_TEST_FLAME_LOG")[0] == '1';
+			test_log = HALO_ENV_ONCE("HALO_TEST_FLAME_LOG") && HALO_ENV_ONCE("HALO_TEST_FLAME_LOG")[0] == '1';
 		if (test_log && now - flaming_helmet.logged_time >= 1000)
 		{
 			flaming_helmet.logged_time = now;
@@ -386,7 +386,7 @@ boolean flaming_helmet_test_camera(char *line, int size, float distance, float a
 	short wanted = 0;
 
 #ifndef HALO_RELEASE
-	if (getenv("HALO_TEST_FLAMECAM_REMOTE") && getenv("HALO_TEST_FLAMECAM_REMOTE")[0] == '1')
+	if (HALO_ENV_ONCE("HALO_TEST_FLAMECAM_REMOTE") && HALO_ENV_ONCE("HALO_TEST_FLAMECAM_REMOTE")[0] == '1')
 		wanted = NONE;
 #endif
 	if (!player_data)

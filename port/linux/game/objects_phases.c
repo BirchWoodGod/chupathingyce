@@ -14,6 +14,7 @@ in another is taken out of it and the parts add up to objects_update. */
 #include "render_epoch.h"
 
 void platform_log(const char *format, ...);
+unsigned long long halo_tick_hitch_us(void); /* (game.c) */
 
 #define TYPES 16
 /* (objects_update's own walks, outside any object) */
@@ -231,7 +232,7 @@ static void hitch_report(void)
 	for (type = 0; type <= TYPES; type++)
 		for (phase = 0; phase < NUMBER_OF_OBJECTS_PHASES; phase++)
 			total += phase_us[type][phase] - tick_start_us[type][phase];
-	if (total < 100000ULL || hitch_ticks++ >= 64)
+	if (total < halo_tick_hitch_us() || hitch_ticks++ >= 256)
 		return;
 	memset(taken, 0, sizeof(taken));
 	APPEND("objects-phases-hitch: %.1f ms:", total / 1000.0);

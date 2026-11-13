@@ -153,7 +153,7 @@ static void h2_wrecks_level(void)
 		return;
 	h2_wrecks.scenario = global_scenario_index;
 	h2_wrecks.generation = halo_map_generation;
-	h2_wrecks.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_WRECKS");
+	h2_wrecks.halo2 = name && !strncmp(name, "h2\\", 3) && !HALO_ENV_ONCE("HALO_H2_NO_WRECKS");
 	h2_wrecks.smoke = h2_wrecks_tag('effe', smoke);
 	h2_wrecks.fire = h2_wrecks_tag('part', fire);
 	h2_wrecks.soot = h2_wrecks_tag('part', soot);
@@ -232,7 +232,7 @@ static void h2_wrecks_effect(long definition, long object_index)
 	/* (Halo 2's: the hull's damaged states' looping effects - perm_minor_hull,
 	perm_medium_hull, looping_engine_smoke - at the model's "engine" marker,
 	the variant's permutation states' looping effect marker name) */
-	else if (object_get_marker_by_name(object_index, "engine", &marker, 1) > 0 && !getenv("HALO_H2_WRECK_FIRE_OLD"))
+	else if (object_get_marker_by_name(object_index, "engine", &marker, 1) > 0 && !HALO_ENV_ONCE("HALO_H2_WRECK_FIRE_OLD"))
 	{
 		point = marker.matrix.position;
 		forward = marker.matrix.forward;
@@ -243,7 +243,7 @@ static void h2_wrecks_effect(long definition, long object_index)
 		point.y += 0.55f*forward.j + 0.35f*object->object.up.j;
 		point.z += 0.55f*forward.k + 0.35f*object->object.up.k;
 	}
-	if (getenv("HALO_H2_WRECK_TRACE"))
+	if (HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 		platform_log("h2 wrecks: %08lx %s at %.2f %.2f %.2f facing %.2f %.2f %.2f (its origin %.2f %.2f %.2f)", (unsigned long)object_index,
 			tag_get_name(definition), point.x, point.y, point.z, forward.i, forward.j, forward.k,
 			object->object.position.x, object->object.position.y, object->object.position.z);
@@ -325,7 +325,7 @@ static void h2_wrecks_wreck_new(long slot, long now)
 test's; 0 none: it blows up at once, as before) */
 static long h2_wrecks_warmup_ticks(void)
 {
-	char const *setting = getenv("HALO_H2_GHOST_WARMUP");
+	char const *setting = HALO_ENV_ONCE("HALO_H2_GHOST_WARMUP");
 
 	return setting ? (long)(atof(setting) * 30.0 + 0.5) : H2_GHOST_WARMUP_TICKS;
 }
@@ -385,7 +385,7 @@ void h2_vehicle_wreck_update(long unit_index)
 	own_effects = !ghost && h2_wrecks.h2_burn != NONE && !strstr(tag_get_name(object->definition_index), "warthog") &&
 		!HALO_ENV_ONCE("HALO_H2_WRECK_ANY_BURNS");
 	/* (HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion every 3 ticks) */
-	if (body < 0.5f && getenv("HALO_H2_WRECK_TRACE") && (now % 3) == 0)
+	if (body < 0.5f && HALO_ENV_ONCE("HALO_H2_WRECK_TRACE") && (now % 3) == 0)
 	{
 		platform_log("h2 wrecks: trace %08lx t%ld body %.3f at %.2f %.2f %.2f v %.3f %.3f %.3f w %.3f %.3f %.3f up %.2f %.2f %.2f power %.2f flags %04x",
 			(unsigned long)unit_index, now, body, object->object.position.x, object->object.position.y, object->object.position.z,
@@ -453,7 +453,7 @@ void h2_vehicle_wreck_update(long unit_index)
 			hull_destroyed_damage; the death's model responses) */
 			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index);
 
-			if (getenv("HALO_H2_WRECK_TRACE"))
+			if (HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 				platform_log("h2 wrecks: %08lx warm-up over after %ld ticks: it blows up", (unsigned long)unit_index, now - wreck->warming);
 			object->object.body_vitality = -0.01f;
 			h2_vehicle_damage_body(unit_index, 0.0f, &object->object.position, FALSE, NONE);
@@ -584,7 +584,7 @@ void h2_vehicle_wreck_update(long unit_index)
 		h2_wrecks_particle(h2_wrecks.soot, object, 0.5f, 0.9f, 1.5f, 1.3f, &soot);
 		if (now - wreck->died < H2_WRECK_BURN_TICKS)
 			h2_wrecks_particle(h2_wrecks.soot, object, 0.3f, 1.4f, 1.2f, 1.6f, &soot);
-		if (getenv("HALO_H2_DEBUG") && (now % 150) < H2_WRECK_SOOT_PERIOD)
+		if (HALO_ENV_ONCE("HALO_H2_DEBUG") && (now % 150) < H2_WRECK_SOOT_PERIOD)
 			platform_log("h2 wrecks: %08lx dead %ld ticks, particles alive %d (of %d)", (unsigned long)unit_index, now - wreck->died,
 				(int)particle_data->actual_count, (int)particle_data->maximum_count);
 		/* (smouldering, once the flames are out: less of it) */
@@ -701,7 +701,7 @@ long h2_vehicle_wreck_explosion_ignore(long owner_object_index)
 
 	if (owner_object_index == NONE || !h2_wrecks.halo2 || h2_wrecks.scenario != global_scenario_index ||
 		!(object = object_try_and_get(owner_object_index)) || object->object.type != _object_type_vehicle ||
-		!TEST_FLAG(object->object.damage_flags, _object_dead_bit) || getenv("HALO_H2_WRECK_SELF_PUSH"))
+		!TEST_FLAG(object->object.damage_flags, _object_dead_bit) || HALO_ENV_ONCE("HALO_H2_WRECK_SELF_PUSH"))
 	{
 		return NONE;
 	}
@@ -790,7 +790,7 @@ boolean h2_vehicle_warmup_hold(long vehicle_index, real damage)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);
 
-	if (object && getenv("HALO_H2_WRECK_TRACE") && h2_wrecks_is_ghost(object->definition_index))
+	if (object && HALO_ENV_ONCE("HALO_H2_WRECK_TRACE") && h2_wrecks_is_ghost(object->definition_index))
 		platform_log("h2 wrecks: %08lx hold asked: body %.3f damage %.3f dead %d", (unsigned long)vehicle_index, object->object.body_vitality,
 			damage, (int)TEST_FLAG(object->object.damage_flags, _object_dead_bit));
 	if (!object || object->object.body_vitality >= 0.0f)
@@ -821,7 +821,7 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 	if (!object || object->object.type != _object_type_vehicle ||
 		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || h2_wrecks_warmup_ticks() <= 0)
 	{
-		if (object && getenv("HALO_H2_WRECK_TRACE"))
+		if (object && HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 			platform_log("h2 wrecks: %08lx no warm-up: %s", (unsigned long)vehicle_index,
 				TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? "dead already" : "no vehicle or no warm-up time");
 		return FALSE;
@@ -833,7 +833,7 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 	{
 		if ((slot = h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, TRUE)) == NONE)
 		{
-			if (getenv("HALO_H2_WRECK_TRACE"))
+			if (HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 				platform_log("h2 wrecks: %08lx no warm-up: no wreck slot", (unsigned long)vehicle_index);
 			return FALSE;
 		}
@@ -855,7 +855,7 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 				unit_try_and_exit_seat(rider);
 			rider = next;
 		}
-		if (getenv("HALO_H2_WRECK_TRACE"))
+		if (HALO_ENV_ONCE("HALO_H2_WRECK_TRACE"))
 			platform_log("h2 wrecks: %08lx critical: warming up %ld ticks", (unsigned long)vehicle_index, h2_wrecks_warmup_ticks());
 	}
 	/* (a blow while it warms up - a grenade's, a rocket's, half its body at
@@ -935,7 +935,7 @@ boolean h2_water_contact(short event, boolean shallow, real_point3d const *point
 
 		snprintf(sound, sizeof(sound), "characters\\footsteps\\chief\\%s\\%s", shallow ? "water_knee_deep" : "water_shallow", sounds[event]);
 		played = h2_sound_play_at(sound, point);
-		if (getenv("HALO_H2_HIT_LOG"))
+		if (HALO_ENV_ONCE("HALO_H2_HIT_LOG"))
 		{
 			extern boolean h2_sound_exists(char const *h2_name);
 
@@ -943,7 +943,7 @@ boolean h2_water_contact(short event, boolean shallow, real_point3d const *point
 				(int)h2_sound_exists(sound), (int)played);
 		}
 	}
-	else if (getenv("HALO_H2_HIT_LOG"))
+	else if (HALO_ENV_ONCE("HALO_H2_HIT_LOG"))
 		platform_log("water contact: event %d, effect %s", (int)event, name);
 	return TRUE;
 }
@@ -992,9 +992,9 @@ void h2_explosive_damaged(long object_index)
 	struct h2_explosive_port const *port = h2_explosive_port_of(object);
 	long now = game_time_get(), slot = NONE, i, s;
 
-	if (!port || network_game_distributed_client() || getenv("HALO_H2_NO_EXPLOSIVE_STAGES"))
+	if (!port || network_game_distributed_client() || HALO_ENV_ONCE("HALO_H2_NO_EXPLOSIVE_STAGES"))
 		return;
-	if (getenv("HALO_H2_HIT_LOG"))
+	if (HALO_ENV_ONCE("HALO_H2_HIT_LOG"))
 		platform_log("h2 explosive: %08lx body %.3f", (unsigned long)object_index, object->object.body_vitality);
 	/* (the map's generation too: consecutive maps' scenarios can have the
 	same tag index, and the slots kept name the map gone's objects) */
@@ -1106,7 +1106,7 @@ void h2_explosives_tick(void)
 		}
 		if (h2_explosives.slots[i].blast_at != NONE && now >= h2_explosives.slots[i].blast_at)
 		{
-			if (getenv("HALO_H2_HIT_LOG"))
+			if (HALO_ENV_ONCE("HALO_H2_HIT_LOG"))
 				platform_log("h2 explosive: %08lx blows up", (unsigned long)object_index);
 			h2_explosives.slots[i] = h2_explosives.slots[--h2_explosives.count];
 			object->object.body_vitality = -1.0f;
