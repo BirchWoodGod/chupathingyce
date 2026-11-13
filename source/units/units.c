@@ -11509,7 +11509,9 @@ static boolean unit_h2_graph(
 inputs (degrees, relative to the unit; the look's relative to the aim, as
 they are applied) once a second, for a made Halo 2 level's graph - the
 vehicles' riders' tests */
-static void unit_h2_seat_aim_log(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_seat_aim_log(
 	long unit_index,
 	struct animation_graph_unit_seat const *unit_seat,
 	struct animation_graph_weapon_class const *weapon_class,
@@ -11815,7 +11817,9 @@ a state: its legs' animation for the body, the throw (the type's or its
 class's Halo 2 replacement) or the strike (the type's melee) over it at the
 state's frame - Halo 2's arms and torso throwing while the legs walk on.
 HALO_H2_NO_LEGS=1: the engine's whole-body animation, as before */
-static void unit_h2_legs_apply(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_legs_apply(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
@@ -11974,7 +11978,9 @@ direction's, at the same point of its stride (the same fraction of each),
 by how far the throttle turns from the move's direction (at 45 degrees an
 even mix). Only the picture: the unit's state and animation are the
 engine's own. */
-static void unit_h2_move_blend(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_move_blend(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
@@ -12086,7 +12092,9 @@ static void unit_h2_animation_apply(
 		overlay_animation_apply(animation, frame_index, node_orientations);
 }
 
-static void unit_h2_overlays_apply(
+/* (perf/ce-floor-2) noinline: not part of unit_preprocess_node_orientations'
+code - hot on every level, these do nothing on Halo CE's (I-cache) */
+__attribute__((noinline)) static void unit_h2_overlays_apply(
 	long unit_index,
 	struct animation_graph *animation_graph,
 	short model_node_count,
