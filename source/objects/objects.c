@@ -341,7 +341,15 @@ short object_get_next_cluster(
 	return cluster_partition_get_next_cluster(iterator->cluster_partition, &iterator->reference_index);
 }
 
-void *object_try_and_get_and_verify_type(
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+/* (perf/ce-floor-2, objects.h) the one copy of each lookup: not inlined
+into this file's callers either */
+#define OBJECT_LOOKUP_ONE_COPY __attribute__((noinline))
+#else
+#define OBJECT_LOOKUP_ONE_COPY
+#endif
+
+OBJECT_LOOKUP_ONE_COPY void *object_try_and_get_and_verify_type(
 	long object_index,
 	unsigned long valid_type_flags)
 {
@@ -359,7 +367,7 @@ void *object_try_and_get_and_verify_type(
 	return result;
 }
 
-void *object_get_and_verify_type(
+OBJECT_LOOKUP_ONE_COPY void *object_get_and_verify_type(
 	long object_index,
 	unsigned long valid_type_flags)
 {
@@ -379,29 +387,8 @@ void *object_get_and_verify_type(
 }
 
 #if defined(HALO_LINUX) && defined(HALO_RELEASE)
-/* (port, release builds) this file's own lookups inline from here on, as
-objects.h makes them everywhere else: the functions above are the header
-lookup and assertions release builds do not check */
-static __inline void *object_get_and_verify_type_local(long object_index, unsigned long valid_type_flags)
-{
-	(void)valid_type_flags;
-	return object_header_get(object_index)->datum;
-}
-
-static __inline void *object_try_and_get_and_verify_type_local(long object_index, unsigned long valid_type_flags)
-{
-	struct object_header_datum *header = object_header_try_and_get(object_index);
-	void *result = NULL;
-
-	if (header && TEST_FLAG(valid_type_flags, header->type))
-		result = header->datum;
-	return result;
-}
-
-#define object_get_and_verify_type(object_index, valid_type_flags) \
-	object_get_and_verify_type_local((object_index), (valid_type_flags))
-#define object_try_and_get_and_verify_type(object_index, valid_type_flags) \
-	object_try_and_get_and_verify_type_local((object_index), (valid_type_flags))
+/* (perf/ce-floor-2) this file's own lookups are the functions above too
+(objects.h): one copy each in the binary */
 #endif
 
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_OBJECTS_NO_INLINE)
@@ -1060,12 +1047,17 @@ void object_beautify(
 	return;
 }
 
-void *object_header_block_get(
+OBJECT_LOOKUP_ONE_COPY void *object_header_block_get(
 	long object_index,
 	struct object_header_block_reference *reference)
 {
 	struct object_header_datum *object_header = object_header_get(object_index);
+#if defined(HALO_LINUX) && defined(HALO_RELEASE)
+	/* (perf/ce-floor-2) object_get's answer is the header's datum: one lookup */
+	struct object_datum *object = (struct object_datum *)object_header->datum;
+#else
 	struct object_datum *object = object_get(object_index);
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2443, reference->offset>0);
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2444, reference->offset+reference->size<=object_header->data_size);
