@@ -77,6 +77,7 @@ static float style_sample(unsigned char const *samples, int stride, float fracti
 
 /* (perf/ce-floor-2, h2_particle_styles.h) */
 int h2_particle_children_written;
+int h2_particle_styles_written;
 
 void h2_particle_style_write(void *definition, struct h2_particle_style const *style)
 {
@@ -84,6 +85,7 @@ void h2_particle_style_write(void *definition, struct h2_particle_style const *s
 	unsigned long mark = STYLE_MARK_VALUE;
 	int s, c;
 
+	h2_particle_styles_written = 1;
 	memcpy(p + STYLE_MARK, &mark, 4);
 	p[STYLE_FLAGS] = (unsigned char)style->flags;
 	p[STYLE_FLAGS + 1] = (style->flags & H2_PARTICLE_STYLE_TINT) ? style_byte(style->tint_white) : 0;

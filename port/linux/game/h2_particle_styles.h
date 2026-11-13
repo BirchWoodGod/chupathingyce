@@ -98,6 +98,10 @@ int h2_particle_style_child(void const *definition, struct h2_particle_child *ch
 2 level's): until then no definition has one - particles.c asks this before
 its per-particle child test (a lookup, a definition and this call each) */
 extern int h2_particle_children_written;
+/* (perf/ce-floor-2) a style (its mark) was ever written into a definition:
+until then none has one - particles.c asks this before its per-particle
+motion call */
+extern int h2_particle_styles_written;
 
 /* a Halo 2 particle model's mesh (its tag's reserved34 points at it, the
 level builder's h2_effects.c): drawn for the particle in place of its

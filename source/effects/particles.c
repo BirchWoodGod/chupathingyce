@@ -927,7 +927,8 @@ static boolean particle_update_physics(
 #ifdef HALO_LINUX
 			/* (port) a Halo 2 particle's own gravity and drag (its tag's
 			mark only: h2_particle_styles.h; its point physics then moves it) */
-			h2_particle_style_motion(definition, &particle->translational_velocity.i, dt);
+			if (h2_particle_styles_written)
+				h2_particle_style_motion(definition, &particle->translational_velocity.i, dt);
 #endif
 
 #ifdef HALO_LINUX
