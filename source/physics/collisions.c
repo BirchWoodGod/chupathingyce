@@ -660,6 +660,69 @@ as soon as the answer is known - a structure or water hit, or the first object
 hit - where the full test would go on to find the nearest. The answer is the
 same: before the first hit the objects are tested against the whole vector
 (t 1) in both, and every later test could only find a nearer hit */
+#ifdef HALO_LINUX
+/* (perf/ce-floor-2) collision_test_vector's Halo 2 sea test, out of
+line: collision_test_vector is among the hottest functions of Halo CE's
+fights, and this block - dead on Halo CE's levels (h2_water_scenario) - was
+a large part of its code (I-cache). TRUE when the line hit a water plane (*collision set then) */
+__attribute__((noinline)) static boolean collision_test_vector_h2_water(
+	struct structure_bsp *structure_bsp,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	struct collision_result *collision)
+{
+	boolean hit = FALSE;
+	long plane_index;
+
+	for (plane_index = 0; plane_index < structure_bsp->fog_planes.count; plane_index++)
+	{
+		struct structure_fog_plane const *fog_plane = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_planes, plane_index,
+			struct structure_fog_plane);
+		real_plane3d plane = fog_plane->plane;
+		real point_distance, vector_dot;
+
+		if (fog_plane->runtime_material_type != _material_water)
+			continue;
+		{
+			struct structure_fog_region const *fog_region = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_regions,
+				fog_plane->region_index, struct structure_fog_region);
+			struct structure_fog_palette_entry const *fog_palette_entry = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_palette,
+				fog_region->fog_palette_index, struct structure_fog_palette_entry);
+
+			plane.d -= fog_definition_get(fog_palette_entry->fog.index)->plane_distance;
+		}
+		point_distance = plane3d_distance_to_point(&plane, point);
+		vector_dot = dot_product3d(&plane.n, vector);
+		if (point_distance > 0.0f && vector_dot < -_real_epsilon && point_distance < -vector_dot)
+		{
+			real t = point_distance / -vector_dot;
+
+			if (t < collision->t)
+			{
+				real_point3d crossing;
+				real_vector3d down = { 0.0f, 0.0f, -40.0f };
+				struct collision_bsp_test_vector_result below;
+
+				point_from_line3d(point, vector, t, &crossing);
+				if (!collision_bsp_test_vector(FLAG(_collision_test_front_facing_surfaces_bit), global_collision_bsp_get(),
+						MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), &crossing, &down, REAL_MAX, &below) ||
+					(below.material_index >= 0 && below.material_index < structure_bsp->collision_materials.count &&
+						h2_water_material(TAG_BLOCK_GET_ELEMENT(&structure_bsp->collision_materials, below.material_index,
+							struct structure_collision_material)->runtime_physics_material_type)))
+				{
+					collision->t = t;
+					collision->plane = plane;
+					collision->type = _collision_result_media;
+					collision->material_type = _material_water;
+					hit = TRUE;
+				}
+			}
+		}
+	}
+	return hit;
+}
+#endif
+
 static __inline__ __attribute__((always_inline)) boolean collision_test_vector_internal(
 	unsigned long flags,
 	real_point3d const *point,
@@ -941,55 +1004,10 @@ boolean collision_test_vector(
 		sea bed's own material), so a beach under the plane's height, 03a's,
 		is dry */
 		if (TEST_FLAG(flags, _collision_test_media_bit) && global_scenario_index != NONE && h2_water_scenario() &&
-			(!hit || collision->type != _collision_result_media))
+			(!hit || collision->type != _collision_result_media) &&
+			collision_test_vector_h2_water(structure_bsp, point, vector, collision))
 		{
-			long plane_index;
-
-			for (plane_index = 0; plane_index < structure_bsp->fog_planes.count; plane_index++)
-			{
-				struct structure_fog_plane const *fog_plane = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_planes, plane_index,
-					struct structure_fog_plane);
-				real_plane3d plane = fog_plane->plane;
-				real point_distance, vector_dot;
-
-				if (fog_plane->runtime_material_type != _material_water)
-					continue;
-				{
-					struct structure_fog_region const *fog_region = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_regions,
-						fog_plane->region_index, struct structure_fog_region);
-					struct structure_fog_palette_entry const *fog_palette_entry = TAG_BLOCK_GET_ELEMENT(&structure_bsp->fog_palette,
-						fog_region->fog_palette_index, struct structure_fog_palette_entry);
-
-					plane.d -= fog_definition_get(fog_palette_entry->fog.index)->plane_distance;
-				}
-				point_distance = plane3d_distance_to_point(&plane, point);
-				vector_dot = dot_product3d(&plane.n, vector);
-				if (point_distance > 0.0f && vector_dot < -_real_epsilon && point_distance < -vector_dot)
-				{
-					real t = point_distance / -vector_dot;
-
-					if (t < collision->t)
-					{
-						real_point3d crossing;
-						real_vector3d down = { 0.0f, 0.0f, -40.0f };
-						struct collision_bsp_test_vector_result below;
-
-						point_from_line3d(point, vector, t, &crossing);
-						if (!collision_bsp_test_vector(FLAG(_collision_test_front_facing_surfaces_bit), global_collision_bsp_get(),
-								MAXIMUM_BREAKABLE_SURFACES_PER_MAP, breakable_surface_flags_get(), &crossing, &down, REAL_MAX, &below) ||
-							(below.material_index >= 0 && below.material_index < structure_bsp->collision_materials.count &&
-								h2_water_material(TAG_BLOCK_GET_ELEMENT(&structure_bsp->collision_materials, below.material_index,
-									struct structure_collision_material)->runtime_physics_material_type)))
-						{
-							collision->t = t;
-							collision->plane = plane;
-							collision->type = _collision_result_media;
-							collision->material_type = _material_water;
-							hit = TRUE;
-						}
-					}
-				}
-			}
+			hit = TRUE;
 		}
 		if (any_hit && hit)
 		{
