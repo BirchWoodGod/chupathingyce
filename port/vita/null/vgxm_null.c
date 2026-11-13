@@ -766,6 +766,51 @@ static unsigned char fragment_reads(const char *source)
 
 	if (!body || !(body = strchr(body, '{')))
 		return 0x80;
+	/* (the colours are copied into v0 and v1 at the start of every
+	program: read when v0 or v1 is, past that copy) */
+	{
+		static const char *const copies[2] = { "v0", "v1" };
+		const char *after = strstr(body, "v1 = xD1;");
+
+		for (index = 0; index < 2 && after; index++)
+		{
+			const char *at = after + 9;
+
+			while ((at = strstr(at, copies[index])) != NULL)
+			{
+				char before = at[-1], next = at[2];
+
+				if (!((before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z') || (before >= '0' && before <= '9') || before == '_') &&
+					!((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next == '_'))
+				{
+					mask |= (unsigned char)(1 << index);
+					break;
+				}
+				at += 2;
+			}
+		}
+		if (after)
+		{
+			for (index = 2; index < 7; index++)
+			{
+				const char *at = body;
+				size_t length = strlen(names[index]);
+
+				while ((at = strstr(at, names[index])) != NULL)
+				{
+					char next = at[length];
+
+					if (!((next >= '0' && next <= '9') || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '_'))
+					{
+						mask |= (unsigned char)(1 << index);
+						break;
+					}
+					at += length;
+				}
+			}
+			return mask;
+		}
+	}
 	for (index = 0; index < 7; index++)
 	{
 		const char *at = body;
@@ -1479,7 +1524,9 @@ another object: what drawing them as instances would join) - logged every
 struct object_census_draw
 {
 	unsigned long vertex_shader, fragment_shader;
-	const void *textures[4];
+	/* (each stage's texture by its words: the draw's pointers are the
+	worker's copies) */
+	unsigned long textures[4][4];
 	const void *stream, *indices;
 	unsigned long index_count;
 };
@@ -1513,7 +1560,8 @@ static void object_census_draw_note(const struct vgxm_draw *draw)
 	entry->vertex_shader = draw->vertex_shader;
 	entry->fragment_shader = draw->fragment_shader;
 	for (stage = 0; stage < 4; stage++)
-		entry->textures[stage] = draw->textures[stage];
+		if (draw->textures[stage])
+			memcpy(entry->textures[stage], draw->textures[stage]->control, sizeof(entry->textures[stage]));
 	entry->stream = draw->stream_count ? draw->streams[0] : NULL;
 	entry->indices = draw->indices;
 	entry->index_count = draw->index_count;
