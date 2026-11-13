@@ -1577,7 +1577,7 @@ void particles_update(
 				}
 				/* (port) a Halo 2 particle's attached particle system: its
 				children made from it (h2_particle_styles.h) */
-				if (!was_new)
+				if (!was_new && h2_particle_children_written)
 					particle_h2_children(particle_index, dt);
 				if (split_this)
 				{
