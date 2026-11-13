@@ -424,8 +424,12 @@ static void action_flee_h2_retreat_begin(
 	real timeout_upper = *(real const *)&definition->panic.unused[1];
 	real forced, timeout;
 
+	/* (Halo 2 levels only: on a Halo CE level not even the FALSE is written - these bytes of the action
+	state union belong to Halo CE's own actions there, 56a0902df) */
+	if (!h2_player_physics_level())
+		return;
 	state_data->h2_retreat = FALSE;
-	if (!h2_player_physics_level() ||
+	if (
 		(state_data->panic_type != _actor_panic_friend_leader_type_killed && state_data->panic_type != 1 /* (danger: actions.c) */ &&
 			state_data->panic_type != 3 /* (a peer's death: h2_ai.c) */))
 	{
@@ -483,7 +487,7 @@ void action_flee_update(
 #ifdef HALO_LINUX
 	/* port: Halo 2's retreat ends at its cower timeout wherever the actor
 	got to (action_flee_h2_retreat_begin; its cower: action_guard.c) */
-	if (state_data->h2_retreat)
+	if (state_data->h2_retreat && h2_player_physics_level())
 	{
 		if (state_data->h2_retreat_forced_ticks > 0)
 			state_data->h2_retreat_forced_ticks -= 1;
