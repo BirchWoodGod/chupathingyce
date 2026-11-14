@@ -1360,7 +1360,27 @@ every vertex of it is, so its triangles draw nothing (the sphere, around the
 box's corners, is up to 1.7 times its half size: Zanzibar's gate view drew 8
 of its 56 lightmap draws, and the diffuse and fog passes' same, with no
 triangle in view). A hundredth of a unit kept (the box's float rounding). 0:
-the sphere alone, as before (re-read at @set) */
+the sphere alone, as before (re-read at @set).
+(fix/zan-render-exact) The box leaves out ranges, never a whole run: a run
+the spheres draw from is drawn, so its shader's maps are asked of the
+texture cache in the same order every frame as by the spheres. The texture
+cache is the game's too - a decal is made only on a bitmap the cache holds
+(decals.c, decal_new_from_collision), and what the cache holds follows what
+was asked of it - so a run left out by the box alone changed the game: a
+Zanzibar tick hash's decals and particles parted at tick 1697. A run whose
+every range the spheres draw from the box puts out of view draws its first
+such range (wholly outside the frustum: no pixel of it drawn) - in every
+pass but the fog's, whose draws ask the cache for nothing of the run's own
+(its maps are the fog's, set as the pass begins: world_pass_whole_runs) */
+enum
+{
+	/* (world_pass_cache.visible) a range not in view; in view; in view by
+	its sphere, its box wholly outside (drawn only for its run - above) */
+	_world_range_out = 0,
+	_world_range_in,
+	_world_range_box_out
+};
+
 static boolean structure_render_world_range_box_on(void)
 {
 	extern volatile unsigned long halo_settings_generation;
@@ -1395,8 +1415,9 @@ static boolean structure_render_world_range_box_outside(struct h2_world_range co
 	return FALSE;
 }
 
-/* a range's visibility without the filter (the cluster flag and the frustum) */
-static boolean structure_render_world_range_visible_unfiltered(struct h2_world_range const *range, boolean all_clusters)
+/* a range's visibility without the filter (the cluster flag and the
+frustum): _world_range_out, _in or _box_out */
+static unsigned char structure_render_world_range_visible_unfiltered(struct h2_world_range const *range, boolean all_clusters)
 {
 	real_point3d center;
 	short sphere;
@@ -1404,15 +1425,17 @@ static boolean structure_render_world_range_visible_unfiltered(struct h2_world_r
 	if (!all_clusters && range->cluster >= 0 && range->cluster < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
 		!BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, range->cluster))
 	{
-		return FALSE;
+		return _world_range_out;
 	}
 	center.x = range->center[0];
 	center.y = range->center[1];
 	center.z = range->center[2];
 	sphere = render_frustum_sphere_visible(&render.frustum, &center, range->radius);
+	if (!sphere)
+		return _world_range_out;
 	if (sphere == 1 && structure_render_world_range_box_on() && structure_render_world_range_box_outside(range))
-		return FALSE;
-	return sphere != 0;
+		return _world_range_box_out;
+	return _world_range_in;
 }
 
 /* the filter's own test (structure_render_world_range_visible's) */
@@ -1437,6 +1460,14 @@ static boolean world_pass_specular;
 
 /* (structure_render_world_pass) the pass is the fog pass */
 static boolean world_pass_fog;
+
+/* (structure_render_world_range_box_on's note) the pass draws every run the
+spheres keep a range of: its draws ask the texture cache for the run's own
+maps - every pass but the fog's */
+static boolean world_pass_whole_runs(void)
+{
+	return !world_pass_fog;
+}
 
 /* (perf/zanzibar-performance-30) the fog pass leaves out the world's ranges
 it would draw nothing over: wholly nearer along the view than the
@@ -1498,12 +1529,14 @@ static void world_fog_near_set(void)
 	world_fog_near.on = TRUE;
 }
 
-/* a range the fog pass draws nothing over (world_fog_near_set) */
-static boolean world_fog_near_range(struct h2_world_range const *range)
+/* a range the fog pass draws nothing over (world_fog_near_set); box: its
+box's reach may be taken (FALSE: the sphere's alone, the run's test -
+structure_render_world_range_box_on's note) */
+static boolean world_fog_near_range(struct h2_world_range const *range, boolean box_allowed)
 {
 	/* (perf/zan-render: the range's box's reach along the view and from the
 	plane, when it is less than the sphere's - HALO_H2_RANGE_BOX) */
-	boolean box = structure_render_world_range_box_on();
+	boolean box = box_allowed && structure_render_world_range_box_on();
 	real reach = range->radius, plane_reach = range->radius;
 	real depth;
 
@@ -1536,17 +1569,20 @@ static boolean world_fog_near_range(struct h2_world_range const *range)
 
 /* (perf/vita-draw-cost-2) a range in view the pass draws from: the walk's
 per-pass tests - a light's reach (the filter) and the far specular trim
-(structure_render_far_specular, the specular lightmap pass only) */
-static boolean world_pass_live_range_kept(struct h2_world_range const *range, real far_specular)
+(structure_render_far_specular, the specular lightmap pass only); box: the
+fog test may take the range's box (FALSE: its sphere alone, a run's test) */
+static boolean world_pass_live_range_kept(struct h2_world_range const *range, real far_specular, boolean box)
 {
 	if (!structure_render_world_range_in_filter(range))
 		return FALSE;
 	if (world_fog_near.on)
 	{
-		world_fog_near.ranges++;
-		if (world_fog_near_range(range))
+		if (box)
+			world_fog_near.ranges++;
+		if (world_fog_near_range(range, box))
 		{
-			world_fog_near.left_out++;
+			if (box)
+				world_fog_near.left_out++;
 			return FALSE;
 		}
 	}
@@ -1630,23 +1666,29 @@ static boolean world_pass_live_build(void)
 		live->triangles = 0;
 		live->ranges_first = world_pass_cache.range_count;
 		live->runs_first = world_pass_cache.run_count;
-		/* (the ranges in view, and their runs as the walk draws them: a
-		draw each run of them in a row) */
+		/* (the ranges in view - by the box or by the sphere alone -, and
+		the runs of the ones the box leaves in view as the walk draws them:
+		a draw each run of them in a row; none, the pass draws the first
+		range in view or nothing - structure_render_world_pass_live) */
+		for (r = 0; r < group->range_count; r++)
+		{
+			if (world_pass_cache.visible[offset + r])
+				world_pass_cache.ranges_in_view[world_pass_cache.range_count++] = r;
+		}
 		r = 0;
 		while (r < group->range_count)
 		{
 			struct world_live_run *run;
 
-			while (r < group->range_count && !world_pass_cache.visible[offset + r])
+			while (r < group->range_count && world_pass_cache.visible[offset + r] != _world_range_in)
 				r++;
 			if (r >= group->range_count)
 				break;
 			run = &world_pass_cache.runs[world_pass_cache.run_count++];
 			run->first = group->ranges[r].first;
 			run->count = 0;
-			while (r < group->range_count && world_pass_cache.visible[offset + r])
+			while (r < group->range_count && world_pass_cache.visible[offset + r] == _world_range_in)
 			{
-				world_pass_cache.ranges_in_view[world_pass_cache.range_count++] = r;
 				live->triangles += group->ranges[r].count;
 				run->count += group->ranges[r++].count;
 			}
@@ -1736,6 +1778,12 @@ static void structure_render_world_pass_live(
 			struct world_live_group const *live = &world_pass_cache.live[walk];
 			struct h2_world_group *group = live->group;
 			long triangles_index, triangles = live->triangles;
+			/* (a light's pass, the fog's or the far specular trim's: the
+			range drawn alone when the box leaves none of the run's in view
+			that the spheres keep - structure_render_world_range_box_on's
+			note; NONE, the kept ones' runs) */
+			long spare = NONE;
+			unsigned char const *visible = world_pass_cache.visible + world_pass_cache.range_offset[live->index];
 
 			if (live->breakable_surface_index != NONE && !breakable_surface_extant(live->breakable_surface_index))
 				continue;
@@ -1753,11 +1801,28 @@ static void structure_render_world_pass_live(
 				triangles = 0;
 				for (k = 0; k < live->ranges_count; k++)
 				{
-					struct h2_world_range const *range = &group->ranges[world_pass_cache.ranges_in_view[live->ranges_first + k]];
+					long r = world_pass_cache.ranges_in_view[live->ranges_first + k];
 
-					if (world_pass_live_range_kept(range, far_specular))
-						triangles += range->count;
+					if (visible[r] == _world_range_in && world_pass_live_range_kept(&group->ranges[r], far_specular, TRUE))
+						triangles += group->ranges[r].count;
 				}
+				for (k = 0; !triangles && world_pass_whole_runs() && k < live->ranges_count; k++)
+				{
+					long r = world_pass_cache.ranges_in_view[live->ranges_first + k];
+
+					if (world_pass_live_range_kept(&group->ranges[r], far_specular, FALSE))
+					{
+						spare = r;
+						triangles = group->ranges[r].count;
+					}
+				}
+			}
+			/* (no range the box leaves in view: the first in view) */
+			if (!(filter && group->range_count) && group->range_count && !triangles && live->ranges_count &&
+				world_pass_whole_runs())
+			{
+				spare = world_pass_cache.ranges_in_view[live->ranges_first];
+				triangles = group->ranges[spare].count;
 			}
 			triangles_index = group->triangles_index;
 			if (triangles_index == NONE || (group->range_count && !triangles))
@@ -1784,6 +1849,8 @@ static void structure_render_world_pass_live(
 			{
 				long k;
 
+				if (spare != NONE)
+					draw_triangles(live->shader, 0, triangles_index, group->ranges[spare].first, group->ranges[spare].count, group->buffers);
 				for (k = 0; k < live->runs_count; k++)
 				{
 					struct world_live_run const *run = &world_pass_cache.runs[live->runs_first + k];
@@ -1795,8 +1862,10 @@ static void structure_render_world_pass_live(
 			{
 				/* (the ranges in view the light reaches, a draw each run of
 				them in a row - consecutive ranges) */
-				long k = 0;
+				long k = spare != NONE ? live->ranges_count : 0;
 
+				if (spare != NONE)
+					draw_triangles(live->shader, 0, triangles_index, group->ranges[spare].first, group->ranges[spare].count, group->buffers);
 				while (k < live->ranges_count)
 				{
 					long r, first, count;
@@ -1804,7 +1873,7 @@ static void structure_render_world_pass_live(
 					for (; k < live->ranges_count; k++)
 					{
 						r = world_pass_cache.ranges_in_view[live->ranges_first + k];
-						if (world_pass_live_range_kept(&group->ranges[r], far_specular))
+						if (visible[r] == _world_range_in && world_pass_live_range_kept(&group->ranges[r], far_specular, TRUE))
 							break;
 					}
 					if (k >= live->ranges_count)
@@ -1815,7 +1884,8 @@ static void structure_render_world_pass_live(
 					{
 						long next = world_pass_cache.ranges_in_view[live->ranges_first + k];
 
-						if (next != r + 1 || !world_pass_live_range_kept(&group->ranges[next], far_specular))
+						if (next != r + 1 || visible[next] != _world_range_in ||
+							!world_pass_live_range_kept(&group->ranges[next], far_specular, TRUE))
 							break;
 						count += group->ranges[next].count;
 						r = next;
@@ -2135,23 +2205,28 @@ static void structure_render_world_pass_walk(
 				long r;
 				real far_specular = structure_render_far_specular();
 				static int all_clusters = -1;
+				long spare = NONE;
 
 				if (all_clusters < 0)
 					all_clusters = getenv("HALO_H2_WORLD_ALL_CLUSTERS") && atoi(getenv("HALO_H2_WORLD_ALL_CLUSTERS"));
 				group->visible_triangles = 0;
 				for (r = 0; r < group->range_count; r++)
 				{
-					group->ranges[r].pad_visible = cached ?
-						world_pass_cache.visible[world_pass_cache.range_offset[i] + r] &&
-							structure_render_world_range_in_filter(&group->ranges[r]) :
+					/* (kept: in view by its sphere, what the run is drawn by;
+					in view by its box too, what is drawn of it -
+					structure_render_world_range_box_on's note) */
+					unsigned char in_view = cached ? world_pass_cache.visible[world_pass_cache.range_offset[i] + r] :
+						(unsigned char)_world_range_in;
+					boolean kept = cached ?
+						in_view != _world_range_out && structure_render_world_range_in_filter(&group->ranges[r]) :
 						structure_render_world_range_visible(&group->ranges[r], all_clusters);
+
 					if (cached && world_pass_cache_check())
-						world_pass_cache_check_note(group->ranges[r].pad_visible ==
-							structure_render_world_range_visible(&group->ranges[r], all_clusters));
+						world_pass_cache_check_note(kept == structure_render_world_range_visible(&group->ranges[r], all_clusters));
 					/* (a preset's trim: Halo 2's specular lightmap pass left
 					out of the ranges past HALO_H2_FAR_SPECULAR world units -
 					structure_render_far_specular) */
-					if (group->ranges[r].pad_visible && far_specular > 0.0f &&
+					if (kept && far_specular > 0.0f &&
 						world_pass_specular)
 					{
 						real dx = group->ranges[r].center[0] - render.camera.position.x;
@@ -2160,10 +2235,19 @@ static void structure_render_world_pass_walk(
 						real reach = far_specular + group->ranges[r].radius;
 
 						if (dx * dx + dy * dy + dz * dz > reach * reach)
-							group->ranges[r].pad_visible = FALSE;
+							kept = FALSE;
 					}
+					if (kept && spare == NONE)
+						spare = r;
+					group->ranges[r].pad_visible = kept && in_view == _world_range_in;
 					if (group->ranges[r].pad_visible)
 						group->visible_triangles += group->ranges[r].count;
+				}
+				/* (the run's first kept range when the box leaves none) */
+				if (!group->visible_triangles && spare != NONE && world_pass_whole_runs())
+				{
+					group->ranges[spare].pad_visible = TRUE;
+					group->visible_triangles = group->ranges[spare].count;
 				}
 			}
 			triangles_index = group->triangles_index;
