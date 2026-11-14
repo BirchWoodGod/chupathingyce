@@ -258,6 +258,28 @@ void collision_vector_scope_suspend(
 		collision_scope.active = was;
 }
 
+/* (perf/ce-floor-3) HALO_COLLISION_LATE_CANDIDATE: collision_test_vector's
+table walk looks a candidate's header up after the table's type and the
+packed sphere passed it (0: first, as before) */
+static int collision_late_candidate_mode = -1;
+static unsigned long collision_late_candidate_seen;
+
+static __attribute__((noinline)) boolean collision_late_candidate_refresh(void)
+{
+	halo_native_switch("HALO_COLLISION_LATE_CANDIDATE", &collision_late_candidate_mode, &collision_late_candidate_seen);
+	return collision_late_candidate_mode != 0;
+}
+
+/* (its kept value inline while the settings are unchanged) */
+static __inline__ boolean collision_late_candidate_on(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+
+	if (__builtin_expect(collision_late_candidate_mode >= 0 && collision_late_candidate_seen == halo_settings_generation, 1))
+		return collision_late_candidate_mode != 0;
+	return collision_late_candidate_refresh();
+}
+
 /* the line in the scope: both ends inside its inner sphere */
 static boolean collision_scope_holds(
 	unsigned long flags,
@@ -1192,6 +1214,7 @@ boolean collision_test_vector(
 			real_vector3d vector_value;
 			boolean use_bounds_cache;
 			boolean scoped_line;
+			boolean late_candidate;
 #endif
 
 			collision_log_usage(_collision_function_vector_objects);
@@ -1217,6 +1240,10 @@ boolean collision_test_vector(
 			scoped_line = !any_hit && key == NONE && collision_scope_holds(caller_flags, ignore_object_index, &point_value, &vector_value);
 			if (scoped_line)
 				collision_scope_census[0]++;
+			/* (perf/ce-floor-3) a serial walk: a candidate's header looked up
+			late (below) */
+			late_candidate = use_bounds_cache && !halo_ptick_speculating && !halo_ptick_logging &&
+				!halo_thread_object_marks_active && collision_late_candidate_on();
 #endif
 			for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
 			{
@@ -1294,9 +1321,21 @@ boolean collision_test_vector(
 							reference may be gone: passed over (the walk's end invalidates the item);
 							a serial walk never meets one. Its header is the one the
 							lookups below would find: kept, not looked up again) */
-							candidate = (struct object_header_datum const *)datum_try_and_get(object_header_data, object_index);
-							if (!candidate)
-								continue;
+							/* (perf/ce-floor-3) with the cluster's table, nothing
+							speculating or logging reads: the header looked up only
+							for a candidate that gets past the table's type and the
+							packed sphere (below) - a gone one is passed over there,
+							as here; the ones passed over before it are passed over
+							either way, untouched. 1.1.3's table walk read no header
+							for them: their misses were most of the walk's growth) */
+							if (table && late_candidate)
+								candidate = NULL;
+							else
+							{
+								candidate = (struct object_header_datum const *)datum_try_and_get(object_header_data, object_index);
+								if (!candidate)
+									continue;
+							}
 							if (table)
 							{
 								header = NULL;
@@ -1336,6 +1375,13 @@ boolean collision_test_vector(
 								{
 									continue;
 								}
+							}
+							if (!candidate)
+							{
+								/* (perf/ce-floor-3: the deferred lookup, above) */
+								candidate = (struct object_header_datum const *)datum_try_and_get(object_header_data, object_index);
+								if (!candidate)
+									continue;
 							}
 							/* (ptick.h: looked at from here on - a read) */
 							HALO_PTICK_READ(object_index);

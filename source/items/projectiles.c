@@ -796,7 +796,7 @@ boolean projectile_update(
 	profile_enter(projectile_update_section);
 #ifdef HALO_LINUX
 	/* (port: "@toss"'s trace, h2_item_physics.c) */
-	h2_item_physics_trace(projectile_index);
+	h2_item_physics_trace_fast(projectile_index);
 #endif
 
 	if (!TEST_FLAG(projectile->projectile.flags, _projectile_tracer_bit) &&

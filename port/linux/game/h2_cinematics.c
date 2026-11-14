@@ -50,7 +50,13 @@ camera's forward and its z axis to its up.
 #include <stddef.h>
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+
 #endif
+
+/* (perf/ce-floor-3) TRUE once a face, an emotion or an object animation was
+ever taken (the counts h2_cinematics_node_matrices tests are only raised by
+those three, below): objects.c calls it only from then on */
+boolean h2_cinematics_ever;
 
 #undef malloc
 #undef free
@@ -1717,6 +1723,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 			memmove(&h2_faces.faces[0], &h2_faces.faces[1], sizeof(h2_faces.faces[0]) * (FACE_MAXIMUM - 1));
 			h2_faces.count--;
 		}
+		h2_cinematics_ever = TRUE; /* (perf/ce-floor-3: objects.c asks h2_cinematics_node_matrices only from now on) */
 		face = &h2_faces.faces[h2_faces.count++];
 		memset(face, 0, sizeof(*face));
 	}
@@ -2030,6 +2037,7 @@ boolean h2_cinematics_emotion(long object_index, char const *name, real weight, 
 			memmove(&h2_emotions.emotions[0], &h2_emotions.emotions[1], sizeof(h2_emotions.emotions[0]) * (FACE_MAXIMUM - 1));
 			h2_emotions.count--;
 		}
+		h2_cinematics_ever = TRUE; /* (perf/ce-floor-3: objects.c asks h2_cinematics_node_matrices only from now on) */
 		e = &h2_emotions.emotions[h2_emotions.count++];
 		memset(e, 0, sizeof(*e));
 		e->object_index = NONE;
@@ -2438,6 +2446,7 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	{
 		if (h2_cine.object_count >= MAXIMUM_OBJECT_ANIMATIONS)
 			return 0;
+		h2_cinematics_ever = TRUE; /* (perf/ce-floor-3: objects.c asks h2_cinematics_node_matrices only from now on) */
 		animation = &h2_cine.objects[h2_cine.object_count++];
 		memset(animation, 0, sizeof(*animation));
 	}

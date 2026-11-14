@@ -19,6 +19,7 @@ unit_h2_left_weapon_state_change). Not yet: a network client's view of it (a hos
 sent), bots taking one.
 */
 
+#define DUAL_WIELD_C /* (dual_wield.h: this file calls its own functions) */
 #include "cseries.h"
 #include "units/dual_wield.h"
 #include "game/game.h"
@@ -441,6 +442,7 @@ void dual_wield_network_set(long unit_index, long weapon_index)
 		object_attach_to_marker(unit_index, "left hand", weapon_index, "");
 		dual_wield_units[absolute_index].weapon_index = weapon_index;
 		dual_wield_units[absolute_index].unit_index = unit_index;
+		dual_wield_units_ever = 1; /* (perf/ce-floor-3: a client's left weapon is one given too - dual_wield.h) */
 		dual_wield_units[absolute_index].reload_pending = FALSE;
 	}
 }

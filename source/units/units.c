@@ -11516,7 +11516,15 @@ void *halo_ptick_unit_overlays_slot(long object_index, long *size)
 static boolean unit_h2_graph(
 	long graph_index)
 {
-	return graph_index != NONE && !strncmp(tag_get_name(graph_index), "h2\\characters\\", 14);
+	char const *name;
+
+	if (graph_index == NONE)
+		return FALSE;
+	/* (perf/ce-floor-3) its first two characters tested inline: a Halo CE
+	graph's name differs there, and strncmp is a call into the C library
+	from every unit's update (Cortex-A9 code: a cold line each time) */
+	name = tag_get_name(graph_index);
+	return name[0] == 'h' && name[1] == '2' && !strncmp(name, "h2\\characters\\", 14);
 }
 
 /* (debug) HALO_LOG_SEAT_AIM=1: a seated unit's aim and look overlays'
@@ -12238,7 +12246,7 @@ static void unit_dual_wield_label_update(
 		return;
 	weapon_type = TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, unit->unit.animation.weapon_type_index,
 		struct animation_graph_weapon_type);
-	dual_now = !strncmp(weapon_type->label, "dual ", 5);
+	dual_now = weapon_type->label[0] == 'd' && !strncmp(weapon_type->label, "dual ", 5); /* (perf/ce-floor-3: as unit_h2_graph) */
 	dual_wanted = dual_wield_left_weapon(unit_index) != NONE;
 	if (dual_now == dual_wanted)
 		return;

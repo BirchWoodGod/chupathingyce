@@ -110,7 +110,7 @@ static struct
 } h2_item_traces[H2_ITEM_TRACES];
 /* (perf/ce-floor-2) a trace was ever started: until then every item's and
 projectile's update (h2_item_physics_trace) has none to follow */
-static boolean h2_item_traces_ever;
+boolean h2_item_traces_ever; /* (perf/ce-floor-3: read inline by h2_item_physics.h's h2_item_physics_trace_fast) */
 
 /* ---------- public code */
 

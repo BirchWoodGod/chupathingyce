@@ -1844,7 +1844,7 @@ boolean structure_decal_light(
 	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 
 	/* (a converted level's scenario is h2\<name>: h2_level.c) */
-	if (!scenario || strncmp(scenario, "h2\\", 3))
+	if (!scenario || scenario[0] != 'h' || strncmp(scenario, "h2\\", 3)) /* (perf/ce-floor-3: the first character inline) */
 		return FALSE;
 	/* (where the lightmap under it cannot be read - the classic tier's
 	structure, a ray that meets nothing - an interior's light, about what
@@ -1916,7 +1916,7 @@ static boolean light_particle_halo2(
 	short k;
 
 	/* (a converted level's scenario is h2\<name>: h2_level.c) */
-	if (!scenario || strncmp(scenario, "h2\\", 3) || HALO_ENV_ONCE("HALO_H2_PARTICLE_LIGHT_OLD"))
+	if (!scenario || scenario[0] != 'h' || strncmp(scenario, "h2\\", 3) || HALO_ENV_ONCE("HALO_H2_PARTICLE_LIGHT_OLD"))
 		return FALSE;
 	light->red = light->green = light->blue = 0.6f;
 	structure = global_structure_bsp_get();
