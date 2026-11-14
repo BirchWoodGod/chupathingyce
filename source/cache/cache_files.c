@@ -710,6 +710,18 @@ void scenario_tags_unload(
 			player_looks_map_unloaded();
 		}
 	}
+	/* port: what the map's play kept for itself goes with it, so the next
+	level is made with its room (The Heretic's, still held while The Armory
+	was made on a Vita short of memory): the collision copies and their
+	arenas (collision_bsp.c), the checkpoint copy's pieces
+	(game_state_xbox.c) */
+	{
+		extern void collision_bsp_packed_map_unloaded(void);
+		extern void game_state_checkpoint_copy_map_unloaded(void);
+
+		collision_bsp_packed_map_unloaded();
+		game_state_checkpoint_copy_map_unloaded();
+	}
 #endif
 	cache_file_close();
 #ifdef HALO_LINUX

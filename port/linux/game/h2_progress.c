@@ -41,37 +41,59 @@ static boolean h2_progress_path(
 	return TRUE;
 }
 
+static void h2_progress_save(
+	void);
+
 /* the profile's file read (once for each profile directory) */
 static void h2_progress_load(
 	void)
 {
 	char directory[256], path[300], line[160];
 	FILE *file;
+	unsigned long carried = 0;
 
 	if (!game_state_port_profile_directory(directory))
 		directory[0] = 0;
 	if (h2_progress.loaded && !strcmp(directory, h2_progress.directory))
 		return;
+	/* (levels won with no profile - the hub's way in, "kept for this run" -
+	go to the profile taken after them, as Halo 2 keeps a campaign played
+	before signing in: the menu takes one (h2_menu.c, the current or a new
+	profile) when it next opens, and reading that profile's file dropped
+	them - 5ackwood won The Heretic that way and found The Armory still
+	locked in the level select) */
+	if (h2_progress.loaded && !h2_progress.directory[0] && directory[0])
+		carried = h2_progress.completed;
 	h2_progress.loaded = TRUE;
 	snprintf(h2_progress.directory, sizeof(h2_progress.directory), "%s", directory);
 	h2_progress.completed = 0;
 	h2_progress.difficulty = _game_difficulty_level_normal;
 	h2_progress.last = NONE;
-	if (!directory[0] || !h2_progress_path(path, sizeof(path)) || !(file = fopen(path, "rb")))
+	if (!directory[0] || !h2_progress_path(path, sizeof(path)))
 		return;
-	while (fgets(line, sizeof(line), file))
+	if ((file = fopen(path, "rb")) != NULL)
 	{
-		unsigned long value;
+		while (fgets(line, sizeof(line), file))
+		{
+			unsigned long value;
 
-		if (sscanf(line, "completed %lx", &value) == 1)
-			h2_progress.completed = value & ((1UL << h2_campaign_level_count()) - 1);
-		else if (sscanf(line, "difficulty %lu", &value) == 1 && value < NUMBER_OF_GAME_DIFFICULTY_LEVELS)
-			h2_progress.difficulty = (short)value;
-		else if (sscanf(line, "last %lu", &value) == 1 && (long)value < h2_campaign_level_count())
-			h2_progress.last = (long)value;
+			if (sscanf(line, "completed %lx", &value) == 1)
+				h2_progress.completed = value & ((1UL << h2_campaign_level_count()) - 1);
+			else if (sscanf(line, "difficulty %lu", &value) == 1 && value < NUMBER_OF_GAME_DIFFICULTY_LEVELS)
+				h2_progress.difficulty = (short)value;
+			else if (sscanf(line, "last %lu", &value) == 1 && (long)value < h2_campaign_level_count())
+				h2_progress.last = (long)value;
+		}
+		fclose(file);
+		platform_log("h2 progress: %s: levels won %lx, difficulty %d", path, h2_progress.completed, (int)h2_progress.difficulty);
 	}
-	fclose(file);
-	platform_log("h2 progress: %s: levels won %lx, difficulty %d", path, h2_progress.completed, (int)h2_progress.difficulty);
+	if (carried & ~h2_progress.completed)
+	{
+		h2_progress.completed |= carried;
+		h2_progress_save();
+		platform_log("h2 progress: the levels won with no profile (%lx) kept in %s: levels won %lx", carried, path,
+			h2_progress.completed);
+	}
 }
 
 static void h2_progress_save(
