@@ -2145,7 +2145,7 @@ user RAM - the dev Vita's Quality run, Nov 11) and the models' (their arena
 kept, filled again); the loaded BSP and the models are packed again as the
 tick first tests them, as after a new map. Nothing walks them now: the tick
 is in the switch or between ticks, the frame's render waited for */
-void collision_bsp_packed_structure_bsp_released(void)
+static void collision_bsp_packed_copies_release(char const *why)
 {
 	unsigned long freed = 0;
 	long index, level_copies = 0;
@@ -2175,8 +2175,48 @@ void collision_bsp_packed_structure_bsp_released(void)
 	flat_count = flat_surfaces = flat_bytes = flat_left_out = 0;
 	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
 	if (level_copies)
-		platform_log("collision: the structure bsps' packed and flat copies let go for the switch (%ld, %lu KB)", level_copies,
+		platform_log("collision: the structure bsps' packed and flat copies let go %s (%ld, %lu KB)", why, level_copies,
 			freed / 1024);
+}
+
+void collision_bsp_packed_structure_bsp_released(void)
+{
+	collision_bsp_packed_copies_release("for the switch");
+}
+
+/* (cache_files.c, a map's tags let go) every packed and flattened copy let
+go as at a switch, and the two arenas too (the models' flat surfaces, 1.5 MB
+- a user RAM block of its own on the Vita - and the packed nodes', 1 MB of
+the C heap): the next level is made with their room. They were let go only
+as the new map's tick first tested a BSP, after its make: The Heretic's
+copies and arenas (4.7 MB) were still held while The Armory was made on a
+Vita short of memory. Made again as the new map's tick first needs them. No
+tick runs and nothing walks them while a map's tags go */
+void collision_bsp_packed_map_unloaded(void)
+{
+	unsigned long arenas = 0;
+
+	collision_bsp_packed_copies_release("with the map");
+	if (__atomic_exchange_n(&packed_bsp_lock, 1, __ATOMIC_ACQUIRE))
+		return;
+	if (packed_bsp_arena_allocation)
+	{
+		(free)(packed_bsp_arena_allocation);
+		arenas += PACKED_BSP_ARENA_NODES * sizeof(struct collision_bsp_packed_node) + 32;
+	}
+	packed_bsp_arena_allocation = NULL;
+	packed_bsp_arena = NULL;
+	if (flat_model_arena_allocation)
+	{
+		packed_memory_free(flat_model_arena_allocation, flat_model_arena_block);
+		arenas += FLAT_MODEL_ARENA_BYTES + 32;
+	}
+	flat_model_arena_allocation = NULL;
+	flat_model_arena_block = -1;
+	flat_model_arena = NULL;
+	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
+	if (arenas)
+		platform_log("collision: the packed and flat copies' arenas let go with the map (%lu KB)", arenas / 1024);
 }
 
 int collision_bsp_packed_mode(void)

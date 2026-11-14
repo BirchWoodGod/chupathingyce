@@ -861,6 +861,27 @@ boolean game_state_checkpoint_copy_release(
 	return TRUE;
 }
 #endif
+
+/* (cache_files.c, a map's tags let go) the copy's pieces given back: the
+copy is of the map left, which no revert can use now (a new map's game
+state starts over, and its first checkpoint takes them again); its write,
+if any, done first - the profile's save of it (savegame_h2.bin) included.
+The Heretic's (1 MB of slabs, user RAM or the C heap) were kept while The
+Armory was made. The table and the writer's thread stay */
+void game_state_checkpoint_copy_map_unloaded(
+	void)
+{
+	long slabs = game_state_copy.slab_count;
+
+	if (!game_state_writer.snapshot || !slabs)
+		return;
+	game_state_writer_wait();
+	pthread_mutex_lock(&game_state_writer.lock);
+	game_state_writer.snapshot_valid = FALSE;
+	game_state_copy_free();
+	pthread_mutex_unlock(&game_state_writer.lock);
+	platform_log("game state: the checkpoint copy's pieces (%ld KB) given back with the map", slabs * (GAME_STATE_COPY_SLAB / 1024));
+}
 #endif
 
 /* ---------- public code */
