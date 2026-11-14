@@ -189,6 +189,14 @@ void xgpu_texture_describe(DWORD format_word, DWORD size_word, struct xgpu_textu
 		description->depth = 1;
 }
 
+/* (the worker's per-draw tests of a texture's layout: describing the whole
+texture for its one flag was ~80 instructions a stage, ~1500 a frame at
+Zanzibar's gate view) */
+BOOL xgpu_texture_linear(DWORD format_word, DWORD size_word)
+{
+	return size_word ? TRUE : format_information((format_word & D3DFORMAT_FORMAT_MASK) >> D3DFORMAT_FORMAT_SHIFT).linear;
+}
+
 static unsigned long level_bytes(const struct xgpu_texture_description *description, unsigned long level)
 {
 	struct format_information information = format_information(description->format);

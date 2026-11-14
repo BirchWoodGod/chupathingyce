@@ -843,12 +843,14 @@ static char const h2_water_fragment_source_cube[] =
 	"	fragment_color = vec4(c, 1.0);\n"
 	"}\n";
 
-static float h2_water_env(char const *name, float fallback)
+/* (the water's tuning switches, read with HALO_ENV_ONCE: getenv walked the
+whole environment for each of 12 names at every water draw - two thirds of
+the water's game-thread cost at Zanzibar's gate view) */
+static float h2_water_env_value(char const *value, float fallback)
 {
-	char const *value = getenv(name);
-
 	return value ? (float)atof(value) : fallback;
 }
+#define h2_water_env(name, fallback) h2_water_env_value(HALO_ENV_ONCE(name), (fallback))
 
 /* whether the reflection map is a cube (the sky dome's), not a 2D map */
 static boolean h2_water_reflection_cube(struct shader_transparent_water_definition const *water)

@@ -45,6 +45,7 @@ take tag room, and a game of many looks keeps the first few.
 #include "models/model_animation_definitions.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "render_epoch.h" /* HALO_ENV_ONCE */
 #include "units/units.h"
 #include "game/game.h"
 #include "game/players.h"
@@ -1713,7 +1714,9 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 		drawn_colors[0] = drawn_colors[2];
 	/* (a test's colours: HALO_TEST_LOOK_COLORS="RRGGBB RRGGBB") */
 	{
-		char const *setting = getenv("HALO_TEST_LOOK_COLORS");
+		/* (read again only when the settings change: getenv walked the
+		environment every frame) */
+		char const *setting = HALO_ENV_ONCE("HALO_TEST_LOOK_COLORS");
 		unsigned long first, second;
 
 		if (setting && sscanf(setting, "%lx %lx", &first, &second) == 2)
