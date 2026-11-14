@@ -2218,17 +2218,13 @@ void const *collision_bsp_packed_lookup(void const *bsp3d)
 	return NULL;
 }
 
-/* (scenario.c, a structure BSP switch: the old BSP let go, before the next
-one is read) every packed and flattened copy let go - the level's BSPs' (a
-block each, 1955 KB for Cairo's BSP 0: kept through the level, all four
-slots filled by Cairo's BSP 4, while the switch's world read had 4 MB of
-user RAM - the dev Vita's Quality run, Nov 11) and the models' (their arena
-kept, filled again); the loaded BSP and the models are packed again as the
-tick first tests them, as after a new map. Nothing walks them now: the tick
-is in the switch or between ticks, the frame's render waited for */
-void collision_bsp_packed_structure_bsp_released(void)
+/* (the two below) every packed and flattened copy let go, under the lock
+taken once (the tick packing meanwhile: nothing let go, the next map's
+first packing frees them as before); arenas_too: the models' two arenas
+as well, as a map goes */
+static void packed_bsp_let_go(int arenas_too)
 {
-	unsigned long freed = 0;
+	unsigned long freed = 0, arenas = 0;
 	long index, level_copies = 0;
 
 	if (__atomic_exchange_n(&packed_bsp_lock, 1, __ATOMIC_ACQUIRE))
@@ -2254,10 +2250,57 @@ void collision_bsp_packed_structure_bsp_released(void)
 	packed_bsp_count = packed_bsp_nodes = 0;
 	flat_model_arena_used = 0;
 	flat_count = flat_surfaces = flat_bytes = flat_left_out = 0;
+	if (arenas_too)
+	{
+		if (packed_bsp_arena_allocation)
+		{
+			(free)(packed_bsp_arena_allocation);
+			arenas += PACKED_BSP_ARENA_NODES * sizeof(struct collision_bsp_packed_node) + 32;
+		}
+		packed_bsp_arena_allocation = NULL;
+		packed_bsp_arena = NULL;
+		if (flat_model_arena_allocation)
+		{
+			packed_memory_free(flat_model_arena_allocation, flat_model_arena_block);
+			arenas += FLAT_MODEL_ARENA_BYTES + 32;
+		}
+		flat_model_arena_allocation = NULL;
+		flat_model_arena_block = -1;
+		flat_model_arena = NULL;
+	}
 	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
-	if (level_copies)
+	if (arenas_too && (level_copies || arenas))
+		platform_log("collision: the packed and flat copies let go with the map (%ld level copies, %lu KB; the models' arenas, %lu KB)",
+			level_copies, freed / 1024, arenas / 1024);
+	else if (level_copies)
 		platform_log("collision: the structure bsps' packed and flat copies let go for the switch (%ld, %lu KB)", level_copies,
 			freed / 1024);
+}
+
+/* (scenario.c, a structure BSP switch: the old BSP let go, before the next
+one is read) every packed and flattened copy let go - the level's BSPs' (a
+block each, 1955 KB for Cairo's BSP 0: kept through the level, all four
+slots filled by Cairo's BSP 4, while the switch's world read had 4 MB of
+user RAM - the dev Vita's Quality run, Nov 11) and the models' (their arena
+kept, filled again); the loaded BSP and the models are packed again as the
+tick first tests them, as after a new map. Nothing walks them now: the tick
+is in the switch or between ticks, the frame's render waited for */
+void collision_bsp_packed_structure_bsp_released(void)
+{
+	packed_bsp_let_go(FALSE);
+}
+
+/* (scenario.c, a map unloaded: its tags about to go) as a switch, and the
+models' two arenas too - the packed nodes' (1 MB of the C heap) and the
+flat surfaces' (1.5 MB, user RAM on the Vita) - which a switch keeps for its
+next BSP. Before, all of it waited for the next map's first packing, after
+that map's make: a second Halo 2 multiplayer map in one launch was made with
+the last one's copies held (a Vita tester's Zanzibar after Turf; the dev
+Vita's 25-map chain stopped at the 8th, "out of memory by the gathers").
+Made again, the same, as the next map's tick first tests them */
+void collision_bsp_packed_map_unloaded(void)
+{
+	packed_bsp_let_go(TRUE);
 }
 
 int collision_bsp_packed_mode(void)
