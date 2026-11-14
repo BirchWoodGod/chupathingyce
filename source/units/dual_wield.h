@@ -61,6 +61,17 @@ void dual_wield_unit_update(long unit_index);
 until then dual_wield_unit_update has no unit to update (unit_update asks) */
 extern int dual_wield_units_ever;
 
+#ifndef DUAL_WIELD_C
+/* (perf/ce-floor-3) dual_wield_left_weapon's answer until a left weapon was
+ever given - every unit's entry NONE: NONE - without the call (~85 asks a
+tick in Halo CE's fights: unit updates, animation labels, weapon state) */
+static __inline__ long dual_wield_left_weapon_fast(long unit_index)
+{
+	return dual_wield_units_ever ? (dual_wield_left_weapon)(unit_index) : NONE;
+}
+#define dual_wield_left_weapon(unit_index) dual_wield_left_weapon_fast(unit_index)
+#endif
+
 /* (network_objects.c, a client) the unit's left weapon made the host's
 word on it: the weapon (NONE: none) attached without the rules */
 void dual_wield_network_set(long unit_index, long weapon_index);

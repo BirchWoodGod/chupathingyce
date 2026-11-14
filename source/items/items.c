@@ -620,7 +620,7 @@ boolean item_update(
 	profile_enter(item_update_section);
 #ifdef HALO_LINUX
 	/* (port: "@toss"'s trace, h2_item_physics.c: where the last tick left it) */
-	h2_item_physics_trace(item_index);
+	h2_item_physics_trace_fast(item_index);
 #endif
 
 	match_assert(

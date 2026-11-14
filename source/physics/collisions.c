@@ -261,13 +261,23 @@ void collision_vector_scope_suspend(
 /* (perf/ce-floor-3) HALO_COLLISION_LATE_CANDIDATE: collision_test_vector's
 table walk looks a candidate's header up after the table's type and the
 packed sphere passed it (0: first, as before) */
-static boolean collision_late_candidate_on(void)
-{
-	static int mode = -1;
-	static unsigned long seen;
+static int collision_late_candidate_mode = -1;
+static unsigned long collision_late_candidate_seen;
 
-	halo_native_switch("HALO_COLLISION_LATE_CANDIDATE", &mode, &seen);
-	return mode != 0;
+static __attribute__((noinline)) boolean collision_late_candidate_refresh(void)
+{
+	halo_native_switch("HALO_COLLISION_LATE_CANDIDATE", &collision_late_candidate_mode, &collision_late_candidate_seen);
+	return collision_late_candidate_mode != 0;
+}
+
+/* (its kept value inline while the settings are unchanged) */
+static __inline__ boolean collision_late_candidate_on(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+
+	if (__builtin_expect(collision_late_candidate_mode >= 0 && collision_late_candidate_seen == halo_settings_generation, 1))
+		return collision_late_candidate_mode != 0;
+	return collision_late_candidate_refresh();
 }
 
 /* the line in the scope: both ends inside its inner sphere */

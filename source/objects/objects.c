@@ -4849,9 +4849,13 @@ void object_compute_node_matrices(
 	{
 		extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count,
 			struct h2_render_nodes_compute *render_nodes);
+		extern boolean h2_cinematics_ever;
 
-		h2_cinematics_node_matrices(object_index, object_nodes,
-			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)), &render_nodes_compute);
+		/* (perf/ce-floor-3: the function's nothing-to-pose answer, until a
+		pose was ever taken - h2_cinematics.c) */
+		if (h2_cinematics_ever)
+			h2_cinematics_node_matrices(object_index, object_nodes,
+				(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)), &render_nodes_compute);
 	}
 	/* (perf/h2-render-nodes) the deferred subtrees' parents kept as the
 	tree made them, before any postprocess (h2_render_nodes.c) */
@@ -7138,27 +7142,47 @@ static boolean objects_remote_lod_active(void)
 	return active;
 }
 
-static boolean objects_remote_lod_skipped(
+static __attribute__((noinline)) void objects_remote_lod_refresh(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+	char const *setting = getenv("HALO_NET_REMOTE_LOD");
+
+	objects_remote_lod_settings_seen = halo_settings_generation;
+	objects_remote_lod_mode = !setting || !setting[0] || !strcmp(setting, "auto") ? _objects_remote_lod_large_games :
+		atoi(setting) != 0 ? _objects_remote_lod_always : _objects_remote_lod_never;
+}
+
+static __attribute__((noinline)) boolean objects_remote_lod_skipped_biped(
+	short absolute_index,
+	struct object_header_datum const *header);
+
+/* (perf/ce-floor-3) its first tests inline - the setting, a biped, the
+tick's half - (every object's update asks: ~230 calls a tick in Halo CE's
+b30 fight, each a call far away in the text); the rest, a biped's, the
+function below, as before */
+static __inline__ boolean objects_remote_lod_skipped(
 	short absolute_index,
 	struct object_header_datum const *header)
 {
 	extern volatile unsigned long halo_settings_generation;
-	struct unit_datum const *unit;
-	struct player_datum const *player;
 
 	if (objects_remote_lod_mode < 0 || objects_remote_lod_settings_seen != halo_settings_generation)
-	{
-		char const *setting = getenv("HALO_NET_REMOTE_LOD");
-
-		objects_remote_lod_settings_seen = halo_settings_generation;
-		objects_remote_lod_mode = !setting || !setting[0] || !strcmp(setting, "auto") ? _objects_remote_lod_large_games :
-			atoi(setting) != 0 ? _objects_remote_lod_always : _objects_remote_lod_never;
-	}
+		objects_remote_lod_refresh();
 	if (objects_remote_lod_mode == _objects_remote_lod_never || header->type != _object_type_biped ||
 		((absolute_index + game_time_get()) & 1) == 0)
 	{
 		return FALSE;
 	}
+	return objects_remote_lod_skipped_biped(absolute_index, header);
+}
+
+static __attribute__((noinline)) boolean objects_remote_lod_skipped_biped(
+	short absolute_index,
+	struct object_header_datum const *header)
+{
+	struct unit_datum const *unit;
+	struct player_datum const *player;
+
 	unit = (struct unit_datum const *)header->datum;
 	if (unit->unit.player_index == NONE ||
 		unit->object.parent_object_index != NONE ||

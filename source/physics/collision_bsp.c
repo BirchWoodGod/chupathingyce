@@ -1479,24 +1479,35 @@ static void packed_memory_free(void *memory, int uid)
 
 extern int halo_line_ab_off;
 
-static int packed_bsp_mode(void)
+/* (perf/ce-floor-3: the kept value read inline, as collision_flat_mode) */
+static unsigned long packed_bsp_mode_seen = ~0UL;
+static int packed_bsp_mode_value = -1;
+
+static __attribute__((noinline)) int packed_bsp_mode_refresh(void)
 {
-	if ((halo_line_ab_off & 1) && halo_epoch_mutator_alone_inline())
-		return 0;
 	/* (read again at each "@set": a run's A/B, the same fight both ways) */
 	extern volatile unsigned long halo_settings_generation;
-	static unsigned long seen = ~0UL;
-	static int mode = -1;
 
-	if (mode < 0 || seen != halo_settings_generation)
+	if (packed_bsp_mode_value < 0 || packed_bsp_mode_seen != halo_settings_generation)
 	{
-		seen = halo_settings_generation;
+		packed_bsp_mode_seen = halo_settings_generation;
 		const char *setting = getenv("HALO_PACKED_BSP");
 		const char *check = getenv("HALO_PACKED_BSP_CHECK");
 
-		mode = setting && atoi(setting) == 0 ? 0 : (check && atoi(check) ? 2 : 1);
+		packed_bsp_mode_value = setting && atoi(setting) == 0 ? 0 : (check && atoi(check) ? 2 : 1);
 	}
-	return mode;
+	return packed_bsp_mode_value;
+}
+
+static __inline__ int packed_bsp_mode(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+
+	if ((halo_line_ab_off & 1) && halo_epoch_mutator_alone_inline())
+		return 0;
+	if (__builtin_expect(packed_bsp_mode_value >= 0 && packed_bsp_mode_seen == halo_settings_generation, 1))
+		return packed_bsp_mode_value;
+	return packed_bsp_mode_refresh();
 }
 
 /* (perf/cairo-30fps-2) a model's bsp's bound for lines: a line can stop
@@ -1677,13 +1688,25 @@ tag's blocks, 1 the flat surfaces and the pill walks on the packed nodes, 2
 both, compared; HALO_NATIVE_TICK=0 off) */
 #include "native_switch.h"
 
-static int collision_flat_mode(void)
-{
-	static int mode = -1;
-	static unsigned long seen;
+/* (perf/ce-floor-3) the switch's kept value read inline while the settings
+are unchanged (~1.3k asks a tick from the line tests: each a call far away
+in the text, a cold line on the Cortex-A9); a change read as before */
+static int collision_flat_mode_value = -1;
+static unsigned long collision_flat_mode_seen;
 
-	halo_native_switch("HALO_COLLISION_FLAT", &mode, &seen);
-	return mode;
+static __attribute__((noinline)) int collision_flat_mode_refresh(void)
+{
+	halo_native_switch("HALO_COLLISION_FLAT", &collision_flat_mode_value, &collision_flat_mode_seen);
+	return collision_flat_mode_value;
+}
+
+static __inline__ int collision_flat_mode(void)
+{
+	extern volatile unsigned long halo_settings_generation;
+
+	if (__builtin_expect(collision_flat_mode_value >= 0 && collision_flat_mode_seen == halo_settings_generation, 1))
+		return collision_flat_mode_value;
+	return collision_flat_mode_refresh();
 }
 
 /* a surface's ring of edges (from the map) walked as the surface tests
@@ -1810,7 +1833,7 @@ static boolean collision_flat_surfaces_make(
 
 /* the flat surfaces of a packed bsp (looked up, never made: after
 collision_bsp_packed_nodes), NULL when it has none or the switch is off */
-static struct collision_flat_surfaces const *collision_bsp_flat_lookup(
+static __attribute__((noinline)) struct collision_flat_surfaces const *collision_bsp_flat_lookup_slow(
 	struct collision_bsp const *bsp)
 {
 	unsigned long slot, probe;
@@ -1842,8 +1865,35 @@ static struct collision_flat_surfaces const *collision_bsp_flat_lookup(
 	return NULL;
 }
 
+/* (perf/ce-floor-3: its usual answer inline - a bsp kept in its first slot -
+as collision_bsp_packed_nodes; anything else the function above) */
+static __inline__ struct collision_flat_surfaces const *collision_bsp_flat_lookup(
+	struct collision_bsp const *bsp)
+{
+	unsigned long slot;
+
+	if (!bsp || !collision_flat_mode() ||
+		__atomic_load_n(&packed_bsp_generation, __ATOMIC_ACQUIRE) != halo_map_generation)
+	{
+		return NULL;
+	}
+	slot = packed_bsp_slot(bsp);
+	if (__builtin_expect(__atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE) == bsp, 1))
+	{
+		if (packed_bsp_slots[slot].flat.records && packed_bsp_slots[slot].nodes &&
+			packed_bsp_slots[slot].nodes_address == bsp->bsp3d.nodes.address &&
+			packed_bsp_slots[slot].node_count == bsp->bsp3d.nodes.count &&
+			packed_bsp_slots[slot].flat.surface_count == bsp->surfaces.count)
+		{
+			return &packed_bsp_slots[slot].flat;
+		}
+		return NULL;
+	}
+	return collision_bsp_flat_lookup_slow(bsp);
+}
+
 /* the packed nodes of the bsp, NULL when it has none (yet) */
-static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
+static __attribute__((noinline)) struct collision_bsp_packed_node const *collision_bsp_packed_nodes_slow(
 	struct collision_bsp const *bsp)
 {
 	unsigned long slot, probe;
@@ -2046,6 +2096,37 @@ static struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
 	__atomic_store_n(&packed_bsp_slots[slot].bsp, bsp, __ATOMIC_RELEASE);
 	__atomic_store_n(&packed_bsp_lock, 0, __ATOMIC_RELEASE);
 	return nodes;
+}
+
+/* (perf/ce-floor-3) the usual answer inline: a bsp kept in its first slot
+(the probe's first step) answered as collision_bsp_packed_nodes_slow
+answers it; anything else (another slot, none yet, a new map) that function,
+which asks again from the start. Every line test asks (~1.1k a tick in Halo
+CE's fights): the call into the 1.7 KB function that also makes the nodes
+was a cold line each time */
+static __inline__ struct collision_bsp_packed_node const *collision_bsp_packed_nodes(
+	struct collision_bsp const *bsp)
+{
+	long node_count;
+
+	if (!bsp || (node_count = bsp->bsp3d.nodes.count) < PACKED_BSP_MINIMUM_NODES || !packed_bsp_mode())
+		return NULL;
+	if (__builtin_expect(__atomic_load_n(&packed_bsp_generation, __ATOMIC_ACQUIRE) == halo_map_generation, 1))
+	{
+		unsigned long slot = packed_bsp_slot(bsp);
+
+		if (__builtin_expect(__atomic_load_n(&packed_bsp_slots[slot].bsp, __ATOMIC_ACQUIRE) == bsp, 1))
+		{
+			if (packed_bsp_slots[slot].nodes_address == bsp->bsp3d.nodes.address &&
+				packed_bsp_slots[slot].node_count == node_count &&
+				packed_bsp_slots[slot].planes_address == bsp->bsp3d.planes.address)
+			{
+				return packed_bsp_slots[slot].nodes;
+			}
+			return NULL;
+		}
+	}
+	return collision_bsp_packed_nodes_slow(bsp);
 }
 
 /* (perf/cairo-30fps-2) a model's bsp's sphere outside which no line stops
