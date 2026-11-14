@@ -423,6 +423,16 @@ void scenario_unload(
 		0xA4,
 		!bink_playback_active());
 
+#ifdef HALO_LINUX
+	{
+		/* (port: the map's packed and flat collision copies and their
+		arenas let go with it, before the next map is made - not at that
+		map's first collision test: collision_bsp.c) */
+		void collision_bsp_packed_map_unloaded(void);
+
+		collision_bsp_packed_map_unloaded();
+	}
+#endif
 	scenario_tags_unload();
 	global_scenario_index = NONE;
 #ifdef HALO_LINUX
