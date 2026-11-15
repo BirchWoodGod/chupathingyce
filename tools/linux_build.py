@@ -837,6 +837,27 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                                                 "-lm"])},
             )
 
+            # (port) the Halo 3 census (tools/h3_census.c): what an MCC Halo 3
+            # map costs, read with the game's reader (h3_cache.c) and the
+            # port's zlib; built with the game's flags, as it calls the reader
+            # as the game does
+            census_tool = Path("tools/h3_census.c")
+            census_object = obj_dir / census_tool.with_suffix(".o")
+            n.build(
+                outputs=census_object,
+                rule="linux_cc",
+                inputs=census_tool,
+                implicit=[semantics_header],
+                variables={"cflags": " ".join([game_cflags, f"-iquote {game_dir}", f"-I{ZLIB_DIR}", *ZLIB_DEFINES])},
+            )
+            n.build(
+                outputs=validator.parent / "h3_census",
+                rule="linux_tool_link",
+                inputs=[census_object, obj_dir / (game_dir / "h3_cache.o"),
+                        *(obj_dir / (ZLIB_DIR / name).with_suffix(".o") for name in ZLIB_SOURCES)],
+                variables={"ldflags": " ".join(["--target=i686-linux-gnu", "-m32", "-no-pie", "-g", *extra_ldflags])},
+            )
+
     # Profile-guided optimisation: with the committed profile, or with
     # --pgo=train one that an instrumented build records while playing
     # (tools/pgo_train.py). A profile is trained once: code changed since
