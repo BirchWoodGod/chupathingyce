@@ -86,6 +86,12 @@ lighting averaged into a small patch of its own, the rest neutral.
 #undef realloc
 #undef calloc
 
+/* (h3up: the Vita tier - what a Halo 3 level's make allocates is the
+builder's own heap's, user RAM outside newlib's 48 MB C heap, as Halo 2's
+make's: h2_build_heap.h; the desktop's PC tier as before) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H3_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
@@ -11667,7 +11673,10 @@ H3_ALIGN boolean h3_level_direct_make(char const *name, unsigned char *tags, uns
 	direct.made = FALSE;
 	pthread_mutex_unlock(&direct.lock);
 	memset(&result, 0, sizeof(result));
+	h2_build_heap_begin();
+	h2_build_heap_unit("the Halo 3 level");
 	ok = direct_make_run(direct.maps_directory, name, tags, room, made_header, &result);
+	h2_build_heap_end();
 	pthread_mutex_lock(&direct.lock);
 	if (!ok)
 	{

@@ -46,6 +46,12 @@ tag fields 0): they are opened for their pages only.
 #undef realloc
 #undef calloc
 
+/* (h3up: the Vita tier - what a Halo 3 level's make allocates is the
+builder's own heap's, user RAM outside newlib's 48 MB C heap, as Halo 2's
+make's: h2_build_heap.h; the desktop's PC tier as before) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H3_ALIGN __attribute__((force_align_arg_pointer))
 
 /* ---------- constants */
