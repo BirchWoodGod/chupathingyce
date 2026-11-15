@@ -603,11 +603,11 @@ static boolean halo3_multiplayer_map(
 	struct map_loader_entry entry;
 
 	if (!h3_level_direct_enabled() || !name || !name[0] ||
-		csstrlen(cache_files_map_directory()) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
+		csstrlen(h3_maps_directory_of(name)) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
 	{
 		return FALSE;
 	}
-	csprintf(path, "%s%s.map", cache_files_map_directory(), name);
+	csprintf(path, "%s%s.map", h3_maps_directory_of(name), name);
 	if (map_format_of_file(path) != _map_format_halo3_mcc || !map_loader_for_file(path, &entry))
 	{
 		return FALSE;
@@ -628,9 +628,9 @@ static void halo3_display_name(
 	FILE *file;
 	short index;
 
-	if (csstrlen(cache_files_map_directory()) + csstrlen(name) + 14 > MAXIMUM_FILENAME_LENGTH)
+	if (csstrlen(h3_maps_directory_of(name)) + csstrlen(name) + 14 > MAXIMUM_FILENAME_LENGTH)
 		return;
-	csprintf(path, "%sinfo\\%s.mapinfo", cache_files_map_directory(), name);
+	csprintf(path, "%sinfo\\%s.mapinfo", h3_maps_directory_of(name), name);
 	file = fopen(path, "rb");
 	if (!file)
 		return;
@@ -1419,6 +1419,38 @@ static void custom_edition_maps_look_for(
 							description_listed ? description_date : NULL);
 					}
 				}
+			} while (FindNextFileA(find, &data));
+			CloseHandle(find);
+		}
+	}
+	/* (h3up: Halo 3's own folder's multiplayer maps, h3_level.h's
+	H3_MAPS_FOLDER - with HALO_H3_LEVELS on alone; listed as Halo 3's:
+	custom_edition_map_add's halo3_multiplayer_map. Its shared.map and
+	campaign.map hold no scenario: halo3_multiplayer_map says no) */
+	if (h3_level_direct_enabled())
+	{
+		WIN32_FIND_DATAA data;
+		HANDLE find = FindFirstFileA(H3_MAPS_FOLDER "*.map", &data);
+
+		if (find != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				char *dot = strrchr(data.cFileName, '.');
+				struct file_last_modification_date map_date;
+
+				if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !dot || dot == data.cFileName ||
+					dot - data.cFileName > MAXIMUM_FILENAME_LENGTH)
+				{
+					continue;
+				}
+				csmemcpy(name, data.cFileName, (size_t)(dot - data.cFileName));
+				name[dot - data.cFileName] = 0;
+				if (!csstrcasecmp(name, "shared") || !csstrcasecmp(name, "campaign"))
+					continue;
+				csmemset(&map_date, 0, sizeof(map_date));
+				csmemcpy(map_date.data, &data.ftLastWriteTime, MIN(sizeof(map_date.data), sizeof(data.ftLastWriteTime)));
+				custom_edition_map_add(name, "map", &map_date, FALSE, NULL);
 			} while (FindNextFileA(find, &data));
 			CloseHandle(find);
 		}

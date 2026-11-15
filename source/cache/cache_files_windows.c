@@ -2780,6 +2780,13 @@ static void cache_file_get_map_path(
 		has Halo 2's maps) */
 		char const *h2_maps_directory_of(char const *name);
 		char const *directory = h2_maps_directory_of(map_name);
+		/* (h3up: Halo 3's own folder the same way, with HALO_H3_LEVELS on
+		alone - h3_level.h's H3_MAPS_FOLDER) */
+		boolean h3_level_direct_enabled(void);
+		char const *h3_maps_directory_of(char const *name);
+
+		if (h3_level_direct_enabled() && h3_maps_directory_of(map_name) != cache_files_map_directory())
+			directory = h3_maps_directory_of(map_name);
 
 		snprintf(file, sizeof(file), "%s%s.map", directory, map_name);
 		format = map_format_of_file(file);

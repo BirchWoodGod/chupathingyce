@@ -597,6 +597,26 @@ H3_ALIGN static boolean buffer_find(struct h3_resource const *r, short vertex_bu
 }
 
 /* a bitmap's requests: what it takes */
+/* (h3up) the largest side a made map keeps: the level's textures' rule
+(h3_level.c, HALO_H3_MAXIMUM_TEXTURE: 1024 on PC, the Vita's texture cache
+256) - the sandbox's weapon, vehicle and arms maps are made as A8R8G8B8
+with their mips, so at 1024 a side a Halo 3 level's sandbox kept 133 MB of
+pixels (Guardian), more than the Vita's whole user memory allows beside the
+make. A measured Vita fallback, the real fix named: keep the maps' own DXT
+blocks (or DXT-compress the made ones) and stream the top mips (M-V2) */
+H3_ALIGN static unsigned long base_side_limit(void)
+{
+	char const *setting = getenv("HALO_H3_MAXIMUM_TEXTURE");
+	unsigned long limit;
+
+#ifdef HALO_VITA
+	limit = setting ? (unsigned long)atol(setting) : 256;
+#else
+	limit = setting ? (unsigned long)atol(setting) : MAXIMUM_BASE_SIDE;
+#endif
+	return limit < 4 ? 4 : limit > MAXIMUM_BASE_SIDE ? MAXIMUM_BASE_SIDE : limit;
+}
+
 H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned long limit, struct image_wanted *image,
 	struct h3_page_request *requests, long *request_count, long *resource_kept, struct h3_resource *resources, long maximum)
 {
@@ -2169,7 +2189,7 @@ H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, 
 							material_images[m][texture] = (short)k;
 					}
 					if (material_images[m][texture] == NONE && image_count < H3_SPARTAN_MAXIMUM_BITMAPS &&
-						request_count + 2 <= MAXIMUM_REQUESTS && image_plan(cache, wanted_tag, MAXIMUM_BASE_SIDE, &images[image_count],
+						request_count + 2 <= MAXIMUM_REQUESTS && image_plan(cache, wanted_tag, base_side_limit(), &images[image_count],
 							requests, &request_count, &image_resource_count, image_resources, H3_SPARTAN_MAXIMUM_BITMAPS))
 					{
 						material_images[m][texture] = (short)image_count++;

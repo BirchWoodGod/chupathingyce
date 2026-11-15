@@ -63,6 +63,16 @@ struct h3_level_build_result
 
 /* whether Halo 3 maps are played (HALO_H3_LEVELS=1; PC only) */
 boolean h3_level_direct_enabled(void);
+
+/* (h3up) Halo 3's own folder, as Halo 2's (h2_level.h's H2_MAPS_FOLDER): the
+player's MCC Halo 3 maps with their shared.map and info\ - Halo 2's MCC maps
+have a shared.map of their own, so the two games' maps cannot share the maps
+folder. The maps folder is looked at when a map is not here (a desktop set up
+before). Looked at only with HALO_H3_LEVELS on */
+#define H3_MAPS_FOLDER "d:\\halo3\\maps\\"
+/* the folder Halo 3's map `name` is in: H3_MAPS_FOLDER if it is there, else
+the maps folder */
+char const *h3_maps_directory_of(char const *name);
 /* (map_loaders.c's resolve) the level maps_directory/name.map named, to be
 made as it loads: its header made for the loader's slot, path (path_size)
 the MCC map's own; FALSE and why if it cannot be */

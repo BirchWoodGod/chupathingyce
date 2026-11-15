@@ -56,7 +56,6 @@ slice times its intensity for the clusters, each instance's per-vertex
 lighting averaged into a small patch of its own, the rest neutral.
 */
 
-#ifndef HALO_VITA
 
 /* ---------- headers */
 
@@ -11431,6 +11430,21 @@ boolean h3_level_direct_enabled(void)
 	return setting && setting[0] && strcmp(setting, "0");
 }
 
+char const *h3_maps_directory_of(char const *name)
+{
+	char const *cache_files_map_directory(void);
+	char path[512];
+	FILE *file;
+
+	if (name && name[0] && snprintf(path, sizeof(path), "%s%s.map", H3_MAPS_FOLDER, name) < (int)sizeof(path) &&
+		(file = fopen(path, "rb")) != NULL)
+	{
+		fclose(file);
+		return H3_MAPS_FOLDER;
+	}
+	return cache_files_map_directory();
+}
+
 H3_ALIGN static boolean direct_file_exists(char const *path)
 {
 	FILE *file = fopen(path, "rb");
@@ -11739,32 +11753,4 @@ boolean h3_level_direct_loaded(void)
 	return direct.made;
 }
 
-#else /* HALO_VITA */
-
-/* (the Vita: no Halo 3 level yet - M-V3) */
-#include "h3_level.h"
-
-boolean h3_level_direct_enabled(void) { return FALSE; }
-boolean h3_level_direct_prepare(char const *maps_directory, char const *name, char *path, long path_size, char *why,
-	long why_size)
-{
-	(void)maps_directory; (void)name; (void)path; (void)path_size; (void)why; (void)why_size;
-	return FALSE;
-}
-boolean h3_level_direct_header(char const *name, void *header) { (void)name; (void)header; return FALSE; }
-boolean h3_level_direct_make(char const *name, unsigned char *tags, unsigned long room, void *header, char *why,
-	long why_size)
-{
-	(void)name; (void)tags; (void)room; (void)header; (void)why; (void)why_size;
-	return FALSE;
-}
-boolean h3_level_direct_read(unsigned long offset, unsigned long size, void *buffer)
-{
-	(void)offset; (void)size; (void)buffer;
-	return FALSE;
-}
-void h3_level_direct_unload_named(char const *name) { (void)name; }
-boolean h3_level_direct_loaded(void) { return FALSE; }
-
-#endif /* HALO_VITA */
 
