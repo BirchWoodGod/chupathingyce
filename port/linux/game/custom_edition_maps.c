@@ -69,6 +69,7 @@ in lines of about 20 characters.
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
 #include "h2_level.h"
+#include "h3_level.h"
 #include "map_checks.h"
 #include "crossplay_maps.h"
 #include "network_game_record.h"
@@ -178,6 +179,11 @@ struct custom_edition_map
 	MCC or Xbox file), which its loader makes playable here (map_loaders.c):
 	listed under its title, never shared */
 	boolean halo2;
+	/* (port, h3/direct-level) a Halo 3 multiplayer map (the player's own MCC
+	file, HALO_H3_LEVELS: h3_level.h), listed under its MCC title, after the
+	other games' multiplayer maps - the ElDewrito lobby's HALO 3 game, never
+	the classic level list's -, never shared */
+	boolean halo3;
 	/* (port) one of MCC's own maps (mcc_content.h): its stock map's picture
 	frame, -1 for none */
 	boolean mcc;
@@ -232,6 +238,7 @@ struct remembered_map_file
 	boolean multiplayer;
 	boolean campaign;
 	boolean halo2;
+	boolean halo3;
 	/* its description file's text, as read when it was last written */
 	boolean description_known;
 	struct file_last_modification_date description_date;
@@ -503,6 +510,10 @@ described:
 	{
 		ustrncpy(map->description, TW(L"Halo 2 map,\r\nmade from your\r\nown Halo 2 files"), MAXIMUM_DESCRIPTION_LENGTH);
 	}
+	else if (!length && map->halo3)
+	{
+		ustrncpy(map->description, TW(L"Halo 3 map,\r\nplayed from your\r\nown Halo 3 files"), MAXIMUM_DESCRIPTION_LENGTH);
+	}
 	else if (!length && map->xbox_cache)
 	{
 		ustrncpy(map->description, TW(L"Custom map"), MAXIMUM_DESCRIPTION_LENGTH);
@@ -580,6 +591,63 @@ static boolean halo2_multiplayer_map(
 		return FALSE;
 	}
 	return strstr(entry.scenario, "\\multi\\") != NULL || strstr(entry.scenario, "/multi/") != NULL;
+}
+
+/* (port, h3/direct-level) whether the maps folder's name.map is a Halo 3
+multiplayer map - MCC's, a scenario under levels\multi\ or levels\dlc\ -
+played as a direct level (h3_level.h), HALO_H3_LEVELS on */
+static boolean halo3_multiplayer_map(
+	char const *name)
+{
+	char path[MAXIMUM_FILENAME_LENGTH + 1];
+	struct map_loader_entry entry;
+
+	if (!h3_level_direct_enabled() || !name || !name[0] ||
+		csstrlen(cache_files_map_directory()) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
+	{
+		return FALSE;
+	}
+	csprintf(path, "%s%s.map", cache_files_map_directory(), name);
+	if (map_format_of_file(path) != _map_format_halo3_mcc || !map_loader_for_file(path, &entry))
+	{
+		return FALSE;
+	}
+	return strstr(entry.scenario, "\\multi\\") != NULL || strstr(entry.scenario, "\\dlc\\") != NULL;
+}
+
+/* (port) a Halo 3 map's title: MCC's own, its English name in the player's
+info\<name>.mapinfo beside the maps (MCC's halo3\maps\info: the name at
+0x44, UTF-16 big-endian, 32 characters - a "$" name is a string id of the
+game's, not a title: the file's name then) */
+static void halo3_display_name(
+	char const *name,
+	wchar_t *display_name)
+{
+	char path[MAXIMUM_FILENAME_LENGTH + 1];
+	unsigned char bytes[0x40];
+	FILE *file;
+	short index;
+
+	if (csstrlen(cache_files_map_directory()) + csstrlen(name) + 14 > MAXIMUM_FILENAME_LENGTH)
+		return;
+	csprintf(path, "%sinfo\\%s.mapinfo", cache_files_map_directory(), name);
+	file = fopen(path, "rb");
+	if (!file)
+		return;
+	if (fseek(file, 0x44, SEEK_SET) == 0 && fread(bytes, 1, sizeof(bytes), file) == sizeof(bytes) && (bytes[0] || bytes[1]) &&
+		!(bytes[0] == 0 && bytes[1] == '$'))
+	{
+		for (index = 0; index < MAXIMUM_DISPLAY_NAME_LENGTH && index < 32; index++)
+		{
+			wchar_t c = (wchar_t)((bytes[2 * index] << 8) | bytes[2 * index + 1]);
+
+			display_name[index] = c;
+			if (!c)
+				break;
+		}
+		display_name[MIN(index, MAXIMUM_DISPLAY_NAME_LENGTH)] = 0;
+	}
+	fclose(file);
 }
 
 /* (port) whether the Halo 2 folder's map `name`, written at `date`, is a
@@ -699,6 +767,7 @@ static void custom_edition_map_add(
 	boolean multiplayer;
 	boolean campaign = FALSE;
 	boolean halo2 = FALSE;
+	boolean halo3 = FALSE;
 
 	if (csstrcasecmp(extension, "map") && csstrcasecmp(extension, "yelo"))
 	{
@@ -750,6 +819,7 @@ static void custom_edition_map_add(
 		multiplayer = remembered->multiplayer;
 		campaign = remembered->campaign;
 		halo2 = remembered->halo2;
+		halo3 = remembered->halo3;
 	}
 	else
 	{
@@ -764,7 +834,11 @@ static void custom_edition_map_add(
 		/* (port: a Halo 2 multiplayer map, the player's own MCC or Xbox file,
 		which h2_level.c converts as it loads: halo2_multiplayer_map) */
 		halo2 = !xbox_cache && !multiplayer && !campaign && !csstrcasecmp(extension, "map") && halo2_multiplayer_map(name);
-		multiplayer = multiplayer || halo2;
+		/* (port: a Halo 3 multiplayer map, the player's own MCC file,
+		played as a direct level: halo3_multiplayer_map) */
+		halo3 = !xbox_cache && !multiplayer && !campaign && !halo2 && !csstrcasecmp(extension, "map") &&
+			halo3_multiplayer_map(name);
+		multiplayer = multiplayer || halo2 || halo3;
 		if (date)
 		{
 			remembered = &remembered_map_files[next_remembered_map_file];
@@ -778,6 +852,7 @@ static void custom_edition_map_add(
 			remembered->multiplayer = multiplayer;
 			remembered->campaign = campaign;
 			remembered->halo2 = halo2;
+			remembered->halo3 = halo3;
 		}
 	}
 	if (!xbox_cache && !multiplayer && !campaign)
@@ -809,6 +884,7 @@ static void custom_edition_map_add(
 	map->xbox_renamed = xbox_renamed;
 	map->campaign = campaign;
 	map->halo2 = halo2;
+	map->halo3 = halo3;
 	csstrcpy(map->name, name);
 	if (campaign)
 	{
@@ -822,6 +898,10 @@ static void custom_edition_map_add(
 	if (halo2)
 	{
 		halo2_display_name(name, map->display_name);
+	}
+	if (halo3)
+	{
+		halo3_display_name(name, map->display_name);
 	}
 	custom_edition_map_description_read(map, remembered, description_listed, description_date);
 
@@ -840,6 +920,12 @@ static int custom_edition_map_compare(
 	if (first_map->campaign != second_map->campaign)
 	{
 		return first_map->campaign ? 1 : -1;
+	}
+	/* (port: Halo 3's multiplayer maps after every other - the classic
+	level list ends before them, custom_edition_maps_halo3_count) */
+	if (!first_map->campaign && first_map->halo3 != second_map->halo3)
+	{
+		return first_map->halo3 ? 1 : -1;
 	}
 	/* (port: MCC's own multiplayer maps first, in their order) */
 	if (!first_map->campaign && first_map->mcc != second_map->mcc)
@@ -1631,6 +1717,22 @@ short custom_edition_maps_level_display_index(
 		level_index;
 }
 
+/* (port, h3/direct-level) how many of the level list's multiplayer maps are
+Halo 3's: its last (custom_edition_map_compare) - the classic level list
+ends before them (ui_widget_event_handler_functions.c) */
+short custom_edition_maps_halo3_count(
+	void)
+{
+	struct custom_edition_maps_globals *globals = &custom_edition_maps_globals;
+	short map_index, count = 0;
+
+	for (map_index = 0; map_index < globals->multiplayer_count; map_index++)
+	{
+		count += globals->maps[map_index].halo3 ? 1 : 0;
+	}
+	return count;
+}
+
 short custom_edition_maps_level_kind(
 	short level_index)
 {
@@ -1646,6 +1748,10 @@ short custom_edition_maps_level_kind(
 	if (map->halo2)
 	{
 		return _custom_edition_maps_kind_halo2;
+	}
+	if (map->halo3)
+	{
+		return _custom_edition_maps_kind_halo3;
 	}
 	if (map->mod)
 	{
@@ -1986,6 +2092,15 @@ boolean custom_edition_maps_h2_level(
 	char const *level_name)
 {
 	return level_name && halo2_level_map(tag_name_strip_path(level_name));
+}
+
+/* (port, h3/sandbox-on-maps) whether a level name (a scenario tag's name,
+h3\riverworld, or a map's) is a Halo 3 multiplayer map played as a direct
+level (player_looks.c: the Halo 3 Spartan by default on it) */
+boolean custom_edition_maps_h3_level(
+	char const *level_name)
+{
+	return level_name && halo3_multiplayer_map(tag_name_strip_path(level_name));
 }
 
 boolean custom_edition_maps_h2_level_differs(
@@ -2393,7 +2508,8 @@ boolean custom_edition_maps_shareable(
 		(custom_edition_maps_display_index(level_name) == NONE ||
 			(!custom_edition_map_get(custom_edition_maps_display_index(level_name))->mod &&
 				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->xbox_renamed &&
-				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->halo2)) &&
+				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->halo2 &&
+				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->halo3)) &&
 		!custom_edition_map_disabled(name) &&
 		custom_edition_maps_display_index(level_name) != NONE;
 }

@@ -7390,9 +7390,10 @@ long game_engine_remap_vehicle(
 	}
 #endif
 	/* port: a Halo 2 level's, every one it places
-	(game_engine_vehicle_placement_allowed) */
+	(game_engine_vehicle_placement_allowed); a Halo 3 level's too (h3_level.c:
+	its vehicles are Halo 3's own, none of the kit globals' three) */
 	if (game_engine && global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
-		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+		(!strncmp(tag_get_name(global_scenario_index), "h2\\", 3) || !strncmp(tag_get_name(global_scenario_index), "h3\\", 3)))
 	{
 		return result;
 	}

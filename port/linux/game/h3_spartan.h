@@ -28,6 +28,7 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 #include "h2_animation.h"
 
 struct h3_cache_read_control;
+struct h3_cache;
 
 /* ---------- constants */
 
@@ -239,6 +240,20 @@ struct h3_spartan *h3_spartan_read(
 
 void h3_spartan_free(
 	struct h3_spartan *spartan);
+
+/* any Halo 3 render model (the 'mode' tag at mode_tag of an open cache) read
+on its own skeleton - its nodes as the model holds them, in its order, so a
+part's node indices are the model's own -: a weapon's, the first-person
+arms' (h3_weapons.c). look names a region's permutation ("region=permutation",
+NULL: each region's "base", else its first with a mesh); no idle, no hands.
+NULL and why if it cannot be. The cache stays the caller's */
+struct h3_spartan *h3_model_read(
+	struct h3_cache *cache,
+	long mode_tag,
+	char const *look,
+	struct h3_cache_read_control const *control,
+	char *why,
+	long why_size);
 
 /* every region's permutations, written to the log (h3_spartan_command) */
 void h3_spartan_log_permutations(

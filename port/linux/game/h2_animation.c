@@ -30,6 +30,7 @@ Variants (Halo 2's next variant sibling) are this engine's permutations.
 #include "h2_cache.h"
 #include "h2_caps.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,21 +54,29 @@ void platform_log(char const *format, ...);
 
 /* ---------- constants */
 
+/* Halo 2's jmad (MCC): where its blocks and an animation entry's fields are
+(h2_animation.h's struct h2_graph_layout; Halo 3's is h3_animation.c's) */
+static struct h2_graph_layout const h2_layout =
+{
+	0x0C, 0x20,             /* nodes */
+	0x24, 0x1C,             /* blend screens */
+	0x2C, 0x60,             /* animations */
+	0x34, 0x14,             /* modes */
+	0x14,                   /* a class */
+	0x34, 0x0C, 0x14,       /* a type: its overlays, its deaths and damage */
+	0x0C, 0x08,             /* a damage entry, a direction */
+	0x4C, 0x20,             /* inheritance */
+	/* an animation entry: type, frame info type, blend screen, frames, weight,
+	loop frame, next variant, frame events block */
+	0x10, 0x11, 0x12, 0x14, 0x1C, 0x20, 0x24, 0x40,
+	FALSE,
+};
+
+/* a graph's layout (its source's) */
+#define LAYOUT(graph) ((graph)->source.layout)
+
 enum
 {
-	/* Halo 2's jmad (MCC) */
-	JMAD_NODES = 0x0C,
-	JMAD_NODE_SIZE = 0x20,
-	JMAD_BLEND_SCREENS = 0x24,
-	JMAD_BLEND_SCREEN_SIZE = 0x1C,
-	JMAD_ANIMATIONS = 0x2C,
-	JMAD_ANIMATION_SIZE = 0x60,
-	JMAD_MODES = 0x34,
-	JMAD_INHERITANCE = 0x4C,
-	JMAD_INHERITANCE_SIZE = 0x20,
-	MODE_SIZE = 0x14,
-	CLASS_SIZE = 0x14,
-	TYPE_SIZE = 0x34,
 	MAXIMUM_INHERITED = 4,
 	MAXIMUM_ANIMATION_BYTES = 1024 * 1024,
 	MAXIMUM_FRAMES = 2048,
@@ -199,7 +208,8 @@ struct ce_seat
 
 struct h2_graph
 {
-	struct h2_cache *cache;
+	struct h2_cache *cache;     /* (a Halo 2 source's: its context) */
+	struct h2_graph_source source;
 	short graph_count;
 	struct jmad graphs[1 + MAXIMUM_INHERITED];
 	short node_count;
@@ -250,6 +260,124 @@ struct decoded
 	window_first; 0 and 0: all of them) */
 	short window_first, window_count;
 };
+
+/* ---------- private code: the source's reads */
+
+H2_ALIGN static boolean src_block(struct h2_graph const *graph, unsigned long address, unsigned long element_size, long *count,
+	unsigned long *elements)
+{
+	return graph->source.block(graph->source.context, address, element_size, count, elements);
+}
+
+H2_ALIGN static void const *src_at(struct h2_graph const *graph, unsigned long address, unsigned long size)
+{
+	return graph->source.at(graph->source.context, address, size);
+}
+
+H2_ALIGN static unsigned long src_read32(struct h2_graph const *graph, unsigned long address)
+{
+	unsigned char const *p = src_at(graph, address, 4);
+
+	return p ? (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24) : 0;
+}
+
+H2_ALIGN static long src_reference(struct h2_graph const *graph, unsigned long address)
+{
+	return graph->source.reference(graph->source.context, address);
+}
+
+H2_ALIGN static char const *src_tag_name(struct h2_graph const *graph, long tag)
+{
+	char const *name = graph->source.tag_name(graph->source.context, tag);
+
+	return name ? name : "";
+}
+
+H2_ALIGN static boolean src_tag_get(struct h2_graph const *graph, long tag, struct h2_cache_tag *out)
+{
+	return (graph->source.tag_get)(graph->source.context, tag, &out->group_tag, &out->address);
+}
+
+/* Halo 2's own source: an h2_cache */
+H2_ALIGN static boolean h2_source_tag_get(void *context, long tag, unsigned long *group_tag, unsigned long *address)
+{
+	struct h2_cache_tag t;
+
+	if (!h2_cache_tag_get(context, tag, &t))
+		return FALSE;
+	*group_tag = t.group_tag;
+	*address = t.address;
+	return TRUE;
+}
+
+H2_ALIGN static char const *h2_source_tag_name(void *context, long tag)
+{
+	return h2_cache_tag_name(context, tag);
+}
+
+H2_ALIGN static boolean h2_source_block(void *context, unsigned long address, unsigned long element_size, long *count, unsigned long *elements)
+{
+	return h2_cache_block(context, address, element_size, count, elements);
+}
+
+H2_ALIGN static void const *h2_source_at(void *context, unsigned long address, unsigned long size)
+{
+	return h2_cache_at(context, address, size);
+}
+
+H2_ALIGN static long h2_source_reference(void *context, unsigned long address)
+{
+	return h2_cache_reference(context, address);
+}
+
+H2_ALIGN static boolean h2_source_string(void *context, unsigned long id, char *out, long size)
+{
+	return h2_cache_string(context, id, out, size);
+}
+
+/* the data of an animation entry (its data field, 0x28: size and address;
+the flags' sizes at 0x30 and 0x31, the movement's at 0x32, the static
+block's at 0x36, the animated block's at 0x3C) */
+static unsigned long read32(void const *p);
+static short read16(void const *p);
+static char *string(struct h2_graph *graph, unsigned long id, char *out, long size);
+H2_ALIGN static boolean h2_source_animation_data(void *context, unsigned long entry, struct h2_animation_data *out)
+{
+	unsigned char const *e = h2_cache_at(context, entry, 0x60);
+	unsigned long size, address;
+
+	memset(out, 0, sizeof(*out));
+	if (!e)
+		return FALSE;
+	size = read32(e + 0x28);
+	address = read32(e + 0x2C);
+	out->static_flags = e[0x30];
+	out->animated_flags = e[0x31];
+	out->movement = (unsigned short)read16(e + 0x32);
+	out->static_size = (unsigned short)read16(e + 0x36);
+	out->animated_size = read32(e + 0x3C);
+	if (size > MAXIMUM_ANIMATION_BYTES ||
+		out->static_size + out->animated_size + out->static_flags + out->animated_flags + out->movement > size)
+	{
+		return FALSE;
+	}
+	out->bytes = h2_cache_at(context, address, size);
+	return out->bytes != NULL;
+}
+
+H2_ALIGN static void h2_source_make(struct h2_graph_source *source, struct h2_cache *cache)
+{
+	memset(source, 0, sizeof(*source));
+	source->context = cache;
+	source->layout = &h2_layout;
+	source->tag_get = h2_source_tag_get;
+	source->tag_name = h2_source_tag_name;
+	source->block = h2_source_block;
+	source->at = h2_source_at;
+	source->reference = h2_source_reference;
+	source->string = h2_source_string;
+	source->animation_data = h2_source_animation_data;
+}
 
 /* ---------- private code: bytes and quaternions */
 
@@ -615,41 +743,42 @@ H2_ALIGN boolean h2_animation_blocks_decode(struct h2_animation_pose *poses, uns
 its nodes the model's, the nodes it does not set at defaults (NULL: rest) */
 H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long index, struct decoded *out)
 {
-	struct h2_cache *cache = graph->cache;
 	struct jmad const *j;
+	struct h2_graph_layout const *L = LAYOUT(graph);
 	unsigned char const *e;
-	unsigned long size, address, dd, comp, sf, af, mv;
+	unsigned long entry, dd, comp, sf, af, mv;
 	unsigned char const *d;
+	struct h2_animation_data data;
 	long f, n;
 
 	memset(out, 0, sizeof(*out));
 	if (graph_index < 0 || graph_index >= graph->graph_count)
 		return FALSE;
 	j = &graph->graphs[graph_index];
-	if (index < 0 || index >= j->animation_count ||
-		!(e = h2_cache_at(cache, j->animations + JMAD_ANIMATION_SIZE * index, JMAD_ANIMATION_SIZE)))
-	{
+	entry = j->animations + L->animation_size * (unsigned long)index;
+	if (index < 0 || index >= j->animation_count || !(e = src_at(graph, entry, L->animation_size)))
 		return FALSE;
-	}
 	out->name_id = read32(e);
-	out->type = e[0x10];
-	out->frame_info_type = e[0x11];
-	out->frame_count = read16(e + 0x14);
-	out->weight = readf(e + 0x1C);
-	out->loop_frame = read16(e + 0x20);
-	out->next_variant = read16(e + 0x24);
+	out->type = e[L->a_type];
+	out->frame_info_type = e[L->a_frame_info_type];
+	out->frame_count = read16(e + L->a_frames);
+	out->weight = L->a_weight ? readf(e + L->a_weight) : 1.0f;
+	out->loop_frame = read16(e + L->a_loop);
+	out->next_variant = read16(e + L->a_next);
 	out->key_frame = out->second_key_frame = out->left_foot = out->right_foot = NONE;
 	out->node_count = graph->node_count;
-	size = read32(e + 0x28);
-	address = read32(e + 0x2C);
-	sf = e[0x30];
-	af = e[0x31];
-	mv = (unsigned short)read16(e + 0x32);
-	dd = (unsigned short)read16(e + 0x36);
-	comp = read32(e + 0x3C);
+	/* (its data: Halo 2's in the tag, Halo 3's in a resource page - the
+	source's) */
+	if (!graph->source.animation_data(graph->source.context, entry, &data))
+		return FALSE;
+	d = data.bytes;
+	sf = data.static_flags;
+	af = data.animated_flags;
+	mv = data.movement;
+	dd = data.static_size;
+	comp = data.animated_size;
 	if (out->frame_count < 1 || out->frame_count > MAXIMUM_FRAMES || out->type > 2 || out->frame_info_type > 3 ||
-		size > MAXIMUM_ANIMATION_BYTES || dd + comp + sf + af + mv > size || (sf && sf != 36 && sf != 24 && sf != 12) || (af != 36 && af != 24 && af != 12) ||
-		!(d = h2_cache_at(cache, address, size)))
+		dd + comp + sf + af + mv > MAXIMUM_ANIMATION_BYTES || (sf && sf != 36 && sf != 24 && sf != 12) || (af != 36 && af != 24 && af != 12) || !d)
 	{
 		return FALSE;
 	}
@@ -718,11 +847,11 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 		long count, i;
 		unsigned long events;
 
-		if (h2_cache_block(cache, j->animations + JMAD_ANIMATION_SIZE * index + 0x40, 4, &count, &events))
+		if (src_block(graph, entry + L->a_events, 4, &count, &events))
 		{
 			for (i = 0; i < count && i < 32; i++)
 			{
-				unsigned char const *v = h2_cache_at(cache, events + 4 * i, 4);
+				unsigned char const *v = src_at(graph, events + 4 * i, 4);
 				short type = v ? read16(v) : -1, frame = v ? read16(v + 2) : -1;
 
 				if (frame < 0 || frame >= out->frame_count)
@@ -744,7 +873,7 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 		char text[96];
 
 		text[0] = 0;
-		h2_cache_string(cache, out->name_id, text, sizeof(text));
+		string(graph, out->name_id, text, sizeof(text));
 		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")))
 
 		platform_log("h2 animation: root: %s type %d frames %d info %d: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f (graph node 0 is the model's %d)",
@@ -1102,9 +1231,28 @@ H2_ALIGN static void animation_compressed_sample(struct ce_animation const *a, l
 
 H2_ALIGN static char *string(struct h2_graph *graph, unsigned long id, char *out, long size)
 {
-	if (!h2_cache_string(graph->cache, id, out, size))
+	if (!graph->source.string(graph->source.context, id, out, size))
 		out[0] = 0;
 	return out;
+}
+
+/* whether two node names are one node's across the games' spellings: case,
+'_' and ' ' alike, a "bip01 " prefix dropped (Halo CE's "bip01 l thigh", Halo
+2's "l thigh", Halo 3's "l_thigh") */
+H2_ALIGN static boolean node_names_alike(char const *a, char const *b)
+{
+	if (!strncmp(a, "bip01 ", 6))
+		a += 6;
+	if (!strncmp(b, "bip01 ", 6))
+		b += 6;
+	for (; *a && *b; a++, b++)
+	{
+		char x = *a == '_' ? ' ' : (char)tolower((unsigned char)*a), y = *b == '_' ? ' ' : (char)tolower((unsigned char)*b);
+
+		if (x != y)
+			return FALSE;
+	}
+	return *a == *b;
 }
 
 /* a jmad read: its nodes mapped to the model's by name */
@@ -1116,10 +1264,10 @@ H2_ALIGN static boolean jmad_read(struct h2_graph *graph, long tag, struct jmad 
 
 	memset(j, 0, sizeof(*j));
 	j->tag = tag;
-	if (tag == NONE || !h2_cache_tag_get(graph->cache, tag, &t) || t.group_tag != 'jmad' ||
-		!h2_cache_block(graph->cache, t.address + JMAD_NODES, JMAD_NODE_SIZE, &count, &nodes) ||
+	if (tag == NONE || !src_tag_get(graph, tag, &t) || t.group_tag != 'jmad' ||
+		!src_block(graph, t.address + LAYOUT(graph)->nodes, LAYOUT(graph)->node_size, &count, &nodes) ||
 		count < 1 || count > H2_ANIMATION_MAXIMUM_NODES ||
-		!h2_cache_block(graph->cache, t.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &j->animation_count, &j->animations))
+		!src_block(graph, t.address + LAYOUT(graph)->animations, LAYOUT(graph)->animation_size, &j->animation_count, &j->animations))
 	{
 		return FALSE;
 	}
@@ -1130,11 +1278,11 @@ H2_ALIGN static boolean jmad_read(struct h2_graph *graph, long tag, struct jmad 
 		char name[64];
 		short n;
 
-		string(graph, h2_cache_read32(graph->cache, nodes + JMAD_NODE_SIZE * i), name, sizeof(name));
+		string(graph, src_read32(graph, nodes + LAYOUT(graph)->node_size * i), name, sizeof(name));
 		j->node_to_model[i] = NONE;
 		for (n = 0; n < graph->node_count; n++)
 		{
-			if (!strcmp(graph->node_names[n], name))
+			if (LAYOUT(graph)->names_loose ? node_names_alike(graph->node_names[n], name) : !strcmp(graph->node_names[n], name))
 				j->node_to_model[i] = n;
 		}
 	}
@@ -1157,12 +1305,12 @@ H2_ALIGN static boolean type_find(struct h2_graph *graph, unsigned long type, ch
 
 	for (list = 0; list < 2; list++)
 	{
-		if (!h2_cache_block(graph->cache, type + (list ? 0x0C : 0x04), 8, &count, &entries))
+		if (!src_block(graph, type + (list ? LAYOUT(graph)->type_overlays : 0x04), 8, &count, &entries))
 			continue;
 		for (i = 0; i < count; i++)
 		{
 			char name[64];
-			unsigned char const *e = h2_cache_at(graph->cache, entries + 8 * i, 8);
+			unsigned char const *e = src_at(graph, entries + 8 * i, 8);
 
 			if (e && !strcmp(string(graph, read32(e), name, sizeof(name)), label))
 			{
@@ -1181,14 +1329,14 @@ H2_ALIGN static unsigned long type_named(struct h2_graph *graph, unsigned long c
 	long count, i;
 	unsigned long types;
 
-	if (!h2_cache_block(graph->cache, class_address + 4, TYPE_SIZE, &count, &types))
+	if (!src_block(graph, class_address + 4, LAYOUT(graph)->type_size, &count, &types))
 		return 0;
 	for (i = 0; i < count; i++)
 	{
 		char name[64];
 
-		if (!strcmp(string(graph, h2_cache_read32(graph->cache, types + TYPE_SIZE * i), name, sizeof(name)), label))
-			return types + TYPE_SIZE * i;
+		if (!strcmp(string(graph, src_read32(graph, types + LAYOUT(graph)->type_size * i), name, sizeof(name)), label))
+			return types + LAYOUT(graph)->type_size * i;
 	}
 	return 0;
 }
@@ -1198,14 +1346,14 @@ H2_ALIGN static unsigned long class_named(struct h2_graph *graph, unsigned long 
 	long count, i;
 	unsigned long classes;
 
-	if (!h2_cache_block(graph->cache, mode_address + 4, CLASS_SIZE, &count, &classes))
+	if (!src_block(graph, mode_address + 4, LAYOUT(graph)->class_size, &count, &classes))
 		return 0;
 	for (i = 0; i < count; i++)
 	{
 		char name[64];
 
-		if (!strcmp(string(graph, h2_cache_read32(graph->cache, classes + CLASS_SIZE * i), name, sizeof(name)), label))
-			return classes + CLASS_SIZE * i;
+		if (!strcmp(string(graph, src_read32(graph, classes + LAYOUT(graph)->class_size * i), name, sizeof(name)), label))
+			return classes + LAYOUT(graph)->class_size * i;
 	}
 	return 0;
 }
@@ -1562,7 +1710,6 @@ H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, 
 graph's unit damage */
 H2_ALIGN static void damage_fill(struct h2_graph *graph, unsigned long modes, long mode_count)
 {
-	struct h2_cache *cache = graph->cache;
 	long m;
 
 	for (m = 0; m < mode_count; m++)
@@ -1572,10 +1719,10 @@ H2_ALIGN static void damage_fill(struct h2_graph *graph, unsigned long modes, lo
 		long count, k;
 		unsigned long entries;
 
-		string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name));
-		if (strcmp(mode_name, "any") || !(any_class = class_named(graph, modes + MODE_SIZE * m, "any")) ||
+		string(graph, src_read32(graph, modes + LAYOUT(graph)->mode_size * m), mode_name, sizeof(mode_name));
+		if (strcmp(mode_name, "any") || !(any_class = class_named(graph, modes + LAYOUT(graph)->mode_size * m, "any")) ||
 			!(any_type = type_named(graph, any_class, "any")) ||
-			!h2_cache_block(cache, any_type + 0x14, 0xC, &count, &entries))
+			!src_block(graph, any_type + LAYOUT(graph)->type_damage, LAYOUT(graph)->damage_size, &count, &entries))
 		{
 			continue;
 		}
@@ -1586,21 +1733,21 @@ H2_ALIGN static void damage_fill(struct h2_graph *graph, unsigned long modes, lo
 			long damage_type, direction_count, d;
 			unsigned long directions;
 
-			string(graph, h2_cache_read32(cache, entries + 0xC * k), label, sizeof(label));
+			string(graph, src_read32(graph, entries + LAYOUT(graph)->damage_size * k), label, sizeof(label));
 			for (damage_type = 0; damage_type < 4 && strcmp(label, types[damage_type]); damage_type++)
 				;
-			if (damage_type == 4 || !h2_cache_block(cache, entries + 0xC * k + 4, 8, &direction_count, &directions))
+			if (damage_type == 4 || !src_block(graph, entries + LAYOUT(graph)->damage_size * k + 4, LAYOUT(graph)->direction_size, &direction_count, &directions))
 				continue;
 			for (d = 0; d < direction_count && d < 4; d++)
 			{
 				long region_count, r;
 				unsigned long regions;
 
-				if (!h2_cache_block(cache, directions + 8 * d, 4, &region_count, &regions))
+				if (!src_block(graph, directions + LAYOUT(graph)->direction_size * d, 4, &region_count, &regions))
 					continue;
 				for (r = 0; r < region_count && r < 11; r++)
 				{
-					unsigned char const *e = h2_cache_at(cache, regions + 4 * r, 4);
+					unsigned char const *e = src_at(graph, regions + 4 * r, 4);
 					short g = e ? (short)(read16(e) + 1) : NONE, index = e ? read16(e + 2) : NONE;
 
 					if (index >= 0)
@@ -1616,7 +1763,6 @@ own animations and looking screen; its classes filled later
 (class_fill) */
 H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, unsigned long mode, unsigned long combat)
 {
-	struct h2_cache *cache = graph->cache;
 	struct ce_seat *seat;
 	unsigned long any_class, any_type;
 	long c;
@@ -1667,15 +1813,15 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 		unsigned char const *e;
 
 		if (any_type && type_find(graph, any_type, "look", &g, &index) && g >= 0 && g < graph->graph_count &&
-			(e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * index, JMAD_ANIMATION_SIZE)) != NULL &&
-			(signed char)e[0x12] >= 0)
+			(e = src_at(graph, graph->graphs[g].animations + LAYOUT(graph)->animation_size * index, LAYOUT(graph)->animation_size)) != NULL &&
+			(signed char)e[LAYOUT(graph)->a_screen] >= 0)
 		{
 			long count;
 			unsigned long screens;
 			unsigned char const *b;
 
-			if (h2_cache_block(cache, graph->graphs[g].address + JMAD_BLEND_SCREENS, JMAD_BLEND_SCREEN_SIZE, &count, &screens) &&
-				(signed char)e[0x12] < count && (b = h2_cache_at(cache, screens + JMAD_BLEND_SCREEN_SIZE * e[0x12] + 4, 24)) != NULL)
+			if (src_block(graph, graph->graphs[g].address + LAYOUT(graph)->blend_screens, LAYOUT(graph)->blend_screen_size, &count, &screens) &&
+				(signed char)e[LAYOUT(graph)->a_screen] < count && (b = src_at(graph, screens + LAYOUT(graph)->blend_screen_size * e[0x12] + 4, 24)) != NULL)
 			{
 				memcpy(seat->looking, b, 24);
 			}
@@ -1691,13 +1837,13 @@ H2_ALIGN static boolean mode_classless(struct h2_graph *graph, unsigned long mod
 	long count, i;
 	unsigned long classes;
 
-	if (!h2_cache_block(graph->cache, mode_address + 4, CLASS_SIZE, &count, &classes) || count <= 0)
+	if (!src_block(graph, mode_address + 4, LAYOUT(graph)->class_size, &count, &classes) || count <= 0)
 		return FALSE;
 	for (i = 0; i < count; i++)
 	{
 		char name[64];
 
-		if (strcmp(string(graph, h2_cache_read32(graph->cache, classes + CLASS_SIZE * i), name, sizeof(name)), "any"))
+		if (strcmp(string(graph, src_read32(graph, classes + LAYOUT(graph)->class_size * i), name, sizeof(name)), "any"))
 			return FALSE;
 	}
 	return TRUE;
@@ -1747,7 +1893,6 @@ H2_ALIGN static void types_own_refill(struct h2_graph *graph, struct ce_class *c
 labels that are Halo 2's of this class; unarmed's the empty label) */
 H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, char const *class_name)
 {
-	struct h2_cache *cache = graph->cache;
 	unsigned long class_address = class_named(graph, seat->mode, class_name), type_any, types;
 	struct ce_class *class, *stand;
 	long type_count, t, k;
@@ -1827,16 +1972,16 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		unsigned char const *e;
 
 		if (type_any && type_find(graph, type_any, "aim_still_up", &g, &index) && g >= 0 && g < graph->graph_count &&
-			(e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * index, JMAD_ANIMATION_SIZE)) != NULL &&
-			(signed char)e[0x12] >= 0)
+			(e = src_at(graph, graph->graphs[g].animations + LAYOUT(graph)->animation_size * index, LAYOUT(graph)->animation_size)) != NULL &&
+			(signed char)e[LAYOUT(graph)->a_screen] >= 0)
 		{
 			long count;
 			unsigned long screens;
 			unsigned char const *b;
 
-			if (h2_cache_block(cache, graph->graphs[g].address + JMAD_BLEND_SCREENS, JMAD_BLEND_SCREEN_SIZE, &count, &screens) &&
-				(signed char)e[0x12] < count &&
-				(b = h2_cache_at(cache, screens + JMAD_BLEND_SCREEN_SIZE * e[0x12] + 4, 24)) != NULL)
+			if (src_block(graph, graph->graphs[g].address + LAYOUT(graph)->blend_screens, LAYOUT(graph)->blend_screen_size, &count, &screens) &&
+				(signed char)e[LAYOUT(graph)->a_screen] < count &&
+				(b = src_at(graph, screens + LAYOUT(graph)->blend_screen_size * e[0x12] + 4, 24)) != NULL)
 			{
 				memcpy(class->aiming, b, 24);
 			}
@@ -1851,7 +1996,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		aimed straight ahead, its left shield generator in front of its right.
 		HALO_H2_AIM_UNSCREENED=1: as before) */
 		else if (type_any && type_find(graph, type_any, "aim_still_up", &g, &index) && g >= 0 && g < graph->graph_count &&
-			(e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * index, JMAD_ANIMATION_SIZE)) != NULL &&
+			(e = src_at(graph, graph->graphs[g].animations + LAYOUT(graph)->animation_size * index, LAYOUT(graph)->animation_size)) != NULL &&
 			!getenv("HALO_H2_AIM_UNSCREENED"))
 		{
 			class->animations[25] = NONE;
@@ -1887,21 +2032,21 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 				class_name, graph->animation_count, (int)class->animations[0]);
 		return;
 	}
-	if (!h2_cache_block(cache, class_address + 4, TYPE_SIZE, &type_count, &types))
+	if (!src_block(graph, class_address + 4, LAYOUT(graph)->type_size, &type_count, &types))
 		type_count = 0;
 	for (t = 0; t < type_count && class->type_count < TYPES_LIMIT; t++)
 	{
 		char type_name[64];
 		struct ce_type *type;
 
-		string(graph, h2_cache_read32(cache, types + TYPE_SIZE * t), type_name, sizeof(type_name));
+		string(graph, src_read32(graph, types + LAYOUT(graph)->type_size * t), type_name, sizeof(type_name));
 		if (!strcmp(type_name, "any"))
 			continue;
 		type = &class->types[class->type_count++];
 		snprintf(type->label, sizeof(type->label), "%s", type_name);
 		for (k = 0; k < CE_TYPE_ANIMATIONS; k++)
 			type->animations[k] = NONE;
-		slots_fill(graph, type_any, types + TYPE_SIZE * t, type->animations, CE_TYPE_ANIMATIONS, type_names,
+		slots_fill(graph, type_any, types + LAYOUT(graph)->type_size * t, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 		slots_fill(graph, type_any, 0, type->animations, TYPE_OWN_FIRST, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
@@ -1938,8 +2083,8 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		short g, index;
 		char type_name[64];
 
-		string(graph, h2_cache_read32(cache, types + TYPE_SIZE * t), type_name, sizeof(type_name));
-		if (strcmp(type_name, "any") && type_find(graph, types + TYPE_SIZE * t, "melee_strike_1", &g, &index))
+		string(graph, src_read32(graph, types + LAYOUT(graph)->type_size * t), type_name, sizeof(type_name));
+		if (strcmp(type_name, "any") && type_find(graph, types + LAYOUT(graph)->type_size * t, "melee_strike_1", &g, &index))
 		{
 			class->animations[39] = source_make(graph, g, index, _make_base, idle_graph, idle_index);
 			if (class->animations[42] == NONE)
@@ -1962,7 +2107,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		label too, "rl" - h2_level.c's ai_lookup_weapon gives it that for
 		Halo 2's hunter_particle_cannon) */
 		if (!strcmp(class_name, "unarmed") && graph->graph_count > 0 && class->type_count < TYPES_LIMIT &&
-			strstr(h2_cache_tag_name(cache, graph->graphs[0].tag), "\\hunter\\"))
+			strstr(src_tag_name(graph, graph->graphs[0].tag), "\\hunter\\"))
 		{
 			class->types[class->type_count] = *type;
 			snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "%s", "rl");
@@ -1972,7 +2117,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		into its body, Halo 2's "any any" its aiming and firing - the guns'
 		label, "sen", h2_weapons.c's Sentinel weapons, AI's only) */
 		if (!strcmp(class_name, "unarmed") && graph->graph_count > 0 && class->type_count < TYPES_LIMIT &&
-			strstr(h2_cache_tag_name(cache, graph->graphs[0].tag), "\\sentinel_"))
+			strstr(src_tag_name(graph, graph->graphs[0].tag), "\\sentinel_"))
 		{
 			class->types[class->type_count] = *type;
 			snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "%s", "sen");
@@ -2047,7 +2192,6 @@ static struct
 
 H2_ALIGN static void graph_tables(struct h2_graph *graph)
 {
-	struct h2_cache *cache = graph->cache;
 	long mode_count, m, i, p, s;
 	unsigned long modes;
 	unsigned long combat = 0;
@@ -2065,16 +2209,17 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 		{
 			for (i = 0; i < graph->graphs[g].animation_count; i++)
 			{
-				unsigned char const *e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * i, JMAD_ANIMATION_SIZE);
+				unsigned char const *e = src_at(graph, graph->graphs[g].animations + LAYOUT(graph)->animation_size * i, LAYOUT(graph)->animation_size);
 				char name[64];
 
 				if (e)
 					platform_log("h2 animation: all %ld %ld '%s' type %d frames %d screen %d", g, i,
-						string(graph, read32(e), name, sizeof(name)), (int)e[0x10], (int)read16(e + 0x14), (int)(signed char)e[0x12]);
+						string(graph, read32(e), name, sizeof(name)), (int)e[LAYOUT(graph)->a_type], (int)read16(e + LAYOUT(graph)->a_frames),
+						(int)(signed char)e[LAYOUT(graph)->a_screen]);
 			}
 		}
 	}
-	if (!h2_cache_block(cache, graph->graphs[0].address + JMAD_MODES, MODE_SIZE, &mode_count, &modes))
+	if (!src_block(graph, graph->graphs[0].address + LAYOUT(graph)->modes, LAYOUT(graph)->mode_size, &mode_count, &modes))
 		return;
 	damage_fill(graph, modes, mode_count);
 	if (getenv("HALO_H2_DEBUG"))
@@ -2086,8 +2231,8 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 		{
 			char mode_name[64];
 
-			if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), mode_labels[i].h2))
-				mode_addresses[i] = modes + MODE_SIZE * m;
+			if (!strcmp(string(graph, src_read32(graph, modes + LAYOUT(graph)->mode_size * m), mode_name, sizeof(mode_name)), mode_labels[i].h2))
+				mode_addresses[i] = modes + LAYOUT(graph)->mode_size * m;
 		}
 		/* (a flier's standing seat is its flight mode - a Drone's: its combat
 		and patrol are for when it perches, which this engine's flying actors do
@@ -2100,8 +2245,8 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 			{
 				char mode_name[64];
 
-				if (!strcmp(string(graph, h2_cache_read32(cache, modes + MODE_SIZE * m), mode_name, sizeof(mode_name)), "flight"))
-					mode_addresses[i] = modes + MODE_SIZE * m;
+				if (!strcmp(string(graph, src_read32(graph, modes + LAYOUT(graph)->mode_size * m), mode_name, sizeof(mode_name)), "flight"))
+					mode_addresses[i] = modes + LAYOUT(graph)->mode_size * m;
 			}
 		}
 		if (!strcmp(mode_labels[i].h2, "combat"))
@@ -2143,13 +2288,13 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 				continue;
 			if (!strcmp(class_priorities[p].classes, "*"))
 			{
-				if (!h2_cache_block(cache, seat->mode + 4, CLASS_SIZE, &class_count, &classes))
+				if (!src_block(graph, seat->mode + 4, LAYOUT(graph)->class_size, &class_count, &classes))
 					continue;
 				for (c = 0; c < class_count; c++)
 				{
 					char class_name[64];
 
-					string(graph, h2_cache_read32(cache, classes + CLASS_SIZE * c), class_name, sizeof(class_name));
+					string(graph, src_read32(graph, classes + LAYOUT(graph)->class_size * c), class_name, sizeof(class_name));
 					if (strcmp(class_name, "any") && graph->animation_count < MAXIMUM_CE_ANIMATIONS - 4)
 						class_fill(graph, seat, class_name);
 				}
@@ -2490,8 +2635,8 @@ H2_ALIGN static short source_make(struct h2_graph *graph, short graph_index, sho
 			graph->animations[previous].next = made;
 		previous = made;
 		count++;
-		e = h2_cache_at(graph->cache, graph->graphs[graph_index].animations + JMAD_ANIMATION_SIZE * variant, JMAD_ANIMATION_SIZE);
-		variant = e ? read16(e + 0x24) : NONE;
+		e = src_at(graph, graph->graphs[graph_index].animations + LAYOUT(graph)->animation_size * variant, LAYOUT(graph)->animation_size);
+		variant = e ? read16(e + LAYOUT(graph)->a_next) : NONE;
 		if (variant == index)
 			break;
 	}
@@ -2569,19 +2714,37 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 	char *why,
 	long why_size)
 {
+	struct h2_graph_source source;
+
+	h2_source_make(&source, cache);
+	return h2_graph_make_from(&source, jmad_tag, node_names, node_defaults, node_parents, node_count, flies, why, why_size);
+}
+
+H2_ALIGN struct h2_graph *h2_graph_make_from(
+	struct h2_graph_source const *source,
+	long jmad_tag,
+	char const (*node_names)[32],
+	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
+	short node_count,
+	int flies,
+	char *why,
+	long why_size)
+{
 	struct h2_graph *graph = calloc(1, sizeof(*graph));
 	long count, i;
 	unsigned long list, nodes;
 
 	if (why_size > 0)
 		why[0] = 0;
-	if (!graph || node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_NODES)
+	if (!graph || node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_NODES || !source || !source->layout)
 	{
 		free(graph);
 		snprintf(why, (size_t)why_size, "no room");
 		return NULL;
 	}
-	graph->cache = cache;
+	graph->source = *source;
+	graph->cache = source->layout == &h2_layout ? source->context : NULL;
 	graph->node_count = node_count;
 	graph->node_names = calloc((unsigned long)node_count, 32);
 	graph->node_defaults = calloc((unsigned long)node_count, sizeof(*graph->node_defaults));
@@ -2628,11 +2791,12 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 		}
 	}
 	/* the graphs it inherits (their nodes the model's by name) */
-	if (h2_cache_block(cache, graph->graphs[0].address + JMAD_INHERITANCE, JMAD_INHERITANCE_SIZE, &count, &list))
+	if (LAYOUT(graph)->inheritance &&
+		src_block(graph, graph->graphs[0].address + LAYOUT(graph)->inheritance, LAYOUT(graph)->inheritance_size, &count, &list))
 	{
 		for (i = 0; i < count && graph->graph_count < 1 + MAXIMUM_INHERITED; i++)
 		{
-			long inherited = h2_cache_reference(cache, list + JMAD_INHERITANCE_SIZE * i);
+			long inherited = src_reference(graph, list + LAYOUT(graph)->inheritance_size * i);
 
 			if (jmad_read(graph, inherited, &graph->graphs[graph->graph_count]))
 				graph->graph_count++;
@@ -2669,8 +2833,11 @@ H2_ALIGN void h2_graph_cache_set(
 	struct h2_graph *graph,
 	struct h2_cache *cache)
 {
-	if (graph)
+	if (graph && graph->source.layout == &h2_layout)
+	{
 		graph->cache = cache;
+		graph->source.context = cache;
+	}
 }
 
 H2_ALIGN void h2_graph_free(
@@ -2886,7 +3053,8 @@ H2_ALIGN boolean h2_animation_decode_raw(
 
 	memset(&graph, 0, sizeof(graph));
 	graph.cache = cache;
-	if (!h2_cache_tag_get(cache, jmad_tag, &t) || !h2_cache_block(cache, t.address + JMAD_NODES, JMAD_NODE_SIZE, &count, &nodes) ||
+	h2_source_make(&graph.source, cache);
+	if (!h2_cache_tag_get(cache, jmad_tag, &t) || !src_block(&graph, t.address + h2_layout.nodes, h2_layout.node_size, &count, &nodes) ||
 		count < 1 || count > H2_ANIMATION_MAXIMUM_NODES)
 	{
 		return FALSE;
@@ -2894,7 +3062,7 @@ H2_ALIGN boolean h2_animation_decode_raw(
 	/* (its own nodes, the rest pose under them) */
 	for (i = 0; i < count; i++)
 	{
-		string(&graph, h2_cache_read32(cache, nodes + JMAD_NODE_SIZE * i), names[i], 32);
+		string(&graph, src_read32(&graph, nodes + h2_layout.node_size * i), names[i], 32);
 		memset(&defaults[i], 0, sizeof(defaults[i]));
 		defaults[i].rotation[3] = 1.0f;
 		defaults[i].scale = 1.0f;
@@ -2936,11 +3104,11 @@ H2_ALIGN struct h2_animation_source *h2_animation_source_open(struct h2_cache *c
 	unsigned long nodes, animations, size, address, mv, dd, comp, sf, af;
 	short frame_count, type;
 
-	if (!h2_cache_tag_get(cache, jmad_tag, &t) || !h2_cache_block(cache, t.address + JMAD_NODES, JMAD_NODE_SIZE, &count, &nodes) ||
+	if (!h2_cache_tag_get(cache, jmad_tag, &t) || !h2_cache_block(cache, t.address + h2_layout.nodes, h2_layout.node_size, &count, &nodes) ||
 		count < 1 || count > H2_ANIMATION_MAXIMUM_NODES ||
-		!h2_cache_block(cache, t.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &animation_count, &animations) ||
+		!h2_cache_block(cache, t.address + h2_layout.animations, h2_layout.animation_size, &animation_count, &animations) ||
 		animation_index < 0 || animation_index >= animation_count ||
-		!(e = h2_cache_at(cache, animations + JMAD_ANIMATION_SIZE * animation_index, JMAD_ANIMATION_SIZE)))
+		!(e = h2_cache_at(cache, animations + h2_layout.animation_size * animation_index, h2_layout.animation_size)))
 	{
 		return NULL;
 	}

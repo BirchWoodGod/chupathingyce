@@ -3412,6 +3412,10 @@ static boolean multiplayer_level_list_initialize(
 		event_handler_functions.multiplayer_levels,
 		level_count,
 		&level_count);
+
+	/* (port, h3/direct-level: Halo 3's maps - the list's last - are the
+	ElDewrito lobby's HALO 3 game's alone: the classic list ends before them) */
+	level_count -= custom_edition_maps_halo3_count();
 	/* (port, 1.2.0 menu round 3: Menu style Classic+ plays Halo CE's maps
 	alone - Halo 2's are the Halo 2 menu's and ElDewrito's) */
 	{

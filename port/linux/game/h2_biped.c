@@ -40,6 +40,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "h2_biped.h"
 #include "h2_animation.h"
 #include "h2_cache.h"
+#include "h3_animation.h"
 #include "h2_damage.h"
 #include "h2_emblem.h"
 #include "h2_materials.h"
@@ -5067,8 +5068,18 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			platform_log("h2 bipeds: %s: plays %s's graph", biped->name, (*bipeds->bipeds[biped->graph_of]).name);
 		else
 		{
+			/* (Halo 3's graph on this biped, HALO_H3_ANIMATION: h3_animation.c;
+			Halo 2's own if it cannot be made) */
+			if (h3_animation_wanted(biped->name))
+			{
+				biped->graph = h3_animation_graph_make(biped->name, (char const (*)[32])biped->node_names, biped->node_default,
+					biped->node_parent, biped->node_count, why, sizeof(why));
+				if (!biped->graph)
+					platform_log("h2 bipeds: %s: its Halo 3 graph not made (%s): Halo 2's", biped->name, why);
+			}
 			/* (made ahead on another thread, from these very nodes: taken) */
-			biped->graph = graphs_ahead_take(b, host->cache, biped);
+			if (!biped->graph)
+				biped->graph = graphs_ahead_take(b, host->cache, biped);
 			if (!biped->graph)
 				biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
 					biped->node_parent, biped->node_count, biped->flies, why, sizeof(why));

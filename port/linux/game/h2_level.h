@@ -17,6 +17,7 @@ player's files, in t:\h2, and made again when they change.
 #define __H2_LEVEL_H
 
 #include "cseries.h"
+#include <stdio.h>
 
 /* ---------- constants */
 
@@ -263,6 +264,12 @@ boolean h2_level_build(
 /* a part's switch (HALO_H2_<PART> above): "1" on, "0" (or another word) off,
 unset or empty its default */
 boolean h2_level_switch(char const *name, boolean default_on);
+
+/* (h3_level.c) h2kit.pack - the kit a Halo 3 level shares with Halo 2's -
+made from the player's Halo CE map if it must be, and opened: *file (FILE *)
+and info (struct scene_pack_info *); FALSE (logged) if not */
+struct scene_pack_info;
+boolean h2_level_kit_pack_open(struct scene_pack_info *info, FILE **file);
 
 /* ---------- a level with no file (HALO_H2_DIRECT: DESIGN.md) */
 

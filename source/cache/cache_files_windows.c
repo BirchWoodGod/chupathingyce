@@ -544,6 +544,25 @@ boolean h2_level_direct_header(char const *name, void *header);
 boolean h2_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
 void h2_level_direct_unload(void);
 void h2_level_direct_unload_named(char const *name);
+/* (port, h3/direct-level: HALO_H3_LEVELS) a Halo 3 level with no file, the
+same way (port/linux/game/h3_level.h): its slot's direct_slots entry
+DIRECT_SLOT_HALO3, its reads h3_level_direct_read's */
+enum
+{
+	DIRECT_SLOT_HALO2 = 1,
+	DIRECT_SLOT_HALO3 = 2
+};
+boolean h3_level_direct_header(char const *name, void *header);
+boolean h3_level_direct_read(unsigned long offset, unsigned long size, void *buffer);
+void h3_level_direct_unload_named(char const *name);
+static boolean direct_header_is_halo3(
+	void const *header)
+{
+	unsigned long marker;
+
+	memcpy(&marker, (byte const *)header + 0x700, sizeof(marker));
+	return marker == 0x68336C76UL; /* 'h3lv' (h3_level.c) */
+}
 
 enum
 {
@@ -578,8 +597,11 @@ static void in_place_detach(
 	file: 03a -> 03b -> 04a, "isn't an Xbox map this game can load") */
 	if (direct_slots[map_file_index])
 	{
+		if (direct_slots[map_file_index] == DIRECT_SLOT_HALO3)
+			h3_level_direct_unload_named(map_file->header.name);
+		else
+			h2_level_direct_unload_named(map_file->header.name);
 		direct_slots[map_file_index] = FALSE;
-		h2_level_direct_unload_named(map_file->header.name);
 		memset(&map_file->header, 0, sizeof(struct cache_file_header));
 	}
 	if (!in_place_slots[map_file_index].attached)
@@ -1526,16 +1548,17 @@ boolean cache_files_precache_map_begin(
 #ifdef HALO_LINUX
 			/* (a direct Halo 2 level - no file at all: its header in the slot,
 			nothing copied, the level made as it loads) */
-			if (h2_level_direct_header(cache_map_name, &header))
+			if (h2_level_direct_header(cache_map_name, &header) || h3_level_direct_header(cache_map_name, &header))
 			{
 				SYSTEMTIME system_time;
 
-				direct_slots[map_file_index] = TRUE;
+				direct_slots[map_file_index] = direct_header_is_halo3(&header) ?
+					DIRECT_SLOT_HALO3 : DIRECT_SLOT_HALO2;
 				memcpy(&map_file->header, &header, sizeof(struct cache_file_header));
 				GetSystemTime(&system_time);
 				SystemTimeToFileTime(&system_time, &map_file->last_modification_date);
-				platform_log("map cache: %s is a direct Halo 2 level (cache file %d; no file, no copy)", cache_map_name,
-					(int)map_file_index);
+				platform_log("map cache: %s is a direct Halo %d level (cache file %d; no file, no copy)", cache_map_name,
+					direct_slots[map_file_index] == DIRECT_SLOT_HALO3 ? 3 : 2, (int)map_file_index);
 				in_place_pending = TRUE;
 				return TRUE;
 			}
@@ -1859,6 +1882,13 @@ boolean cache_file_direct_open(
 	void)
 {
 	return cache_file_globals.open_map_file_index != NONE && direct_slots[cache_file_globals.open_map_file_index];
+}
+
+/* (port) whether the open direct level is a Halo 3 one (h3_level_direct_make) */
+boolean cache_file_direct_open_halo3(
+	void)
+{
+	return cache_file_direct_open() && direct_slots[cache_file_globals.open_map_file_index] == DIRECT_SLOT_HALO3;
 }
 
 /* (port) the open direct level's header made whole: the slot's copy too */
@@ -2649,7 +2679,10 @@ static void cache_file_windows_thread_proc(
 				boolean read;
 
 				best_request->running = TRUE;
-				if (direct_slots[cache_file_globals.open_map_file_index])
+				if (direct_slots[cache_file_globals.open_map_file_index] == DIRECT_SLOT_HALO3)
+					read = h3_level_direct_read((unsigned long)best_request->overlapped.Offset, (unsigned long)best_request->size,
+						best_request->buffer);
+				else if (direct_slots[cache_file_globals.open_map_file_index])
 					read = h2_level_direct_read((unsigned long)best_request->overlapped.Offset, (unsigned long)best_request->size,
 						best_request->buffer);
 				else
@@ -2815,7 +2848,7 @@ static boolean cache_file_read_header_from_dvd(
 #ifdef HALO_LINUX
 	/* (a direct Halo 2 level: its header is made, not read; the resolve
 	above prepared it) */
-	if (h2_level_direct_header(map_name, header))
+	if (h2_level_direct_header(map_name, header) || h3_level_direct_header(map_name, header))
 	{
 		return TRUE;
 	}
