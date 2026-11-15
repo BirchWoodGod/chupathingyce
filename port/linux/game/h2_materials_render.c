@@ -259,7 +259,9 @@ boolean h2_material_lightmap_program(
 	{
 		int relief = h2_material_level_relief();
 
-		if (relief >= 4)
+		if (extension->flags & _h2_material_relief_once_bit)
+			;
+		else if (relief >= 4)
 			ps->alpha_outputs[2] |= OUT_SCALE_4;
 		else if (relief >= 2)
 			ps->alpha_outputs[2] |= OUT_SCALE_2;
