@@ -73,6 +73,12 @@ before). Looked at only with HALO_H3_LEVELS on */
 /* the folder Halo 3's map `name` is in: H3_MAPS_FOLDER if it is there, else
 the maps folder */
 char const *h3_maps_directory_of(char const *name);
+
+/* (cache_files.c, a direct Halo 3 level made) the tag cache room it came to,
+kept in memory (no file): the next prepare of that level writes it at the
+header's 0x730 so the level is made at once in the tag cache it needs, not
+first in the fixed one and again in the large (Guardian: 25.7 MB of tags) */
+void h3_level_direct_room_remember(char const *name, unsigned long room);
 /* (map_loaders.c's resolve) the level maps_directory/name.map named, to be
 made as it loads: its header made for the loader's slot, path (path_size)
 the MCC map's own; FALSE and why if it cannot be */

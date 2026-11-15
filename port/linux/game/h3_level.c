@@ -72,6 +72,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h2_materials.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
+#include "cache/physical_memory_map.h"
 
 #include "tag_relocate.h"
 
@@ -11436,6 +11437,40 @@ boolean h3_level_direct_enabled(void)
 	return setting && setting[0] && strcmp(setting, "0");
 }
 
+enum { H3_DIRECT_ROOMS = 32 };
+static struct { char name[32]; unsigned long room; } h3_direct_rooms[H3_DIRECT_ROOMS];
+static int h3_direct_room_next;
+
+static unsigned long h3_direct_room_hint(char const *name)
+{
+	int k;
+
+	for (k = 0; k < H3_DIRECT_ROOMS; k++)
+		if (h3_direct_rooms[k].name[0] && !strncasecmp(h3_direct_rooms[k].name, name, sizeof(h3_direct_rooms[k].name) - 1))
+			return h3_direct_rooms[k].room;
+	return 0;
+}
+
+void h3_level_direct_room_remember(char const *name, unsigned long room)
+{
+	int k;
+
+	if (!name || !name[0] || !room)
+		return;
+	for (k = 0; k < H3_DIRECT_ROOMS; k++)
+	{
+		if (h3_direct_rooms[k].name[0] && !strncasecmp(h3_direct_rooms[k].name, name, sizeof(h3_direct_rooms[k].name) - 1))
+		{
+			h3_direct_rooms[k].room = room;
+			return;
+		}
+	}
+	k = h3_direct_room_next;
+	h3_direct_room_next = (h3_direct_room_next + 1) % H3_DIRECT_ROOMS;
+	snprintf(h3_direct_rooms[k].name, sizeof(h3_direct_rooms[k].name), "%s", name);
+	h3_direct_rooms[k].room = room;
+}
+
 char const *h3_maps_directory_of(char const *name)
 {
 	char const *cache_files_map_directory(void);
@@ -11498,6 +11533,17 @@ H3_ALIGN boolean h3_level_direct_prepare(char const *maps_directory, char const 
 	write32(h + 0x64, 0xFFFFFFFFUL);
 	write32(h + 0x700, 'h3lv');
 	write32(h + 0x704, H3_LEVEL_MAKE_VERSION);
+	/* (the room this level's last make came to, if made before in this run:
+	cache_files.c makes it in that tag cache at once - h3_level_direct_room_remember;
+	else the large one first, as Halo 2's missions: a Halo 3 level's made tags,
+	the kit's 6.3 MB with them, came to 22.3-27.6 MB on Valhalla, Guardian and
+	Last Resort, over the fixed 22 MB - made in the fixed one first, each was
+	made twice, the first failing late after a 168 MB build peak) */
+	{
+		unsigned long hint = h3_direct_room_hint(name);
+
+		write32(h + 0x730, hint ? hint : (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE);
+	}
 	write32(h + 0x7FC, 'foot');
 	snprintf(direct.name, sizeof(direct.name), "%s", name);
 	snprintf(direct.maps_directory, sizeof(direct.maps_directory), "%s", maps_directory);

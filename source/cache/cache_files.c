@@ -1171,8 +1171,12 @@ static unsigned long cache_file_header_tag_cache_room(
 	struct cache_file_header const *header)
 {
 	unsigned long room = (unsigned long)header->tag_data_size;
+	unsigned long marker;
 
-	if (cache_file_header_is_h2_level(header))
+	/* (h3up: a direct Halo 3 level's header the same - its 0x730 the room
+	its last make came to, h3_level.c's in-memory hint) */
+	memcpy(&marker, (byte const *)header + 0x700, sizeof(marker));
+	if (cache_file_header_is_h2_level(header) || marker == 0x68336C76UL /* 'h3lv' */)
 	{
 		unsigned long recorded;
 
@@ -1913,10 +1917,17 @@ long scenario_tags_load(
 				cache_file_direct_header_set(&cache_file_globals.header);
 				{
 					void h2_level_direct_room_remember(char const *name, unsigned long room);
+					void h3_level_direct_room_remember(char const *name, unsigned long room);
 
-					/* (the room it came to: made in that tag cache at once next time) */
-					h2_level_direct_room_remember(stripped_scenario_name,
-						cache_file_header_tag_cache_room(&cache_file_globals.header));
+					/* (the room it came to: made in that tag cache at once next time;
+					a Halo 3 level's kept in memory by h3_level.c - no file is written
+					for a Halo 3 level, and Halo 2's folder has its own zanzibar) */
+					if (cache_file_direct_open_halo3())
+						h3_level_direct_room_remember(stripped_scenario_name,
+							cache_file_header_tag_cache_room(&cache_file_globals.header));
+					else
+						h2_level_direct_room_remember(stripped_scenario_name,
+							cache_file_header_tag_cache_room(&cache_file_globals.header));
 				}
 				read_complete = TRUE;
 			}
