@@ -45,6 +45,11 @@ struct h3_sandbox_palettes
 /* the sandbox's bitmaps' pixels given to the level's file: their offset in it */
 typedef unsigned long (*h3_sandbox_pixels_put)(void *context, void const *pixels, unsigned long size);
 
+/* (h3vita) the sandbox's made bitmaps' pixels put into the level's file now
+(each's offset remembered for h3_sandbox_write, the pixels freed): what the
+builder's heap held until the writes goes to the file's kept memory at once */
+void h3_sandbox_pixels_flush(struct h3_sandbox *sandbox, h3_sandbox_pixels_put put, void *context);
+
 /* ---------- prototypes/H3_SANDBOX.C */
 
 /* the sandbox gathered from the level's map (maps_directory/name.map, open

@@ -95,6 +95,11 @@ void *h2_user_block_alloc(unsigned long size);
 /* (the same, the block named for the user RAM census: Jolt's large
 allocations the C heap had no room for, physics_jolt.cpp) */
 void *h2_user_block_alloc_named(char const *name, unsigned long size);
+/* (h3vita: a Halo 3 level's kept pixels, h3_level.c) a block of the Vita's
+physically contiguous main memory - 26 MB free beside user RAM through a
+run, the movie decoder's alone - and only that; NULL where there is none
+(the harness, or taken). h2_user_block_free gives it back */
+void *h2_phycont_block_alloc_named(char const *name, unsigned long size);
 void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
 int h2_user_block_free(void *data);
 

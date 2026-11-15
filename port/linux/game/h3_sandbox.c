@@ -302,11 +302,20 @@ boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned 
 			b->file_offset = put(context, b->pixels, b->pixels_size);
 			b->size = b->pixels_size;
 		}
+		else if (b->pixels_put && b->size)
+		{
+			/* (h3_sandbox_pixels_flush put them) */
+		}
 		else
 		{
 			platform_log("h3 sandbox: bitmap %s has no pixels (%s): left empty", b->path, b->described ? "described" : "none made");
 			b->file_offset = 0;
 			b->size = 0;
+		}
+		if (getenv("HALO_H3_DEBUG"))
+		{
+			platform_log("h3 sandbox: bitmap %ld: %s: format %d %dx%d mips %d, %lu KB", i, b->path, (int)b->format, (int)b->width, (int)b->height,
+				(int)b->mipmaps, b->size / 1024);
 		}
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + sandbox->bitmap_first + i) + 20), r->link + root);
 		bitmap_write(r, root, tag_id(first + sandbox->bitmap_first + i), b->width, b->height, b->format, flags, b->mipmaps, b->file_offset,
@@ -320,6 +329,30 @@ boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned 
 	platform_log("h3 sandbox: written: %ld tags from %ld, %ld models on buffers from %ld, %.0f ms", sandbox->tag_count, first,
 		build->model_count, buffer_first, (double)(vita_host_time_us() - started) / 1000.0);
 	return TRUE;
+}
+
+void h3_sandbox_pixels_flush(struct h3_sandbox *sandbox, h3_sandbox_pixels_put put, void *context)
+{
+	struct build *build = sandbox->build;
+	unsigned long bytes = 0;
+	long i, count = 0;
+
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		struct bitmap *b = &build->bitmaps[i];
+
+		if (!b->pixels || !b->pixels_size)
+			continue;
+		b->file_offset = put(context, b->pixels, b->pixels_size);
+		b->size = b->pixels_size;
+		b->pixels_put = TRUE;
+		free(b->pixels);
+		b->pixels = NULL;
+		bytes += b->pixels_size;
+		b->pixels_size = 0;
+		count++;
+	}
+	platform_log("h3 sandbox: %ld bitmaps' pixels (%lu KB) into the level's file before its tags", count, bytes / 1024);
 }
 
 long h3_sandbox_weapon(struct h3_sandbox const *sandbox, char const *h3_path)

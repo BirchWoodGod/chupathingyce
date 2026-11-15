@@ -99,5 +99,21 @@ boolean h3_level_direct_read(unsigned long offset, unsigned long size, void *buf
 void h3_level_direct_unload_named(char const *name);
 /* whether the level loaded now is a direct Halo 3 one */
 boolean h3_level_direct_loaded(void);
+/* (scene_packs.c's clear of the tag cache's free room before the BSP is
+read) the range of the tag cache a made level's BSP already lies in - served
+from there when the loader reads it -: FALSE if none */
+boolean h3_level_direct_in_place_range(unsigned char **first, unsigned char **end);
+
+/* (h3vita) the level's image codecs, for the maps h3_spartan.c makes of a
+Halo 3 model's (the sandbox's weapons, vehicles and arms): an RGBA image
+with power-of-two sides encoded with its mips - DXT5 if any texel is not
+opaque, else DXT1 - the bytes in *out (the caller frees), its format (14 or
+16) and mip count; rgba is worked in place */
+boolean h3_level_image_encode(unsigned char *rgba, unsigned long w, unsigned long h, unsigned char **out,
+	unsigned long *out_size, unsigned short *format, unsigned short *mipmaps);
+/* a normal map (RGBA: x, y about 128) as this engine's P8 bump with its mips,
+swizzled (format 17; the caller frees); NULL if the sides are not powers of two */
+unsigned char *h3_level_bump_p8_make(unsigned char const *rgba, unsigned long w, unsigned long h, unsigned long *size,
+	unsigned short *mipmaps);
 
 #endif

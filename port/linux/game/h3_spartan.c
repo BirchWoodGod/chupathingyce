@@ -610,6 +610,46 @@ with their mips, so at 1024 a side a Halo 3 level's sandbox kept 133 MB of
 pixels (Guardian), more than the Vita's whole user memory allows beside the
 make. A measured Vita fallback, the real fix named: keep the maps' own DXT
 blocks (or DXT-compress the made ones) and stream the top mips (M-V2) */
+/* (h3vita) a model read for the sandbox (h3_model_read: a weapon's, a
+vehicle's, the arms'), not the player's Spartan for the look pack
+(scene_pack_blocks.c reads A8R8G8B8 or DXT of the maps made here) */
+static boolean model_read_sandbox;
+
+/* (h3vita) the sandbox's maps on the Vita tier: a bump map as this engine's
+P8 bump - the level's bump maps' format (h3_level.c), a byte a texel where
+A8R8G8B8 normals took four -, and a base map whose sides are not powers of two
+DXT-encoded at its made side as the level's are (h3_level.c bitmap_got), not
+A8R8G8B8. The desktop keeps A8R8G8B8 (its memory allows it; the shots of the
+h3up lane stand). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
+either way on either tier */
+H3_ALIGN static boolean sandbox_setting(char const *name)
+{
+	char const *setting = getenv(name);
+
+	if (setting)
+		return atoi(setting) != 0;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return model_read_sandbox;
+#else
+	return FALSE;
+#endif
+}
+
+/* (h3_level.c's rule) the power of two a side is made at: the one below it,
+or the one above when the side is within 40% of it; not more than the limit */
+H3_ALIGN static unsigned long side_made(unsigned long side, unsigned long limit)
+{
+	unsigned long p = 1;
+
+	while (p * 2 <= side)
+		p *= 2;
+	if (p != side && side * 10 >= p * 14)
+		p *= 2;
+	while (p > limit)
+		p /= 2;
+	return p < 4 ? 4 : p;
+}
+
 H3_ALIGN static unsigned long base_side_limit(void)
 {
 	char const *setting = getenv("HALO_H3_MAXIMUM_TEXTURE");
@@ -661,8 +701,22 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	(*resource_kept)++;
 	req_size = h3_resource_read32(r, 0);
 	opt_size = h3_resource_read32(r, 0x14);
-	while (level + 1 < image->levels && ((unsigned long)image->width >> level > limit || (unsigned long)image->height >> level > limit))
-		level++;
+	if ((image->width & (image->width - 1)) || (image->height & (image->height - 1)))
+	{
+		/* (sides not powers of two - 768, 1536 -: made again at side_made's
+		(base_bitmap_make), from the smallest level not under it: the level's
+		rule. Before, the level under the limit, resampled up to 1024 whatever
+		the limit: six 5.3 MB maps of Guardian's sandbox at the Vita's 256) */
+		unsigned long made = side_made(image->width > image->height ? image->width : image->height, limit);
+
+		while (level + 1 < image->levels && ((unsigned long)image->width >> (level + 1)) >= made && ((unsigned long)image->height >> (level + 1)) >= made)
+			level++;
+	}
+	else
+	{
+		while (level + 1 < image->levels && ((unsigned long)image->width >> level > limit || (unsigned long)image->height >> level > limit))
+			level++;
+	}
 	/* (a side the levels shift to nothing: nothing to keep) */
 	if (!((unsigned long)image->width >> level) || !((unsigned long)image->height >> level))
 		return FALSE;
@@ -752,6 +806,28 @@ H3_ALIGN static unsigned char *image_rgba(struct image_wanted const *image, unsi
 		image->chain ? dxt_rgba(image->chain, image->chain_size, *w, *h, image->format) : NULL;
 }
 
+/* a bitmap made in this engine's format (pixels taken: its levels one after
+another, DXT or P8 bump as h3_level.c lays them): its index */
+H3_ALIGN static short made_bitmap_add(struct h3_spartan *spartan, char const *name, char const *suffix, unsigned char *pixels,
+	unsigned long size, unsigned long side, unsigned short format, unsigned short mipmaps)
+{
+	struct h3_spartan_bitmap *bitmap;
+
+	if (spartan->bitmap_count >= H3_SPARTAN_MAXIMUM_BITMAPS || !pixels)
+	{
+		free(pixels);
+		return NONE;
+	}
+	bitmap = &spartan->bitmaps[spartan->bitmap_count];
+	snprintf(bitmap->name, sizeof(bitmap->name), "%.48s %s", name, suffix);
+	bitmap->width = bitmap->height = (unsigned short)side;
+	bitmap->format = format;
+	bitmap->mipmaps = mipmaps;
+	bitmap->pixels = pixels;
+	bitmap->size = size;
+	return spartan->bitmap_count++;
+}
+
 /* a square map of side's RGBA as A8R8G8B8 with its mip levels, swizzled, a
 bitmap of the Spartan's (rgba taken): its index */
 H3_ALIGN static short argb_bitmap_make(struct h3_spartan *spartan, char const *name, char const *suffix, unsigned char *rgba,
@@ -819,8 +895,9 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out, *grown;
 
 	/* (no larger than what it is made from: an armour's maps are 512s, and an
-	armoury holds some twenty of them) */
-	while (b && side < MULTIPURPOSE_SIDE && (side < bw || side < bh || side < cw || side < ch || side < iw || side < ih))
+	armoury holds some twenty of them; nor than the limit the maps are kept
+	at - a base of 768 keeps its 384 level for its made 256) */
+	while (b && side < MULTIPURPOSE_SIDE && side < base_side_limit() && (side < bw || side < bh || side < cw || side < ch || side < iw || side < ih))
 		side *= 2;
 	out = malloc(side * side * 4);
 	if (!b || !out || (cc && !c))
@@ -888,6 +965,21 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	free(b);
 	free(c);
 	free(g);
+	/* (HALO_H3_SPARTAN_MP_DXT=1: the multipurpose map DXT-encoded - a quarter
+	of the bytes, but its four masks share each block's one colour line: a
+	visual fallback, measured, off by default on every tier) */
+	if (getenv("HALO_H3_SPARTAN_MP_DXT") && atoi(getenv("HALO_H3_SPARTAN_MP_DXT")))
+	{
+		unsigned char *encoded = NULL;
+		unsigned long encoded_size = 0;
+		unsigned short format = 0, mipmaps = 0;
+
+		if (!h3_level_image_encode(out, side, side, &encoded, &encoded_size, &format, &mipmaps))
+			encoded = NULL;
+		free(out);
+		*made = made_bitmap_add(spartan, name, "multipurpose", encoded, encoded_size, side, format, mipmaps);
+		return *made != NONE;
+	}
 	*made = argb_bitmap_make(spartan, name, "multipurpose", out, side);
 	return *made != NONE;
 }
@@ -901,8 +993,9 @@ H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, st
 	unsigned long size = image->top ? image->top_size : image->chain_size;
 	unsigned char *xy, *out;
 
-	/* (no larger than what it is made from: multipurpose_make's) */
-	while (side < BUMP_SIDE && (side < w || side < h))
+	/* (no larger than what it is made from: multipurpose_make's; nor than
+	the limit the maps are kept at) */
+	while (side < BUMP_SIDE && side < base_side_limit() && (side < w || side < h))
 		side *= 2;
 	xy = malloc(w * h * 2);
 	out = malloc(side * side * 4);
@@ -964,6 +1057,15 @@ H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, st
 		}
 	}
 	free(xy);
+	if (sandbox_setting("HALO_H3_SPARTAN_P8_BUMP"))
+	{
+		unsigned long p8_size = 0;
+		unsigned short p8_mipmaps = 0;
+		unsigned char *p8 = h3_level_bump_p8_make(out, side, side, &p8_size, &p8_mipmaps);
+
+		free(out);
+		return made_bitmap_add(spartan, name, "bump", p8, p8_size, side, H3_SPARTAN_FORMAT_P8_BUMP, p8_mipmaps);
+	}
 	return argb_bitmap_make(spartan, name, "bump", out, side);
 }
 
@@ -983,7 +1085,9 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 
 		if ((w & (w - 1)) || (h & (h - 1)))
 		{
-			unsigned long iw, ih, side = 1024, x, y;
+			/* (the side it is made at: side_made's of the image's top, not more
+			than the limit - image_plan kept the level for it) */
+			unsigned long iw, ih, side = side_made(image->width > image->height ? image->width : image->height, base_side_limit()), x, y;
 			unsigned char *from = image_rgba(image, &iw, &ih), *to = malloc(side * side * 4);
 
 			if (!from || !to)
@@ -998,6 +1102,17 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 					memcpy(to + 4 * (y * side + x), from + 4 * ((y * ih / side) * iw + x * iw / side), 4);
 			}
 			free(from);
+			if (sandbox_setting("HALO_H3_SPARTAN_DXT"))
+			{
+				unsigned char *encoded = NULL;
+				unsigned long encoded_size = 0;
+				unsigned short format = 0, mipmaps = 0;
+
+				if (!h3_level_image_encode(to, side, side, &encoded, &encoded_size, &format, &mipmaps))
+					encoded = NULL;
+				free(to);
+				return made_bitmap_add(spartan, name, "base", encoded, encoded_size, side, format, mipmaps);
+			}
 			return argb_bitmap_make(spartan, name, "base", to, side);
 		}
 	}
@@ -2436,7 +2551,9 @@ H3_ALIGN struct h3_spartan *h3_model_read(struct h3_cache *cache, long mode_tag,
 		for (f = 0; f < 13; f++)
 			skeleton->inverse[i][f] = readf(node + 0x28 + 4 * f);
 	}
+	model_read_sandbox = TRUE;
 	spartan = model_read(cache, mode_tag, skeleton, look, FALSE, control, why, why_size);
+	model_read_sandbox = FALSE;
 	free(skeleton);
 	return spartan;
 }

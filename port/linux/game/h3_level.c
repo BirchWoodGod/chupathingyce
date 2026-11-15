@@ -345,7 +345,19 @@ struct atlas
 {
 	unsigned char *rgb;
 	long x, y, row;
-	float *light;   /* (per-vertex lighting's texels, linear light as Halo 3's, encoded once the exposure is known: lightprobe_bake) RGB, negative none; NULL none */
+	/* (per-vertex lighting's texels, linear light as Halo 3's, encoded once
+	the exposure is known: lightprobe_bake) each texel written, in order - a
+	texel written again takes the later value, as when they were a 12 MB
+	array of the whole atlas's texels (h3vita: an eighth of them are
+	written, 2 MB) */
+	struct atlas_pending_light *pending;
+	long pending_count, pending_capacity;
+};
+
+struct atlas_pending_light
+{
+	long index;
+	float light[3];
 };
 
 struct placed_page
@@ -3075,17 +3087,21 @@ the lightprobe's, lightprobe_bake) */
 H3_ALIGN static void light_pending(struct build *build, short atlas, long x, long y, float const light[3])
 {
 	struct atlas *a = &build->atlases[atlas];
-	long i;
+	struct atlas_pending_light *e;
 
-	if (!a->light)
+	if (a->pending_count >= a->pending_capacity)
 	{
-		a->light = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3 * sizeof(float));
-		if (!a->light)
+		long capacity = a->pending_capacity ? 2 * a->pending_capacity : 4096;
+		struct atlas_pending_light *grown = realloc(a->pending, (size_t)capacity * sizeof(*grown));
+
+		if (!grown)
 			return;
-		for (i = 0; i < (long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3; i++)
-			a->light[i] = -1.0f;
+		a->pending = grown;
+		a->pending_capacity = capacity;
 	}
-	memcpy(a->light + 3 * (y * LIGHTMAP_ATLAS + x), light, 3 * sizeof(float));
+	e = &a->pending[a->pending_count++];
+	e->index = y * LIGHTMAP_ATLAS + x;
+	memcpy(e->light, light, 3 * sizeof(float));
 }
 
 /* the lightprobe atlas baked: each texel's light as Halo 3's static lighting
@@ -3104,23 +3120,43 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 	long stats_count = 0, a;
 	boolean debug = getenv("HALO_H3_VERTEX_DEBUG") != NULL;
 
-	if (p->atlas != NONE && p->whole && build->lightprobe_slices)
+	boolean baking = p->atlas != NONE && p->whole && build->lightprobe_slices;
+	/* (h3vita) the texels' light in two passes - the first for the exposure's
+	statistics, the second computing each texel again and encoding it at once
+	- rather than every texel's light held in 12 MB of floats between the
+	two: the same floats come out of the same inputs, the lightmap is the
+	same byte for byte, the probe sampling runs twice (the Vita tier's, where
+	the make's memory is the blocker; HALO_H3_LIGHT_TWO_PASS 0/1 either tier) */
+	boolean two_pass = getenv("HALO_H3_LIGHT_TWO_PASS") ? atoi(getenv("HALO_H3_LIGHT_TWO_PASS")) != 0 : H2_BUILD_HEAP != 0;
+	int round;
+
+	if (baking)
 	{
-		lights = malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float));
+		lights = two_pass ? NULL : malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float));
 		light_stats = malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * sizeof(float));
+		if (!two_pass && !lights)
+			baking = FALSE;
 	}
-	/* (two rounds of a chart's normals past its rim) */
-	grown = lights && build->lightprobe_normals ? malloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float)) : NULL;
+	/* (two rounds of a chart's normals past its rim: each texel with no normal
+	takes the sum of its eight neighbours' as they were before the round. The
+	rows before and at the one worked are kept as they were - 24 KB -, the
+	row after is not yet touched: the same sums as from a copy of the whole
+	12 MB, h3vita) */
+	grown = baking && build->lightprobe_normals ? malloc(2 * (unsigned long)LIGHTPROBE_KEPT * 3 * sizeof(float)) : NULL;
 	for (i = 0; grown && i < 2; i++)
 	{
 		long x, y;
+		float *row_before = grown, *row_at = grown + 3 * LIGHTPROBE_KEPT;
 
-		memcpy(grown, build->lightprobe_normals, (unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT * 3 * sizeof(float));
+		memcpy(row_before, build->lightprobe_normals, (unsigned long)LIGHTPROBE_KEPT * 3 * sizeof(float));
 		for (y = 1; y + 1 < LIGHTPROBE_KEPT; y++)
 		{
+			float *swap;
+
+			memcpy(row_at, build->lightprobe_normals + 3 * (y * LIGHTPROBE_KEPT), (unsigned long)LIGHTPROBE_KEPT * 3 * sizeof(float));
 			for (x = 1; x + 1 < LIGHTPROBE_KEPT; x++)
 			{
-				float const *q = grown + 3 * (y * LIGHTPROBE_KEPT + x);
+				float const *q = row_at + 3 * x;
 				float *o = build->lightprobe_normals + 3 * (y * LIGHTPROBE_KEPT + x);
 				long dx, dy;
 
@@ -3130,7 +3166,8 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 				{
 					for (dx = -1; dx <= 1; dx++)
 					{
-						float const *n = grown + 3 * ((y + dy) * LIGHTPROBE_KEPT + x + dx);
+						float const *n = dy < 0 ? row_before + 3 * (x + dx) : dy == 0 ? row_at + 3 * (x + dx) :
+							build->lightprobe_normals + 3 * ((y + 1) * LIGHTPROBE_KEPT + x + dx);
 
 						o[0] += n[0];
 						o[1] += n[1];
@@ -3138,54 +3175,74 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 					}
 				}
 			}
+			swap = row_before;
+			row_before = row_at;
+			row_at = swap;
 		}
 	}
 	free(grown);
-	for (by = 0; lights && by < blocks; by++)
-	{
-		for (bx = 0; bx < blocks; bx++)
-		{
-			unsigned long at = 16UL * (by * blocks + bx);
-			float sh[4][16][3], intensity[16][3];
-			int c, t;
-
-			for (c = 0; c < 4; c++)
-			{
-				luvw_decode(build->lightprobe_slices + slice * (2 * c) + at, build->lightprobe_slices + slice * (2 * c + 1) + at,
-					build->lightprobe_ranges[c], sh[c]);
-			}
-			luvw_decode(build->intensity_slices + at, build->intensity_slices + slice + at, build->lightprobe_ranges[4], intensity);
-			for (t = 0; t < 16; t++)
-			{
-				long x = bx * 4 + (t & 3), y = by * 4 + (t >> 2);
-				float const *normal = build->lightprobe_normals ? build->lightprobe_normals + 3 * (y * LIGHTPROBE_KEPT + x) : NULL;
-				float texel_sh[4][3], *light = lights + 3 * (y * LIGHTPROBE_KEPT + x);
-				int k;
-
-				for (c = 0; c < 4; c++)
-					for (k = 0; k < 3; k++)
-						texel_sh[c][k] = sh[c][t][k];
-				ravi_light(texel_sh, intensity[t], normal, light);
-				if (debug && (x % 128) == 64 && (y % 128) == 64 && normal && (normal[0] != 0.0f || normal[1] != 0.0f))
-					platform_log("h3 texel light: %ld %ld normal %.2f %.2f %.2f light %.3f %.3f %.3f I %.3f %.3f %.3f sh0 %.3f %.3f %.3f dir %.2f %.2f %.2f", x, y,
-						normal[0], normal[1], normal[2], light[0], light[1], light[2], intensity[t][0], intensity[t][1], intensity[t][2],
-						texel_sh[0][0], texel_sh[0][1], texel_sh[0][2], -texel_sh[3][1], -texel_sh[1][1], texel_sh[2][1]);
-				/* (the median of the texels of a surface: the exposure's) */
-				if (light_stats && normal && (normal[0] != 0.0f || normal[1] != 0.0f || normal[2] != 0.0f))
-					light_stats[stats_count++] = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
-			}
-		}
-	}
 	exposure = build->lightmap_scale;
 	build->exposure = exposure;
-	if (light_stats && stats_count)
+	for (round = 0; baking && round < (two_pass ? 2 : 1); round++)
 	{
-		qsort(light_stats, (size_t)stats_count, sizeof(float), float_compare);
-		exposure = exposure_auto(build, light_stats[stats_count / 2]);
-		build->exposure = exposure;
-		platform_log("h3 level: lighting: %ld lit texels, median light %.3f (p90 %.3f, p99 %.3f), albedo %.3f; exposure %.2f (stops %.2f..%.2f, target %.2f)%s",
-			stats_count, light_stats[stats_count / 2], light_stats[stats_count * 9 / 10], light_stats[stats_count * 99 / 100], level_albedo(build), exposure,
-			build->exposure_range[0], build->exposure_range[1], build->exposure_range[2], build->exposure_set ? " (set)" : "");
+		for (by = 0; by < blocks; by++)
+		{
+			for (bx = 0; bx < blocks; bx++)
+			{
+				unsigned long at = 16UL * (by * blocks + bx);
+				float sh[4][16][3], intensity[16][3];
+				int c, t;
+
+				for (c = 0; c < 4; c++)
+				{
+					luvw_decode(build->lightprobe_slices + slice * (2 * c) + at, build->lightprobe_slices + slice * (2 * c + 1) + at,
+						build->lightprobe_ranges[c], sh[c]);
+				}
+				luvw_decode(build->intensity_slices + at, build->intensity_slices + slice + at, build->lightprobe_ranges[4], intensity);
+				for (t = 0; t < 16; t++)
+				{
+					long x = bx * 4 + (t & 3), y = by * 4 + (t >> 2);
+					float const *normal = build->lightprobe_normals ? build->lightprobe_normals + 3 * (y * LIGHTPROBE_KEPT + x) : NULL;
+					float texel_sh[4][3], own[3], *light = lights ? lights + 3 * (y * LIGHTPROBE_KEPT + x) : own;
+					int k;
+
+					for (c = 0; c < 4; c++)
+						for (k = 0; k < 3; k++)
+							texel_sh[c][k] = sh[c][t][k];
+					ravi_light(texel_sh, intensity[t], normal, light);
+					if (round == 1)
+					{
+						unsigned char *o = build->atlases[p->atlas].rgb + 3 * ((p->y + y) * LIGHTMAP_ATLAS + p->x + x);
+
+						for (k = 0; k < 3; k++)
+							o[k] = light_texel(light[k] * exposure + ambient);
+						continue;
+					}
+					if (debug && (x % 128) == 64 && (y % 128) == 64 && normal && (normal[0] != 0.0f || normal[1] != 0.0f))
+						platform_log("h3 texel light: %ld %ld normal %.2f %.2f %.2f light %.3f %.3f %.3f I %.3f %.3f %.3f sh0 %.3f %.3f %.3f dir %.2f %.2f %.2f", x, y,
+							normal[0], normal[1], normal[2], light[0], light[1], light[2], intensity[t][0], intensity[t][1], intensity[t][2],
+							texel_sh[0][0], texel_sh[0][1], texel_sh[0][2], -texel_sh[3][1], -texel_sh[1][1], texel_sh[2][1]);
+					/* (the median of the texels of a surface: the exposure's) */
+					if (light_stats && normal && (normal[0] != 0.0f || normal[1] != 0.0f || normal[2] != 0.0f))
+						light_stats[stats_count++] = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
+				}
+			}
+		}
+		if (round == 0 && light_stats && stats_count)
+		{
+			qsort(light_stats, (size_t)stats_count, sizeof(float), float_compare);
+			exposure = exposure_auto(build, light_stats[stats_count / 2]);
+			build->exposure = exposure;
+			platform_log("h3 level: lighting: %ld lit texels, median light %.3f (p90 %.3f, p99 %.3f), albedo %.3f; exposure %.2f (stops %.2f..%.2f, target %.2f)%s%s",
+				stats_count, light_stats[stats_count / 2], light_stats[stats_count * 9 / 10], light_stats[stats_count * 99 / 100], level_albedo(build), exposure,
+				build->exposure_range[0], build->exposure_range[1], build->exposure_range[2], build->exposure_set ? " (set)" : "",
+				two_pass ? " (two passes)" : "");
+		}
+		if (round == 0)
+		{
+			free(light_stats);
+			light_stats = NULL;
+		}
 	}
 	free(light_stats);
 	for (i = 0; lights && i < (long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT; i++)
@@ -3203,17 +3260,20 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 	{
 		struct atlas *atlas = &build->atlases[a];
 
-		for (i = 0; atlas->light && i < (long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS; i++)
+		for (i = 0; i < atlas->pending_count; i++)
 		{
+			struct atlas_pending_light const *e = &atlas->pending[i];
 			int k;
 
-			if (atlas->light[3 * i] < 0.0f)
-				continue;
 			for (k = 0; k < 3; k++)
-				atlas->rgb[3 * i + k] = light_texel(atlas->light[3 * i + k] * exposure + ambient);
+				atlas->rgb[3 * e->index + k] = light_texel(e->light[k] * exposure + ambient);
 		}
-		free(atlas->light);
-		atlas->light = NULL;
+		if (atlas->pending && getenv("HALO_H3_HEAP_LOG"))
+			platform_log("h3 level: lighting: atlas %ld: %ld texels of per-vertex light held (%lu KB)", a, atlas->pending_count,
+				(unsigned long)atlas->pending_capacity * sizeof(*atlas->pending) / 1024);
+		free(atlas->pending);
+		atlas->pending = NULL;
+		atlas->pending_count = atlas->pending_capacity = 0;
 	}
 }
 
@@ -4944,7 +5004,9 @@ held nowhere */
 enum direct_range_kind
 {
 	_direct_range_memory,           /* memory: the C heap's, freed with free */
-	_direct_range_pack              /* h2kit.pack's data at pack_offset */
+	_direct_range_pack,             /* h2kit.pack's data at pack_offset */
+	_direct_range_kept,             /* memory: the kept pieces' (kept_alloc), let go all at once */
+	_direct_range_in_place          /* memory: the tag cache, where the loader reads it to (the BSP): nothing to copy, nothing freed */
 };
 
 struct direct_range
@@ -4970,6 +5032,97 @@ static struct
 	unsigned long kept_bytes;       /* (the log) memory kept */
 } direct = { PTHREAD_MUTEX_INITIALIZER };
 
+/* (h3vita) what the virtual file keeps in memory for the game - the pixels,
+the lightmaps, the BSP: 30-70 MB - lives in memory blocks of its own
+(h2_build_heap.h: on the Vita sceKernel blocks of the physically contiguous
+main memory first - its 26 MB are otherwise the movie decoder's alone -,
+then user RAM, outside the C heap and the builder's heap; on the harness
+mmap), in
+pieces of KEPT_PIECE bytes filled one after another, a range larger than
+half a piece a block of its own; all let go with the level. Before, each
+kept range was a malloc of the builder's heap: the heap's blocks could not
+be given back after the make (72 MB held kept 98 MB of blocks: a quarter
+lost to what lay between), and the Vita's C heap was the fallback. Where no
+block can be had (the desktop's tier, or no user RAM) the heap's malloc as
+before (_direct_range_memory). HALO_H3_KEPT_BLOCKS=0: the heap's always */
+enum
+{
+	KEPT_PIECE = 4 << 20,
+	KEPT_PIECES_MAXIMUM = 64,
+	KEPT_ALIGNMENT = 128
+};
+
+static struct
+{
+	struct { unsigned char *base; unsigned long size, used; } pieces[KEPT_PIECES_MAXIMUM];
+	long count;
+	unsigned long bytes;            /* (the log) the pieces' bytes */
+} kept;
+
+H3_ALIGN static unsigned char *kept_alloc(unsigned long size)
+{
+	unsigned char *at;
+	long i;
+
+#if !H2_BUILD_HEAP
+	if (!getenv("HALO_H3_KEPT_BLOCKS") || !atoi(getenv("HALO_H3_KEPT_BLOCKS")))
+		return NULL;
+#else
+	if (getenv("HALO_H3_KEPT_BLOCKS") && !atoi(getenv("HALO_H3_KEPT_BLOCKS")))
+		return NULL;
+#endif
+	if (!size || kept.count >= KEPT_PIECES_MAXIMUM)
+		return NULL;
+	size = (size + KEPT_ALIGNMENT - 1) & ~(unsigned long)(KEPT_ALIGNMENT - 1);
+	if (size > KEPT_PIECE / 2)
+	{
+		at = h2_phycont_block_alloc_named("h3 level kept", size);
+		if (!at)
+			at = h2_user_block_alloc_named("h3 level kept", size);
+		if (!at)
+			return NULL;
+		kept.pieces[kept.count].base = at;
+		kept.pieces[kept.count].size = kept.pieces[kept.count].used = size;
+		kept.count++;
+		kept.bytes += size;
+		return at;
+	}
+	/* (the last piece with room: the pieces fill in order) */
+	for (i = kept.count - 1; i >= 0; i--)
+	{
+		if (kept.pieces[i].size - kept.pieces[i].used >= size && kept.pieces[i].size == KEPT_PIECE)
+		{
+			at = kept.pieces[i].base + kept.pieces[i].used;
+			kept.pieces[i].used += size;
+			return at;
+		}
+		if (kept.pieces[i].size == KEPT_PIECE)
+			break;
+	}
+	/* (the Vita's contiguous main memory first - 26 MB nothing else of a
+	multiplayer level's uses -, user RAM when it is gone) */
+	at = h2_phycont_block_alloc_named("h3 level kept", KEPT_PIECE);
+	if (!at)
+		at = h2_user_block_alloc_named("h3 level kept", KEPT_PIECE);
+	if (!at)
+		return NULL;
+	kept.pieces[kept.count].base = at;
+	kept.pieces[kept.count].size = KEPT_PIECE;
+	kept.pieces[kept.count].used = size;
+	kept.count++;
+	kept.bytes += KEPT_PIECE;
+	return at;
+}
+
+H3_ALIGN static void kept_free_all(void)
+{
+	long i;
+
+	for (i = 0; i < kept.count; i++)
+		h2_user_block_free(kept.pieces[i].base);
+	memset(&kept, 0, sizeof(kept));
+}
+
 /* (under the lock, or before any read) every range let go, the pack closed */
 H3_ALIGN static void direct_ranges_free(void)
 {
@@ -4980,6 +5133,7 @@ H3_ALIGN static void direct_ranges_free(void)
 		if (direct.ranges[i].kind == _direct_range_memory)
 			free(direct.ranges[i].memory);
 	}
+	kept_free_all();
 	free(direct.ranges);
 	direct.ranges = NULL;
 	direct.range_count = direct.range_capacity = 0;
@@ -5019,11 +5173,27 @@ H3_ALIGN static boolean direct_range_add(unsigned long offset, unsigned long siz
 	r->kind = kind;
 	r->memory = memory;
 	r->pack_offset = pack_offset;
-	if (kind == _direct_range_memory)
+	if (kind == _direct_range_memory || kind == _direct_range_kept)
 		direct.kept_bytes += size;
 	if (offset + size > direct.end)
 		direct.end = offset + size;
 	return TRUE;
+}
+
+/* size bytes at data kept for the game at the virtual file's offset: in the
+kept pieces (data copied there and freed), else data itself adopted (freed
+at unload); FALSE if neither could be */
+H3_ALIGN static boolean direct_range_keep(unsigned long offset, unsigned char *data, unsigned long size)
+{
+	unsigned char *at = kept_alloc(size);
+
+	if (at)
+	{
+		memcpy(at, data, size);
+		free(data);
+		return direct_range_add(offset, size, _direct_range_kept, at, 0);
+	}
+	return direct_range_add(offset, size, _direct_range_memory, data, 0);
 }
 
 struct stream
@@ -5040,19 +5210,32 @@ H3_ALIGN static void stream_put(struct stream *s, void const *data, unsigned lon
 		return;
 	if (data && size)
 	{
-		unsigned char *copy = malloc(size);
+		unsigned char *copy = kept_alloc(size);
 
-		if (!copy)
+		if (copy)
 		{
-			s->failed = TRUE;
-			return;
+			memcpy(copy, data, size);
+			if (!direct_range_add(CACHE_HEADER_SIZE + s->total, size, _direct_range_kept, copy, 0))
+			{
+				s->failed = TRUE;
+				return;
+			}
 		}
-		memcpy(copy, data, size);
-		if (!direct_range_add(CACHE_HEADER_SIZE + s->total, size, _direct_range_memory, copy, 0))
+		else
 		{
-			free(copy);
-			s->failed = TRUE;
-			return;
+			copy = malloc(size);
+			if (!copy)
+			{
+				s->failed = TRUE;
+				return;
+			}
+			memcpy(copy, data, size);
+			if (!direct_range_add(CACHE_HEADER_SIZE + s->total, size, _direct_range_memory, copy, 0))
+			{
+				free(copy);
+				s->failed = TRUE;
+				return;
+			}
 		}
 	}
 	s->total += size;
@@ -5094,7 +5277,20 @@ static unsigned long heap_in_use(void)
 }
 #endif
 static unsigned long heap_base, heap_peak;
-#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; } while (0)
+/* (h3vita, HALO_H3_HEAP_LOG=1) each sample logged with the builder's heap's
+figures (h2_build_heap.h: the Vita tier's; 0 on the desktop) and its line:
+where the make's peak lies */
+H3_ALIGN static void heap_sample_log(long line)
+{
+	unsigned long in_use = 0, peak = 0, blocks = 0;
+
+	if (!getenv("HALO_H3_HEAP_LOG"))
+		return;
+	h2_build_heap_figures(&in_use, &peak, &blocks);
+	platform_log("h3 level: heap at line %ld: the build's heap %lu KB in use (%lu KB at most, %lu KB of blocks), the C heap %lu KB", line,
+		in_use / 1024, peak / 1024, blocks / 1024, heap_in_use() / 1024);
+}
+#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; heap_sample_log(__LINE__); } while (0)
 
 /* ---------- private code: the bitmaps' pixels, as they are read */
 
@@ -9063,6 +9259,13 @@ H3_ALIGN static boolean level_gather(struct build *build)
 
 	/* the decorators kept (geometry: decorators_add) */
 	decorators_add(build);
+	/* (h3vita: the decorators' buffers as read are theirs alone: let go
+	here, not after the whole gather - 10 MB of Guardian's gather peak) */
+	for (i = 0; i < build->decorator_count; i++)
+		geometry_close(&build->decorators[i].geometry);
+	if (build->decorator_buffers_open)
+		geometry_close(&build->decorator_buffers);
+	build->decorator_buffers_open = FALSE;
 	grass_gather(build);
 
 	/* the props' placements, instances of their own keys (a prop at a
@@ -9147,6 +9350,21 @@ of Halo 3's angles, which instance_angles gives back) */
 		{
 			if (prop_model(build, &build->props[key->prop], scale, &build->models[build->model_count], key))
 				key->model = build->model_count++;
+			/* (h3vita: the keys come in prop order - the placements' loop
+			above -: a prop's buffers as read are let go after its last key's
+			model, not after every prop's: the gather's peak, Guardian 11 MB) */
+			if (build->props[key->prop].geometry_open)
+			{
+				long q;
+
+				for (q = i + 1; q < build->key_count && build->keys[q].prop != key->prop; q++)
+					;
+				if (q == build->key_count)
+				{
+					geometry_close(&build->props[key->prop].geometry);
+					build->props[key->prop].geometry_open = FALSE;
+				}
+			}
 			continue;
 		}
 		s = &definition_sections[key->definition];
@@ -9549,6 +9767,27 @@ H3_ALIGN static unsigned char *kit_load(struct build *build, struct scene_pack_i
 	platform_log("h3 level: the kit from h2kit.pack: %ld tags, %lu KB of tags, %lu KB of data", info->tag_count,
 		info->tags_size / 1024, info->data_size / 1024);
 
+	return tags;
+}
+
+/* (h3vita) the kit's tags read again from the open pack (kit_load's file),
+as they were when first read */
+H3_ALIGN static unsigned char *kit_reload(struct build *build, struct scene_pack_info *info, FILE *file)
+{
+	char why[SCENE_PACK_WHY_SIZE];
+	unsigned char *tags = malloc(info->tags_size);
+
+	tag_validate_pack_allow_globals(TRUE);
+	if (!tags || !file || !scene_pack_load_file(file, info, tags, why, sizeof(why)))
+	{
+		tag_validate_pack_allow_globals(FALSE);
+		if (!tags)
+			snprintf(why, sizeof(why), "out of memory");
+		free(tags);
+		build_fail(build, why);
+		return NULL;
+	}
+	tag_validate_pack_allow_globals(FALSE);
 	return tags;
 }
 
@@ -10494,6 +10733,87 @@ H3_ALIGN static boolean spartan_graph_write(struct region *tags, unsigned long i
 	return !tags->b.failed;
 }
 
+/* (h3vita, HALO_H3_HEAP_LOG) the tag data's bytes by tag group - each tag's
+the gap to the next tag's address, the last's to the data's end -, the
+largest groups first: what fills the tag cache (the Vita's fixed one holds
+22 MB; a level over it takes a large one, a block of user RAM of its own
+there) */
+struct tags_census_entry { unsigned long address, group; };
+struct tags_census_group { unsigned long group, bytes; long count; };
+
+H3_ALIGN static int tags_census_address_compare(void const *a, void const *b)
+{
+	unsigned long x = ((struct tags_census_entry const *)a)->address, y = ((struct tags_census_entry const *)b)->address;
+
+	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+H3_ALIGN static int tags_census_bytes_compare(void const *a, void const *b)
+{
+	unsigned long x = ((struct tags_census_group const *)a)->bytes, y = ((struct tags_census_group const *)b)->bytes;
+
+	return x > y ? -1 : x < y ? 1 : 0;
+}
+
+H3_ALIGN static void tags_census_log(struct region *tags, unsigned long instances, long tag_count)
+{
+	enum { GROUPS = 96 };
+	struct tags_census_entry *list = malloc((size_t)(tag_count + 1) * sizeof(*list));
+	struct tags_census_group groups[GROUPS];
+	char text[640];
+	long n = 0, i, k, group_count = 0, at = 0;
+	unsigned long total = 0;
+
+	if (!list)
+		return;
+	for (i = 0; i < tag_count; i++)
+	{
+		unsigned char const *e = region_at(tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+		unsigned long address = read32(e + 20);
+
+		if (address < tags->link || address >= tags->link + tags->b.size)
+			continue;
+		list[n].address = address;
+		list[n].group = read32(e);
+		n++;
+	}
+	qsort(list, (size_t)n, sizeof(*list), tags_census_address_compare);
+	for (i = 0; i < n; i++)
+	{
+		unsigned long next = i + 1 < n ? list[i + 1].address : tags->link + tags->b.size;
+		unsigned long bytes = next - list[i].address;
+
+		for (k = 0; k < group_count && groups[k].group != list[i].group; k++)
+			;
+		if (k == group_count)
+		{
+			if (group_count >= GROUPS)
+				k = GROUPS - 1;
+			else
+			{
+				groups[group_count].group = list[i].group;
+				groups[group_count].bytes = 0;
+				groups[group_count].count = 0;
+				group_count++;
+			}
+		}
+		groups[k].bytes += bytes;
+		groups[k].count++;
+		total += bytes;
+	}
+	free(list);
+	qsort(groups, (size_t)group_count, sizeof(*groups), tags_census_bytes_compare);
+	text[0] = 0;
+	for (k = 0; k < group_count && k < 16 && at < (long)sizeof(text) - 40; k++)
+	{
+		unsigned long g = groups[k].group;
+
+		at += snprintf(text + at, sizeof(text) - (size_t)at, " %c%c%c%c %lu KB (%ld)", (int)((g >> 24) & 255), (int)((g >> 16) & 255),
+			(int)((g >> 8) & 255), (int)(g & 255), groups[k].bytes / 1024, groups[k].count);
+	}
+	platform_log("h3 level: tags by group (%lu KB in %ld tags):%s", total / 1024, n, text);
+}
+
 /* (h3_sandbox_write) the sandbox's bitmaps' pixels at the level's file's
 end: their offset */
 H3_ALIGN static unsigned long sandbox_pixels_put(void *context, void const *pixels, unsigned long size)
@@ -10532,7 +10852,7 @@ H3_ALIGN static boolean level_make(
 	struct h3_sandbox *sandbox = NULL;
 	struct h2_graph *spartan_graph = NULL;
 	long itmc_first = NONE, sandbox_first = NONE, spartan_graph_index = NONE, cyborg_mp = NONE;
-	unsigned long kit_data_offset, bsp_file_offset;
+	unsigned long kit_data_offset, bsp_file_offset, instances_offset = 0;
 	long h3_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, collision_count = 0;
 	struct tag_layout layout;
@@ -10596,21 +10916,19 @@ H3_ALIGN static boolean level_make(
 		goto done;
 	}
 	netgame_gather(build, kit, ng);
-	/* the Halo 3 weapons, grenades and vehicles the scenario can place, made
-	from this map (h3_sandbox.c); then each placement's collection */
-	{
-		struct h3_sandbox_palettes palettes;
-
-		palettes.weapons = ng->path_pointers;
-		palettes.weapon_count = ng->weapon_path_count;
-		palettes.vehicles = ng->path_pointers + ng->weapon_path_count;
-		palettes.vehicle_count = ng->path_count - ng->weapon_path_count;
-		sandbox = h3_sandbox_gather(maps_directory, name, build->cache, &palettes, kit);
-	}
-	netgame_resolve(ng, sandbox);
+	/* (the sandbox - the Halo 3 weapons, grenades and vehicles the scenario
+	can place - is made after the lighting, below: h3vita) */
 	/* the Spartan's Halo 3 animation graph on the kit's cyborg */
 	spartan_graph = spartan_graph_make(build, kit);
 	cyborg_mp = scene_pack_find(kit, 'bipd', "characters\\cyborg_mp\\cyborg_mp");
+	/* (h3vita: the kit's 6 MB of tags are the writes' - and the sandbox's -:
+	let go through the level's read, gather and lighting, read again from the
+	pack before the sandbox; HALO_H3_KIT_RELOAD=0 keeps them) */
+	if (!getenv("HALO_H3_KIT_RELOAD") || atoi(getenv("HALO_H3_KIT_RELOAD")))
+	{
+		free(kit);
+		kit = NULL;
+	}
 
 	/* the virtual file: its header, then as they are made the kit's pixels
 	and samples (h2kit.pack's data, read from it when asked), the bitmaps'
@@ -10645,6 +10963,21 @@ H3_ALIGN static boolean level_make(
 	HEAP_SAMPLE();
 	geometry_close(&build->bsp_geometry);
 	geometry_close(&build->sky_geometry);
+	/* (h3vita: the props' and the decorators' buffers as read are the
+	gather's alone - the models made of them are the writes' -: let go here,
+	before the lighting, not at the end) */
+	for (i = 0; i < build->prop_count; i++)
+	{
+		if (build->props[i].geometry_open)
+			geometry_close(&build->props[i].geometry);
+		build->props[i].geometry_open = FALSE;
+	}
+	for (i = 0; i < build->decorator_count; i++)
+		geometry_close(&build->decorators[i].geometry);
+	if (build->decorator_buffers_open)
+		geometry_close(&build->decorator_buffers);
+	build->decorator_buffers_open = FALSE;
+	HEAP_SAMPLE();
 	lightprobe_bake(build);
 	sky_haze_write(build);
 	for (i = 0; i < build->bitmap_count; i++)
@@ -10754,6 +11087,28 @@ H3_ALIGN static boolean level_make(
 		layout.gear_object = tag_count++;
 		layout.gear_graph = tag_count++;
 	}
+	/* the Halo 3 weapons, grenades and vehicles the scenario can place, made
+	from this map (h3_sandbox.c); then each placement's collection. (h3vita)
+	Made here, after the level's read, gather and lighting, not before them:
+	its working set - the models, their maps, the weapons' animations, some
+	20 MB on Guardian - no longer lies under the lighting's buffers at the
+	make's peak; its made maps' pixels go to the virtual file at once, so
+	they are not held by the heap until the writes */
+	if (!kit && !(kit = kit_reload(build, &kit_info, kit_file)))
+		goto done;
+	{
+		struct h3_sandbox_palettes palettes;
+
+		palettes.weapons = ng->path_pointers;
+		palettes.weapon_count = ng->weapon_path_count;
+		palettes.vehicles = ng->path_pointers + ng->weapon_path_count;
+		palettes.vehicle_count = ng->path_count - ng->weapon_path_count;
+		sandbox = h3_sandbox_gather(maps_directory, name, build->cache, &palettes, kit);
+		if (sandbox)
+			h3_sandbox_pixels_flush(sandbox, sandbox_pixels_put, stream);
+	}
+	netgame_resolve(ng, sandbox);
+	HEAP_SAMPLE();
 	/* (the netgame items' collections) */
 	itmc_first = tag_count;
 	tag_count += ng->itmc_count;
@@ -10767,6 +11122,8 @@ H3_ALIGN static boolean level_make(
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
 		unsigned long instances = region_alloc(&tags, XBOX_TAG_INSTANCE_SIZE * (unsigned long)tag_count);
+
+		instances_offset = instances;
 		unsigned long kit_offset;
 		unsigned char *kit_instances;
 		long count, ar, pistol;
@@ -11265,6 +11622,8 @@ H3_ALIGN static boolean level_make(
 		goto done;
 	}
 
+	if (getenv("HALO_H3_HEAP_LOG") || getenv("HALO_H3_DEBUG"))
+		tags_census_log(&tags, instances_offset, tag_count);
 	/* the structure BSP, linked after the tag data (where it loads) */
 	{
 		struct tag_ids ids;
@@ -11294,17 +11653,40 @@ H3_ALIGN static boolean level_make(
 		}
 		write32(region_at(&tags, sbsp_instance + 20), 0);
 	}
-	/* the BSP: its bytes kept (taken, not copied) at its offset in the
-	virtual file, read from there into the tag cache after the tags */
+	/* the BSP: (h3vita) its bytes copied to where the loader reads it to -
+	the tag cache, right after the tags (bsp.link: the room was checked above)
+	- and that range of the virtual file served from there: nothing of it
+	kept in memory twice, nothing of it in the builder's heap past here */
 	stream_pad(stream, 0x800);
 	HEAP_SAMPLE();
 	bsp_file_offset = stream_offset(stream);
-	if (stream->failed || !direct_range_add(bsp_file_offset, bsp.b.size, _direct_range_memory, bsp.b.data, 0))
+	if (stream->failed)
 	{
 		build_fail(build, "out of memory for the level's BSP");
 		goto done;
 	}
-	stream->total += bsp.b.size;
+	if (!getenv("HALO_H3_BSP_IN_PLACE") || atoi(getenv("HALO_H3_BSP_IN_PLACE")))
+	{
+		unsigned char *home = tags_base + (bsp.link - tags.link);
+
+		memcpy(home, bsp.b.data, bsp.b.size);
+		if (getenv("HALO_H3_HEAP_LOG") || getenv("HALO_H3_DEBUG"))
+			platform_log("h3 level: the BSP in place at %p (%lu bytes, file offset %lu): first word %08lx", (void *)home, bsp.b.size,
+				bsp_file_offset, read32(home));
+		bytes_free(&bsp.b);
+		if (!direct_range_add(bsp_file_offset, (unsigned long)result->bsp_bytes, _direct_range_in_place, home, 0))
+		{
+			build_fail(build, "out of memory for the level's BSP");
+			goto done;
+		}
+	}
+	else if (!direct_range_keep(bsp_file_offset, bsp.b.data, bsp.b.size))
+	{
+		/* (HALO_H3_BSP_IN_PLACE=0: kept in memory, read from there) */
+		build_fail(build, "out of memory for the level's BSP");
+		goto done;
+	}
+	stream->total += (unsigned long)result->bsp_bytes;
 	memset(&bsp.b, 0, sizeof(bsp.b));
 	{
 		unsigned long bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
@@ -11387,7 +11769,7 @@ done:
 	for (i = 0; i < build->atlas_count; i++)
 	{
 		free(build->atlases[i].rgb);
-		free(build->atlases[i].light);
+		free(build->atlases[i].pending);
 	}
 	free(build->lightprobe_slices);
 	free(build->intensity_slices);
@@ -11737,9 +12119,10 @@ H3_ALIGN boolean h3_level_direct_make(char const *name, unsigned char *tags, uns
 	direct.made = TRUE;
 	pthread_mutex_unlock(&direct.lock);
 	platform_log("h3 level: %s: made directly in %.1f s: %ld tags (%ld the kit's), tags %ld KB, BSP %ld KB, bitmaps %ld KB, "
-		"lightmaps %ld KB; the virtual file %lu KB in %ld ranges, %lu KB of it kept in memory", name, result.microseconds / 1e6,
-		result.tag_count, result.kit_tag_count, result.tag_bytes / 1024, result.bsp_bytes / 1024, result.bitmap_bytes / 1024,
-		result.lightmap_bytes / 1024, direct.end / 1024, direct.range_count, direct.kept_bytes / 1024);
+		"lightmaps %ld KB; the virtual file %lu KB in %ld ranges, %lu KB of it kept in memory (%lu KB in %ld blocks of its own)", name,
+		result.microseconds / 1e6, result.tag_count, result.kit_tag_count, result.tag_bytes / 1024, result.bsp_bytes / 1024,
+		result.bitmap_bytes / 1024, result.lightmap_bytes / 1024, direct.end / 1024, direct.range_count, direct.kept_bytes / 1024,
+		kept.bytes / 1024, kept.count);
 	return TRUE;
 }
 
@@ -11748,11 +12131,12 @@ H3_ALIGN boolean h3_level_direct_read(unsigned long offset, unsigned long size, 
 	unsigned char *out = buffer;
 	long lo, hi, k;
 	boolean ok = TRUE;
+	unsigned long zeroed = offset;      /* (the gaps between ranges are zeros: zeroed up to here) */
 
-	memset(out, 0, size);
 	pthread_mutex_lock(&direct.lock);
 	if (!direct.made)
 	{
+		memset(out, 0, size);
 		pthread_mutex_unlock(&direct.lock);
 		return FALSE;
 	}
@@ -11776,7 +12160,23 @@ H3_ALIGN boolean h3_level_direct_read(unsigned long offset, unsigned long size, 
 
 		if (end <= start)
 			continue;
-		if (r->kind == _direct_range_memory)
+		if (start > zeroed)
+			memset(out + (zeroed - offset), 0, start - zeroed);
+		zeroed = end;
+		if (r->kind == _direct_range_in_place && r->memory + (start - r->offset) == out + (start - offset))
+		{
+			/* (h3vita: the BSP made where it loads - the bytes are there) */
+			if (getenv("HALO_H3_HEAP_LOG") || getenv("HALO_H3_DEBUG"))
+				platform_log("h3 level: in-place read of %lu at %lu (range %lu+%lu at %p): first word %08lx", end - start, start, r->offset,
+					r->size, (void *)r->memory, read32(r->memory));
+		}
+		else if (r->kind == _direct_range_in_place && (getenv("HALO_H3_HEAP_LOG") || getenv("HALO_H3_DEBUG")))
+		{
+			platform_log("h3 level: in-place range read ELSEWHERE: %lu at %lu to %p (the range at %p): first word %08lx", end - start, start,
+				(void *)(out + (start - offset)), (void *)r->memory, read32(r->memory));
+			memcpy(out + (start - offset), r->memory + (start - r->offset), end - start);
+		}
+		else if (r->kind == _direct_range_memory || r->kind == _direct_range_kept || r->kind == _direct_range_in_place)
 			memcpy(out + (start - offset), r->memory + (start - r->offset), end - start);
 		else
 		{
@@ -11786,6 +12186,8 @@ H3_ALIGN boolean h3_level_direct_read(unsigned long offset, unsigned long size, 
 				platform_log("h3 level: the direct level's read of %lu bytes at %lu from the kit pack failed", end - start, start);
 		}
 	}
+	if (offset + size > zeroed)
+		memset(out + (zeroed - offset), 0, offset + size - zeroed);
 	pthread_mutex_unlock(&direct.lock);
 	return ok;
 }
@@ -11806,6 +12208,38 @@ H3_ALIGN void h3_level_direct_unload_named(char const *name)
 boolean h3_level_direct_loaded(void)
 {
 	return direct.made;
+}
+
+boolean h3_level_direct_in_place_range(unsigned char **first, unsigned char **end)
+{
+	long i;
+	boolean found = FALSE;
+
+	*first = *end = NULL;
+	pthread_mutex_lock(&direct.lock);
+	for (i = 0; direct.made && i < direct.range_count && !found; i++)
+	{
+		if (direct.ranges[i].kind == _direct_range_in_place)
+		{
+			*first = direct.ranges[i].memory;
+			*end = direct.ranges[i].memory + direct.ranges[i].size;
+			found = TRUE;
+		}
+	}
+	pthread_mutex_unlock(&direct.lock);
+	return found;
+}
+
+boolean h3_level_image_encode(unsigned char *rgba, unsigned long w, unsigned long h, unsigned char **out,
+	unsigned long *out_size, unsigned short *format, unsigned short *mipmaps)
+{
+	return image_encode(rgba, w, h, out, out_size, format, mipmaps);
+}
+
+unsigned char *h3_level_bump_p8_make(unsigned char const *rgba, unsigned long w, unsigned long h, unsigned long *size,
+	unsigned short *mipmaps)
+{
+	return bump_p8_make(rgba, w, h, size, mipmaps);
 }
 
 

@@ -14,7 +14,7 @@ the tags and after the bsps, a build's scratch).
 enum
 {
 	/* the packs before the bsps, the packs after them, a build's scratch */
-	SCENE_PACK_ROOM_KEPT_RANGES = 3,
+	SCENE_PACK_ROOM_KEPT_RANGES = 4,
 };
 
 /* bytes from first to end, in the same block; first == end: none */

@@ -462,6 +462,7 @@ struct bitmap
 	unsigned short usage;       /* this engine's usage (5: a bump map, vector map); 0 default */
 	unsigned char *pixels;      /* (made here, not Halo 2's: written as they are) */
 	unsigned long pixels_size;
+	boolean pixels_put;         /* (h3vita, h3_sandbox_pixels_flush) its pixels already in the level's file at file_offset, size */
 	unsigned char *sidecar_pixels;   /* (made ones) full-size pixels for the PC tier's sidecar, the same format */
 	struct derived_recipe sidecar_recipe;  /* (a direct level) how those are made again, when not by recipe's maker */
 	boolean described;          /* (a direct level made without its checks) its size alone: no pixels, made at load */

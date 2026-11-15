@@ -50,6 +50,9 @@ enum
 	/* this engine's bitmap formats of the maps made here: A8R8G8B8, swizzled,
 	with its mip levels (a multipurpose map, a bump map's normals) */
 	H3_SPARTAN_FORMAT_A8R8G8B8 = 11,
+	/* (h3vita) this engine's P8 bump: a bump map made for the sandbox on the
+	Vita tier (h3_level.c's bump_p8_make, as the level's bump maps) */
+	H3_SPARTAN_FORMAT_P8_BUMP = 17,
 };
 
 /* the map files tried for its tags, the first found (any multiplayer map) */
