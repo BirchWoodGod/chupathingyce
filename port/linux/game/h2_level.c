@@ -17153,6 +17153,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 					long cell_index = n - first, first_index = 0, index_count = 0, base = s.vertex_count;
 					float texel[3];
 					unsigned char *out;
+					boolean decorator_light_halo2 = FALSE;
 
 					if (!decorator_placement_get(cache, set, data, shader_pass, &type, &c, &pm, &model))
 						continue;
@@ -17200,10 +17201,47 @@ H2_ALIGN static void decorators_add(struct build *build)
 							if (texel[k] > 1.0f)
 								texel[k] = 1.0f;
 						}
+						/* (h2/render-accuracy: Halo 2's decorator light, its vertex colour
+						D0 - its pass, H2EK lightmap_decorator, draws 2 x base x D0 as the
+						level's lightmap pass draws 2 x base x L -: the permutation's tint
+						(tint 1 and 2 at 0x14, 0x18: their mean) times the ground's colour
+						and the lightmap's colour by their shares ("base map tint
+						percentage" 0x1C, "lightmap tint percentage" 0x20) - Backwash's and
+						05a's grass take both whole: lightmap x ground, darker and greener
+						than the ground-hued light above; dcr_ground's rocks the light
+						alone. HALO_H2_DECORATOR_LIGHT_OLD=1: the light above) */
+						{
+							float base_share = readf(pm + 0x1C), light_share = readf(pm + 0x20);
+							unsigned long t1 = read32(pm + 0x14), t2 = read32(pm + 0x18);
+
+							if (!getenv("HALO_H2_DECORATOR_LIGHT_OLD") && base_share >= 0.0f && base_share <= 1.0f &&
+								light_share >= 0.0f && light_share <= 1.0f)
+							{
+								for (k = 0; k < 3; k++)
+								{
+									float tint_k = (float)(((t1 >> (8 * (2 - k))) & 255) + ((t2 >> (8 * (2 - k))) & 255)) / 510.0f;
+
+									texel[k] = tint_k * (1.0f + (tn[k] - 1.0f) * base_share) * (1.0f + (lm[k] - 1.0f) * light_share);
+									if (texel[k] > 1.0f)
+										texel[k] = 1.0f;
+								}
+								if (HALO_ENV_ONCE("HALO_H2_DECORATOR_DEBUG"))
+								{
+									static int shown;
+
+									if (shown++ < 24)
+										platform_log("h2 decorators: type %ld tints %06lx %06lx shares %.2f %.2f ground %06lx light %06lx -> %.3f %.3f %.3f",
+											type, t1 & 0xFFFFFFUL, t2 & 0xFFFFFFUL, base_share, light_share, tint & 0xFFFFFFUL, light & 0xFFFFFFUL,
+											texel[0], texel[1], texel[2]);
+								}
+								decorator_light_halo2 = TRUE;
+							}
+						}
 					}
 					/* (a quad: as dark against the ground as the tag test's at Sanctuary's
-					spots, by eye; the pass's rule is not read) */
-					if (type != 0)
+					spots, by eye; the pass's rule is not read - Halo 2's rule above
+					replaces it) */
+					if (type != 0 && !decorator_light_halo2)
 					{
 						for (k = 0; k < 3; k++)
 							texel[k] = 0.1f + texel[k] * 0.4f;
