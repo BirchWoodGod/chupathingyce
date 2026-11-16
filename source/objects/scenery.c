@@ -106,6 +106,14 @@ void scenery_place(
 		real scale;
 
 		memcpy(&scale, &permutation->unused2[0], sizeof(scale));
+		/* (and its Halo 2 unique id, the other unused word: its baked
+		light's key - port/linux/game/h2_lighting.h) */
+		if (h2_rules_level())
+		{
+			extern void h2_lighting_baked_object_placed(long object_index, unsigned long uid);
+
+			h2_lighting_baked_object_placed(object_index, (unsigned long)permutation->unused2[1]);
+		}
 		if (h2_rules_level() && scale > 0.05f && scale < 20.f && scale != 1.f)
 		{
 			struct object_datum *object = object_get(object_index);

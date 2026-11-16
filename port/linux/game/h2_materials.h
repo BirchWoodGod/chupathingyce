@@ -196,6 +196,11 @@ struct h2_material
 	/* (alpha test templates) the map whose alpha the template tests - the
 	palms' fronds' bump map: their base maps DXT1, no alpha; NONE none */
 	long alpha_test_tag;
+	/* (tex_bump_detail_blend_detail) its overlay detail map, times twice it
+	after the blend (H2EK lightmap_tex_detail_blend_detail: R0 = 2 R0 T6);
+	NONE none */
+	long overlay_tag;
+	float overlay_scale[2];
 };
 
 /* ---------- prototypes/H2_MATERIALS.C */

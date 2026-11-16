@@ -284,6 +284,10 @@ struct shader
 	long ripple_bitmap, reflection_bitmap;
 	/* (senv) Halo 2's detail maps and bump map, their scales over the base */
 	long detail_bitmap[2], bump_bitmap;
+	/* (senv) Halo 2's overlay detail (tex_bump_detail_blend_detail) as this
+	engine's micro detail, biased multiply: its bitmap + 1 (0 none), scale */
+	long overlay_bitmap_plus1;
+	float overlay_scale;
 	short environment_type;     /* (senv) 0 normal, 1 blended: the base map's alpha blends the details */
 	float detail_scale[2], bump_scale;
 	/* (a tex_bump template's base map repeated: this engine's base map has
@@ -575,6 +579,12 @@ struct model_part_made
 	(models_spill), the strip right after the vertices */
 	boolean spilled;
 	unsigned long spill;
+	/* (h2/render-accuracy: a level object's, baked scenery light) its Halo
+	2 section + 1 (0 none) and each vertex's index among that section's
+	vertices - Halo 2's lightmap buckets list a placed scenery's baked light
+	in that order (h2_lighting.h) */
+	short h2_section_plus1;
+	unsigned short *h2_vertex;
 };
 
 enum
@@ -622,6 +632,8 @@ struct model_made
 	units - this engine's level k drawn nearer than h2_reduce[k - 1]
 	(model_level_cutoffs) -; 0: none (one level) */
 	float h2_reduce[4];
+	/* (model_section_add) the Halo 2 section being added + 1, 0 none */
+	short adding_section_plus1;
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -695,6 +707,9 @@ struct object_placed
 	unsigned short bsps;
 	boolean not_automatic;
 	short name;
+	/* (a scenery's: Halo 2's unique id (0x28), its baked light's key in the
+	lightmap's scenery object info - h2_lighting.h; 0 none) */
+	unsigned long h2_unique_id;
 };
 
 struct build
@@ -5574,6 +5589,13 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	long d;
 
 	s->detail_bitmap[0] = s->detail_bitmap[1] = NONE;
+	s->overlay_bitmap_plus1 = 0;
+	if (m->overlay_tag != NONE && (d = bitmap_for(build, m->overlay_tag)) != NONE)
+	{
+		build->bitmaps[d].neutral = TRUE;
+		s->overlay_bitmap_plus1 = d + 1;
+		s->overlay_scale = m->overlay_scale[0];
+	}
 	/* (debug) HALO_H2_NO_DETAIL_ON=name: those shaders' details left out */
 	if (getenv("HALO_H2_NO_DETAIL_ON") && strstr(h2_cache_tag_name(build->cache, s->h2_tag), getenv("HALO_H2_NO_DETAIL_ON")))
 		primary = secondary = NONE;
@@ -5609,6 +5631,9 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 		s->detail_scale[0] /= m->base_scale[0];
 		s->detail_scale[1] /= m->base_scale[0];
 	}
+	if (s->overlay_bitmap_plus1 && (fabsf(m->base_scale[0] - 1.0f) > 0.01f || fabsf(m->base_scale[1] - 1.0f) > 0.01f) &&
+		!getenv("HALO_H2_NO_BASE_SCALE"))
+		s->overlay_scale /= m->base_scale[0];
 	/* (an environment map's tints: Halo 2's, looking into the surface (this
 	engine's perpendicular) and along it (parallel), times their brightnesses) */
 	if (m->has_env && s->cube_bitmap != NONE)
@@ -13873,7 +13898,7 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale, short fade_source)
 {
 	unsigned long maps;
-	int k;
+	int k, map_count;
 
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
@@ -13884,10 +13909,20 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	if (fade_source)
 		write16(region_at(r, root + 0x30), fade_source);
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
-	maps = region_block(r, root + 0x54, 2, 220);
+	/* (illum_detail: a third map, the mask again with its alpha replicated -
+	Halo 2's sky_one_add_illum_detail pass (H2EK shader_passes\transparent):
+	R0 = 2 x mask.rgb x self_illum_color x (mask.a x D0a) x detail x D0,
+	D0 the vertex's tint and brightness (0.5 face on on Ascension's
+	sun_volume: 2 x 0.5 = 1) - the mask's colour AND its alpha; drawn
+	before as the detail times one of the two, the sun side's cloud beams
+	1.3-2x the real engine's at the same camera (Ascension: the mask's
+	colour and alpha both 0..0.5). HALO_H2_SKY_ILLUM_ALPHA_OLD=1: two maps,
+	as before) */
+	map_count = kind == _sky_kind_add_illum_detail && !getenv("HALO_H2_SKY_ILLUM_ALPHA_OLD") ? 3 : 2;
+	maps = region_block(r, root + 0x54, map_count, 220);
 	if (r->b.failed)
 		return;
-	for (k = 0; k < 2; k++)
+	for (k = 0; k < map_count; k++)
 	{
 		unsigned char *o = region_at(r, maps + 220 * k);
 
@@ -13900,6 +13935,15 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		writef(o + 0xC8, 1.0f);
 		writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it - 1 was 1 degree, the maps turned) */
 		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? second_id : first_id);
+	}
+	if (map_count == 3)
+	{
+		unsigned char *o = region_at(r, maps + 220);
+
+		write16(o + 0x2C, 2);   /* the mask's colour: times the next map's */
+		write16(o + 0x2E, 2);
+		o = region_at(r, maps + 220 * 2);
+		write16(o + 0x00, 2);   /* the mask again: its alpha replicated */
 	}
 	{
 		unsigned char *o = region_at(r, maps);
@@ -15150,6 +15194,18 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 		part->vertex_bytes = (unsigned long)used * 32;
 		for (n = 0; n < 3; n++)
 			part->centroid[n] = used ? (float)(centroid[n] / used) : 0.0f;
+		/* (a level object's: each vertex's place in its Halo 2 section, for
+		its baked light - h2_lighting.h) */
+		if (model->adding_section_plus1 > 0 && s->vertex_count <= 0x10000 && h2_lighting_baked_objects() &&
+			(part->h2_vertex = malloc((unsigned long)used * sizeof(unsigned short) + 2)) != NULL)
+		{
+			part->h2_section_plus1 = model->adding_section_plus1;
+			for (n = 0; n < s->vertex_count; n++)
+			{
+				if (remap[n] >= 0)
+					part->h2_vertex[remap[n]] = (unsigned short)n;
+			}
+		}
 		model->part_count++;
 	}
 	free(remap);
@@ -15333,6 +15389,7 @@ H2_ALIGN static void model_parts_drop(struct model_made *model, long from)
 		free(model->parts[k].vertices);
 		free(model->parts[k].strip);
 		free(model->parts[k].nodes);
+		free(model->parts[k].h2_vertex);
 		memset(&model->parts[k], 0, sizeof(model->parts[k]));
 	}
 	if (from < model->part_count)
@@ -15477,8 +15534,10 @@ H2_ALIGN static boolean model_section_add(struct model_section_adder *a, short s
 	s.prt = prt_read(build, a->render_model, section, s.vertex_count, &model->prt_basis, &model->prt_basis_count);
 	if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
 		platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(build->cache, a->tag), section, s.vertex_count);
+	model->adding_section_plus1 = (short)(section + 1);
 	if (render_section_prepare(build, a->render_model, a->sections + 0x5C * section, &s))
 		model_add_section(build, &s, model);
+	model->adding_section_plus1 = 0;
 	section_free(&s);
 	if (!finest)
 	{
@@ -16492,6 +16551,8 @@ H2_ALIGN static void objects_gather(struct build *build)
 			grown->bsps = p ? h2_placement_bsps(p) : 0xFFFF;
 			grown->not_automatic = p && (read32(p + 4) & H2_PLACEMENT_NOT_AUTOMATIC);
 			grown->name = p ? read16(p + 2) : NONE;
+			/* (a scenery's unique id, 0x28: its baked light's key - h2_lighting.h) */
+			grown->h2_unique_id = p && k == 0 && h2_lighting_baked_objects() ? (unsigned long)read32(p + 0x28) : 0;
 			if (getenv("HALO_H2_DEBUG"))
 				fprintf(stderr, "h2 level: placed %s at %.2f %.2f %.2f scale %.3f (name %d, bsps %x%s; policy %d, manual %x, origin %d, flags %lx)\n",
 					build->objects[object].name, grown->position[0], grown->position[1], grown->position[2], grown->scale, (int)grown->name,
@@ -17092,6 +17153,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 					long cell_index = n - first, first_index = 0, index_count = 0, base = s.vertex_count;
 					float texel[3];
 					unsigned char *out;
+					boolean decorator_light_halo2 = FALSE;
 
 					if (!decorator_placement_get(cache, set, data, shader_pass, &type, &c, &pm, &model))
 						continue;
@@ -17139,10 +17201,47 @@ H2_ALIGN static void decorators_add(struct build *build)
 							if (texel[k] > 1.0f)
 								texel[k] = 1.0f;
 						}
+						/* (h2/render-accuracy: Halo 2's decorator light, its vertex colour
+						D0 - its pass, H2EK lightmap_decorator, draws 2 x base x D0 as the
+						level's lightmap pass draws 2 x base x L -: the permutation's tint
+						(tint 1 and 2 at 0x14, 0x18: their mean) times the ground's colour
+						and the lightmap's colour by their shares ("base map tint
+						percentage" 0x1C, "lightmap tint percentage" 0x20) - Backwash's and
+						05a's grass take both whole: lightmap x ground, darker and greener
+						than the ground-hued light above; dcr_ground's rocks the light
+						alone. HALO_H2_DECORATOR_LIGHT_OLD=1: the light above) */
+						{
+							float base_share = readf(pm + 0x1C), light_share = readf(pm + 0x20);
+							unsigned long t1 = read32(pm + 0x14), t2 = read32(pm + 0x18);
+
+							if (!getenv("HALO_H2_DECORATOR_LIGHT_OLD") && base_share >= 0.0f && base_share <= 1.0f &&
+								light_share >= 0.0f && light_share <= 1.0f)
+							{
+								for (k = 0; k < 3; k++)
+								{
+									float tint_k = (float)(((t1 >> (8 * (2 - k))) & 255) + ((t2 >> (8 * (2 - k))) & 255)) / 510.0f;
+
+									texel[k] = tint_k * (1.0f + (tn[k] - 1.0f) * base_share) * (1.0f + (lm[k] - 1.0f) * light_share);
+									if (texel[k] > 1.0f)
+										texel[k] = 1.0f;
+								}
+								if (HALO_ENV_ONCE("HALO_H2_DECORATOR_DEBUG"))
+								{
+									static int shown;
+
+									if (shown++ < 24)
+										platform_log("h2 decorators: type %ld tints %06lx %06lx shares %.2f %.2f ground %06lx light %06lx -> %.3f %.3f %.3f",
+											type, t1 & 0xFFFFFFUL, t2 & 0xFFFFFFUL, base_share, light_share, tint & 0xFFFFFFUL, light & 0xFFFFFFUL,
+											texel[0], texel[1], texel[2]);
+								}
+								decorator_light_halo2 = TRUE;
+							}
+						}
 					}
 					/* (a quad: as dark against the ground as the tag test's at Sanctuary's
-					spots, by eye; the pass's rule is not read) */
-					if (type != 0)
+					spots, by eye; the pass's rule is not read - Halo 2's rule above
+					replaces it) */
+					if (type != 0 && !decorator_light_halo2)
 					{
 						for (k = 0; k < 3; k++)
 							texel[k] = 0.1f + texel[k] * 0.4f;
@@ -22459,6 +22558,53 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 			return 0;
 		}
 	}
+	/* (its parts' Halo 2 sections and their vertices' places in them, for
+	a placed scenery's baked light - 'h2bk', a block of bytes in the model's
+	unused words at 0x44: h2_lighting.c h2_baked_model_part reads it) */
+	{
+		long with = 0, total = 0, g;
+
+		for (k = 0; k < model->part_count; k++)
+		{
+			if (model->parts[k].h2_vertex && model->parts[k].h2_section_plus1 > 0)
+				with++, total += model->parts[k].vertex_count;
+		}
+		if (with && model->part_count < 0x8000 && plan->count < 0x8000)
+		{
+			unsigned long at = (8 + 2 * (unsigned long)(model->part_count * plan->count) + 3) & ~3UL;
+			unsigned long bytes = at + 12 * (unsigned long)model->part_count + 2 * (unsigned long)total;
+			unsigned long block = region_block(r, root + 0x44, (long)bytes, 1);
+			long first = 0;
+
+			if (r->b.failed)
+			{
+				model_level_plan_free(plan);
+				return 0;
+			}
+			write32(region_at(r, block), 0x6B623268UL);    /* 'h2bk' */
+			write16(region_at(r, block + 4), (short)model->part_count);
+			write16(region_at(r, block + 6), (short)plan->count);
+			for (g = 0; g < plan->count; g++)
+				for (k = 0; k < model->part_count; k++)
+					write16(region_at(r, block + 8 + 2 * (unsigned long)(g * model->part_count + k)), plan->slot[g * model->part_count + k]);
+			for (k = 0; k < model->part_count; k++)
+			{
+				struct model_part_made const *part = &model->parts[k];
+				unsigned long e = block + at + 12 * (unsigned long)k;
+				boolean has = part->h2_vertex && part->h2_section_plus1 > 0;
+				long v;
+
+				write16(region_at(r, e), has ? (short)(part->h2_section_plus1 - 1) : -1);
+				write32(region_at(r, e + 4), has ? (unsigned long)part->vertex_count : 0);
+				write32(region_at(r, e + 8), (unsigned long)first);
+				for (v = 0; has && v < part->vertex_count; v++)
+					write16(region_at(r, block + at + 12 * (unsigned long)model->part_count + 2 * (unsigned long)(first + v)),
+						(short)part->h2_vertex[v]);
+				if (has)
+					first += part->vertex_count;
+			}
+		}
+	}
 	/* (a model of levels: their cutoffs, and the radius they were made
 	for - 'h2lr' at 0x94, render_model's) */
 	if (model_level_plan_leveled(model, plan) && model->radius > 0.0f)
@@ -22593,8 +22739,10 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	{
 		free(model->parts[k].vertices);
 		free(model->parts[k].strip);
+		free(model->parts[k].h2_vertex);
 		model->parts[k].vertices = NULL;
 		model->parts[k].strip = NULL;
+		model->parts[k].h2_vertex = NULL;
 	}
 	model_level_plan_free(plan);
 	return root;
@@ -25732,6 +25880,11 @@ H2_ALIGN static boolean level_make(
 				bushes placed at 2 to 4 times their model's size) */
 				if (!machine && p->scale > 0.0f && p->scale != 1.0f && !getenv("HALO_H2_NO_OBJECT_SCALE"))
 					writef(o + 0x40, p->scale);
+				/* (a scenery's Halo 2 unique id: the permutation's other unused
+				word, 0x44 - scenery_place hands it to h2_lighting.c, its baked
+				light's key) */
+				if (!machine && p->h2_unique_id)
+					write32(o + 0x44, p->h2_unique_id);
 				if (machine)
 				{
 					o[0x24] = 0xFF;
@@ -26507,9 +26660,11 @@ H2_ALIGN static boolean level_make(
 				free(build->models[i].parts[p].vertices);
 				free(build->models[i].parts[p].strip);
 				free(build->models[i].parts[p].nodes);
+				free(build->models[i].parts[p].h2_vertex);
 				build->models[i].parts[p].vertices = NULL;
 				build->models[i].parts[p].strip = NULL;
 				build->models[i].parts[p].nodes = NULL;
+				build->models[i].parts[p].h2_vertex = NULL;
 			}
 		}
 		HEAP_SAMPLE();
@@ -26732,6 +26887,14 @@ H2_ALIGN static boolean level_make(
 					(float const (*)[3])sh->cube_tint,
 					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color,
 					sh->environment_type);
+				/* (Halo 2's overlay detail: this engine's micro detail map,
+				biased multiply (function 0 at 0xF4), its scale at 0xF8) */
+				if (sh->overlay_bitmap_plus1)
+				{
+					region_reference(&tags, root + 0xFC, 'bitm', tag_id(bitmap_first + sh->overlay_bitmap_plus1 - 1));
+					write16(region_at(&tags, root + 0xF4), 0);
+					writef(region_at(&tags, root + 0xF8), sh->overlay_scale);
+				}
 				/* (Halo 2's material: blended details, bump scales, the
 				extension the renderer reads - h2_materials.h) */
 				h2_material_shader_write(region_at(&tags, root), &sh->material, sh->bump_bitmap != NONE);
@@ -27448,6 +27611,7 @@ done:
 			free(build->models[i].parts[p].vertices);
 			free(build->models[i].parts[p].strip);
 			free(build->models[i].parts[p].nodes);
+			free(build->models[i].parts[p].h2_vertex);
 		}
 		free(build->models[i].parts);
 		free(build->models[i].regions);
@@ -28106,6 +28270,8 @@ H2_ALIGN boolean h2_level_cache_path(
 			h2_lighting_global_lighting_read(lighting_cache);
 			/* (and its PRT objects' light by position: the lighting environments) */
 			h2_lighting_environments_read(lighting_cache);
+			/* (and its placed sceneries' baked light: the lightmaps' scenery object info) */
+			h2_lighting_baked_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}
@@ -28486,6 +28652,8 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 			h2_lighting_global_lighting_read(lighting_cache);
 			/* (and its PRT objects' light by position: the lighting environments) */
 			h2_lighting_environments_read(lighting_cache);
+			/* (and its placed sceneries' baked light: the lightmaps' scenery object info) */
+			h2_lighting_baked_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}

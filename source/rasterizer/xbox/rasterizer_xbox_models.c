@@ -956,6 +956,7 @@ doubled (HALO_H2_PRT_VERTEX_GAIN, 2). Off for every other model and with
 HALO_H2_NO_PRT_VERTEX (the even lighting) */
 #include "scenario/scenario.h"
 #include "h2_lighting.h"
+#include "models/model_definitions.h"
 void WINAPI D3DDevice_SetPrtConstants(CONST float *data, DWORD count);
 void WINAPI D3DDevice_SetPrtPalette(CONST float *rgb, DWORD count);
 
@@ -1057,6 +1058,117 @@ static void rasterizer_model_prt_constants(
 				clusters[1][0], clusters[1][1], clusters[1][2], clusters[1][3]);
 		}
 	}
+}
+
+/* (port, h2/render-accuracy) a placed Halo 2 scenery's part lit by its
+vertices' baked light, as Halo 2's lightmap_pervertex pass lights it
+(port/linux/game/h2_lighting.c's notes): each vertex's colour, from the
+level's lightmap buckets, in an extra stream (register 13, stream 14 -
+halo_d3d_stream_attribute; the decals' colour stream is 15) as twice the
+light - this engine's model light, Halo 2's 2 L - in place of the ambient
+and distant lights, whose constants are cleared for the part, its point
+lights still added (nv2a_vsh.c, c[50].z the switch, .x the colour's gain,
+.y the point lights'). Halo 2's relief term (its lightmap pass's
+|I|(N.I - Iz)) and specular take the object's mean baked light, which
+object_lights.c gives it. The desktop's GL renderer only; HALO_H2_BAKED_
+OBJECTS=0: the object's light as it was */
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+enum
+{
+	BAKED_STREAM = 14,
+	BAKED_REGISTER = 13,
+	BAKED_MAXIMUM_VERTICES = 65536
+};
+static D3DVertexBuffer *baked_buffer;
+static float (*baked_light)[4];
+static boolean baked_on;
+void *halo_d3d_contiguous_alloc(unsigned long size);
+void halo_d3d_stream_attribute(long reg, long stream);
+#endif
+
+boolean rasterizer_model_baked_part_begin(
+	struct model const *model,
+	long object_index,
+	short geometry_index,
+	short part_index,
+	long vertex_count,
+	long flags)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)model, (void)object_index, (void)geometry_index, (void)part_index, (void)vertex_count, (void)flags;
+	return FALSE;
+#else
+	static float gain = -1.0f;
+	struct tag_block const *block = (struct tag_block const *)&model->unused2[3];
+	struct render_lighting lighting;
+	float constants[4];
+	short light_index;
+
+	(void)flags;
+	if (gain < 0.0f)
+		gain = getenv("HALO_H2_BAKED_GAIN") ? (float)atof(getenv("HALO_H2_BAKED_GAIN")) : 2.0f;
+	if (!local_parameters || block->count < 8 || !block->address || vertex_count <= 0 || vertex_count > BAKED_MAXIMUM_VERTICES ||
+		(model->flags & 0x40000000UL) || local_parameters->effect.type != _render_model_effect_type_none ||
+		!h2_lighting_baked_objects())
+	{
+		return FALSE;
+	}
+	if (!baked_buffer)
+	{
+		baked_light = (float (*)[4])halo_d3d_contiguous_alloc(BAKED_MAXIMUM_VERTICES * sizeof(baked_light[0]));
+		baked_buffer = baked_light ? (D3DVertexBuffer *)malloc(sizeof(D3DVertexBuffer)) : NULL;
+		if (!baked_buffer)
+			return FALSE;
+		memset(baked_buffer, 0, sizeof(*baked_buffer));
+		baked_buffer->Common = 1;
+		baked_buffer->Data = (unsigned long)baked_light;
+		baked_buffer->Lock = 0;
+		IDirect3DVertexBuffer8_Register(baked_buffer, NULL);
+	}
+	if (!h2_lighting_baked_part(object_index, global_structure_bsp_index, (void const *)block->address, block->count,
+		geometry_index, part_index, vertex_count, baked_light, 1.0f))
+	{
+		return FALSE;
+	}
+	/* (the part's ambient and distant lights out of its vertex light: the
+	baked light stands for them; the point lights kept) */
+	lighting = local_parameters->lighting;
+	lighting.ambient_color.red = lighting.ambient_color.green = lighting.ambient_color.blue = 0.0f;
+	for (light_index = 0; light_index < MAXIMUM_RENDERED_DISTANT_LIGHTS; light_index++)
+	{
+		lighting.distant_lights[light_index].color.red = 0.0f;
+		lighting.distant_lights[light_index].color.green = 0.0f;
+		lighting.distant_lights[light_index].color.blue = 0.0f;
+	}
+	rasterizer_set_model_lighting(&lighting);
+	IDirect3DDevice8_SetStreamSource(global_d3d_device, BAKED_STREAM, baked_buffer, sizeof(baked_light[0]));
+	halo_d3d_stream_attribute(BAKED_REGISTER, BAKED_STREAM);
+	constants[0] = gain;
+	constants[1] = 1.0f;
+	constants[2] = 1.0f;
+	constants[3] = 0.0f;
+	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
+	baked_on = TRUE;
+	return TRUE;
+#endif
+}
+
+void rasterizer_model_baked_part_end(
+	void)
+{
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	float constants[4];
+
+	if (!baked_on)
+		return;
+	memset(constants, 0, sizeof(constants));
+	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
+	halo_d3d_stream_attribute(-1, 0);
+	IDirect3DDevice8_SetStreamSource(global_d3d_device, BAKED_STREAM, NULL, 0);
+	if (local_parameters)
+		rasterizer_set_model_lighting(&local_parameters->lighting);
+	baked_on = FALSE;
+#endif
 }
 #endif
 

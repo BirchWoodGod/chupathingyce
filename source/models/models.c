@@ -646,8 +646,19 @@ static void render_model_parts(
 							}
 							else
 							{
+								/* (a placed Halo 2 scenery's part: lit by its vertices'
+								baked light - rasterizer_xbox_models.c) */
+								extern boolean rasterizer_model_baked_part_begin(struct model const *model, long object_index,
+									short geometry_index, short part_index, long vertex_count, long flags);
+								extern void rasterizer_model_baked_part_end(void);
+								boolean baked = !TEST_FLAG(flags, _render_model_shadow_bit) &&
+									rasterizer_model_baked_part_begin(model, object_index, geometry_index, part_index,
+										part->vertex_buffer.count, flags);
+
 								render_model_part_in_pass(pass, model, part, part_index, shader_reference, shader, skinning,
 									object_index, forced_shader_permutation_index, flags, sort_filth, &sort_filth_count);
+								if (baked)
+									rasterizer_model_baked_part_end();
 							}
 							if (kept)
 							{
