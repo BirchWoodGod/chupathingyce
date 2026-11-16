@@ -146,6 +146,7 @@ symbols in this file:
 
 #ifdef HALO_LINUX
 #include "h2_lighting.h"
+#include "h2_world.h"
 #ifdef HALO_LINUX
 #include "../../port/linux/game/h2_level_fast.h" /* (perf/ce-floor-2) the Halo 2 level tests inline */
 #endif
@@ -3504,6 +3505,133 @@ static void build_distant_lights(
 	return;
 }
 
+#ifdef HALO_LINUX
+static void build_distant_lights(long flags, real_vector3d const *surface_normal, real_rgb_color const *diffuse_color,
+	real_vector3d const *radiosity_normal, real radiosity_accuracy, real_rgb_color const *lightmap_color, struct render_lighting *lighting);
+
+/* (port, h2/render-accuracy) whether objects sample the world read from the map
+(HALO_H2_OBJECT_WORLD_SAMPLE: 1 on, 0 off; default on the desktop, off on the
+Vita and its null build - each sample walks the world's runs: not measured on
+the Vita, which this lane leaves as it was) */
+static boolean h2_world_sample_on(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		char const *setting = getenv("HALO_H2_OBJECT_WORLD_SAMPLE");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		on = setting && atoi(setting) != 0;
+#else
+		on = !setting || atoi(setting) != 0;
+#endif
+	}
+	return on;
+}
+
+/* (port, h2/render-accuracy) Halo 2's object light sample on a level whose
+world is read from its map: lights_distant_lighting_at_point's below */
+static boolean h2_world_lightmap_sample(long flags, real_point3d const *position, struct render_lighting *lighting)
+{
+	float point[3], height, s, t, rgb[3];
+	void const *vertex[3], *lightmap_vertex[3];
+	short atlas;
+	long shader_tag, k;
+	real_point2d coordinates[3], at, lightmap_at;
+	real_vector3d normals[3], surface_normal, radiosity_normal;
+	real lengths[3], accuracy;
+	real_rgb_color lightmap_color, diffuse_color;
+
+	point[0] = position->x, point[1] = position->y, point[2] = position->z;
+	if (!h2_world_surface_below(point, -lightmap_sample_raycast_down.k, &height, &atlas, vertex, lightmap_vertex, &s, &t, &shader_tag))
+	{
+		if (h2_lighting_trace_on)
+			platform_log("h2 trace: no world surface under %.3f %.3f %.3f", point[0], point[1], point[2]);
+		return FALSE;
+	}
+	for (k = 0; k < 3; k++)
+		environment_lightmap_vertex_compressed_get_texcoord(lightmap_vertex[k], &coordinates[k]);
+	shade_vector2d(&coordinates[0], &coordinates[1], &coordinates[2], s, t, &at);
+	lightmap_at = at;
+	if (!h2_world_atlas_texel(atlas, at.x, at.y, rgb))
+		return FALSE;
+	lightmap_color.red = rgb[0], lightmap_color.green = rgb[1], lightmap_color.blue = rgb[2];
+	/* (a black texel - a page's gutter, a face left unlit: the lit texels
+	about it, a 5 by 5 neighbourhood, as sample_lightmap does) */
+	if (rgb[0] + rgb[1] + rgb[2] < 0.01f && !getenv("HALO_H2_SAMPLE_ONE_TEXEL"))
+	{
+		struct bitmap_data *bitmap = h2_world_atlas_bitmap(atlas);
+		real_rgb_color sum = { 0 };
+		long lit = 0, dx, dy;
+
+		for (dy = -2; bitmap && dy <= 2; dy++)
+		{
+			for (dx = -2; dx <= 2; dx++)
+			{
+				float tap[3];
+
+				if (h2_world_atlas_texel(atlas, at.x + (real)dx / bitmap->width, at.y + (real)dy / bitmap->height, tap) &&
+					tap[0] + tap[1] + tap[2] >= 0.01f)
+				{
+					sum.red += tap[0], sum.green += tap[1], sum.blue += tap[2];
+					lit++;
+				}
+			}
+		}
+		if (lit)
+			lightmap_color.red = sum.red / lit, lightmap_color.green = sum.green / lit, lightmap_color.blue = sum.blue / lit;
+	}
+	h2_lighting_object_lightmap_color(lightmap_color.n);
+	/* (the surface's colour there: its shader's base map; Halo 2's default 0.5 without one) */
+	diffuse_color.red = diffuse_color.green = diffuse_color.blue = 0.5f;
+	if (shader_tag != NONE && shader_tag != -2)
+	{
+		struct shader *shader = shader_definition_get(shader_tag);
+
+		if (h2_lighting_trace_on && shader->base.type != _shader_type_environment)
+			platform_log("h2 trace: hit shader %s type %d", tag_get_name(shader_tag), (int)shader->base.type);
+		if (shader->base.type == _shader_type_environment)
+		{
+			struct shader_environment_definition *environment = shader_environment_definition_get(shader);
+			struct bitmap_data *diffuse = environment->base_map.index != NONE ?
+				bitmap_group_try_and_get_bitmap(environment->base_map.index, 0) : NULL;
+
+			if (h2_lighting_trace_on)
+				platform_log("h2 trace: hit shader %s type %d base map %ld bitmap %p loaded %d", tag_get_name(shader_tag), (int)shader->base.type,
+					(long)environment->base_map.index, (void *)diffuse, diffuse ? texture_cache_bitmap_load(diffuse) != NULL : 0);
+			if (diffuse && texture_cache_bitmap_load(diffuse))
+			{
+				for (k = 0; k < 3; k++)
+					environment_vertex_compressed_get_texcoord(vertex[k], &coordinates[k]);
+				shade_vector2d(&coordinates[0], &coordinates[1], &coordinates[2], s, t, &at);
+				pixel32_to_real_rgb_color(bitmap_2d_get_pixel(diffuse, &at, 0.3f), &diffuse_color);
+			}
+		}
+	}
+	for (k = 0; k < 3; k++)
+		environment_vertex_compressed_get_normal(vertex[k], &normals[k]);
+	shade_vector3d(&normals[0], &normals[1], &normals[2], s, t, &surface_normal);
+	normalize3d(&surface_normal);
+	for (k = 0; k < 3; k++)
+	{
+		environment_lightmap_vertex_compressed_get_incident_radiosity(lightmap_vertex[k], &normals[k]);
+		lengths[k] = normalize3d(&normals[k]);
+	}
+	shade_vector3d(&normals[0], &normals[1], &normals[2], s, t, &radiosity_normal);
+	accuracy = shade_scalar(lengths[0], lengths[1], lengths[2], s, t);
+	normalize3d(&radiosity_normal);
+	if (h2_lighting_trace_on)
+		platform_log("h2 trace: world hit under %.3f %.3f %.3f at height %.3f (atlas %d, st %.3f %.3f, lightmap uv %.4f %.4f, shader %ld): L %.3f %.3f %.3f albedo %.3f %.3f %.3f s %.3f incident %.2f %.2f %.2f normal %.2f %.2f %.2f",
+			point[0], point[1], point[2], height, (int)atlas, s, t, lightmap_at.x, lightmap_at.y, shader_tag, lightmap_color.red, lightmap_color.green,
+			lightmap_color.blue, diffuse_color.red, diffuse_color.green, diffuse_color.blue, accuracy, radiosity_normal.i,
+			radiosity_normal.j, radiosity_normal.k, surface_normal.i, surface_normal.j, surface_normal.k);
+	build_distant_lights(flags, &surface_normal, &diffuse_color, &radiosity_normal, accuracy, &lightmap_color, lighting);
+	return TRUE;
+}
+#endif
+
+
 boolean lights_distant_lighting_at_point(
 	long flags,
 	real_point3d const *position,
@@ -3567,6 +3695,26 @@ boolean lights_distant_lighting_at_point(
 		raycasts = &lightmap_sample_raycast_down;
 		raycast_count = 1;
 	}
+#ifdef HALO_LINUX
+	if (h2_lighting_trace_on)
+		platform_log("h2 trace: sampling at %.3f %.3f %.3f (%d rays)", position->x, position->y, position->z, (int)raycast_count);
+	/* (port, h2/render-accuracy) a Halo 2 level whose world is read from its
+	map (h2_world.h): its structure BSP a stub - no surfaces, no lightmaps -,
+	the engine's ray below finds nothing and every object took the BSP's
+	default light (Cairo's crates, Zanzibar's supply cases lit as in the
+	open). Halo 2's ray (the decompilation's d1850 -> d2a50 -> d1d10): the
+	first solid surface under the object's centre - structure or instance -,
+	the lightmap's colour at the hit (h2_bitmap_lightmap_rgb), the surface's
+	material colour there and its incident direction, interpolated: here the
+	world's render triangle under the point, its atlas texel, its shader's
+	base map, its lightmap vertices' incident directions.
+	HALO_H2_OBJECT_WORLD_SAMPLE=0: none, as before */
+	if (raycasts == &lightmap_sample_raycast_down && h2_lighting_overbright() && h2_world_active() && h2_world_sample_on() &&
+		h2_world_lightmap_sample(flags, position, lighting))
+	{
+		return TRUE;
+	}
+#endif
 	for (raycast_index = 0; raycast_index < raycast_count; raycast_index++)
 	{
 		if (structure_test_vector(
@@ -3611,6 +3759,12 @@ boolean lights_distant_lighting_at_point(
 				material_index,
 				struct structure_material);
 			shader = shader_definition_get(material->shader.index);
+#ifdef HALO_LINUX
+			if (h2_lighting_trace_on)
+				platform_log("h2 trace: ray from %.3f %.3f %.3f hit %.3f %.3f %.3f lightmap %d material %d surface %ld: shader type %d, bsp lightmap group %ld, lightmap bitmap %d",
+					position->x, position->y, position->z, collision_point.x, collision_point.y, collision_point.z, (int)lightmap_index,
+					(int)material_index, surface_index, (int)shader->base.type, (long)structure_bsp->lightmap_group.index, (int)lightmap->bitmap_index);
+#endif
 			if (shader->base.type == _shader_type_environment)
 			{
 				struct shader_environment_definition *shader_environment =
@@ -3709,6 +3863,15 @@ boolean lights_distant_lighting_at_point(
 							&radiosity_normal);
 						radiosity_accuracy = shade_scalar(lengths[0], lengths[1], lengths[2], s, t);
 						normalize3d(&radiosity_normal);
+#ifdef HALO_LINUX
+						if (h2_lighting_trace_on)
+							platform_log("h2 trace: sample at %.3f %.3f %.3f hit %.3f %.3f %.3f%s lightmap %d material %d surface %ld st %.3f %.3f: L %.3f %.3f %.3f albedo %.3f %.3f %.3f s %.3f incident %.2f %.2f %.2f normal %.2f %.2f %.2f",
+								position->x, position->y, position->z, collision_point.x, collision_point.y, collision_point.z,
+								over_floor ? " (render surface)" : "", (int)lightmap_index, (int)material_index, surface_index, s, t,
+								lightmap_color.red, lightmap_color.green, lightmap_color.blue, diffuse_color.red, diffuse_color.green,
+								diffuse_color.blue, radiosity_accuracy, radiosity_normal.i, radiosity_normal.j, radiosity_normal.k,
+								surface_normal.i, surface_normal.j, surface_normal.k);
+#endif
 						if (debug_object_lights)
 						{
 							real_argb_color color;
@@ -3779,8 +3942,34 @@ void lights_prepare_for_object_static(
 	struct object_datum *object = object_get(object_index);
 	struct object_definition const *definition = object_definition_get(object->definition_index);
 	float color[3], incident[3];
+	char const *trace = HALO_ENV_ONCE("HALO_H2_OBJECT_TRACE");
 
+	/* (a test's: HALO_H2_OBJECT_TRACE=<name part> logs every step of the
+	objects so named - h2_lighting.c's terms too) */
+	h2_lighting_trace_on = trace && *trace && strstr(tag_get_name(object->definition_index), trace) != NULL;
+	if (h2_lighting_trace_on)
+		platform_log("h2 trace: object %08lx %s centre %.3f %.3f %.3f radius %.3f flags %08lx change colours %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f (definition's %d)",
+			(unsigned long)object_index, tag_get_name(object->definition_index), object->object.bounding_sphere_center.x,
+			object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z, object->object.bounding_sphere_radius,
+			(unsigned long)object->object.flags,
+			object->object.outgoing_change_colors[0].red, object->object.outgoing_change_colors[0].green, object->object.outgoing_change_colors[0].blue,
+			object->object.outgoing_change_colors[1].red, object->object.outgoing_change_colors[1].green, object->object.outgoing_change_colors[1].blue,
+			object->object.outgoing_change_colors[2].red, object->object.outgoing_change_colors[2].green, object->object.outgoing_change_colors[2].blue,
+			object->object.outgoing_change_colors[3].red, object->object.outgoing_change_colors[3].green, object->object.outgoing_change_colors[3].blue,
+			(int)definition->object.change_colors.count);
 	lights_prepare_for_object_static_sampled(object_index, lighting);
+	if (h2_lighting_trace_on)
+	{
+		platform_log("h2 trace: lighting ambient %.3f %.3f %.3f | d0 %.3f %.3f %.3f dir %.2f %.2f %.2f | d1 %.3f %.3f %.3f dir %.2f %.2f %.2f | reflection %.3f %.3f %.3f a %.3f | shadow %.3f %.3f %.3f",
+			lighting->ambient_color.red, lighting->ambient_color.green, lighting->ambient_color.blue,
+			lighting->distant_lights[0].color.red, lighting->distant_lights[0].color.green, lighting->distant_lights[0].color.blue,
+			lighting->distant_lights[0].direction.i, lighting->distant_lights[0].direction.j, lighting->distant_lights[0].direction.k,
+			lighting->distant_lights[1].color.red, lighting->distant_lights[1].color.green, lighting->distant_lights[1].color.blue,
+			lighting->distant_lights[1].direction.i, lighting->distant_lights[1].direction.j, lighting->distant_lights[1].direction.k,
+			lighting->reflection_tint_color.red, lighting->reflection_tint_color.green, lighting->reflection_tint_color.blue,
+			lighting->reflection_tint_color.alpha, lighting->shadow_color.red, lighting->shadow_color.green, lighting->shadow_color.blue);
+		h2_lighting_trace_on = FALSE;
+	}
 	if (definition->object.model.index != NONE && h2_lighting_overbright() &&
 		h2_lighting_baked_object(object_index, global_structure_bsp_index))
 	{
