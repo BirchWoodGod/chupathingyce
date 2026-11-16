@@ -303,6 +303,10 @@ struct shader
 	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
 	float cube_tint[2][3], illum_color[3];
+	/* (senv, its environment map) Halo 2's own tints and brightnesses apart -
+	[0] glancing, [1] facing: rgb, brightness - this engine's reflection pass
+	draws them as Halo 2's (rasterizer_xbox_environment.c) */
+	float cube_h2[2][4];
 	/* (senv) Halo 2's material as its template lays it out (h2_materials.c):
 	its blended details, specular, the extension written */
 	struct h2_material material;
@@ -5644,7 +5648,11 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 		{
 			s->cube_tint[0][c] = m->env_glancing_tint[c] * m->env_glancing_brightness;
 			s->cube_tint[1][c] = m->env_tint[c] * m->env_brightness;
+			s->cube_h2[0][c] = m->env_glancing_tint[c];
+			s->cube_h2[1][c] = m->env_tint[c];
 		}
+		s->cube_h2[0][3] = m->env_glancing_brightness;
+		s->cube_h2[1][3] = m->env_brightness;
 	}
 	/* (the bump map: made once the level's structure is gathered, for the
 	shaders it draws with - shader_bumps_make) */
@@ -8919,7 +8927,10 @@ plasma_done:;
 						{
 							s->cube_tint[0][c] = colour_count > 0 ? ((colours[0] >> (16 - 8 * c)) & 255) / 255.0f : 1.0f;
 							s->cube_tint[1][c] = colour_count > 1 ? ((colours[1] >> (16 - 8 * c)) & 255) / 255.0f : 0.5f;
+							s->cube_h2[0][c] = s->cube_tint[0][c];
+							s->cube_h2[1][c] = s->cube_tint[1][c];
 						}
+						s->cube_h2[0][3] = s->cube_h2[1][3] = 1.0f;
 					}
 					else if (illum_entry == NONE && strstr(template_name, "illum") && k == (strstr(template_name, "tex_bump_env_illum") ? 5 : 3) &&
 						s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
@@ -13637,7 +13648,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 /* an environment shader of the base map bitmap_id (bitmap_id none: grey) */
 H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, unsigned long detail_id,
 	float detail_scale, unsigned long detail2_id, float detail2_scale, unsigned long bump_id, float bump_scale,
-	unsigned long cube_id, float const (*cube_tint)[3], unsigned long illum_id, float const *illum_color, short environment_type)
+	unsigned long cube_id, float const (*cube_h2)[4], unsigned long illum_id, float const *illum_color, short environment_type)
 {
 	unsigned char *o = region_at(r, root);
 	static unsigned long const one_offsets[] = {
@@ -13674,12 +13685,16 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 	if (bump_id != 0xFFFFFFFFUL)
 		writef(o + 0x124, bump_scale);
 	/* (Halo 2's environment map: this engine's reflection - a flat cube map
-	(type 1), its perpendicular and parallel tints Halo 2's two, its
-	brightness the parallel tint's) */
+	(type 1), its perpendicular colour and brightness Halo 2's env tint and
+	brightness (looking into the surface), its parallel ones the glancing
+	tint and brightness, as they are: the reflection pass draws them as
+	Halo 2's lightmap_tex_env does (rasterizer_xbox_environment.c). Before
+	295 the colours were tint x brightness and the brightnesses a quarter
+	and a half of the glancing colour's mean, chosen by eye; the pass makes
+	those again from these for HALO_H2_ENV_SHEEN_OLD=1 and the Vita) */
 	if (cube_id != 0xFFFFFFFFUL)
 	{
 		int c;
-		float parallel = 0.0f;
 
 		region_reference(r, root + 0x324, 'bitm', cube_id);
 		o = region_at(r, root);
@@ -13687,13 +13702,12 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 		writef(o + 0x2D4, 1.0f);
 		for (c = 0; c < 3; c++)
 		{
-			writef(o + 0x2A8 + 4 * c, cube_tint[1][c]);
-			writef(o + 0x2B4 + 4 * c, cube_tint[0][c]);
-			parallel += cube_tint[0][c] / 3.0f;
+			writef(o + 0x2A8 + 4 * c, cube_h2[1][c]);
+			writef(o + 0x2B4 + 4 * c, cube_h2[0][c]);
 		}
 		writef(o + 0x290, 1.0f);
-		writef(o + 0x2F4, 0.25f * parallel);
-		writef(o + 0x2F8, 0.5f * parallel);
+		writef(o + 0x2F4, cube_h2[1][3]);
+		writef(o + 0x2F8, cube_h2[0][3]);
 	}
 	/* (Halo 2's glow map: this engine's self-illumination map, its colour
 	the three channels' on and off colours shared) */
@@ -26893,7 +26907,7 @@ H2_ALIGN static boolean level_make(
 					sh->detail_bitmap[1] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[1]) : 0xFFFFFFFFUL, sh->detail_scale[1],
 					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale,
 					sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
-					(float const (*)[3])sh->cube_tint,
+					(float const (*)[4])sh->cube_h2,
 					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color,
 					sh->environment_type);
 				/* (Halo 2's overlay detail: this engine's micro detail map,

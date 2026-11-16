@@ -575,6 +575,97 @@ struct shader_environment_definition
 
 #include "h2_materials.h"
 
+/* (port) Halo 2's environment map on a Halo 2 level's surfaces, as its
+lightmap pass draws it (H2EK rasterizer\pixel_shaders_dx9\
+shaders_shader_passes_lightmap_lightmap_tex_env_*.psh, the PC's HLSL - lines
+25-85 of the program: T2 = N.E, D0 = T2 C0 + (1 - T2) C1 (the env tint and
+glancing tint), R0a = the brightnesses so, D0 = D0 x T1 (the cube), R1 =
+R0.(0.7529, 0.7529, 0.7529) (R0 the lightmap texel lit), D0a = 2 R1 T0a (T0
+the base map), E = D0a, F = R0a, SRCCOLOR = D0 E F + ...):
+
+	reflection = sat(lerp(glancing tint, tint, N.E) x cube)
+		x lerp(glancing brightness, brightness, N.E) x E,
+	E = sat(2 sat(0.7529 (r + g + b)) x base alpha)
+
+- the base map's alpha the mask, the lightmap's brightness dimming it in
+the dark (a dark tunnel's metal reflects little). (The first - the PC's -
+implementation of most environment mapped templates draws the reflection
+in a pass of its own, default_environment_map_tangent_space(_fast): the
+same terms, added times the destination alpha the lightmap pass wrote, that
+same E - with the detail maps' alphas in the mask where the template has
+them: lightmap_tex_two_detail's base x detail a x detail b; and 0 for
+lightmap_tex_detail_overlay - tex_bump_env_detail_overlay reflects
+nothing.) This engine's reflection pass (Halo CE's) is masked by the
+destination alpha the diffuse passes leave (the base map's alpha times the
+detail maps' - the mask without the lightmap's 2 l) and draws the colours
+as a blend between the cube to the eighth and the cube (Halo CE's
+perpendicular and parallel colours), its fresnel term (N.E) squared. On a Halo 2 level (the shader's extension, h2_materials.h; level
+builder 295 writes Halo 2's tints and brightnesses as they are - h2_level.c
+shader_write) the desktop draws Halo 2's: the reflection lightmap mask pass
+multiplies the destination alpha by 2 l (Halo 2's relief term on the texel
+left out; 0 for the detail overlay templates - the extension's
+_h2_material_env_masked_out_bit), the reflection pass the tint times the
+cube, N.E linear (the full pass's midrange tint left out). HALO_H2_ENV_SHEEN_OLD=1 (and the Vita,
+the null device: unchanged there) remakes the constants the builder wrote
+before 295 - the colours tint x brightness, the brightnesses a quarter and a
+half of the glancing colour's mean, chosen by eye - and draws them Halo CE's
+way, with no mask pass */
+enum
+{
+	_h2_env_sheen_none = 0,     /* not a Halo 2 shader */
+	_h2_env_sheen_halo2,        /* Halo 2's pass */
+	_h2_env_sheen_old,          /* the constants before 295, Halo CE's pass */
+};
+
+static int h2_env_sheen_mode(
+	struct shader_environment_definition const *shader_environment)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return h2_material_extension_get(shader_environment) ? _h2_env_sheen_old : _h2_env_sheen_none;
+#else
+	static int old = -1;
+
+	if (!h2_material_extension_get(shader_environment))
+		return _h2_env_sheen_none;
+	if (old < 0)
+	{
+		char const *setting = getenv("HALO_H2_ENV_SHEEN_OLD");
+
+		old = setting && *setting && *setting != '0';
+	}
+	return old ? _h2_env_sheen_old : _h2_env_sheen_halo2;
+#endif
+}
+
+/* the reflection pass's two constants (perpendicular, parallel) as the
+builder wrote them before 295, from Halo 2's tints and brightnesses */
+static void h2_env_sheen_old_constants(
+	struct shader_environment_definition const *shader_environment,
+	pixel32 *perpendicular,
+	pixel32 *parallel)
+{
+	real_rgb_color perpendicular_color, parallel_color;
+	real parallel_mean = 0.0f;
+
+	perpendicular_color.red = shader_environment->environment.specular.view_perpendicular_color.red *
+		shader_environment->environment.reflection.view_perpendicular_brightness;
+	perpendicular_color.green = shader_environment->environment.specular.view_perpendicular_color.green *
+		shader_environment->environment.reflection.view_perpendicular_brightness;
+	perpendicular_color.blue = shader_environment->environment.specular.view_perpendicular_color.blue *
+		shader_environment->environment.reflection.view_perpendicular_brightness;
+	parallel_color.red = shader_environment->environment.specular.view_parallel_color.red *
+		shader_environment->environment.reflection.view_parallel_brightness;
+	parallel_color.green = shader_environment->environment.specular.view_parallel_color.green *
+		shader_environment->environment.reflection.view_parallel_brightness;
+	parallel_color.blue = shader_environment->environment.specular.view_parallel_color.blue *
+		shader_environment->environment.reflection.view_parallel_brightness;
+	parallel_mean += parallel_color.red / 3.0f;
+	parallel_mean += parallel_color.green / 3.0f;
+	parallel_mean += parallel_color.blue / 3.0f;
+	*perpendicular = real_a_rgb_color_to_pixel32(0.25f * parallel_mean, &perpendicular_color);
+	*parallel = real_a_rgb_color_to_pixel32(0.5f * parallel_mean, &parallel_color);
+}
+
 struct shader_transparent_water_definition
 {
 	struct shader shader;
@@ -2767,6 +2858,21 @@ void _rasterizer_environment_reflection_lightmap_masks_end(
 	return;
 }
 
+static void reflection_lightmap_mask_pixel_shader_set(void)
+{
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = 1;
+	pixel_shader.combiner_count = 2;
+	pixel_shader.constant_0[0] = 0x0080B050;
+	pixel_shader.rgb_inputs[0] = 0x08010000;
+	pixel_shader.rgb_outputs[0] = 0x000020C0;
+	pixel_shader.alpha_inputs[1] = 0x2C120C20;
+	pixel_shader.alpha_outputs[1] = 0x00000C00;
+	pixel_shader.final_combiner_inputs_abcd = 0;
+	pixel_shader.final_combiner_inputs_efg = 0x00001C00;
+	rasterizer_set_pixel_shader(&pixel_shader);
+}
+
 void _rasterizer_environment_reflection_lightmap_masks_begin(
 	void)
 {
@@ -2793,17 +2899,7 @@ void _rasterizer_environment_reflection_lightmap_masks_begin(
 		D3DDevice_SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
 		D3DDevice_SetRenderState(D3DRS_ZBIAS, 0);
 
-		csmemset(&pixel_shader, 0, sizeof(pixel_shader));
-		pixel_shader.texture_modes = 1;
-		pixel_shader.combiner_count = 2;
-		pixel_shader.constant_0[0] = 0x0080B050;
-		pixel_shader.rgb_inputs[0] = 0x08010000;
-		pixel_shader.rgb_outputs[0] = 0x000020C0;
-		pixel_shader.alpha_inputs[1] = 0x2C120C20;
-		pixel_shader.alpha_outputs[1] = 0x00000C00;
-		pixel_shader.final_combiner_inputs_abcd = 0;
-		pixel_shader.final_combiner_inputs_efg = 0x00001C00;
-		rasterizer_set_pixel_shader(&pixel_shader);
+		reflection_lightmap_mask_pixel_shader_set();
 	}
 	return;
 }
@@ -2867,6 +2963,79 @@ void _rasterizer_environment_reflection_lightmap_mask_draw(
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
 
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+		/* (port: a Halo 2 shader's mask Halo 2's E - see h2_env_sheen_mode:
+		the destination alpha (the diffuse passes' mask, the base map's
+		alpha times the detail maps') times 2 l, l = 0.7529 (r + g + b) of
+		the lightmap texel (clamped): the blend adds l a twice - SRCBLEND
+		DESTALPHA, DESTBLEND SRCALPHA -, the target clamping it to 1 as
+		Halo 2's combiner clamps 2 l a; a template whose lightmap pass
+		writes its mask 0 (lightmap_tex_detail_overlay: tex_bump_env_detail_
+		overlay) masked out whole) */
+		if (h2_env_sheen_mode(shader_environment) == _h2_env_sheen_halo2 &&
+			shader_environment->environment.reflection.cube_map.index != NONE &&
+			(shader_environment->environment.reflection.view_perpendicular_brightness > 0.0f ||
+			shader_environment->environment.reflection.view_parallel_brightness > 0.0f))
+		{
+			real_vector4d texture_transform_constants[3];
+			boolean masked_out = (h2_material_extension_get(shader_environment)->flags & _h2_material_env_masked_out_bit) != 0;
+
+			rasterizer_set_vertex_shader_permutation(58, vertex_buffer->type, 0);
+			texture_transform_constants[0].i = shader_environment->environment.diffuse.runtime_bump_map_scale.i;
+			texture_transform_constants[0].j = shader_environment->environment.diffuse.runtime_bump_map_scale.j;
+			texture_transform_constants[0].k = 1.0f;
+			texture_transform_constants[0].l = 1.0f;
+			texture_transform_constants[1].i = 1.0f;
+			texture_transform_constants[1].j = 0.0f;
+			texture_transform_constants[1].k = 0.0f;
+			texture_transform_constants[1].l = 0.0f;
+			texture_transform_constants[2].i = 0.0f;
+			texture_transform_constants[2].j = 1.0f;
+			texture_transform_constants[2].k = 0.0f;
+			texture_transform_constants[2].l = 0.0f;
+			shader_environment_texture_animation_evaluate(
+				shader,
+				global_frame_parameters.game_time_sec,
+				&texture_transform_constants[1].l,
+				&texture_transform_constants[2].l);
+			D3DDevice_SetVertexShaderConstant(-84, texture_transform_constants, 3);
+			if (!masked_out)
+				D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCALPHA);
+
+			/* r0 = 0.7529 (r + g + b) (clamped), its alpha the output (0: masked out) */
+			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+			pixel_shader.texture_modes = PS_TEXTUREMODES(
+				PS_TEXTUREMODES_PROJECT2D,
+				PS_TEXTUREMODES_NONE,
+				PS_TEXTUREMODES_NONE,
+				PS_TEXTUREMODES_NONE);
+			pixel_shader.combiner_count = 2;
+			pixel_shader.constant_0[0] = 0x00C0C0C0;
+			pixel_shader.rgb_inputs[0] = PS_COMBINERINPUTS(PS_REGISTER_T0, PS_REGISTER_C0, PS_REGISTER_ZERO, PS_REGISTER_ZERO);
+			pixel_shader.rgb_outputs[0] = PS_COMBINEROUTPUTS(PS_REGISTER_R0, PS_REGISTER_DISCARD, PS_REGISTER_DISCARD,
+				PS_COMBINEROUTPUT_AB_DOT_PRODUCT);
+			pixel_shader.alpha_inputs[1] = PS_COMBINERINPUTS(PS_REGISTER_R0 | PS_CHANNEL_BLUE,
+				masked_out ? PS_REGISTER_ZERO : PS_REGISTER_ONE, PS_REGISTER_ZERO, PS_REGISTER_ZERO);
+			pixel_shader.alpha_outputs[1] = PS_COMBINEROUTPUTS(PS_REGISTER_R0, PS_REGISTER_DISCARD, PS_REGISTER_DISCARD,
+				PS_COMBINEROUTPUT_IDENTITY);
+			pixel_shader.final_combiner_inputs_abcd = 0;
+			pixel_shader.final_combiner_inputs_efg = PS_COMBINERINPUTS(PS_REGISTER_ZERO, PS_REGISTER_ZERO,
+				PS_REGISTER_R0 | PS_CHANNEL_ALPHA, 0);
+			rasterizer_set_pixel_shader(&pixel_shader);
+
+			rasterizer_draw_dynamic_triangles_static_vertices2(
+				dynamic_triangle_buffer_index,
+				first_triangle_index,
+				triangle_count,
+				vertex_buffer,
+				vertex_buffer + 1);
+
+			/* (the pass's own states again, for a Halo CE shader after it) */
+			D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+			reflection_lightmap_mask_pixel_shader_set();
+			return;
+		}
+#endif
 		if ((shader_environment->environment.reflection.view_perpendicular_brightness > 0.0f ||
 			shader_environment->environment.reflection.view_parallel_brightness > 0.0f) &&
 			shader_environment->environment.reflection.lightmap_brightness_scale < 1.0f)
@@ -3231,6 +3400,7 @@ void _rasterizer_environment_reflection_draw(
 		{
 			real_vector4d texture_transform_constants[3];
 			real_rgb_color mirror_color;
+			int h2_env_sheen;
 
 			match_assert(
 				"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_environment.c",
@@ -3419,6 +3589,11 @@ void _rasterizer_environment_reflection_draw(
 				PS_REGISTER_C1 | PS_CHANNEL_ALPHA,
 				PS_REGISTER_R0,
 				PS_REGISTER_C0 | PS_CHANNEL_ALPHA);
+			h2_env_sheen = h2_env_sheen_mode(shader_environment);
+			if (h2_env_sheen == _h2_env_sheen_old)
+			{
+				h2_env_sheen_old_constants(shader_environment, &pixel_shader.constant_0[3], &pixel_shader.constant_1[3]);
+			}
 			pixel_shader.alpha_outputs[3] = PS_COMBINEROUTPUTS(
 				PS_REGISTER_DISCARD,
 				PS_REGISTER_DISCARD,
@@ -3444,6 +3619,26 @@ void _rasterizer_environment_reflection_draw(
 				PS_REGISTER_DISCARD,
 				PS_REGISTER_R0,
 				PS_COMBINEROUTPUT_IDENTITY);
+			if (h2_env_sheen == _h2_env_sheen_halo2)
+			{
+				/* (port: Halo 2's - N.E as it is, the tint times the cube;
+				h2_env_sheen_mode) */
+				pixel_shader.rgb_inputs[1] = PS_COMBINERINPUTS(
+					PS_REGISTER_R0,
+					PS_REGISTER_ONE,
+					PS_REGISTER_R1,
+					PS_REGISTER_R1);
+				pixel_shader.rgb_inputs[4] = PS_COMBINERINPUTS(
+					PS_REGISTER_R0,
+					PS_REGISTER_T3,
+					PS_REGISTER_ZERO,
+					PS_REGISTER_ZERO);
+				pixel_shader.rgb_outputs[4] = PS_COMBINEROUTPUTS(
+					PS_REGISTER_R0,
+					PS_REGISTER_DISCARD,
+					PS_REGISTER_DISCARD,
+					PS_COMBINEROUTPUT_IDENTITY);
+			}
 			pixel_shader.final_combiner_inputs_abcd = PS_COMBINERINPUTS(
 				PS_REGISTER_R0,
 				PS_REGISTER_EF_PROD,
