@@ -38,6 +38,7 @@ written as the primary.
 #include "cseries.h"
 #include "h2_materials.h"
 #include "h2_cache.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -333,7 +334,8 @@ H2_ALIGN boolean h2_material_read(
 
 	memset(material, 0, sizeof(*material));
 	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = material->change_colour_tag = NONE;
-	material->alpha_test_tag = NONE;
+	material->alpha_test_tag = material->overlay_tag = NONE;
+	material->overlay_scale[0] = material->overlay_scale[1] = 1.0f;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -441,6 +443,49 @@ H2_ALIGN boolean h2_material_read(
 			constant_count, t->env_brightness);
 		material->env_glancing_brightness = material_value(colour_values, colour_count, (float const (*)[4])scales,
 			constant_count, t->env_glancing_brightness);
+	}
+	/* (tex_bump_detail_blend_detail's overlay detail, map 4: the pass
+	(H2EK pixel_shaders_dx9 lightmap_tex_detail_blend_detail) multiplies the
+	blended details by twice it - left out before; its scale the vertex
+	constant 4's z and w (x and y the second detail's offset), else its x
+	and y. HALO_H2_NO_OVERLAY=1: left out, as before) */
+	{
+		/* (tex_bump_detail_overlay: R0 = 2 detail x secondary detail, the
+		secondary map 3 - H2EK lightmap_tex_detail_overlay; its scale the
+		constant 3's x and y, else z and w) */
+		int overlay_map = -1, overlay_constant = -1;
+
+		if (!strcmp(t->name, "tex_bump_detail_blend_detail"))
+			overlay_map = 4, overlay_constant = 4;
+		else if (!strcmp(t->name, "tex_bump_detail_overlay"))
+			overlay_map = 3, overlay_constant = 3;
+		if (overlay_map >= 0 && bitmap_count > overlay_map && !getenv("HALO_H2_NO_OVERLAY"))
+		{
+			int c = overlay_constant;
+
+			material->overlay_tag = material_bitmap(cache, bitmap_tags, bitmap_count, overlay_map);
+			if (constant_count > c && scales[c][0] > 0.0f && scales[c][1] > 0.0f && scales[c][3] == 0.0f)
+				material_scale((float const (*)[4])scales, constant_count, c, material->overlay_scale);
+			else if (constant_count > c && scales[c][2] > 0.0f && scales[c][3] > 0.0f)
+			{
+				material->overlay_scale[0] = scales[c][2];
+				material->overlay_scale[1] = scales[c][3];
+			}
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				int k2;
+
+				fprintf(stderr, "h2 materials: overlay (%s) %s scale %.2f %.2f; constants:", t->name,
+					material->overlay_tag != NONE ? h2_cache_tag_name(cache, material->overlay_tag) : "-",
+					material->overlay_scale[0], material->overlay_scale[1]);
+				for (k2 = 0; k2 < constant_count && k2 < 6; k2++)
+					fprintf(stderr, " [%.2f %.2f %.2f %.2f]", scales[k2][0], scales[k2][1], scales[k2][2], scales[k2][3]);
+				fprintf(stderr, " maps:");
+				for (k2 = 0; k2 < bitmap_count && k2 < 6; k2++)
+					fprintf(stderr, " %s", bitmap_tags[k2] != NONE ? h2_cache_tag_name(cache, bitmap_tags[k2]) : "-");
+				fprintf(stderr, "\n");
+			}
+		}
 	}
 	/* (a blend whose two maps are one: a single detail) */
 	if (material->blended && (material->secondary_tag == NONE || material->secondary_tag == material->detail_tag))

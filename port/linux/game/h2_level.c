@@ -284,6 +284,10 @@ struct shader
 	long ripple_bitmap, reflection_bitmap;
 	/* (senv) Halo 2's detail maps and bump map, their scales over the base */
 	long detail_bitmap[2], bump_bitmap;
+	/* (senv) Halo 2's overlay detail (tex_bump_detail_blend_detail) as this
+	engine's micro detail, biased multiply: its bitmap + 1 (0 none), scale */
+	long overlay_bitmap_plus1;
+	float overlay_scale;
 	short environment_type;     /* (senv) 0 normal, 1 blended: the base map's alpha blends the details */
 	float detail_scale[2], bump_scale;
 	/* (a tex_bump template's base map repeated: this engine's base map has
@@ -5574,6 +5578,13 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	long d;
 
 	s->detail_bitmap[0] = s->detail_bitmap[1] = NONE;
+	s->overlay_bitmap_plus1 = 0;
+	if (m->overlay_tag != NONE && (d = bitmap_for(build, m->overlay_tag)) != NONE)
+	{
+		build->bitmaps[d].neutral = TRUE;
+		s->overlay_bitmap_plus1 = d + 1;
+		s->overlay_scale = m->overlay_scale[0];
+	}
 	/* (debug) HALO_H2_NO_DETAIL_ON=name: those shaders' details left out */
 	if (getenv("HALO_H2_NO_DETAIL_ON") && strstr(h2_cache_tag_name(build->cache, s->h2_tag), getenv("HALO_H2_NO_DETAIL_ON")))
 		primary = secondary = NONE;
@@ -5609,6 +5620,9 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 		s->detail_scale[0] /= m->base_scale[0];
 		s->detail_scale[1] /= m->base_scale[0];
 	}
+	if (s->overlay_bitmap_plus1 && (fabsf(m->base_scale[0] - 1.0f) > 0.01f || fabsf(m->base_scale[1] - 1.0f) > 0.01f) &&
+		!getenv("HALO_H2_NO_BASE_SCALE"))
+		s->overlay_scale /= m->base_scale[0];
 	/* (an environment map's tints: Halo 2's, looking into the surface (this
 	engine's perpendicular) and along it (parallel), times their brightnesses) */
 	if (m->has_env && s->cube_bitmap != NONE)
@@ -26751,6 +26765,14 @@ H2_ALIGN static boolean level_make(
 					(float const (*)[3])sh->cube_tint,
 					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color,
 					sh->environment_type);
+				/* (Halo 2's overlay detail: this engine's micro detail map,
+				biased multiply (function 0 at 0xF4), its scale at 0xF8) */
+				if (sh->overlay_bitmap_plus1)
+				{
+					region_reference(&tags, root + 0xFC, 'bitm', tag_id(bitmap_first + sh->overlay_bitmap_plus1 - 1));
+					write16(region_at(&tags, root + 0xF4), 0);
+					writef(region_at(&tags, root + 0xF8), sh->overlay_scale);
+				}
 				/* (Halo 2's material: blended details, bump scales, the
 				extension the renderer reads - h2_materials.h) */
 				h2_material_shader_write(region_at(&tags, root), &sh->material, sh->bump_bitmap != NONE);
