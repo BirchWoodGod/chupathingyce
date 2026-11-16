@@ -2144,6 +2144,69 @@ void _rasterizer_environment_diffuse_texture_draw(
 						"### ERROR unsupported drawing mode in environment texture pass");
 					break;
 			}
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (port, h2/render-accuracy: tex_bump_three_detail_blend - its
+			three details (t1 a, t2 b, t3 c: primary, secondary, micro) blended
+			by the base map's alpha as Halo 2's PC pass does, H2EK
+			lightmap_tex_three_detail_blend: x1 = sat(2 a), x2 = sat(2 a - 1);
+			d = lerp(lerp(a, b, x1), c, x2); colour 2 base d; alpha (the
+			specular mask) the details' alphas so blended -
+			_h2_material_three_detail_bit, h2_materials.h) */
+			if (rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
+				h2_material_extension_get(shader_environment) &&
+				(h2_material_extension_get(shader_environment)->flags & _h2_material_three_detail_bit))
+			{
+				pixel_shader.combiner_count = 4;
+				/* r0.a = sat(2 a), r1.a = sat(2 (a - 1/2)) */
+				pixel_shader.rgb_inputs[0] = 0;
+				pixel_shader.rgb_outputs[0] = 0;
+				pixel_shader.alpha_inputs[0] = PS_COMBINERINPUTS(
+					PS_REGISTER_T0 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_ONE | PS_CHANNEL_ALPHA,
+					PS_REGISTER_T0 | PS_CHANNEL_ALPHA | PS_INPUTMAPPING_HALFBIAS_NORMAL,
+					PS_REGISTER_ONE | PS_CHANNEL_ALPHA);
+				pixel_shader.alpha_outputs[0] = PS_COMBINEROUTPUTS(PS_REGISTER_R0, PS_REGISTER_R1, PS_REGISTER_DISCARD,
+					PS_COMBINEROUTPUT_SHIFTLEFT_1);
+				/* r0 = lerp(a, b, x1) */
+				pixel_shader.rgb_inputs[1] = PS_COMBINERINPUTS(
+					PS_REGISTER_T2,
+					PS_REGISTER_R0 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_T1,
+					PS_REGISTER_R0 | PS_CHANNEL_ALPHA | PS_INPUTMAPPING_UNSIGNED_INVERT);
+				pixel_shader.rgb_outputs[1] = PS_COMBINEROUTPUTS(PS_REGISTER_DISCARD, PS_REGISTER_DISCARD, PS_REGISTER_R0,
+					PS_COMBINEROUTPUT_IDENTITY);
+				pixel_shader.alpha_inputs[1] = PS_COMBINERINPUTS(
+					PS_REGISTER_T2 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R0 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_T1 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R0 | PS_CHANNEL_ALPHA | PS_INPUTMAPPING_UNSIGNED_INVERT);
+				pixel_shader.alpha_outputs[1] = PS_COMBINEROUTPUTS(PS_REGISTER_DISCARD, PS_REGISTER_DISCARD, PS_REGISTER_R0,
+					PS_COMBINEROUTPUT_IDENTITY);
+				/* r0 = lerp(r0, c, x2) */
+				pixel_shader.rgb_inputs[2] = PS_COMBINERINPUTS(
+					PS_REGISTER_T3,
+					PS_REGISTER_R1 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R0,
+					PS_REGISTER_R1 | PS_CHANNEL_ALPHA | PS_INPUTMAPPING_UNSIGNED_INVERT);
+				pixel_shader.rgb_outputs[2] = PS_COMBINEROUTPUTS(PS_REGISTER_DISCARD, PS_REGISTER_DISCARD, PS_REGISTER_R0,
+					PS_COMBINEROUTPUT_IDENTITY);
+				pixel_shader.alpha_inputs[2] = PS_COMBINERINPUTS(
+					PS_REGISTER_T3 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R1 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R0 | PS_CHANNEL_ALPHA,
+					PS_REGISTER_R1 | PS_CHANNEL_ALPHA | PS_INPUTMAPPING_UNSIGNED_INVERT);
+				pixel_shader.alpha_outputs[2] = PS_COMBINEROUTPUTS(PS_REGISTER_DISCARD, PS_REGISTER_DISCARD, PS_REGISTER_R0,
+					PS_COMBINEROUTPUT_IDENTITY);
+				/* r0 = 2 base d (Halo 2's T0 = 2 T0 R0) */
+				pixel_shader.rgb_inputs[3] = PS_COMBINERINPUTS(PS_REGISTER_T0, PS_REGISTER_R0, PS_REGISTER_T0, PS_REGISTER_R0);
+				pixel_shader.rgb_outputs[3] = PS_COMBINEROUTPUTS(PS_REGISTER_DISCARD, PS_REGISTER_DISCARD, PS_REGISTER_R0,
+					PS_COMBINEROUTPUT_IDENTITY);
+				pixel_shader.alpha_inputs[3] = 0;
+				pixel_shader.alpha_outputs[3] = 0;
+				pixel_shader.final_combiner_inputs_abcd = 0x0000000C;
+				pixel_shader.final_combiner_inputs_efg = 0x00001C00;
+			}
+#endif
 			rasterizer_set_pixel_shader(&pixel_shader);
 
 			/* port: the detail maps' coordinates (texture_transform_constants) */

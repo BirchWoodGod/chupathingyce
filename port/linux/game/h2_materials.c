@@ -491,6 +491,44 @@ H2_ALIGN boolean h2_material_read(
 			}
 		}
 	}
+	/* (tex_bump_three_detail_blend: its maps bump, base, detail a, b, c;
+	scales bump 0, base 1, a 2, b 3, c 4 (or 4's z and w). Its PC pass
+	(H2EK lightmap_tex_three_detail_blend, implementation 0: stages base,
+	a, bump, lightmap, b, c - kit pass XML) blends all three by the base's
+	alpha: x1 = sat(2 a), x2 = sat(2 a - 1); lerp(a, b, x1) then lerp(., c,
+	x2), times twice the base. Before (and HALO_H2_THREE_DETAIL_A_ONLY=1)
+	detail a alone - its textures block was read as binding a alone) */
+	if (!strcmp(t->name, "tex_bump_three_detail_blend") && !getenv("HALO_H2_THREE_DETAIL_A_ONLY"))
+	{
+		long b = material_bitmap(cache, bitmap_tags, bitmap_count, 3), c = material_bitmap(cache, bitmap_tags, bitmap_count, 4);
+
+		if (material->detail_tag != NONE && b != NONE && c != NONE)
+		{
+			material->three_detail = TRUE;
+			material->secondary_tag = b;
+			material_scale((float const (*)[4])scales, constant_count, 3, material->secondary_scale);
+			material->overlay_tag = c;
+			if (constant_count > 4 && scales[4][0] > 0.0f && scales[4][1] > 0.0f && scales[4][3] == 0.0f)
+				material_scale((float const (*)[4])scales, constant_count, 4, material->overlay_scale);
+			else if (constant_count > 4 && scales[4][2] > 0.0f && scales[4][3] > 0.0f)
+			{
+				material->overlay_scale[0] = scales[4][2];
+				material->overlay_scale[1] = scales[4][3];
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			int k2;
+
+			fprintf(stderr, "h2 materials: three detail %s: a %s x%.1f b %s x%.1f c %s x%.1f; constants:", material->three_detail ? "on" : "off",
+				material->detail_tag != NONE ? h2_cache_tag_name(cache, material->detail_tag) : "-", material->detail_scale[0],
+				b != NONE ? h2_cache_tag_name(cache, b) : "-", material->secondary_scale[0],
+				c != NONE ? h2_cache_tag_name(cache, c) : "-", material->overlay_scale[0]);
+			for (k2 = 0; k2 < constant_count && k2 < 6; k2++)
+				fprintf(stderr, " [%.2f %.2f %.2f %.2f]", scales[k2][0], scales[k2][1], scales[k2][2], scales[k2][3]);
+			fprintf(stderr, "\n");
+		}
+	}
 	/* (a blend whose two maps are one: a single detail) */
 	if (material->blended && (material->secondary_tag == NONE || material->secondary_tag == material->detail_tag))
 	{
@@ -543,7 +581,8 @@ H2_ALIGN void h2_material_shader_write(
 	}
 	primary_aspect = material->blended ?
 		material->secondary_scale[1] / material->secondary_scale[0] : material->detail_scale[1] / material->detail_scale[0];
-	secondary_aspect = material->blended ? material->detail_scale[1] / material->detail_scale[0] : 1.0f;
+	secondary_aspect = material->blended ? material->detail_scale[1] / material->detail_scale[0] :
+		material->three_detail ? material->secondary_scale[1] / material->secondary_scale[0] : 1.0f;
 	if (primary_aspect != 1.0f || secondary_aspect != 1.0f)
 		flags |= _h2_material_detail_aspect_bit;
 	/* (the lightmap's specular pass as the shader's lightmap type says: none
@@ -565,6 +604,8 @@ H2_ALIGN void h2_material_shader_write(
 	}
 	if (material->has_env && material->env_masked_out)
 		flags |= _h2_material_env_masked_out_bit;
+	if (material->three_detail)
+		flags |= _h2_material_three_detail_bit;
 	extension[6] = (unsigned char)flags;
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);

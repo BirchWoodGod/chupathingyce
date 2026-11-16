@@ -79,6 +79,12 @@ enum
 	reflection's mask 0 - lightmap_tex_detail_overlay: Halo 2 draws no
 	reflection on it; rasterizer_xbox_environment.c h2_env_sheen_mode) */
 	_h2_material_env_masked_out_bit = 0x0008,
+	/* (tex_bump_three_detail_blend: its three details blended by the base
+	map's alpha - detail a to b over 0..0.5, to c over 0.5..1: the PC's
+	lightmap_tex_three_detail_blend, its texture stages base, a, b, c - this
+	engine's primary, secondary and micro detail maps;
+	rasterizer_xbox_environment.c's texture pass) */
+	_h2_material_three_detail_bit = 0x0010,
 };
 
 /* the model extension's flags */
@@ -195,6 +201,7 @@ struct h2_material
 	boolean has_env;
 	boolean env_pass;           /* (its template has an environment map pass of its own: tex_bump_dprs_env) */
 	boolean env_masked_out;     /* (its template's PC lightmap pass writes the reflection's mask 0: tex_bump_env_detail_overlay) */
+	boolean three_detail;       /* (tex_bump_three_detail_blend: detail a detail_tag, b secondary_tag, c overlay_tag) */
 	boolean prt;                /* (a prt_ template: lit by the lighting environment, h2_lighting_prt_environment) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;

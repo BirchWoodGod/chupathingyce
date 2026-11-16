@@ -5589,7 +5589,7 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	struct h2_material *m = &s->material;
 	boolean swap = m->blended && getenv("HALO_H2_BLEND_SWAP") != NULL;
 	long primary = m->blended ? (swap ? m->detail_tag : m->secondary_tag) : m->detail_tag;
-	long secondary = m->blended ? (swap ? m->secondary_tag : m->detail_tag) : NONE;
+	long secondary = m->blended ? (swap ? m->secondary_tag : m->detail_tag) : m->three_detail ? m->secondary_tag : NONE;
 	long d;
 
 	s->detail_bitmap[0] = s->detail_bitmap[1] = NONE;
@@ -5613,7 +5613,14 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	{
 		build->bitmaps[d].neutral = TRUE;
 		s->detail_bitmap[1] = d;
-		s->detail_scale[1] = m->detail_scale[0];
+		s->detail_scale[1] = m->three_detail ? m->secondary_scale[0] : m->detail_scale[0];
+	}
+	/* (three details missing one: detail a alone, as before) */
+	if (m->three_detail && (s->detail_bitmap[0] == NONE || s->detail_bitmap[1] == NONE || !s->overlay_bitmap_plus1))
+	{
+		m->three_detail = FALSE;
+		s->detail_bitmap[1] = NONE;
+		s->overlay_bitmap_plus1 = 0;
 	}
 	/* (a blend missing one map: the other alone) */
 	if (m->blended && (s->detail_bitmap[0] == NONE || s->detail_bitmap[1] == NONE))
