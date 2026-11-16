@@ -372,6 +372,13 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 31); vec4 pw = vec4(v2.xyz, v3.x);\n"
 		"\t\toD0.xyz = c[50].x * (prt[pk].xyz + vec3(dot(pw, prt[pk + 1]), dot(pw, prt[pk + 2]), dot(pw, prt[pk + 3]))\n"
 		"\t\t\t+ prt_palette[clamp(int(v3.z * 256.0), 0, 255)].xyz); }\n"
+		/* (port) a placed Halo 2 scenery's part lit by its vertices' baked
+		light (Halo 2's lightmap_pervertex: the vertex's colour as the
+		lightmap's): v13 its colour (times 2), from an extra stream, in place
+		of the ambient and distant lights the constants no longer hold, the
+		point lights' kept - rasterizer_xbox_models.c's
+		rasterizer_model_baked_part_begin, c[50].z the switch */
+		"\telse if (c[50].z > 0.5) { oD0.xyz = c[50].y * oD0.xyz + c[50].x * v13.xyz; }\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"
 		"\txB0 = clamp(oB0, 0.0, 1.0);\n"

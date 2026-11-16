@@ -579,6 +579,12 @@ struct model_part_made
 	(models_spill), the strip right after the vertices */
 	boolean spilled;
 	unsigned long spill;
+	/* (h2/render-accuracy: a level object's, baked scenery light) its Halo
+	2 section + 1 (0 none) and each vertex's index among that section's
+	vertices - Halo 2's lightmap buckets list a placed scenery's baked light
+	in that order (h2_lighting.h) */
+	short h2_section_plus1;
+	unsigned short *h2_vertex;
 };
 
 enum
@@ -626,6 +632,8 @@ struct model_made
 	units - this engine's level k drawn nearer than h2_reduce[k - 1]
 	(model_level_cutoffs) -; 0: none (one level) */
 	float h2_reduce[4];
+	/* (model_section_add) the Halo 2 section being added + 1, 0 none */
+	short adding_section_plus1;
 };
 
 enum { OBJECT_VARIANT_REGIONS = 8 };
@@ -699,6 +707,9 @@ struct object_placed
 	unsigned short bsps;
 	boolean not_automatic;
 	short name;
+	/* (a scenery's: Halo 2's unique id (0x28), its baked light's key in the
+	lightmap's scenery object info - h2_lighting.h; 0 none) */
+	unsigned long h2_unique_id;
 };
 
 struct build
@@ -15183,6 +15194,18 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 		part->vertex_bytes = (unsigned long)used * 32;
 		for (n = 0; n < 3; n++)
 			part->centroid[n] = used ? (float)(centroid[n] / used) : 0.0f;
+		/* (a level object's: each vertex's place in its Halo 2 section, for
+		its baked light - h2_lighting.h) */
+		if (model->adding_section_plus1 > 0 && s->vertex_count <= 0x10000 && h2_lighting_baked_objects() &&
+			(part->h2_vertex = malloc((unsigned long)used * sizeof(unsigned short) + 2)) != NULL)
+		{
+			part->h2_section_plus1 = model->adding_section_plus1;
+			for (n = 0; n < s->vertex_count; n++)
+			{
+				if (remap[n] >= 0)
+					part->h2_vertex[remap[n]] = (unsigned short)n;
+			}
+		}
 		model->part_count++;
 	}
 	free(remap);
@@ -15366,6 +15389,7 @@ H2_ALIGN static void model_parts_drop(struct model_made *model, long from)
 		free(model->parts[k].vertices);
 		free(model->parts[k].strip);
 		free(model->parts[k].nodes);
+		free(model->parts[k].h2_vertex);
 		memset(&model->parts[k], 0, sizeof(model->parts[k]));
 	}
 	if (from < model->part_count)
@@ -15510,8 +15534,10 @@ H2_ALIGN static boolean model_section_add(struct model_section_adder *a, short s
 	s.prt = prt_read(build, a->render_model, section, s.vertex_count, &model->prt_basis, &model->prt_basis_count);
 	if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
 		platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(build->cache, a->tag), section, s.vertex_count);
+	model->adding_section_plus1 = (short)(section + 1);
 	if (render_section_prepare(build, a->render_model, a->sections + 0x5C * section, &s))
 		model_add_section(build, &s, model);
+	model->adding_section_plus1 = 0;
 	section_free(&s);
 	if (!finest)
 	{
@@ -16525,6 +16551,8 @@ H2_ALIGN static void objects_gather(struct build *build)
 			grown->bsps = p ? h2_placement_bsps(p) : 0xFFFF;
 			grown->not_automatic = p && (read32(p + 4) & H2_PLACEMENT_NOT_AUTOMATIC);
 			grown->name = p ? read16(p + 2) : NONE;
+			/* (a scenery's unique id, 0x28: its baked light's key - h2_lighting.h) */
+			grown->h2_unique_id = p && k == 0 && h2_lighting_baked_objects() ? (unsigned long)read32(p + 0x28) : 0;
 			if (getenv("HALO_H2_DEBUG"))
 				fprintf(stderr, "h2 level: placed %s at %.2f %.2f %.2f scale %.3f (name %d, bsps %x%s; policy %d, manual %x, origin %d, flags %lx)\n",
 					build->objects[object].name, grown->position[0], grown->position[1], grown->position[2], grown->scale, (int)grown->name,
@@ -22492,6 +22520,53 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 			return 0;
 		}
 	}
+	/* (its parts' Halo 2 sections and their vertices' places in them, for
+	a placed scenery's baked light - 'h2bk', a block of bytes in the model's
+	unused words at 0x44: h2_lighting.c h2_baked_model_part reads it) */
+	{
+		long with = 0, total = 0, g;
+
+		for (k = 0; k < model->part_count; k++)
+		{
+			if (model->parts[k].h2_vertex && model->parts[k].h2_section_plus1 > 0)
+				with++, total += model->parts[k].vertex_count;
+		}
+		if (with && model->part_count < 0x8000 && plan->count < 0x8000)
+		{
+			unsigned long at = (8 + 2 * (unsigned long)(model->part_count * plan->count) + 3) & ~3UL;
+			unsigned long bytes = at + 12 * (unsigned long)model->part_count + 2 * (unsigned long)total;
+			unsigned long block = region_block(r, root + 0x44, (long)bytes, 1);
+			long first = 0;
+
+			if (r->b.failed)
+			{
+				model_level_plan_free(plan);
+				return 0;
+			}
+			write32(region_at(r, block), 0x6B623268UL);    /* 'h2bk' */
+			write16(region_at(r, block + 4), (short)model->part_count);
+			write16(region_at(r, block + 6), (short)plan->count);
+			for (g = 0; g < plan->count; g++)
+				for (k = 0; k < model->part_count; k++)
+					write16(region_at(r, block + 8 + 2 * (unsigned long)(g * model->part_count + k)), plan->slot[g * model->part_count + k]);
+			for (k = 0; k < model->part_count; k++)
+			{
+				struct model_part_made const *part = &model->parts[k];
+				unsigned long e = block + at + 12 * (unsigned long)k;
+				boolean has = part->h2_vertex && part->h2_section_plus1 > 0;
+				long v;
+
+				write16(region_at(r, e), has ? (short)(part->h2_section_plus1 - 1) : -1);
+				write32(region_at(r, e + 4), has ? (unsigned long)part->vertex_count : 0);
+				write32(region_at(r, e + 8), (unsigned long)first);
+				for (v = 0; has && v < part->vertex_count; v++)
+					write16(region_at(r, block + at + 12 * (unsigned long)model->part_count + 2 * (unsigned long)(first + v)),
+						(short)part->h2_vertex[v]);
+				if (has)
+					first += part->vertex_count;
+			}
+		}
+	}
 	/* (a model of levels: their cutoffs, and the radius they were made
 	for - 'h2lr' at 0x94, render_model's) */
 	if (model_level_plan_leveled(model, plan) && model->radius > 0.0f)
@@ -22626,8 +22701,10 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	{
 		free(model->parts[k].vertices);
 		free(model->parts[k].strip);
+		free(model->parts[k].h2_vertex);
 		model->parts[k].vertices = NULL;
 		model->parts[k].strip = NULL;
+		model->parts[k].h2_vertex = NULL;
 	}
 	model_level_plan_free(plan);
 	return root;
@@ -25765,6 +25842,11 @@ H2_ALIGN static boolean level_make(
 				bushes placed at 2 to 4 times their model's size) */
 				if (!machine && p->scale > 0.0f && p->scale != 1.0f && !getenv("HALO_H2_NO_OBJECT_SCALE"))
 					writef(o + 0x40, p->scale);
+				/* (a scenery's Halo 2 unique id: the permutation's other unused
+				word, 0x44 - scenery_place hands it to h2_lighting.c, its baked
+				light's key) */
+				if (!machine && p->h2_unique_id)
+					write32(o + 0x44, p->h2_unique_id);
 				if (machine)
 				{
 					o[0x24] = 0xFF;
@@ -26540,9 +26622,11 @@ H2_ALIGN static boolean level_make(
 				free(build->models[i].parts[p].vertices);
 				free(build->models[i].parts[p].strip);
 				free(build->models[i].parts[p].nodes);
+				free(build->models[i].parts[p].h2_vertex);
 				build->models[i].parts[p].vertices = NULL;
 				build->models[i].parts[p].strip = NULL;
 				build->models[i].parts[p].nodes = NULL;
+				build->models[i].parts[p].h2_vertex = NULL;
 			}
 		}
 		HEAP_SAMPLE();
@@ -27489,6 +27573,7 @@ done:
 			free(build->models[i].parts[p].vertices);
 			free(build->models[i].parts[p].strip);
 			free(build->models[i].parts[p].nodes);
+			free(build->models[i].parts[p].h2_vertex);
 		}
 		free(build->models[i].parts);
 		free(build->models[i].regions);
@@ -28147,6 +28232,8 @@ H2_ALIGN boolean h2_level_cache_path(
 			h2_lighting_global_lighting_read(lighting_cache);
 			/* (and its PRT objects' light by position: the lighting environments) */
 			h2_lighting_environments_read(lighting_cache);
+			/* (and its placed sceneries' baked light: the lightmaps' scenery object info) */
+			h2_lighting_baked_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}
@@ -28527,6 +28614,8 @@ boolean h2_level_direct_prepare(char const *maps_directory, char const *name, ch
 			h2_lighting_global_lighting_read(lighting_cache);
 			/* (and its PRT objects' light by position: the lighting environments) */
 			h2_lighting_environments_read(lighting_cache);
+			/* (and its placed sceneries' baked light: the lightmaps' scenery object info) */
+			h2_lighting_baked_read(lighting_cache);
 			h2_cache_close(lighting_cache);
 		}
 	}

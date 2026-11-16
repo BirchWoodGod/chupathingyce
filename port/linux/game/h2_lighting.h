@@ -203,4 +203,27 @@ boolean h2_lighting_surface_below_point(union real_point3d const *point, float d
 once (set around the overbright texture pass) */
 extern unsigned char halo_blend_alpha_single;
 
+/* (h2/render-accuracy) Halo 2's baked scenery light - the lightmap's scenery
+object info and its buckets' per-vertex colours (h2_lighting.c's notes):
+whether it is used (HALO_H2_BAKED_OBJECTS, default on the desktop's GL
+renderer in the h2 tier, off on the Vita and its null build) */
+boolean h2_lighting_baked_objects(void);
+/* (h2_level.c, as a level is resolved - the MCC map open) every structure
+BSP's baked scenery objects and their buckets kept */
+void h2_lighting_baked_read(struct h2_cache *cache);
+/* (scenery.c) a scenery made from a placement with Halo 2's unique id */
+void h2_lighting_baked_object_placed(long object_index, unsigned long uid);
+/* whether the object has its baked light in that BSP */
+boolean h2_lighting_baked_object(long object_index, short bsp);
+/* (rasterizer_xbox_models.c) a part's vertices' baked light - each its
+colour times gain and its incident direction's length - from the model's
+'h2bk' words (model_block, model_block_bytes) for its geometry's
+part_index-th part; FALSE none (drawn as before) */
+boolean h2_lighting_baked_part(long object_index, short bsp, void const *model_block, long model_block_bytes, short geometry,
+	short part_index, long vertex_count, float (*out)[4], float gain);
+/* (object_lights.c) the object's mean baked colour and incident direction
+(their mean: its length the light's directionality); FALSE none */
+boolean h2_lighting_baked_summary(long object_index, short bsp, void const *model_block, long model_block_bytes,
+	float color[3], float incident[3]);
+
 #endif

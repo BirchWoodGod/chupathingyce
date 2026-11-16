@@ -3761,9 +3761,67 @@ boolean lights_distant_lighting_at_point(
 
 boolean menu_scene_objects_lighting(long object_index, struct render_lighting *lighting);
 
+#ifdef HALO_LINUX
+static void lights_prepare_for_object_static_sampled(long object_index, struct render_lighting *lighting);
+
+/* (port, h2/render-accuracy) a placed Halo 2 scenery lit by its baked light
+(port/linux/game/h2_lighting.h - the lightmap's scenery object info): its
+lights the mean of its vertices' baked colours, twice them as this engine's
+model light is Halo 2's 2 L, shared out by its mean incident direction's
+length - Halo 2's directionality: the directed part from that direction,
+the rest ambient, no secondary light; its reflection and shadow as sampled.
+rasterizer_xbox_models.c lights each vertex by its own colour instead,
+where it can; these lights are the relief and specular passes' */
 void lights_prepare_for_object_static(
 	long object_index,
 	struct render_lighting *lighting)
+{
+	struct object_datum *object = object_get(object_index);
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	float color[3], incident[3];
+
+	lights_prepare_for_object_static_sampled(object_index, lighting);
+	if (definition->object.model.index != NONE && h2_lighting_overbright() &&
+		h2_lighting_baked_object(object_index, global_structure_bsp_index))
+	{
+		struct model const *model = model_definition_get(definition->object.model.index);
+		struct tag_block const *block = (struct tag_block const *)&model->unused2[3];
+		static float gain = -1.0f;
+
+		if (gain < 0.0f)
+			gain = getenv("HALO_H2_BAKED_GAIN") ? (float)atof(getenv("HALO_H2_BAKED_GAIN")) : 2.0f;
+		if (block->count >= 8 && block->address &&
+			h2_lighting_baked_summary(object_index, global_structure_bsp_index, (void const *)block->address, block->count, color, incident))
+		{
+			real a = square_root(incident[0] * incident[0] + incident[1] * incident[1] + incident[2] * incident[2]);
+			int c;
+
+			a = PIN(a, 0.0f, 1.0f);
+			lighting->distant_light_count = 2;
+			for (c = 0; c < 3; c++)
+			{
+				lighting->ambient_color.n[c] = PIN(gain * color[c] * (1.0f - a), 0.0f, 1.0f);
+				lighting->distant_lights[0].color.n[c] = PIN(gain * color[c] * a, 0.0f, 1.0f);
+				lighting->distant_lights[1].color.n[c] = 0.0f;
+			}
+			if (a > 0.001f)
+			{
+				lighting->distant_lights[0].direction.i = -incident[0] / a;
+				lighting->distant_lights[0].direction.j = -incident[1] / a;
+				lighting->distant_lights[0].direction.k = -incident[2] / a;
+			}
+		}
+	}
+}
+
+static void lights_prepare_for_object_static_sampled(
+	long object_index,
+	struct render_lighting *lighting)
+#else
+void lights_prepare_for_object_static(
+	long object_index,
+	struct render_lighting *lighting)
+#endif
 {
 	struct object_datum *object = object_get(object_index);
 	long flags = 0;
