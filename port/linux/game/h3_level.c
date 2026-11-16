@@ -5289,6 +5289,10 @@ H3_ALIGN static void heap_sample_log(long line)
 	h2_build_heap_figures(&in_use, &peak, &blocks);
 	platform_log("h3 level: heap at line %ld: the build's heap %lu KB in use (%lu KB at most, %lu KB of blocks), the C heap %lu KB", line,
 		in_use / 1024, peak / 1024, blocks / 1024, heap_in_use() / 1024);
+	/* (HALO_H3_TRACE_LINE=<line> with HALO_H2_BUILD_HEAP_TRACE=1: what the
+	heap holds at that sample, by caller) */
+	if (getenv("HALO_H3_TRACE_LINE") && atol(getenv("HALO_H3_TRACE_LINE")) == line)
+		h2_build_heap_trace_log("an h3 heap sample");
 }
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; heap_sample_log(__LINE__); } while (0)
 
@@ -12101,10 +12105,15 @@ H3_ALIGN boolean h3_level_direct_make(char const *name, unsigned char *tags, uns
 	direct.made = FALSE;
 	pthread_mutex_unlock(&direct.lock);
 	memset(&result, 0, sizeof(result));
+	/* (h3vita: the make may take video memory once user RAM is at its floor
+	- its peak is past the Vita's user RAM beside the game -; the Halo 2
+	makes as before) */
+	h2_build_heap_video_memory(1);
 	h2_build_heap_begin();
 	h2_build_heap_unit("the Halo 3 level");
 	ok = direct_make_run(direct.maps_directory, name, tags, room, made_header, &result);
 	h2_build_heap_end();
+	h2_build_heap_video_memory(0);
 	pthread_mutex_lock(&direct.lock);
 	if (!ok)
 	{

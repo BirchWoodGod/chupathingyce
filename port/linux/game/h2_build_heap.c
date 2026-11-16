@@ -28,6 +28,7 @@ unsigned long vita_host_free_user_bytes(void);
 void *vita_host_phycont_block_alloc(const char *name, unsigned long size, int *uid);
 void *vita_host_cdram_block_alloc(const char *name, unsigned long size, int *uid);
 unsigned long vita_host_free_phycont_bytes(void);
+unsigned long vita_host_free_cdram_bytes(void);
 #else
 #include <sys/mman.h>
 #ifdef _WIN32
@@ -72,6 +73,9 @@ the harness 64 MB (HALO_H2_BUILD_HEAP_MB either way) */
 	BUILD_HEAP_VITA_MARGIN_MB = 8,
 	/* (block_get) the user RAM a block never takes the system below */
 	BUILD_HEAP_VITA_FLOOR_MB = 8,
+	/* (block_get, h2_build_heap_video_memory) the video memory a block
+	never takes the system below */
+	BUILD_HEAP_CDRAM_MARGIN_MB = 8,
 	/* (the derive arena) the user RAM left free for the play beside its
 	room, and beside what it reserves at the load; from this size an
 	allocation is a block of its own */
@@ -136,6 +140,14 @@ struct user_heap
 	pthread_t owners[4];
 	int owner_count;
 	unsigned long failures;
+	/* (h3vita, h2_build_heap_video_memory) video memory (CDRAM) as a block's
+	source once user RAM is at its floor - a Halo 3 level's make, whose peak
+	the Vita's user RAM has no room for -; the bytes of such blocks now and
+	at most; their uids (block_put tells them by it) */
+	int video_memory;
+	unsigned long cdram_bytes, cdram_peak;
+	int cdram_uids[BUILD_HEAP_MAXIMUM_BLOCKS + BUILD_HEAP_MAXIMUM_LARGE];
+	long cdram_count;
 };
 
 static struct user_heap build_heap_state = { PTHREAD_MUTEX_INITIALIZER, 0, NULL, { { NULL } }, 0, { { NULL } }, 0, 0, 0, 0, 0, 0,
@@ -189,6 +201,26 @@ static void *block_get(struct user_heap *h, unsigned long bytes, int *uid)
 		arena, BUILD_HEAP_VITA_FLOOR_MB for the builder) */
 		if (free_bytes < bytes + (unsigned long)(h->derive ? DERIVE_HEAP_PLAY_MB : BUILD_HEAP_VITA_FLOOR_MB) * 1024UL * 1024UL)
 		{
+			/* (video memory, when the build may: CDRAM the CPU reads
+			uncached - slower - but the make goes on where it would have
+			stopped; never below BUILD_HEAP_CDRAM_MARGIN_MB of it) */
+			if (h->video_memory && h->cdram_count < (long)(sizeof(h->cdram_uids) / sizeof(h->cdram_uids[0])) &&
+				vita_host_free_cdram_bytes() >= bytes + (unsigned long)BUILD_HEAP_CDRAM_MARGIN_MB * 1024UL * 1024UL)
+			{
+				void *base = vita_host_cdram_block_alloc(h->name, bytes, uid);
+
+				if (base)
+				{
+					if (!h->cdram_count)
+						platform_log("%s: user RAM at its floor (%lu KB free): blocks from video memory (CDRAM) from here, %lu KB of it free",
+							h->name, free_bytes / 1024, vita_host_free_cdram_bytes() / 1024);
+					h->cdram_uids[h->cdram_count++] = *uid;
+					h->cdram_bytes += bytes;
+					if (h->cdram_bytes > h->cdram_peak)
+						h->cdram_peak = h->cdram_bytes;
+					return base;
+				}
+			}
 			if (said++ < 4)
 				platform_log("%s: a %lu KB block refused: no contiguous main memory for it, %lu KB of user RAM free, %d MB kept "
 					"for the rest of the game", h->name, bytes / 1024, free_bytes / 1024,
@@ -211,8 +243,20 @@ static void block_put(struct user_heap *h, void *base, unsigned long bytes, int 
 	if (h->derive)
 		halo_stall_note("derive arena: a block given back (bytes)", bytes, 0);
 #ifdef HALO_VITA
-	(void)base;
-	(void)bytes;
+	{
+		long k;
+
+		(void)base;
+		for (k = 0; k < h->cdram_count; k++)
+		{
+			if (h->cdram_uids[k] == uid)
+			{
+				h->cdram_uids[k] = h->cdram_uids[--h->cdram_count];
+				h->cdram_bytes = h->cdram_bytes > bytes ? h->cdram_bytes - bytes : 0;
+				break;
+			}
+		}
+	}
 	vita_host_block_free(uid);
 #else
 	(void)uid;
@@ -243,12 +287,23 @@ static unsigned long limit_bytes(struct user_heap *h)
 		}
 		/* (and the contiguous main memory free now, block_get's first) */
 		h->limit_mb += (long)(vita_host_free_phycont_bytes() / (1024 * 1024));
+		/* (and the video memory, when the build may take blocks of it) */
+		if (h->video_memory)
+		{
+			long cdram_mb = (long)(vita_host_free_cdram_bytes() / (1024 * 1024));
+
+			h->limit_mb += cdram_mb > BUILD_HEAP_CDRAM_MARGIN_MB ? cdram_mb - BUILD_HEAP_CDRAM_MARGIN_MB : 0;
+		}
 #else
 		/* (harness) HALO_PHYCONT_MB=n: the Vita's contiguous main memory,
 		26 MB free on the hardware, beside the room set - the arena takes
 		it first at a level's load, so only the builder's make counts it */
 		if (!h->derive && getenv("HALO_PHYCONT_MB"))
 			h->limit_mb += atol(getenv("HALO_PHYCONT_MB"));
+		/* (harness) HALO_CDRAM_MB=n: the Vita's video memory the build may
+		take (h2_build_heap_video_memory), beside the room set */
+		if (!h->derive && h->video_memory && getenv("HALO_CDRAM_MB"))
+			h->limit_mb += atol(getenv("HALO_CDRAM_MB"));
 #endif
 		if (h->limit_mb < 0)
 			h->limit_mb = 0;
@@ -784,6 +839,11 @@ void h2_build_heap_begin(void)
 	build_failed_unit[0] = 0;
 	build_heap_state.active = 1;
 	build_heap_state.blocks_made = 0;
+	/* (HALO_H2_BUILD_HEAP_CDRAM=0/1: video memory never / for every build,
+	whatever h2_build_heap_video_memory said) */
+	if (getenv("HALO_H2_BUILD_HEAP_CDRAM"))
+		build_heap_state.video_memory = atoi(getenv("HALO_H2_BUILD_HEAP_CDRAM")) != 0;
+	build_heap_state.cdram_peak = build_heap_state.cdram_bytes;
 	/* (the limit taken again: what is free now) */
 	build_heap_state.limit_mb = -1;
 	limit_bytes(&build_heap_state);
@@ -814,8 +874,19 @@ void h2_build_heap_end(void)
 	blocks_now = build_heap_state.block_bytes;
 	pthread_mutex_unlock(&build_heap_state.lock);
 	platform_log("h2 level: the build's own heap (user RAM): %lu KB at most in %lu KB of blocks at most (room %ld MB, %lu "
-		"blocks made), %lu KB still held (%lu KB of blocks kept), %lu allocations it had no room for (the C heap's)", peak / 1024,
-		blocks / 1024, build_heap_state.limit_mb, build_heap_state.blocks_made, in_use / 1024, blocks_now / 1024, refused);
+		"blocks made, %lu KB of video memory at most), %lu KB still held (%lu KB of blocks kept), %lu allocations it had no room for (the C heap's)",
+		peak / 1024, blocks / 1024, build_heap_state.limit_mb, build_heap_state.blocks_made, build_heap_state.cdram_peak / 1024, in_use / 1024,
+		blocks_now / 1024, refused);
+}
+
+/* whether the builds from here may take blocks of video memory (CDRAM) once
+user RAM is at its floor (block_get): a Halo 3 level's make says so around
+itself; HALO_H2_BUILD_HEAP_CDRAM=0/1 overrides at each build's begin */
+void h2_build_heap_video_memory(int allowed)
+{
+	pthread_mutex_lock(&build_heap_state.lock);
+	build_heap_state.video_memory = allowed != 0;
+	pthread_mutex_unlock(&build_heap_state.lock);
 }
 
 /* (the derive arena) whether the calling thread's allocations are its */
@@ -1521,6 +1592,11 @@ void h2_build_heap_pressure_remove(void (*release)(void))
 
 void h2_build_heap_begin(void)
 {
+}
+
+void h2_build_heap_video_memory(int allowed)
+{
+	(void)allowed;
 }
 
 void h2_build_heap_end(void)

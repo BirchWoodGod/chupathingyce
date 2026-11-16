@@ -51,6 +51,13 @@ given back if nothing of it is in use; its figures logged) */
 void h2_build_heap_begin(void);
 void h2_build_heap_end(void);
 
+/* (h3vita) whether the builds from here may take blocks of video memory
+(CDRAM, read uncached by the CPU) once user RAM is at its floor - a Halo 3
+level's make around itself: its peak is past what the Vita's user RAM has
+beside the game -; HALO_H2_BUILD_HEAP_CDRAM=0/1 overrides at a build's begin.
+Harness: HALO_CDRAM_MB=n adds that room */
+void h2_build_heap_video_memory(int allowed);
+
 void *h2_build_heap_malloc(size_t size);
 void *h2_build_heap_calloc(size_t count, size_t size);
 void *h2_build_heap_realloc(void *pointer, size_t size);

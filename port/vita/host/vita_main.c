@@ -537,6 +537,19 @@ static unsigned long free_user_figure(void)
 	return (unsigned long)info.size_user;
 }
 
+/* the video memory (CDRAM) free now, the system's figure (h2_build_heap.c:
+a level's make takes blocks of it once user RAM is at its floor) */
+unsigned long vita_host_free_cdram_bytes(void)
+{
+	SceKernelFreeMemorySizeInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (sceKernelGetFreeMemorySize(&info) < 0)
+		return 0;
+	return (unsigned long)info.size_cdram;
+}
+
 /* (our user RAM blocks' bytes, as the census holds them) */
 static unsigned long census_user_bytes(void)
 {
