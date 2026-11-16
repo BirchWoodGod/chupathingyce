@@ -6928,6 +6928,35 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 cs_aim_player, cs_look_player, cs_shoot, cs_shoot_point, cs_enable_moving,
 cs_crouch, cs_abort_on_damage: the actor's orders overridden for the rest
 of its command script */
+/* the point an actor looks, aims and fires at on an object (a command
+script's cs_face_object, cs_aim_object, cs_look_object, cs_shoot <object>):
+Halo 2's AI point of an object (ai.cpp 0x1caa40) - a biped's or vehicle's
+"body" marker (unit 0xcaf90, string id 0x40000bd), any other object's centre
+(Halo 2 a free physics object's centre of mass). Before: the object's origin
+raised 0.5: 08b's Johnson, told to face and aim at Tartarus, aimed 3-4
+degrees under his head and the fight's "objects_can_see_object .25" (from his
+head along his look to Tartarus's head) never passed while Tartarus stood.
+HALO_H2_CS_OBJECT_POINT_OLD=1: the old point */
+static void cs_object_point(long object_index, real_point3d *point)
+{
+	struct object_datum *object = object_get(object_index);
+
+	if (HALO_ENV_ONCE("HALO_H2_CS_OBJECT_POINT_OLD"))
+	{
+		object_get_origin(object_index, point);
+		point->z += 0.5f;
+	}
+	else if (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle)
+	{
+		struct object_marker marker;
+
+		object_get_marker_by_name(object_index, "body", &marker, 1);
+		*point = marker.matrix.position;
+	}
+	else
+		*point = object->object.bounding_sphere_center;
+}
+
 H2_ALIGN static void cs_override_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
@@ -6980,7 +7009,7 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 			place each tick) */
 			c->look_object = object_try_and_get(a[1]) ? a[1] : NONE;
 			if (c->look_object != NONE)
-				object_get_origin(c->look_object, &c->look_point);
+				cs_object_point(c->look_object, &c->look_point);
 			has_point = c->look_object != NONE;
 		}
 		else if (shooting)
@@ -6996,7 +7025,7 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 					c->look_object = object_try_and_get(a[1]) ? a[1] : NONE;
 					if (c->look_object != NONE)
 					{
-						object_get_origin(c->look_object, &c->look_point);
+						cs_object_point(c->look_object, &c->look_point);
 						c->flags |= CS_SHOOT_POINT | CS_AIM;
 					}
 				}
@@ -8193,14 +8222,22 @@ H2_ALIGN void h2_ai_actor_orders(
 			c->force_status == 3 || (c->flags & CS_MOVE) ? _actor_movement_type_alert : _actor_movement_type_asleep;
 	}
 	if (c->look_object != NONE && object_try_and_get(c->look_object))
-	{
-		object_get_origin(c->look_object, &c->look_point);
-		c->look_point.z += 0.5f;
-	}
+		cs_object_point(c->look_object, &c->look_point);
+	/* (Halo 2 keeps a command script's facing and its aiming apart
+	(function_25a380: the facing direction at actor +0x430, the aiming at
+	+0x41c, each its own object or point): an actor told both to face and to
+	aim aims, its look held on the point (this engine's locked aiming, which
+	faces there too). Before, the facing won and the look stayed free: 08b's
+	Johnson, cs_face_object and cs_aim_object at Tartarus, looked off at the
+	player as often as at him, and the fight's FIRE (objects_can_see_object
+	along his look) waited for chance. HALO_H2_CS_FACE_OVER_AIM=1: before) */
 	if (c->flags & (CS_FACE | CS_AIM | CS_LOOK))
 	{
-		actor->orders.look.primary_priority = (c->flags & CS_FACE) ? _primary_priority_locked_facing :
-			(c->flags & CS_AIM) ? _primary_priority_locked_aiming : _primary_priority_aiming;
+		if ((c->flags & CS_AIM) && !HALO_ENV_ONCE("HALO_H2_CS_FACE_OVER_AIM"))
+			actor->orders.look.primary_priority = _primary_priority_locked_aiming;
+		else
+			actor->orders.look.primary_priority = (c->flags & CS_FACE) ? _primary_priority_locked_facing :
+				(c->flags & CS_AIM) ? _primary_priority_locked_aiming : _primary_priority_aiming;
 		actor->orders.look.primary_direction.type = _direction_specification_point;
 		actor->orders.look.primary_direction.point = c->look_point;
 	}
