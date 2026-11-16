@@ -263,6 +263,9 @@ boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned 
 		writer.shader_first = first + sandbox->shader_first;
 		writer.soso_first = first + sandbox->soso_first;
 		writer.shader_soso = sandbox->shader_soso;
+		/* (h3vita) a buffer written once: the Spartan's arms are in every
+		first-person model (HALO_H3_SHARE_BUFFERS=0: each its own as before) */
+		writer.share_buffers = !getenv("HALO_H3_SHARE_BUFFERS") || atoi(getenv("HALO_H3_SHARE_BUFFERS")) != 0;
 		for (i = 0; i < build->model_count && !r->b.failed; i++)
 		{
 			unsigned long root = model_made_write(&writer, i);
@@ -270,10 +273,12 @@ boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned 
 			if (!root)
 			{
 				platform_log("h3 sandbox: model %ld could not be written", i);
+				model_made_writer_end(&writer);
 				return FALSE;
 			}
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + sandbox->model_first + i) + 20), r->link + root);
 		}
+		model_made_writer_end(&writer);
 	}
 	/* the weapons, grenades and vehicles on their kit stand-ins (and the
 	globals' weapon list, the players' start) */

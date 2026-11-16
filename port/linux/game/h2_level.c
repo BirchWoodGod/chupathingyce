@@ -22335,7 +22335,81 @@ struct model_made_writer
 	short const *shader_soso;
 	void (*shader_reference)(struct model_made_writer *w, unsigned long field, short shader);
 	void *context;
+	/* (h3vita) a part's vertex or strip buffer written once: a buffer whose
+	bytes equal one this writer wrote already is that one (its table entry
+	its own, pointing at the same bytes - the engine draws a buffer from
+	where it lies in the tags, nothing writes into it). Halo 3's sandbox
+	sets it: every first-person model carries the Spartan's arms again (17
+	copies of ~137 KB in a Guardian at the Vita's cap). Off: as before */
+	boolean share_buffers;
+	struct model_buffer_written *written;
+	long written_count;
+	/* (what it saved, for the log) */
+	long shared_count;
+	unsigned long shared_bytes;
 };
+
+struct model_buffer_written
+{
+	unsigned long hash, bytes, offset;
+};
+
+enum { MODEL_BUFFERS_WRITTEN_MAXIMUM = 4096 };
+
+/* a buffer's offset in the writer's region if one of the same bytes was
+written already (hash: its FNV-1a, computed here), else 0 */
+H2_ALIGN static unsigned long model_buffer_shared(struct model_made_writer *w, unsigned char const *bytes, unsigned long size,
+	unsigned long *hash)
+{
+	unsigned long h = 2166136261UL, i;
+
+	*hash = 0;
+	if (!w->share_buffers || !size)
+		return 0;
+	for (i = 0; i < size; i++)
+		h = (h ^ bytes[i]) * 16777619UL;
+	*hash = h;
+	if (!w->written)
+		w->written = calloc(MODEL_BUFFERS_WRITTEN_MAXIMUM, sizeof(*w->written));
+	if (!w->written)
+		return 0;
+	for (i = 0; i < (unsigned long)w->written_count; i++)
+	{
+		struct model_buffer_written const *b = &w->written[i];
+
+		if (b->hash == h && b->bytes == size && !memcmp(region_at(w->tags, b->offset), bytes, size))
+		{
+			w->shared_count++;
+			w->shared_bytes += size;
+			return b->offset;
+		}
+	}
+	return 0;
+}
+
+/* a buffer just written at offset remembered for the next of the same bytes */
+H2_ALIGN static void model_buffer_remember(struct model_made_writer *w, unsigned long hash, unsigned long size, unsigned long offset)
+{
+	if (!w->share_buffers || !size || !w->written || w->written_count >= MODEL_BUFFERS_WRITTEN_MAXIMUM)
+		return;
+	w->written[w->written_count].hash = hash;
+	w->written[w->written_count].bytes = size;
+	w->written[w->written_count].offset = offset;
+	w->written_count++;
+}
+
+/* the writer done with (its table let go; the sharing's figure logged) */
+H2_ALIGN static void model_made_writer_end(struct model_made_writer *w)
+{
+	if (w->share_buffers && (getenv("HALO_H3_HEAP_LOG") || getenv("HALO_H2_DEBUG")))
+	{
+		platform_log("h2 level: model buffers shared: %ld of them, %lu KB written once (%ld buffers remembered)", w->shared_count,
+			w->shared_bytes / 1024, w->written_count);
+	}
+	free(w->written);
+	w->written = NULL;
+	w->written_count = 0;
+}
 
 /* its root (an offset of the region), 0 if it could not be written */
 H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long i)
@@ -22506,19 +22580,33 @@ H2_ALIGN static unsigned long model_made_write(struct model_made_writer *w, long
 	{
 		struct model_part_made *part = &model->parts[k];
 		struct shader const *sh = &build->shaders[part->shader];
-		unsigned long vertices = region_alloc(r, part->vertex_bytes);
-		unsigned long strip = region_alloc(r, part->strip_bytes);
+		unsigned long vertex_hash, strip_hash;
+		unsigned long vertices = model_buffer_shared(w, part->vertices, part->vertex_bytes, &vertex_hash);
+		unsigned long strip = model_buffer_shared(w, part->strip, part->strip_bytes, &strip_hash);
+		boolean vertices_shared = vertices != 0, strip_shared = strip != 0;
 		unsigned char *o;
 		long vb = w->vertex_first + w->next, ib = w->index_first + w->next, c;
 
+		if (!vertices_shared)
+			vertices = region_alloc(r, part->vertex_bytes);
+		if (!strip_shared)
+			strip = region_alloc(r, part->strip_bytes);
 		if (r->b.failed)
 		{
 			model_level_plan_free(plan);
 			return 0;
 		}
 		w->next++;
-		memcpy(region_at(r, vertices), part->vertices, part->vertex_bytes);
-		memcpy(region_at(r, strip), part->strip, part->strip_bytes);
+		if (!vertices_shared)
+		{
+			memcpy(region_at(r, vertices), part->vertices, part->vertex_bytes);
+			model_buffer_remember(w, vertex_hash, part->vertex_bytes, vertices);
+		}
+		if (!strip_shared)
+		{
+			memcpy(region_at(r, strip), part->strip, part->strip_bytes);
+			model_buffer_remember(w, strip_hash, part->strip_bytes, strip);
+		}
 		write32(region_at(r, w->vertex_table + 12 * vb + 4), r->link + vertices);
 		write32(region_at(r, w->index_table + 12 * ib + 4), r->link + strip);
 		if (getenv("HALO_H2_DEBUG"))
