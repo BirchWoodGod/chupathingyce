@@ -108,6 +108,10 @@ run, the movie decoder's alone - and only that; NULL where there is none
 (the harness, or taken). h2_user_block_free gives it back */
 void *h2_phycont_block_alloc_named(char const *name, unsigned long size);
 void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
+/* (h3vita) a block of video memory alone (the Vita's CDRAM, read uncached by
+the CPU; NULL elsewhere): what a Halo 3 level keeps when neither the
+contiguous main memory nor user RAM has the room */
+void *h2_video_block_alloc_named(char const *name, unsigned long size);
 int h2_user_block_free(void *data);
 
 /* whether pointer is in the heap's blocks */

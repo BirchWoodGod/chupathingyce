@@ -5079,6 +5079,11 @@ H3_ALIGN static unsigned char *kept_alloc(unsigned long size)
 		at = h2_phycont_block_alloc_named("h3 level kept", size);
 		if (!at)
 			at = h2_user_block_alloc_named("h3 level kept", size);
+		/* (then video memory - the Vita's CDRAM, which the CPU reads
+		uncached: the kept pixels and lightmaps are read once each, into the
+		texture cache - rather than the make stopping for the room) */
+		if (!at)
+			at = h2_video_block_alloc_named("h3 level kept", size);
 		if (!at)
 			return NULL;
 		kept.pieces[kept.count].base = at;
@@ -5104,6 +5109,9 @@ H3_ALIGN static unsigned char *kept_alloc(unsigned long size)
 	at = h2_phycont_block_alloc_named("h3 level kept", KEPT_PIECE);
 	if (!at)
 		at = h2_user_block_alloc_named("h3 level kept", KEPT_PIECE);
+	/* (then video memory: see above) */
+	if (!at)
+		at = h2_video_block_alloc_named("h3 level kept", KEPT_PIECE);
 	if (!at)
 		return NULL;
 	kept.pieces[kept.count].base = at;

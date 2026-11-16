@@ -1432,6 +1432,11 @@ void *h2_phycont_block_alloc_named(char const *name, unsigned long size)
 	return user_block_alloc_kind(name, size, 1);
 }
 
+void *h2_video_block_alloc_named(char const *name, unsigned long size)
+{
+	return user_block_alloc_kind(name, size, 2);
+}
+
 /* a block of its own from any memory the system has: user RAM (never its
 last USER_BLOCKS_SPARE_MB), else the contiguous main memory, else video
 memory (CDRAM, which the CPU reads slower: only what nothing else could
@@ -1632,6 +1637,13 @@ void *h2_user_block_alloc_named(char const *name, unsigned long size)
 }
 
 void *h2_phycont_block_alloc_named(char const *name, unsigned long size)
+{
+	(void)name;
+	(void)size;
+	return NULL;
+}
+
+void *h2_video_block_alloc_named(char const *name, unsigned long size)
 {
 	(void)name;
 	(void)size;
