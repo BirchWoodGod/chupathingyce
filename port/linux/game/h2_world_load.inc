@@ -869,6 +869,36 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 
 			WORLD_PART_TIMED(1, page = page_place(build, read16(info), (signed char)info[2]));
 		}
+		/* (h2/render-accuracy: no page of its own - Halo 2 lights it per
+		vertex, lightmap_pervertex: its bucket's baked colours. Here their
+		mean, one patch an instance (quantized to 8 levels a channel step,
+		page_of_cluster_light's 256 patches) - a visual approximation of
+		Halo 2's per-vertex gradient. The neutral grey patch it had lit
+		05a's hanging vines (131 such instances on bsp 1, 712 over the
+		level) at half the light's top, pale in the shade.
+		HALO_H2_INSTANCE_BAKED_OLD=1 the grey; the desktop's alone - the
+		Vita and its null build keep the grey, HALO_H2_INSTANCE_BAKED=1 there) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (page->page < 0 && getenv("HALO_H2_INSTANCE_BAKED") && atoi(getenv("HALO_H2_INSTANCE_BAKED")) == 1)
+#else
+		if (page->page < 0 && !getenv("HALO_H2_INSTANCE_BAKED_OLD"))
+#endif
+		{
+			float baked[3];
+
+			if (h2_lighting_instance_baked_mean(cache, build->lightmap_group, i, s->vertex_count, baked))
+			{
+				unsigned char rgb[3];
+
+				lightmap_texel_write(build, baked, rgb);
+				for (k = 0; k < 3; k++)
+					rgb[k] = (unsigned char)(rgb[k] & 0xF8);
+				page = page_of_cluster_light(build, rgb);
+				if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+					platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: baked mean %.3f %.3f %.3f -> %d %d %d", i, matrix[9],
+						matrix[10], matrix[11], baked[0], baked[1], baked[2], rgb[0], rgb[1], rgb[2]);
+			}
+		}
 		build->instance_incident = page->page >= 0 && !build->world_counting ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
 		/* (its own breakable panes split from it, as the builder's

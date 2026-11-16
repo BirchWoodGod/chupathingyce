@@ -918,7 +918,7 @@ a maker that makes more than one may leave out what that one does not need */
 	long page_count;
 	struct placed_page { long page, palette; short atlas; long x, y, w, h; unsigned char bright[3]; } *placed;
 	long placed_count, placed_capacity;
-	struct placed_page light_pages[64];   /* (page_of_cluster_light's) */
+	struct placed_page light_pages[256];  /* (page_of_cluster_light's) */
 	long light_page_count;
 	float lightmap_scale;
 	long lightmap_shift;
@@ -9700,9 +9700,20 @@ H2_ALIGN static struct placed_page *page_of_cluster_light(struct build *build, u
 	for (i = 0; i < build->light_page_count; i++)
 	{
 		if (!memcmp(made[i].bright, rgb, 3))
+		{
+			/* (the world read from the map places it in its counting pass,
+			no texels yet; its filling pass writes them) */
+			if (made[i].atlas != NONE && build->atlases[made[i].atlas].rgb)
+			{
+				long t;
+
+				for (t = 0; t < 64; t++)
+					memcpy(build->atlases[made[i].atlas].rgb + 3 * ((made[i].y + t / 8) * LIGHTMAP_ATLAS + made[i].x + t % 8), rgb, 3);
+			}
 			return &made[i];
+		}
 	}
-	if (build->light_page_count >= 64 || (a = atlas_place(build, 8, 8, &x, &y)) == NONE)
+	if (build->light_page_count >= 256 || (a = atlas_place(build, 8, 8, &x, &y)) == NONE)
 		return page_neutral(build);
 	made += build->light_page_count;
 	made->atlas = a;
