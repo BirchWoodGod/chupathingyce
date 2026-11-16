@@ -435,6 +435,10 @@ H2_ALIGN boolean h2_material_read(
 	{
 		material->has_env = TRUE;
 		material->env_pass = strstr(template_name, "_dprs_") != NULL;
+		/* (the PC's first implementation of tex_bump_env_detail_overlay(_combined):
+		lightmap_tex_detail_overlay writes its mask 0 - T0a= 0 -, the
+		environment map pass after it adds its reflection times that) */
+		material->env_masked_out = strstr(template_name, "tex_bump_env_detail_overlay") != NULL;
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_tint,
 			material->env_tint);
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_glancing_tint,
@@ -559,6 +563,8 @@ H2_ALIGN void h2_material_shader_write(
 		extension[4] = H2_MATERIAL_VERSION;
 		extension[5] = lightmap_type;
 	}
+	if (material->has_env && material->env_masked_out)
+		flags |= _h2_material_env_masked_out_bit;
 	extension[6] = (unsigned char)flags;
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);

@@ -1500,6 +1500,18 @@ void lights_preprocess_scene(
 					light_parameters.up = light->up;
 					light_parameters.radius = light->radius;
 					light_parameters.color = light->color;
+#ifdef HALO_LINUX
+					/* (h2/render-accuracy: a Halo 2 light's brightness animation
+					- Cairo's emergency lights flash -, the drawn light's alone:
+					h2_lighting.h h2_light_animation_scale) */
+					{
+						real animation = h2_light_animation_scale(definition, (real)game_time_get() / 30.0f);
+
+						light_parameters.color.red *= animation;
+						light_parameters.color.green *= animation;
+						light_parameters.color.blue *= animation;
+					}
+#endif
 					match_assert(
 						"c:\\halo\\SOURCE\\objects\\object_lights.c",
 						0x1EE,
@@ -1575,8 +1587,22 @@ void lights_preprocess_scene(
 
 				lens_flare_parameters.definition = lens_flare_definition_get(
 					definition->lens_flare.index);
+#ifdef HALO_LINUX
+				{
+					/* (its flare flashes with it: h2_light_animation_scale) */
+					real animation = h2_light_animation_scale(definition, (real)game_time_get() / 30.0f);
+					real_rgb_color flare_color;
+
+					flare_color.red = light->color.red * animation;
+					flare_color.green = light->color.green * animation;
+					flare_color.blue = light->color.blue * animation;
+					lens_flare_parameters.compressed_light_color =
+						real_a_rgb_color_to_pixel32(lens_flare_scale, &flare_color);
+				}
+#else
 				lens_flare_parameters.compressed_light_color =
 					real_a_rgb_color_to_pixel32(lens_flare_scale, &light->color);
+#endif
 				lens_flare_parameters.compressed_light_scale =
 					compress_real_to_int8(intensity);
 				lens_flare_parameters.compressed_window_index = (byte)render.window_index;
@@ -2556,6 +2582,26 @@ void lights_render_diffuse(
 					cluster_count,
 					skip_clusters ? NULL : cluster_indices);
 #ifdef HALO_LINUX
+				/* (HALO_H2_LIGHT_LIST=N, tests: every Nth frame the dynamic
+				lights drawn on the environment - light tag, owner, place,
+				radius, colour) */
+				{
+					static long list_every = -1, list_frame;
+
+					if (list_every < 0)
+						list_every = getenv("HALO_H2_LIGHT_LIST") ? atol(getenv("HALO_H2_LIGHT_LIST")) : 0;
+					if (list_every > 0 && light_index == 0)
+						list_frame++;
+					if (list_every > 0 && list_frame % list_every == 0)
+					{
+						struct object_datum *owner = light->object_index != NONE ? object_get(light->object_index) : NULL;
+
+						platform_log("light list: frame %ld: %s on %s at %.2f %.2f %.2f r %.2f colour %.2f %.2f %.2f",
+							list_frame, tag_get_name(light->definition_index),
+							owner ? tag_get_name(owner->definition_index) : "-", center.x, center.y, center.z, radius,
+							light->color.red, light->color.green, light->color.blue);
+					}
+				}
 				if (light_census.on)
 				{
 					unsigned long stream_now, immediate_now;

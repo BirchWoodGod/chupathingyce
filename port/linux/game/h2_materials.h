@@ -75,6 +75,10 @@ enum
 	_h2_material_specular_bit = 0x0002,
 	/* the detail maps' v scales: their u scales times detail_aspect */
 	_h2_material_detail_aspect_bit = 0x0004,
+	/* (an environment mapped template whose PC lightmap pass writes the
+	reflection's mask 0 - lightmap_tex_detail_overlay: Halo 2 draws no
+	reflection on it; rasterizer_xbox_environment.c h2_env_sheen_mode) */
+	_h2_material_env_masked_out_bit = 0x0008,
 };
 
 /* the model extension's flags */
@@ -190,6 +194,7 @@ struct h2_material
 	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
 	boolean env_pass;           /* (its template has an environment map pass of its own: tex_bump_dprs_env) */
+	boolean env_masked_out;     /* (its template's PC lightmap pass writes the reflection's mask 0: tex_bump_env_detail_overlay) */
 	boolean prt;                /* (a prt_ template: lit by the lighting environment, h2_lighting_prt_environment) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
