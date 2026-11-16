@@ -1889,6 +1889,23 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 					ids.fog = ids.fogs[0];
 			}
 			ids.shader_id = world_shader_id;
+			/* (h2/render-accuracy: its runtime decals - the signs, arrows,
+			warning labels Halo 2 makes as their clusters come into view,
+			structure_runtime_decals.c - written by bsp_write only with the
+			scenario's decal palette counted; the level file's own scenario
+			holds the palette (decals_gather made it as the file was made),
+			the world's load had none: every level decal was missing on the
+			desktop. HALO_H2_WORLD_NO_RUNTIME_DECALS=1: none, as before) */
+			if (!build->decal_palette_count && !getenv("HALO_H2_NO_DECALS") && !getenv("HALO_H2_WORLD_NO_RUNTIME_DECALS"))
+			{
+				struct h2_cache_tag scenario;
+				unsigned long palette;
+				long count;
+
+				if (h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+					h2_cache_block(build->cache, scenario.address + 0x140, 8, &count, &palette) && count > 0)
+					build->decal_palette_count = count > MAXIMUM_DECAL_PALETTE ? MAXIMUM_DECAL_PALETTE : count;
+			}
 			why[0] = 0;
 			memset(&r, 0, sizeof(r));
 			r.b.data = room;
