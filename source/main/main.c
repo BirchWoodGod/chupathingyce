@@ -1355,8 +1355,9 @@ void set_window_camera_values(
 		field_of_view_scale = field_of_view_world_scale(
 			window->local_player_index,
 			observer->field_of_view);
-		/* port: a Halo 2 level's field of view spans the whole screen's
-		width (field_of_view_level_aspect_scale) */
+		/* port: a Halo 2 level's cinematic spans its field of view across
+		the whole screen's width, as the Xbox's (field_of_view.c
+		field_of_view_level_aspect_scale) */
 		{
 			rectangle2d screen_viewport, screen_window;
 
