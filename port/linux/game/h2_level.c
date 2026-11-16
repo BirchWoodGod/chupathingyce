@@ -16054,6 +16054,53 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine,
 		snprintf(o->name, sizeof(o->name), "%.40s %.20s", tag_short_name(h2_cache_tag_name(cache, tag)), variant_name);
 		platform_log("h2 level: object %s: its variant's permutations, %d regions", o->name, (int)o->variant_region_count);
 	}
+	/* (h2/render-accuracy: two Halo 2 objects of one short name - 01b's
+	military emergency light and the cinematic elevator's, both
+	"emergency"; ss_switch's and the cinematic ss_elevator - made two tags
+	of one name, h2\objects\NAME, and whatever was found by the name took
+	the first: the second's attachments - its light - went onto the first,
+	Cairo's emergency fixtures carrying the elevator's red light too. The
+	second its folder's name after its own; the same tag path - one tag in
+	two maps - keeps the plain name. HALO_H2_OBJECT_NAMES_OLD=1 the old
+	names) */
+	if (!getenv("HALO_H2_OBJECT_NAMES_OLD"))
+	{
+		long other;
+
+		for (other = 0; other < build->object_count; other++)
+		{
+			char const *mine = h2_cache_tag_name(cache, tag), *theirs = h2_cache_tag_name(cache, build->objects[other].h2_tag);
+
+			if (!strcmp(build->objects[other].name, o->name) && mine && theirs && strcmp(mine, theirs))
+			{
+				char folder[64] = "";
+				char const *end = strrchr(mine, '\\'), *start;
+
+				if (end)
+				{
+					for (start = end; start > mine && start[-1] != '\\'; start--)
+						;
+					snprintf(folder, sizeof(folder), "%.*s", (int)(end - start), start);
+				}
+				if (!strcmp(folder, o->name) && end && start > mine)
+				{
+					char const *up_end = start - 1, *up;
+
+					for (up = up_end; up > mine && up[-1] != '\\'; up--)
+						;
+					snprintf(folder, sizeof(folder), "%.*s", (int)(up_end - up), up);
+				}
+				{
+					char renamed[sizeof(o->name)];
+
+					snprintf(renamed, sizeof(renamed), "%.40s %.20s", o->name, folder[0] ? folder : "2");
+					platform_log("h2 level: object %s (%s): the name of %s too - made %s", o->name, mine, theirs, renamed);
+					snprintf(o->name, sizeof(o->name), "%s", renamed);
+				}
+				break;
+			}
+		}
+	}
 	/* (its functions: Halo 2's object functions (0x64, 0x20 each: import
 	name at 4, export name at 8); a transparent shader of its model whose
 	animated parameters (its postprocess definition's 0x3C, 0x14 each, the

@@ -1655,3 +1655,44 @@ boolean h2_lighting_baked_summary(long object_index, short bsp, void const *mode
 	memcpy(incident, placed->incident, sizeof(placed->incident));
 	return TRUE;
 }
+
+/* ---------- a light's brightness animation (h2/render-accuracy) */
+
+float h2_light_animation_scale(void const *light_definition, float seconds)
+{
+	static int on = -1;
+	unsigned char const *p = (unsigned char const *)light_definition + H2_LIGHT_ANIMATION_OFFSET;
+	float const *d;
+	float minimum, maximum, brightness, wave, fraction, value;
+	unsigned long magic;
+
+	if (on < 0)
+	{
+		char const *setting = getenv("HALO_H2_LIGHT_ANIMATION");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		on = setting && *setting == '1';
+#else
+		on = !setting || *setting != '0';
+#endif
+	}
+	if (!on || !light_definition)
+		return 1.0f;
+	memcpy(&magic, p, 4);
+	if (magic != H2_LIGHT_ANIMATION_MAGIC || p[4] != 3)
+		return 1.0f;
+	memcpy(&minimum, p + 0x08, 4);
+	memcpy(&maximum, p + 0x0C, 4);
+	memcpy(&brightness, p + 0x30, 4);
+	if (!(brightness > 0.0f))
+		return 1.0f;
+	d = (float const *)(p + 0x10);
+	/* (Halo 2's periodic curve as h2_effects.c reads it: frequency, phase,
+	then the curve's two ends - a cosine for shapes 2 and 3, the others'
+	middle; its first curve, the range input none) */
+	wave = p[6] == 2 || p[6] == 3 ? 0.5f - 0.5f * cosf(6.2831853f * (d[0] * seconds + d[1])) : 0.5f;
+	fraction = d[2] + (d[3] - d[2]) * wave;
+	value = minimum + (maximum - minimum) * fraction;
+	value /= brightness;
+	return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+}

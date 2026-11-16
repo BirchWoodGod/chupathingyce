@@ -228,4 +228,22 @@ boolean h2_lighting_baked_part(long object_index, short bsp, void const *model_b
 boolean h2_lighting_baked_summary(long object_index, short bsp, void const *model_block, long model_block_bytes,
 	float color[3], float incident[3]);
 
+/* (h2/render-accuracy) a Halo 2 light's brightness animation (its light
+tag's 0xC4: a function of the game's time in seconds - Cairo's emergency
+lights flash, a cosine clipped to on and off), written by h2_effects.c into
+the made light tag's free bytes: 'H2BA', type, flags, shapes, the
+function's range, four floats a curve (two curves), the brightness the
+light's colour was made at. Halo 2's periodic type alone (the others: kept
+whole) */
+enum
+{
+	H2_LIGHT_ANIMATION_MAGIC = 0x48324241, /* 'H2BA' */
+	H2_LIGHT_ANIMATION_OFFSET = 0x120,
+};
+/* (object_lights.c) the light colour's scale at the game's time seconds -
+the animation's brightness over the light's own, 0..1 -; 1 for a light
+without one or with HALO_H2_LIGHT_ANIMATION=0 (the old look; the
+desktop's alone by default: =1 forces it on the Vita and its null build) */
+float h2_light_animation_scale(void const *light_definition, float seconds);
+
 #endif
