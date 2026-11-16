@@ -245,5 +245,9 @@ the animation's brightness over the light's own, 0..1 -; 1 for a light
 without one or with HALO_H2_LIGHT_ANIMATION=0 (the old look; the
 desktop's alone by default: =1 forces it on the Vita and its null build) */
 float h2_light_animation_scale(void const *light_definition, float seconds);
+/* (h2_level.c) an instance Halo 2 lights per vertex (no lightmap page): its
+baked colours' mean (0..1, a lightmap texel's light), FALSE none */
+boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
+	float rgb[3]);
 
 #endif
