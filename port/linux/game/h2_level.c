@@ -13873,7 +13873,7 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale, short fade_source)
 {
 	unsigned long maps;
-	int k;
+	int k, map_count;
 
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
@@ -13884,10 +13884,20 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	if (fade_source)
 		write16(region_at(r, root + 0x30), fade_source);
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
-	maps = region_block(r, root + 0x54, 2, 220);
+	/* (illum_detail: a third map, the mask again with its alpha replicated -
+	Halo 2's sky_one_add_illum_detail pass (H2EK shader_passes\transparent):
+	R0 = 2 x mask.rgb x self_illum_color x (mask.a x D0a) x detail x D0,
+	D0 the vertex's tint and brightness (0.5 face on on Ascension's
+	sun_volume: 2 x 0.5 = 1) - the mask's colour AND its alpha; drawn
+	before as the detail times one of the two, the sun side's cloud beams
+	1.3-2x the real engine's at the same camera (Ascension: the mask's
+	colour and alpha both 0..0.5). HALO_H2_SKY_ILLUM_ALPHA_OLD=1: two maps,
+	as before) */
+	map_count = kind == _sky_kind_add_illum_detail && !getenv("HALO_H2_SKY_ILLUM_ALPHA_OLD") ? 3 : 2;
+	maps = region_block(r, root + 0x54, map_count, 220);
 	if (r->b.failed)
 		return;
-	for (k = 0; k < 2; k++)
+	for (k = 0; k < map_count; k++)
 	{
 		unsigned char *o = region_at(r, maps + 220 * k);
 
@@ -13900,6 +13910,15 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		writef(o + 0xC8, 1.0f);
 		writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it - 1 was 1 degree, the maps turned) */
 		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? second_id : first_id);
+	}
+	if (map_count == 3)
+	{
+		unsigned char *o = region_at(r, maps + 220);
+
+		write16(o + 0x2C, 2);   /* the mask's colour: times the next map's */
+		write16(o + 0x2E, 2);
+		o = region_at(r, maps + 220 * 2);
+		write16(o + 0x00, 2);   /* the mask again: its alpha replicated */
 	}
 	{
 		unsigned char *o = region_at(r, maps);
