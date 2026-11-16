@@ -165,6 +165,64 @@ real field_of_view_world_scale(
 	return scale;
 }
 
+/* boolean h2_scripts_level(void): port/linux/game/h2_scripts.c */
+boolean h2_scripts_level(void);
+boolean cinematic_in_progress(void);
+
+/* Halo 2's view shape, as the Xbox's (owner, Nov 16: the original Xbox
+behaviour). The Xbox build (decomp unknown_02b400.cpp 0x2f800/0x2fb70) takes
+the field of view across a 640x480 frame's width (vertical = 2 atan(0.75
+tan(fov / 2))); in widescreen gameplay it keeps that vertical angle and
+widens the frame to 16:9 (Hor+: 70 becomes 86 degrees across 16:9, this
+engine's own rule, so 1 here), and while a cinematic runs (0x13bff0
+cinematic_start's flag, g_510c50 +5) it scales the tangent by 0.75, so the
+cinematic's field of view spans the whole 16:9 width (Vert-). Here: during
+a cinematic (cinematic_in_progress) the view's tangent is scaled by 4:3 over
+the screen's shape (0.75 at 16:9, 0.833 at 16:10, 0.757 on the Vita's
+960x544; 1 at 4:3, as the Xbox's 4:3 output), every view then (the
+cinematic's animated camera, scripted camera points). A Halo CE level: 1.
+HALO_H2_FOV_FULLWIDTH=1: gameplay too spans the whole width (halo2_tag_test's
+debug camera: 70.75 degrees across 1920x1080 at 70; measured with
+~/halo-test-out/h2acc-logic-runs/fov). HALO_H2_FOV_HOR_PLUS=1: before 43c04ec90
+(no scale; the animated cinematic camera alone at 640/848, h2_cinematics.c).
+Screen: the whole screen's shape (split screen windows keep theirs relative
+to it). The first-person weapon is drawn with the view's own projection */
+static int field_of_view_level_mode(
+	void)
+{
+	static int mode = -1;
+
+	if (mode < 0)
+	{
+		char const *full = getenv("HALO_H2_FOV_FULLWIDTH");
+		char const *old = getenv("HALO_H2_FOV_HOR_PLUS");
+
+		mode = old && atoi(old) ? 0 : full && atoi(full) ? 2 : 1;
+	}
+	return mode;
+}
+
+real field_of_view_level_aspect_scale(
+	short screen_width,
+	short screen_height)
+{
+	int mode = field_of_view_level_mode();
+
+	if (mode == 0 || screen_width <= 0 || screen_height <= 0 || !h2_scripts_level())
+		return 1.0f;
+	if (mode == 1 && !cinematic_in_progress())
+		return 1.0f;
+	return (4.0f / 3.0f) * (real)screen_height / (real)screen_width;
+}
+
+/* whether the view shape above is on (cinematics: h2_cinematics.c, which
+widened its animated camera by 640/848 alone before) */
+boolean field_of_view_level_aspect_enabled(
+	void)
+{
+	return field_of_view_level_mode() != 0;
+}
+
 /* the widening the local player's window is drawn with (1: none) */
 real field_of_view_first_person_scale(
 	short local_player_index)

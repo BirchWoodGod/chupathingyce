@@ -751,6 +751,12 @@ H2_ALIGN static void named_blocks_write(struct h2_cache *cache, struct h2_objani
 
 H2_ALIGN long h2_scripts_effect_tags(struct h2_cache *cache, long *tags, long maximum)
 {
+	/* (a constant of Halo 2's type effect, 33) */
+	return h2_scripts_constant_tags(cache, 33, tags, maximum);
+}
+
+H2_ALIGN long h2_scripts_constant_tags(struct h2_cache *cache, short h2_type, long *tags, long maximum)
+{
 	struct h2_cache_tag scenario;
 	long count, i, found = 0;
 	unsigned long nodes;
@@ -765,8 +771,8 @@ H2_ALIGN long h2_scripts_effect_tags(struct h2_cache *cache, long *tags, long ma
 		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
 		long tag, k;
 
-		/* (a constant of Halo 2's type effect, 33: its value the tag's handle) */
-		if (!h || !get16(h) || (get16(h + 6) & (NODE_PRIMITIVE | NODE_GLOBAL)) != NODE_PRIMITIVE || get16(h + 2) != 33)
+		/* (a constant of the type: its value the tag's handle) */
+		if (!h || !get16(h) || (get16(h + 6) & (NODE_PRIMITIVE | NODE_GLOBAL)) != NODE_PRIMITIVE || (short)get16(h + 2) != h2_type)
 			continue;
 		tag = h2_cache_tag_from_handle(cache, get32(h + 16));
 		if (tag == NONE)
@@ -1816,6 +1822,21 @@ H2_ALIGN static void device_set_position_track_evaluate(short function_index, lo
 		played = !getenv("HALO_H2_NO_DEVICE_TRACKS") &&
 			h2_cinematics_device_track(a[0], a[1] ? (char const *)a[1] : "", argument_real(a, 2));
 		device_animation_start(a[0], 0.0f, 0.0f);
+		/* (the device placed at the new track's start: Halo 2 sets its
+		motion's position to 0 before it re-places the device (devices.cpp
+		0x107ed0); h2_cinematics_device_track posed its nodes at the last
+		track's position - the new track's end - and a device at rest is not
+		posed again until it moves: 06b's Key stood at the top of its shaft
+		for the riders (its collision there) while the overlay turned and the
+		players fell to the shaft's floor) */
+		if (played && !getenv("HALO_H2_OLD_TRACK_SWITCH"))
+		{
+			struct device_datum *device = device_get(a[0]);
+
+			device->device.position = 0.0f;
+			device->device.position_velocity = 0.0f;
+			object_set_position(a[0], NULL, NULL, NULL);
+		}
 	}
 	hs_return(thread_index, return_boolean(played));
 }
@@ -2470,8 +2491,9 @@ static void held_triggers_update(void)
 	}
 }
 
-/* the loaded damage effect of a Halo 2 damage tag's leaf name (NONE): this engine
-holds one by its weapon's chain, not by the tag */
+/* the loaded damage effect of a Halo 2 damage tag (NONE): the one made of it
+for the scripts (h2_vehicles.c), else one by its leaf name - this engine holds
+a weapon's by its chain, not by the tag */
 static long damage_tag_loaded(long handle)
 {
 	struct h2_cache *cache = h2_scripts_cache();
@@ -2484,6 +2506,19 @@ static long damage_tag_loaded(long handle)
 
 	if (!name)
 		return NONE;
+	/* (the level's own made of it - a script's damage effect, h2_vehicles.c:
+	"h2\\" and its Halo 2 name) */
+	{
+		char made[300];
+
+		snprintf(made, sizeof(made), "h2\\%s", name);
+		tag_iterator_new(&iterator, 'jpt!');
+		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+		{
+			if (!strcmp(tag_get_name(tag_index), made))
+				return tag_index;
+		}
+	}
 	leaf = strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
 	length = strcspn(leaf, ".");
 	tag_iterator_new(&iterator, 'jpt!');
@@ -2543,6 +2578,8 @@ H2_ALIGN static void damage_new_evaluate(short function_index, long thread_index
 		damage.epicenter = damage.origin;
 		scenario_location_from_point(&damage.location, &damage.origin);
 		area_of_effect_cause_damage(&damage, NONE);
+		platform_log("h2 scripts: damage_new %s at flag %d (%.1f %.1f %.1f)", tag_get_name(found), (int)argument_short(a, 1),
+			damage.origin.x, damage.origin.y, damage.origin.z);
 	}
 	hs_return(thread_index, 0);
 }
@@ -2557,6 +2594,8 @@ H2_ALIGN static void damage_players_evaluate(short function_index, long thread_i
 	if (!a)
 		return;
 	found = damage_tag_loaded(a[0]);
+	if (found != NONE)
+		platform_log("h2 scripts: damage_players %s", tag_get_name(found));
 	for (player_index = found != NONE ? data_next_index(player_data, NONE) : NONE; player_index != NONE;
 		player_index = data_next_index(player_data, player_index))
 	{

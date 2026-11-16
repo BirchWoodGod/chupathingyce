@@ -1337,6 +1337,7 @@ static void screenshot_record(
 #ifdef HALO_LINUX
 /* port/linux/game/field_of_view.c */
 real field_of_view_world_scale(short local_player_index, real observer_field_of_view);
+real field_of_view_level_aspect_scale(short screen_width, short screen_height);
 #endif
 
 void set_window_camera_values(
@@ -1354,6 +1355,17 @@ void set_window_camera_values(
 		field_of_view_scale = field_of_view_world_scale(
 			window->local_player_index,
 			observer->field_of_view);
+		/* port: a Halo 2 level's cinematic spans its field of view across
+		the whole screen's width, as the Xbox's (field_of_view.c
+		field_of_view_level_aspect_scale) */
+		{
+			rectangle2d screen_viewport, screen_window;
+
+			compute_window_bounds(0, 1, &screen_viewport, &screen_window);
+			field_of_view_scale *= field_of_view_level_aspect_scale(
+				screen_viewport.x1 - screen_viewport.x0,
+				screen_viewport.y1 - screen_viewport.y0);
+		}
 #endif
 		window->rasterizer_camera.position = observer->position;
 		window->rasterizer_camera.forward = observer->forward;

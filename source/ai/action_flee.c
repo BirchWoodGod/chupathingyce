@@ -344,6 +344,17 @@ boolean action_flee_blind_panic(
 		panic_type <= _actor_panic_burning_to_death;
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#define h2_player_physics_level_flee h2_player_physics_level
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+void h2_range_stat(long actor_index, char const *key, long value);
+#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
+#else
+#define RANGE_STAT(actor_index, key, value) ((void)0)
+#endif
+#endif
+
 boolean action_flee_setup(
 	long actor_index,
 	short panic_type,
@@ -388,6 +399,22 @@ boolean action_flee_setup(
 			{
 				success = TRUE;
 			}
+#ifdef HALO_LINUX
+			/* port: Halo 2's retreat impulse (a dead leader 8, a dead peer 3,
+			danger 1 - action_flee_h2_retreat_begin) always starts the retreat
+			behaviour 0x38, whether or not its flee finds a place to run to: it
+			cowers where it is. 03a's lone e1 Grunt (its Elite and peer shot)
+			stood fighting here, with no position to flee to; the H2EK's said
+			"flee", ran ~5 wu and cowered. HALO_H2_RETREAT_NEEDS_POSITION=1: as
+			before */
+			else if (h2_player_physics_level_flee() && (panic_type == _actor_panic_friend_leader_type_killed || panic_type == 3 || panic_type == 1) &&
+				!getenv("HALO_H2_RETREAT_NEEDS_POSITION"))
+			{
+				state_data->flee_stationary_ticks = 45;
+				success = TRUE;
+				RANGE_STAT(actor_index, "retreat_in_place", 1);
+			}
+#endif
 			else
 			{
 				state_data->unable_to_flee = FALSE;
@@ -398,15 +425,11 @@ boolean action_flee_setup(
 	return success;
 }
 
-#if defined(HALO_LINUX) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
-void h2_range_stat(long actor_index, char const *key, long value);
-#define RANGE_STAT(actor_index, key, value) h2_range_stat((actor_index), (key), (long)(value))
-#else
+#ifndef HALO_LINUX
 #define RANGE_STAT(actor_index, key, value) ((void)0)
 #endif
 
 #ifdef HALO_LINUX
-extern boolean h2_player_physics_level(void);
 
 /* port: Halo 2's retreat - from a dead leader (leader_dead_retreat, retail
 0x1b52a0), a dead peer (0x1b53a0, panic type 3: h2_ai.c) or from danger

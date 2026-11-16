@@ -696,6 +696,12 @@ static struct
 	long blast_count;
 	struct h2_cache *cache_for_names;   /* (h2_vehicles_tag_name's: the blasts' names) */
 	long blasts[16];
+	/* Halo 2's damage effects the campaign level's scripts name (damage_new,
+	damage_players: 01b's boarding craft shakes, shockwaves, carrier flyby,
+	glass breaker), made jpt!s before the boarding melee: h2\\<its Halo 2
+	name>, found by it in h2_scripts.c */
+	long script_damage_count;
+	long script_damages[32];
 	long kit_blast;             /* (their base: the kit's frag grenade's explosion - an area damage) */
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
@@ -3344,6 +3350,8 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	long k;
 
 	h2v.count = 0;
+	h2v.script_damage_count = 0;
+	h2v.cache_for_names = build->cache;
 	h2v.kit_rocket = h2v.kit_bolt = h2v.kit_smoke = h2v.kit_fire_explosion = NONE;
 	/* (the players' collision damage limits: a player is what a vehicle
 	splatters, the Spartan's and the Elite's the same) */
@@ -3472,6 +3480,22 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		}
 		else
 			free(d);
+	}
+	/* (the scripts' damage effects - Halo 2's value type damage, 34 -: a
+	campaign level's, its jpt!s alone; HALO_H2_NO_SCRIPT_DAMAGE=1: none, as
+	before) */
+	if (!build->multiplayer && !getenv("HALO_H2_NO_SCRIPT_DAMAGE"))
+	{
+		long tags[32], count = h2_scripts_constant_tags(build->cache, 34, tags, 32), t;
+		struct h2_cache_tag d;
+
+		for (t = 0; t < count; t++)
+		{
+			if (h2_cache_tag_get(build->cache, tags[t], &d) && d.group_tag == 'jpt!')
+				h2v.script_damages[h2v.script_damage_count++] = tags[t];
+		}
+		if (h2v.script_damage_count)
+			platform_log("h2 vehicles: %ld of the scripts' damage effects made", h2v.script_damage_count);
 	}
 }
 
@@ -3602,19 +3626,26 @@ H2_ALIGN static long h2_vehicles_tag_count(void)
 
 	for (i = 0; i < h2v.count; i++)
 		count += h2v_tags(h2v.vehicles[i]);
-	return count + h2v.blast_count + h2v.debris_count + (h2v.board_melee != NONE ? 1 : 0);
+	return count + h2v.blast_count + h2v.debris_count + h2v.script_damage_count + (h2v.board_melee != NONE ? 1 : 0);
+}
+
+/* the scripts' damage effects' first tag (from the vehicles' first): after
+the debris, before the boarding melee */
+H2_ALIGN static long h2v_script_damage_first(void)
+{
+	return h2_vehicles_tag_count() - (h2v.board_melee != NONE ? 1 : 0) - h2v.script_damage_count;
 }
 
 /* the blasts' first tag (from the vehicles' first): before the debris */
 H2_ALIGN static long h2v_blast_first(void)
 {
-	return h2_vehicles_tag_count() - h2v.debris_count - (h2v.board_melee != NONE ? 1 : 0) - h2v.blast_count;
+	return h2v_script_damage_first() - h2v.debris_count - h2v.blast_count;
 }
 
 /* the debris' first tag (from the vehicles' first) */
 H2_ALIGN static long h2v_debris_first(void)
 {
-	return h2_vehicles_tag_count() - h2v.debris_count - (h2v.board_melee != NONE ? 1 : 0);
+	return h2v_script_damage_first() - h2v.debris_count;
 }
 
 H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
@@ -3637,6 +3668,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 
 		*group = 'jpt!';
 		snprintf(text, size, "h2\\vehicles\\damage\\%s", last ? last + 1 : name);
+		return;
+	}
+	if (index >= h2v_script_damage_first())
+	{
+		*group = 'jpt!';
+		snprintf(text, size, "h2\\%s", h2_cache_tag_name(h2v.cache_for_names, h2v.script_damages[index - h2v_script_damage_first()]));
 		return;
 	}
 	if (index >= h2v_debris_first())
@@ -5617,6 +5654,14 @@ Halo 2's is) */
 				h2v.blasts[b]);
 	}
 	h2v_debris_write(build, r, instances, first, model_first);
+	/* (the scripts' damage effects: Halo 2's, on the kit's bullet - its
+	screen flashes and camera shake Halo 2's player responses and shake) */
+	{
+		long t;
+
+		for (t = 0; t < h2v.script_damage_count && !r->b.failed; t++)
+			h2w_damage_make(build, r, instances, first + h2v_script_damage_first() + t, h2v.kit_damage, h2v.script_damages[t]);
+	}
 	/* (the boarders' blow on a hatch: Halo 2's damage) */
 	if (h2v.board_melee != NONE && !r->b.failed)
 		h2w_damage_make(build, r, instances, first + h2_vehicles_tag_count() - 1, h2v.kit_damage, h2v.board_melee);
