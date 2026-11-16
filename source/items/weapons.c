@@ -212,6 +212,7 @@ symbols in this file:
 #include "weapon_export_function_mode.h"
 #include "projectile_definitions.h"
 #include "projectiles.h"
+#include "projectiles_callbacks.h" /* port: projectile_update (Halo 2's first move of an instantaneous projectile) */
 
 #include "ai/actors.h"
 #include "ai/ai_runtime.h"
@@ -2792,6 +2793,23 @@ static void trigger_create_projectiles(
 					if (!tracer)
 					{
 						projectile_kill_tracer(projectile_object_index);
+					}
+					/* port: (Halo 2's weapons) a projectile that "travels
+					instantaneously" (its tag's flag 5) moves a tick's way the
+					moment it is made - weapons.cpp 0x104150 calls 0xfa100 with
+					the new projectile, which runs its update (0xf8eb0, this
+					engine's projectile_update) once when the flag is set -,
+					and again with the objects made this tick (objects.c) */
+					{
+						struct h2_projectile_port const *h2_port= h2_projectile_port(
+							projectile_definition_get(object_get(projectile_object_index)->definition_index));
+
+						if (HALO_ENV_ONCE("HALO_H2_FIRE_LOG"))
+							platform_log("h2 fire: made %ld projectile %08lx %s%s", (long)game_time_get(), (unsigned long)projectile_object_index,
+								tag_get_name(object_get(projectile_object_index)->definition_index),
+								h2_port && TEST_FLAG(h2_port->flags, _h2_projectile_travels_instantaneously_bit) ? " (moved now)" : "");
+						if (h2_port && TEST_FLAG(h2_port->flags, _h2_projectile_travels_instantaneously_bit))
+							projectile_update(projectile_object_index);
 					}
 				}
 			}

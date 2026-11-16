@@ -6564,6 +6564,9 @@ H2_ALIGN static void h2w_projectile_values_write(struct region *r, unsigned long
 	port.acceleration_range[1] = p->acceleration_range[1];
 	if (p->velocity[0] != p->velocity[1])
 		port.flags |= FLAG(_h2_projectile_accelerates_bit);
+	/* ("travels instantaneously", bit 5: moved a tick's way as it is fired) */
+	if ((p->flags & (1UL << 5)) && !getenv("HALO_H2_PROJECTILE_OLD_FIRST_MOVE"))
+		port.flags |= FLAG(_h2_projectile_travels_instantaneously_bit);
 	/* ("damage scales based on distance", bit 4: none left at the air
 	damage range's end) */
 	if ((p->flags & (1UL << 4)) && p->air_damage_range[1] > 0.0f)
