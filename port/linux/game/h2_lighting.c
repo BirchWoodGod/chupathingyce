@@ -905,6 +905,8 @@ long h2_lighting_prt_cluster_constants(float const sh[3][9], real_matrix4x3 cons
 static short h2_lighting_type;
 static float h2_lighting_env_brightness = 1.0f;
 
+boolean h2_lighting_trace_on;
+
 void h2_lighting_object_type(short type)
 {
 	h2_lighting_type = type;
@@ -1233,6 +1235,12 @@ boolean h2_lighting_object_terms(
 				h2_lighting_type, light[0], light[1], light[2], a, diffuse[0], diffuse[1], diffuse[2], ambient[0], ambient[1], ambient[2],
 				direct[0], direct[1], direct[2], bounce[0], bounce[1], bounce[2]);
 	}
+	/* (HALO_H2_OBJECT_TRACE=<name part>: every term of the objects so named,
+	object_lights.c's mark - a test's) */
+	if (h2_lighting_trace_on)
+		platform_log("h2 trace: terms: L %.3f %.3f %.3f s %.3f albedo %.3f %.3f %.3f -> ambient %.3f %.3f %.3f direct %.3f %.3f %.3f bounce %.3f %.3f %.3f (halo2 %d, env %.3f)",
+			light[0], light[1], light[2], a, diffuse[0], diffuse[1], diffuse[2], ambient[0], ambient[1], ambient[2],
+			direct[0], direct[1], direct[2], bounce[0], bounce[1], bounce[2], (int)h2_lighting_object_halo2(), h2_lighting_env_brightness);
 	if (getenv("HALO_H2_OBJECT_LIGHT_LOG"))
 	{
 		static int count;

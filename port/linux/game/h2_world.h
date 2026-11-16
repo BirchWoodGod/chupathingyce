@@ -136,4 +136,13 @@ copy); the triangles given */
 long h2_world_triangles_near(float const center[3], float radius,
 	void (*each)(void *context, float const *a, float const *b, float const *c), void *context);
 
+/* (object_lights.c) the world's solid render triangle under point within depth -
+Halo 2's object light ray's hit: its height, atlas, corners' vertices (32 bytes)
+and lightmap vertices (8 bytes), the place in it (point = v0 + s(v1 - v0) +
+t(v2 - v0)) and its shader; FALSE none */
+boolean h2_world_surface_below(float const point[3], float depth, float *height, short *atlas, void const *vertex[3],
+	void const *lightmap_vertex[3], float *s, float *t, long *shader_tag);
+/* an atlas's texel at u, v as 0..1 rgb (the stored value); FALSE none */
+boolean h2_world_atlas_texel(short atlas, float u, float v, float rgb[3]);
+
 #endif
