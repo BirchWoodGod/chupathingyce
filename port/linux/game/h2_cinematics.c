@@ -2389,13 +2389,19 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 		degrees = 89.0f;
 	/* (this engine's wide view adds side strips to 4:3's, Hor+; MCC's scene
 	keeps 4:3's width across the wide screen: its Chief and pilots 4/3 the
-	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. So the
-	tangent 640/848 of the script's. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
+	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. Every
+	Halo 2 view now spans its field of view across the whole screen's width
+	(field_of_view.c field_of_view_level_aspect_scale, the screen's own
+	shape); with that off (HALO_H2_FOV_HOR_PLUS=1) the scenes alone keep the
+	tangent 640/848 of the script's as before. HALO_H2_CINEMATIC_FOV_WIDE:
+	ours) */
 	*field_of_view = degrees * 3.14159265f / 180.0f;
 	{
+		boolean field_of_view_level_aspect_enabled(void);
 		char const *display = HALO_ENV_ONCE("HALO_DISPLAY_WIDTH");
 
-		if (!HALO_ENV_ONCE("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
+		if (!field_of_view_level_aspect_enabled() &&
+			!HALO_ENV_ONCE("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
 			*field_of_view = 2.0f * atanf(tanf(*field_of_view * 0.5f) * (640.0f / 848.0f));
 	}
 	return valid_real_vector3d_axes2(forward, up) &&

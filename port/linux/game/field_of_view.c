@@ -165,6 +165,49 @@ real field_of_view_world_scale(
 	return scale;
 }
 
+/* boolean h2_scripts_level(void): port/linux/game/h2_scripts.c */
+boolean h2_scripts_level(void);
+
+/* Halo 2's view shape. Halo 2 takes its field of view (the unit's camera
+field of view, 70 for the Chief; a script's camera_set_field_of_view) as the
+view's angle across the WHOLE width, whatever the screen's shape: the Xbox
+build turns it into the vertical angle with its 640x480 frame's 0.75
+(2 atan(0.75 tan(fov / 2)), then the horizontal from the frame's own width;
+the Vista build (and its H2EK halo2_tag_test) keeps an observer's
+horizontal_field_of_view and derives the vertical from the window's aspect.
+Measured in halo2_tag_test at 1920x1080 (two frames of one camera point
+turned 10 degrees: ~/halo-test-out/h2acc-logic-runs/fov): 70.7-70.8 degrees
+across the 16:9 width; this engine's Hor+ (4:3's view with side strips)
+gave 86.1 there, a 1.33x wider picture. So on a Halo 2 level the view's
+tangent is scaled by 4:3 over the screen's shape: 1 at 4:3 (where both were
+the same), 0.75 at 16:9, 0.833 at 16:10, 0.757 on the Vita's 960x544 (846x480
+frame). Every Halo 2 view (the player's, cinematics', scripted and debug
+cameras') and its first-person weapon take it; the Field of view setting
+still widens on top (field_of_view_world_scale). A Halo CE level: 1 (Halo
+CE's Hor+ untouched). HALO_H2_FOV_HOR_PLUS=1: Halo 2 levels as before (Hor+,
+cinematics at 640/848). Screen: the whole screen's shape (a split screen's
+windows keep their shapes relative to it as before) */
+real field_of_view_level_aspect_scale(
+	short screen_width,
+	short screen_height)
+{
+	static int hor_plus = -1;
+
+	if (hor_plus < 0)
+		hor_plus = getenv("HALO_H2_FOV_HOR_PLUS") && atoi(getenv("HALO_H2_FOV_HOR_PLUS"));
+	if (hor_plus || screen_width <= 0 || screen_height <= 0 || !h2_scripts_level())
+		return 1.0f;
+	return (4.0f / 3.0f) * (real)screen_height / (real)screen_width;
+}
+
+/* whether Halo 2's view shape is on (cinematics: h2_cinematics.c, which
+widened its scenes by 640/848 alone before) */
+boolean field_of_view_level_aspect_enabled(
+	void)
+{
+	return !(getenv("HALO_H2_FOV_HOR_PLUS") && atoi(getenv("HALO_H2_FOV_HOR_PLUS")));
+}
+
 /* the widening the local player's window is drawn with (1: none) */
 real field_of_view_first_person_scale(
 	short local_player_index)
