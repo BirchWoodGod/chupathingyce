@@ -2573,6 +2573,49 @@ int vehicle_hitch_describe(
 }
 #endif
 
+#ifdef HALO_LINUX
+unsigned long h2_vehicle_physics_definition_flags(long definition_index);
+
+/* port: (a Halo 2 vehicle past terminal velocity) its riders - the units
+seated in it and in its child vehicles (a turret) - take the deadly fall's
+damage */
+static void vehicle_kill_riders_at_terminal_velocity(
+	long vehicle_index,
+	long damage_definition_index)
+{
+	long child_index = object_get(vehicle_index)->object.first_child_object_index;
+
+	while (child_index!=NONE)
+	{
+		struct object_datum *child = object_get(child_index);
+		long next_index = child->object.next_object_index;
+
+		if (TEST_FLAG(_object_mask_unit, child->object.type) &&
+			((struct unit_datum *)child)->unit.parent_seat_index!=NONE &&
+			!TEST_FLAG(child->object.damage_flags, _object_dead_bit))
+		{
+			struct damage_data damage_data;
+
+			if (HALO_ENV_ONCE("HALO_H2_DAMAGE_LOG"))
+				platform_log("h2 damage: %08lx past terminal velocity: rider %08lx takes %s", (unsigned long)vehicle_index,
+					(unsigned long)child_index, tag_get_name(damage_definition_index));
+			/* (as Halo 2's: its damage data's "kill" flag, bit 2 - the rider
+			alone, no walk to its vehicle and no seat share, killed at once:
+			damage.cpp 0xd7b80; the tag test's debug_damage says "object is
+			killed instantly", 125 of globals\distance) */
+			damage_data_new(&damage_data, damage_definition_index);
+			SET_FLAG(damage_data.flags, _damage_kill_instantly_bit, TRUE);
+			object_cause_damage(&damage_data, child_index, NONE, NONE, NONE, NULL);
+		}
+		else if (child->object.type==_object_type_vehicle)
+		{
+			vehicle_kill_riders_at_terminal_velocity(child_index, damage_definition_index);
+		}
+		child_index = next_index;
+	}
+}
+#endif
+
 boolean vehicle_update(
 	long vehicle_index)
 {
@@ -2583,9 +2626,17 @@ boolean vehicle_update(
 	real steering_angle;
 	real torque;
 	struct vehicle_definition *definition;
+#ifdef HALO_LINUX
+	/* port: (a Halo 2 vehicle) its fall speed as this tick began, before
+	its physics met the ground (Halo 2's terminal velocity rule, below) */
+	real falling_velocity_before;
+#endif
 
 	vehicle = vehicle_datum_get(vehicle_index);
 	definition = vehicle_specific_definition_get(vehicle->definition_index);
+#ifdef HALO_LINUX
+	falling_velocity_before = vehicle->object.translational_velocity.k;
+#endif
 
 	profile_enter(vehicle_update_section);
 
@@ -2926,6 +2977,34 @@ boolean vehicle_update(
 		(HALO_COLLISION_USERS_SHARED || ( global_current_collision_user_depth > 1)));
 	if (!HALO_COLLISION_USERS_SHARED) --global_current_collision_user_depth;
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 vehicle "kills riders at terminal velocity" by its
+	own Halo 2 flag (bit 6, as this engine's), its riders the units seated
+	in it and its child vehicles, at the speed it fell with as the tick
+	began - before its physics stopped it on the ground: the H2EK's tag test,
+	a driven Ghost resting on the sand given 13, 16 or 20 wu/s straight down,
+	kills its driver at once with globals\distance (debug_damage: 125, "killed
+	instantly"); 10 wu/s does nothing (the deadly speed: sqrt(2 g 14) = 10.8
+	wu/s). Ours tested the speed after the physics' landing and the stand-in
+	tag's flags: a driver lived. HALO_H2_OLD_TERMINAL_VELOCITY=1 = before */
+	if (h2_vehicle_physics_definition_flags(vehicle->definition_index) && !HALO_ENV_ONCE("HALO_H2_OLD_TERMINAL_VELOCITY"))
+	{
+		if (TEST_FLAG(h2_vehicle_physics_definition_flags(vehicle->definition_index), 6) &&
+			scenario_get_game_globals()->falling_damage.count >= 1)
+		{
+			struct game_globals_falling_damage *falling_damage = TAG_BLOCK_GET_ELEMENT(
+				&scenario_get_game_globals()->falling_damage, 0, struct game_globals_falling_damage);
+
+			if (MIN(falling_velocity_before, vehicle->object.translational_velocity.k) <
+				-falling_damage->runtime_maximum_falling_velocity &&
+				falling_damage->maximum_distance_damage.index != NONE)
+			{
+				vehicle_kill_riders_at_terminal_velocity(vehicle_index, falling_damage->maximum_distance_damage.index);
+			}
+		}
+	}
+	else
+#endif
 	if (TEST_FLAG(definition->flags, 6)
 #ifdef HALO_LINUX
 		/* port: (as create_crashing_effects) */
