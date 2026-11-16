@@ -17048,6 +17048,15 @@ H2_ALIGN static void decorators_add(struct build *build)
 						total += read16(other + 0xA);
 				}
 				quad_stride = total > 2000 ? (total + 1999) / 2000 : 1;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+				/* (h2/render-accuracy: the desktop's world read from the map draws
+				its runs by cluster ranges, not through the frame's 32767 level
+				surfaces: Halo 2's every decorator - the thinning was an accuracy
+				cut, 05a's and Coagulation's grass a fraction of Halo 2's.
+				HALO_H2_DECORATOR_QUADS_THIN=1: thinned as before) */
+				if (world_from_map() && !getenv("HALO_H2_DECORATOR_QUADS_THIN"))
+					quad_stride = 1;
+#endif
 			}
 			/* (each of the set's shaders its own part: a set's sprites have
 			their own, Sanctuary's dcr_ground) */
@@ -17230,9 +17239,9 @@ H2_ALIGN static void decorators_add(struct build *build)
 									static int shown;
 
 									if (shown++ < 24)
-										platform_log("h2 decorators: type %ld tints %06lx %06lx shares %.2f %.2f ground %06lx light %06lx -> %.3f %.3f %.3f",
+										platform_log("h2 decorators: type %ld tints %06lx %06lx shares %.2f %.2f ground %06lx light %06lx -> %.3f %.3f %.3f (data %08lx, permutation bytes 4..b %02x %02x %02x %02x %02x %02x %02x %02x)",
 											type, t1 & 0xFFFFFFUL, t2 & 0xFFFFFFUL, base_share, light_share, tint & 0xFFFFFFUL, light & 0xFFFFFFUL,
-											texel[0], texel[1], texel[2]);
+											texel[0], texel[1], texel[2], data, pm[4], pm[5], pm[6], pm[7], pm[8], pm[9], pm[10], pm[11]);
 								}
 								decorator_light_halo2 = TRUE;
 							}
