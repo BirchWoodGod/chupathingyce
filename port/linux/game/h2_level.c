@@ -326,6 +326,7 @@ struct shader
 	float texture_camera_transform[4];
 	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
 	boolean water_reflection_2d; /* (swat) a pool's own 2D reflection map on the sea's pass (Beaver Creek's) */
+	long water_pool_fresnel;    /* (swat) a pool on Halo 2's water_pool pass: its own fresnel map (bitmaps index), or NONE */
 	boolean sea_definition;     /* (the BSP's water definitions' shader: its BSP surfaces are not drawn - water_add draws the sea) */
 	boolean water_edge;         /* (schi) water_edge_blend's: its map's alpha into the frame's alpha, the sea faded by it */
 	boolean not_drawn;          /* (its BSP surfaces not drawn: a water_edge_blend with no map, or HALO_H2_WATER_EDGE_OFF) */
@@ -7627,6 +7628,7 @@ H2_ALIGN static void hologram_twin(struct build *build, long tag, short base)
 	v->illum_three_tag = NONE;
 	v->plasma_illum_bitmap = NONE;
 	v->sky_bitmap2 = NONE;
+	v->water_pool_fresnel = NONE;
 	v->detail_alpha = -1.0f;
 	snprintf(v->path, sizeof(v->path), "%s hologram %s", build->shaders[base].path, build->hologram_owner);
 	build->shader_count++;
@@ -7762,6 +7764,7 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 	s->plasma_illum_bitmap = NONE;
 	s->specular_multipurpose = NONE;
 	s->sky_bitmap2 = NONE;
+	s->water_pool_fresnel = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -8032,6 +8035,44 @@ H2_ALIGN static short shader_index_made(struct build *build, long tag)
 				the old cube path its 2D sky was refused every draw) */
 				if (build->water_sky_equirect && s->reflection_bitmap == build->water_reflection_bitmap - 1)
 					s->water_pool = FALSE;
+				/* (h2/render-accuracy: water_pool and water_pool_cube on Halo 2's
+				own pass - H2EK shader_passes\water\water_pool(_cube) and
+				pixel_shaders_dx9 water_pool_0.psh: the scene behind ("GLOBAL water
+				refraction") and the shader's reflection map (2D at the screen's
+				coordinates, or its cube), both moved by the bump map, blended by
+				the alpha of the shader's OWN fresnel map: lerp(refraction,
+				reflection, fresnel.a). Delta Tap's water_deltatap has
+				default_bitmaps\alpha_black - no reflection at all, the bed seen
+				through the rippled water; ours drew a dark green disc of a cube
+				through by-eye tints (water_shader_write's pool constants).
+				water_pool_static keeps the path above (its refraction a map of
+				its own). Desktop: the scene copy's GL pass; Vita/null as before
+				(HALO_H2_POOL_PASS=1 forces); HALO_H2_POOL_PASS_OLD=1 the old look) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+				if (getenv("HALO_H2_POOL_PASS") && atoi(getenv("HALO_H2_POOL_PASS")) == 1 &&
+#else
+				if (!getenv("HALO_H2_POOL_PASS_OLD") &&
+#endif
+					!strstr(template_name, "water_pool_static") && bitmap_count > 3)
+				{
+					long reflection_tag = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC));
+					long fresnel_tag = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * 3));
+					long reflection_made = reflection_tag != NONE ? bitmap_for(build, reflection_tag) : NONE;
+					long fresnel_made = fresnel_tag != NONE ? bitmap_for(build, fresnel_tag) : NONE;
+
+					if (reflection_made != NONE && fresnel_made != NONE && build->bitmaps[fresnel_made].type == 0 &&
+						(build->bitmaps[reflection_made].type == 0 || build->bitmaps[reflection_made].type == 2))
+					{
+						s->reflection_bitmap = reflection_made;
+						s->water_reflection_2d = build->bitmaps[reflection_made].type == 0;
+						s->water_pool_fresnel = fresnel_made;
+						s->water_pool = FALSE;
+						if (getenv("HALO_H2_DEBUG"))
+							fprintf(stderr, "h2 level: pool %s on Halo 2's water_pool pass: reflection %s (%s), fresnel %s\n",
+								h2_cache_tag_name(build->cache, tag), h2_cache_tag_name(build->cache, reflection_tag),
+								s->water_reflection_2d ? "2D" : "cube", h2_cache_tag_name(build->cache, fresnel_tag));
+					}
+				}
 			}
 		}
 	}
@@ -13755,7 +13796,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect, short atlas_frames)
+	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect, short atlas_frames, boolean pool_pass)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -13779,6 +13820,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 
 	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
 		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (h2_rule && atlas_frames > 0 ? (1 << 7) : 0) |
+		(h2_rule && pool_pass ? (1 << 8) : 0) |   /* (bit 8: Halo 2's water_pool pass - no sea glitter) */
 		(1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written; bit 7: the ripple map a flipbook sheet, its frame count in ripple_scale - rasterizer_xbox_water.c) */
 	region_reference(r, root + 0x4C, 'bitm', h2_rule ? fresnel_id : 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
@@ -17520,6 +17562,7 @@ H2_ALIGN static short sea_floor_shader(struct build *build)
 	s->h2_tag = NONE;
 	s->bitmap = bitmap;
 	s->alpha_bitmap = s->ripple_bitmap = s->reflection_bitmap = NONE;
+	s->water_pool_fresnel = NONE;
 	s->group = 'senv';
 	s->rendered = TRUE;
 	snprintf(s->path, sizeof(s->path), "h2\\shaders\\sea floor");
@@ -26902,11 +26945,13 @@ H2_ALIGN static boolean level_make(
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
+					build->shaders[i].water_pool_fresnel != NONE ? tag_id(bitmap_first + build->shaders[i].water_pool_fresnel) :
 					build->water_pass && build->water_fresnel_bitmap && (build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ||
 						build->shaders[i].water_reflection_2d) ?
 						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL,
-					build->water_sky_equirect && !build->shaders[i].water_reflection_2d,
-					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
+					build->water_sky_equirect && !build->shaders[i].water_reflection_2d && build->shaders[i].water_pool_fresnel == NONE,
+					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0,
+					build->shaders[i].water_pool_fresnel != NONE);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].texture_camera)

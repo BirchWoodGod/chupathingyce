@@ -122,7 +122,12 @@ enum
 	anisotropy past that level (an anisotropic filter's taps along the long
 	axis average a zero-mean noise by 1 / sqrt(taps); one tap read the far
 	sea's ripples as sharp beige flecks of the reflection map's horizon) */
-	_shader_transparent_water_h2_bump_sheet_bit
+	_shader_transparent_water_h2_bump_sheet_bit,
+	/* port (h2/render-accuracy): a pool's Halo 2 water_pool pass (H2EK
+	pixel_shaders_dx9 water_pool_0.psh: lerp(refraction, reflection,
+	fresnel.a), the shader's own fresnel map) - the sea's pass with no sun
+	glitter, which the pool's pass has no term for */
+	_shader_transparent_water_h2_pool_bit
 };
 
 enum
@@ -959,7 +964,7 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	uniforms[1][1] = sun.j;
 	uniforms[1][2] = sun.k;
 	uniforms[1][3] = camera->position.x;
-	uniforms[2][0] = h2_water_env("HALO_H2_WATER_GLITTER", 0.6f);
+	uniforms[2][0] = TEST_FLAG(water->flags, _shader_transparent_water_h2_pool_bit) ? 0.0f : h2_water_env("HALO_H2_WATER_GLITTER", 0.6f);
 	uniforms[2][1] = camera->position.y;
 	/* (the ripples' tilt eased with the ray's length, as a bump map's finer
 	mips average out to flat with distance - this engine's ripple target
