@@ -10063,6 +10063,82 @@ H2_ALIGN static boolean page_texels_convert(struct build *build, unsigned char c
 	return TRUE;
 }
 
+/* (h2/render-accuracy) a truecolor page's unused texels (alpha under 255:
+the lightmapper's fill, a checker of 128 128 64 / 128 64 64, alpha 0 or 128
+- 45% of Street Sweeper's) given the light of the used texels beside them,
+as far as 16 texels out: sampled between texels at a chart's edge, the
+fill's half-bright orange and purple bled into the chart. A page with every
+texel used (the palette pages MCC made 32-bit: alpha 255) is left as it is.
+HALO_H2_TRUECOLOR_FILL_OLD=1 leaves every page as it is; the desktop's
+alone (the Vita and its null build: HALO_H2_TRUECOLOR_FILL=1) */
+H2_ALIGN static void page_unused_texels_fill(unsigned char *bgra, long w, long h)
+{
+	unsigned char *used, *next;
+	long u, v, pass, unused = 0;
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (!HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL") || atoi(HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL")) != 1)
+		return;
+#else
+	if (HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL_OLD"))
+		return;
+#endif
+	for (v = 0; v < w * h; v++)
+		unused += bgra[4 * v + 3] != 255;
+	if (!unused || unused == w * h)
+		return;
+	used = malloc((unsigned long)w * h);
+	next = malloc((unsigned long)w * h);
+	if (!used || !next)
+	{
+		free(used);
+		free(next);
+		return;
+	}
+	for (v = 0; v < w * h; v++)
+		used[v] = bgra[4 * v + 3] == 255;
+	for (pass = 0; pass < 16 && unused; pass++)
+	{
+		memcpy(next, used, (unsigned long)w * h);
+		for (v = 0; v < h; v++)
+		{
+			for (u = 0; u < w; u++)
+			{
+				long sum[3] = { 0, 0, 0 }, n = 0, du, dv, k;
+				unsigned char *c = bgra + 4 * (v * w + u);
+
+				if (used[v * w + u])
+					continue;
+				for (dv = -1; dv <= 1; dv++)
+				{
+					for (du = -1; du <= 1; du++)
+					{
+						long x = u + du, y = v + dv;
+
+						if ((du || dv) && x >= 0 && x < w && y >= 0 && y < h && used[y * w + x])
+						{
+							unsigned char const *o = bgra + 4 * (y * w + x);
+
+							for (k = 0; k < 3; k++)
+								sum[k] += o[k];
+							n++;
+						}
+					}
+				}
+				if (!n)
+					continue;
+				for (k = 0; k < 3; k++)
+					c[k] = (unsigned char)((sum[k] + n / 2) / n);
+				next[v * w + u] = 1;
+				unused--;
+			}
+		}
+		memcpy(used, next, (unsigned long)w * h);
+	}
+	free(used);
+	free(next);
+}
+
 /* (the pool's) one tile decoded and converted */
 H2_ALIGN static void page_tile_job(void *context, long index)
 {
@@ -10099,6 +10175,7 @@ H2_ALIGN static void page_tile_job(void *context, long index)
 		return;
 	}
 	started = microseconds_now();
+	page_unused_texels_fill(bgra, rw, rh);
 	shift = build->lightmap_shift - read_shift;
 	t->tile_w = rw >> shift;
 	t->tile_h = rh >> shift;
