@@ -13983,6 +13983,25 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 	for (k = 0; k < (int)(sizeof(one_offsets) / sizeof(one_offsets[0])); k++)
 		writef(o + one_offsets[k], 1.0f);
 	writef(o + 0x10C, 1.0f); writef(o + 0x110, 1.0f); writef(o + 0x114, 1.0f);
+	/* (h2/render-accuracy) its texture animation still: u and v's function
+	"zero" (1), not "one" (0). Halo CE's diffuse pass adds the animation's
+	offset - function x scale, 1 x 1 with "one" - to the base coordinates
+	before it scales them for the detail and bump maps; a whole repeat of the
+	base map shows nothing, but a detail map at 0.15 x 0.05 moved by its own
+	scale. Halo 2's lightmap_perpixel vertex shaders scale the base's
+	coordinates with no offset (c[19].zw 0): Burial Mounds' burial_wreckage
+	(decayed_moss at 0.15 x 0.05) sampled its moss a repeat over - its wall
+	0.6x the tag test's; ours fitted to the H2EK's moss over the wall's
+	coordinates: offset (1, 1) ours, (0, 0) Halo 2's. HALO_H2_TEXTURE_OFFSET_OLD=1
+	the offset of 1 as before; the desktop's alone (the Vita and its null build
+	as before) */
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	if (!getenv("HALO_H2_TEXTURE_OFFSET_OLD"))
+	{
+		write16(o + 0x150, 1);
+		write16(o + 0x15C, 1);
+	}
+#endif
 	writef(o + 0x2A8, 0.447f); writef(o + 0x2AC, 0.455f); writef(o + 0x2B0, 0.553f);
 	writef(o + 0x2B4, 0.243f); writef(o + 0x2B8, 0.294f); writef(o + 0x2BC, 0.302f);
 	/* (Halo 2's details: biased multiply (0), their scales; the bump map's) */
