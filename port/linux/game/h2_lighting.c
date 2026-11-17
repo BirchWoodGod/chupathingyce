@@ -81,7 +81,10 @@ unsigned long h2_lighting_build_key(void)
 	classic tier's 0: the files made before this module still current) */
 	if (h2_lighting_tier() == _h2_lighting_tier_classic)
 		return 0;
-	return 0x4C000000UL | (unsigned long)h2_lighting_atlas_32bit() << 16 | (unsigned long)h2_lighting_tier() << 8 | 3;
+	/* (the pages whole - h2_lighting_lightmap_shift 0, the desktop's - keyed
+	too: bit 20; the halves' key as before) */
+	return 0x4C000000UL | (unsigned long)(h2_lighting_lightmap_shift() == 0) << 20 |
+		(unsigned long)h2_lighting_atlas_32bit() << 16 | (unsigned long)h2_lighting_tier() << 8 | 3;
 }
 
 boolean h2_lighting_atlas_32bit(void)
@@ -93,10 +96,24 @@ boolean h2_lighting_atlas_32bit(void)
 
 long h2_lighting_lightmap_shift(void)
 {
-	/* (half each way in both tiers: Halo 2's pages whole are 3 atlases,
-	12 MB at 32 bits - past the multiplayer map cache (49,283,072 bytes)
-	on Zanzibar; HALO_H2_LIGHTMAP_SHIFT=0 has them whole where they fit) */
+	/* (the Vita and its null build: half each way in both tiers - Halo 2's
+	pages whole are 3 atlases, 12 MB at 32 bits, past the multiplayer map
+	cache (49,283,072 bytes) on Zanzibar; HALO_H2_LIGHTMAP_SHIFT=0 has them
+	whole where they fit.
+	h2/render-accuracy: the desktop's pages whole, as Halo 2 samples them
+	(H2EK lightmap_tex_* passes: the page's texel, no other). Halved, the
+	small charts of an interior's pages (Cairo's: walls a few texels across,
+	packed edge to edge with lit floors and light fixtures) took their
+	neighbours' light in the average and in the bilinear tap past their
+	edge - Cairo q0_0 1.45x the tag test's brightness, its walls in
+	triangle-shaped patches of another chart's light. The pages' texels
+	are the H2EK's own, byte for byte (01b bsp 0: 400 pages, tool
+	export-bitmap-tga vs MCC's). HALO_H2_LIGHTMAP_SHIFT_OLD=1 the halves) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	return 1;
+#else
+	return HALO_ENV_ONCE("HALO_H2_LIGHTMAP_SHIFT_OLD") ? 1 : 0;
+#endif
 }
 
 boolean h2_lighting_incident_directions(void)
