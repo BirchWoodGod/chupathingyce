@@ -249,5 +249,8 @@ float h2_light_animation_scale(void const *light_definition, float seconds);
 baked colours' mean (0..1, a lightmap texel's light), FALSE none */
 boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
 	float rgb[3]);
+/* (h2_level.c) its baked colours themselves, one a vertex (R G B A bytes, R
+the low byte; malloc'd), NULL none */
+unsigned long *h2_lighting_instance_baked_colors(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count);
 
 #endif

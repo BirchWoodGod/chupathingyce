@@ -3603,9 +3603,30 @@ static boolean h2_world_lightmap_sample(long flags, real_point3d const *position
 	if (!h2_world_atlas_texel(atlas, at.x, at.y, rgb))
 		return FALSE;
 	lightmap_color.red = rgb[0], lightmap_color.green = rgb[1], lightmap_color.blue = rgb[2];
+	/* (a per-vertex lit instance's triangle - h2_level.c section_vertex_lit:
+	its corners at three texels' centres of a 2 x 2 block, a texel apart -:
+	Halo 2's colour there is its vertices' baked colours interpolated at the
+	hit (h2_draw_lighting_ray_query's per-vertex stream), not the nearest
+	texel's; and a dark one is its own, not its neighbours') */
+	if (h2_world_vertex_lit_triangle(atlas, coordinates))
+	{
+		float corner[3][3];
+
+		for (k = 0; k < 3; k++)
+		{
+			if (!h2_world_atlas_texel(atlas, coordinates[k].x, coordinates[k].y, corner[k]))
+				return FALSE;
+		}
+		lightmap_color.red = shade_scalar(corner[0][0], corner[1][0], corner[2][0], s, t);
+		lightmap_color.green = shade_scalar(corner[0][1], corner[1][1], corner[2][1], s, t);
+		lightmap_color.blue = shade_scalar(corner[0][2], corner[1][2], corner[2][2], s, t);
+		if (h2_lighting_trace_on)
+			platform_log("h2 trace: per-vertex lit triangle: corners %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f", corner[0][0],
+				corner[0][1], corner[0][2], corner[1][0], corner[1][1], corner[1][2], corner[2][0], corner[2][1], corner[2][2]);
+	}
 	/* (a black texel - a page's gutter, a face left unlit: the lit texels
 	about it, a 5 by 5 neighbourhood, as sample_lightmap does) */
-	if (rgb[0] + rgb[1] + rgb[2] < 0.01f && !getenv("HALO_H2_SAMPLE_ONE_TEXEL"))
+	else if (rgb[0] + rgb[1] + rgb[2] < 0.01f && !getenv("HALO_H2_SAMPLE_ONE_TEXEL"))
 	{
 		struct bitmap_data *bitmap = h2_world_atlas_bitmap(atlas);
 		real_rgb_color sum = { 0 };

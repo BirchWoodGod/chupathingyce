@@ -1717,42 +1717,56 @@ float h2_light_animation_scale(void const *light_definition, float seconds)
 /* (h2/render-accuracy) an instance Halo 2 lights per vertex - no lightmap
 page of its own (its render info's page -1; lightmap_pervertex): its
 bucket's baked colours (MCC 0x2E, R G B A bytes, R the low byte - a texel's
-light) over its vertices, their mean (0..1); FALSE if its bucket has none */
-boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
-	float rgb[3])
+light), one for each of its vertices (malloc'd, vertex_count of them); NULL
+if its bucket has none */
+unsigned long *h2_lighting_instance_baked_colors(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count)
 {
-	long ref_count, bucket_count, offsets_count, bucket_vertices, v;
+	long ref_count, bucket_count, offsets_count, bucket_vertices;
 	unsigned long refs, buckets, offsets;
 	unsigned char const *ref;
-	unsigned long *colors = NULL;
+	unsigned long *colors = NULL, *out;
 	float *incident;
 	short bucket_index, offset;
-	double sum[3] = { 0.0, 0.0, 0.0 };
 
 	if (!lightmap_group || vertex_count <= 0 ||
 		!h2_cache_block(cache, lightmap_group + 0x50, 12, &ref_count, &refs) || instance < 0 || instance >= ref_count ||
 		!h2_cache_block(cache, lightmap_group + 0x40, 0x38, &bucket_count, &buckets))
 	{
-		return FALSE;
+		return NULL;
 	}
 	ref = h2_cache_at(cache, refs + 12 * instance, 12);
 	bucket_index = ref ? le16(ref + 2) : -1;
 	if (!ref || bucket_index < 0 || bucket_index >= bucket_count ||
 		!h2_cache_block(cache, refs + 12 * instance + 4, 2, &offsets_count, &offsets) || offsets_count < 1)
 	{
-		return FALSE;
+		return NULL;
 	}
 	offset = le16(h2_cache_at(cache, offsets, 2));
 	incident = bucket_read(cache, buckets + 0x38 * bucket_index, &bucket_vertices, &colors);
 	free(incident);
-	if (!colors || offset < 0 || offset + vertex_count > bucket_vertices)
+	if (!colors || offset < 0 || offset + vertex_count > bucket_vertices || (out = malloc(vertex_count * sizeof(*out))) == NULL)
 	{
 		free(colors);
-		return FALSE;
+		return NULL;
 	}
+	memcpy(out, colors + offset, vertex_count * sizeof(*out));
+	free(colors);
+	return out;
+}
+
+/* (h2_lighting_instance_baked_colors') their mean (0..1); FALSE none */
+boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
+	float rgb[3])
+{
+	unsigned long *colors = h2_lighting_instance_baked_colors(cache, lightmap_group, instance, vertex_count);
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	long v;
+
+	if (!colors)
+		return FALSE;
 	for (v = 0; v < vertex_count; v++)
 	{
-		unsigned long c = colors[offset + v];
+		unsigned long c = colors[v];
 
 		sum[0] += (double)(c & 0xFF);
 		sum[1] += (double)((c >> 8) & 0xFF);

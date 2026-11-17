@@ -668,6 +668,47 @@ boolean h2_world_atlas_texel(short atlas, float u, float v, float rgb[3])
 	return TRUE;
 }
 
+boolean h2_world_vertex_lit_triangle(short atlas, void const *coordinates)
+{
+	float const *uv = coordinates;
+	struct bitmap_data const *bitmap;
+	float x[3], y[3];
+	int k;
+
+	if (atlas < 0 || atlas >= h2_world.atlas_count || !h2_world.atlas_texels[atlas])
+		return FALSE;
+	bitmap = &h2_world.atlas_bitmaps[atlas];
+	for (k = 0; k < 3; k++)
+	{
+		x[k] = uv[2 * k] * bitmap->width - 0.5f;
+		y[k] = uv[2 * k + 1] * bitmap->height - 0.5f;
+		/* (each at a texel's centre: the 16-bit coordinates' rounding) */
+		if (fabsf(x[k] - floorf(x[k] + 0.5f)) > 0.05f || fabsf(y[k] - floorf(y[k] + 0.5f)) > 0.05f)
+			return FALSE;
+	}
+	/* (in any order - the triangles are wound the other way here -: one at
+	the block's first texel, one a texel along, one a texel down) */
+	{
+		float low_x = fminf(x[0], fminf(x[1], x[2])), low_y = fminf(y[0], fminf(y[1], y[2]));
+		int seen = 0;
+
+		for (k = 0; k < 3; k++)
+		{
+			long dx = lroundf(x[k] - low_x), dy = lroundf(y[k] - low_y);
+
+			if (dx == 0 && dy == 0)
+				seen |= 1;
+			else if (dx == 1 && dy == 0)
+				seen |= 2;
+			else if (dx == 0 && dy == 1)
+				seen |= 4;
+			else
+				return FALSE;
+		}
+		return seen == 7;
+	}
+}
+
 short h2_world_atlas_count(void)
 {
 	return h2_world.atlas_count;
@@ -849,6 +890,9 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		struct section *s;
 		struct placed_page *page = page_neutral(build);
 		int k;
+		boolean vertex_lit = FALSE;
+		struct section vertex_section;
+		long *vertex_corner = NULL;
 
 		if (definition < 0 || definition >= definition_count)
 			continue;
@@ -886,7 +930,32 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		{
 			float baked[3];
 
-			if (h2_lighting_instance_baked_mean(cache, build->lightmap_group, i, s->vertex_count, baked))
+			/* (its colours at its vertices, interpolated, as Halo 2 draws
+			them: section_vertex_lit's own patch and its triangles' own
+			vertices - the mean's one patch lit a long instance's dark end
+			as its lit one: 03b's tunnel strip under the Scorpion, Cairo's
+			railings. HALO_H2_INSTANCE_VERTEX_OLD=1 the mean) */
+			if (!HALO_ENV_ONCE("HALO_H2_INSTANCE_VERTEX_OLD"))
+			{
+				unsigned long *colors = h2_lighting_instance_baked_colors(cache, build->lightmap_group, i, s->vertex_count);
+
+				if (colors)
+				{
+					vertex_lit = section_vertex_lit(build, s, colors, i, &vertex_section, &page, &vertex_corner);
+					free(colors);
+					if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+						platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: %ld vertices, %s (atlas %d at %ld %ld, %ld x %ld)", i,
+							matrix[9], matrix[10], matrix[11], s->vertex_count, vertex_lit ? "own patch" : "not made", vertex_lit ? (int)page->atlas : -1,
+							vertex_lit ? page->x : 0, vertex_lit ? page->y : 0, vertex_lit ? page->w : 0, vertex_lit ? page->h : 0);
+				}
+				else if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+				{
+					platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: no baked colours", i, matrix[9], matrix[10], matrix[11]);
+				}
+			}
+			if (vertex_lit)
+				;
+			else if (h2_lighting_instance_baked_mean(cache, build->lightmap_group, i, s->vertex_count, baked))
 			{
 				unsigned char rgb[3];
 
@@ -901,14 +970,31 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		}
 		build->instance_incident = page->page >= 0 && !build->world_counting ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
+		/* (a per-vertex lit instance's vertices made again, one a corner:
+		its incident directions with them) */
+		if (vertex_lit && build->instance_incident)
+		{
+			float *spread = malloc(vertex_section.vertex_count * 3 * sizeof(float));
+			long v;
+
+			for (v = 0; spread && v < vertex_section.vertex_count; v++)
+				memcpy(spread + 3 * v, build->instance_incident + 3 * vertex_corner[v], 3 * sizeof(float));
+			free(build->instance_incident);
+			build->instance_incident = spread;
+		}
 		/* (its own breakable panes split from it, as the builder's
 		geometry_add splits them: 03a's windows) */
 		build->adding_instance_plus1 = i + 1;
 		build->adding_definition = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
-		WORLD_PART_TIMED(2, geometry_add(build, s, NONE, matrix, page));
+		WORLD_PART_TIMED(2, geometry_add(build, vertex_lit ? &vertex_section : s, NONE, matrix, page));
 		build->adding_instance_plus1 = 0;
 		free(build->instance_incident);
 		build->instance_incident = NULL;
+		if (vertex_lit)
+		{
+			section_free(&vertex_section);
+			free(vertex_corner);
+		}
 		if (definition_last && definition_last[definition] == i)
 			section_free(s);
 	}
@@ -1262,6 +1348,7 @@ H2_ALIGN static void world_build_free(struct build *build)
 	for (a = 0; a < build->atlas_count; a++)
 		window_free(build->atlases[a].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 	free(build->placed);
+	free(build->vertex_pages);
 	free(build->material_shader);
 	/* (breakables_read's: each load's - 300 KB of the C heap a load kept) */
 	free(build->pane_polygons);
