@@ -5320,10 +5320,106 @@ static void crossfade_pass(float opacity)
 	xgpu_gl_state_invalidate();
 }
 
+/* (Halo 2's frame gamma, h2_bloom.c: the sky's gamma power over the whole 3D
+frame, each channel raised to it - what the Xbox's display gamma ramp does
+with the value, pow(i / 255, gamma); after the bloom and the crossfade) */
+extern void (*halo_gamma_pass)(float gamma);
+
+static struct
+{
+	GLuint program, vertex_array, frame_copy;
+	GLint gamma;
+	GLsizei width, height;
+	BOOL failed;
+} gamma_pass_state;
+
+static void gamma_pass(float gamma)
+{
+	static const char *vertex =
+		"void main()\n"
+		"{\n"
+		"	vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+		"	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
+		"}\n";
+	static const char *fragment =
+		"uniform sampler2D frame;\n"
+		"uniform float gamma;\n"
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	color = vec4(pow(texelFetch(frame, ivec2(gl_FragCoord.xy), 0).rgb, vec3(gamma)), 1.0);\n"
+		"}\n";
+	struct render_target_entry *back_buffer, *depth;
+	GLsizei width, height;
+
+	if (gamma_pass_state.failed || !device.gl_ready || !device.render_target || !device.depth_stencil ||
+		device.render_target->Data != device.back_buffer.Data)
+	{
+		return;
+	}
+	back_buffer = render_target_get(&device.back_buffer);
+	depth = render_target_get(device.depth_stencil);
+	if (!back_buffer || !depth)
+		return;
+	width = (GLsizei)back_buffer->target.gl_width;
+	height = (GLsizei)back_buffer->target.gl_height;
+	if (width <= 0 || height <= 0)
+		return;
+	if (!gamma_pass_state.program)
+	{
+		gamma_pass_state.program = bloom_program_make(vertex, fragment, "frame gamma");
+		if (!gamma_pass_state.program)
+		{
+			gamma_pass_state.failed = TRUE;
+			return;
+		}
+		gamma_pass_state.gamma = glGetUniformLocation(gamma_pass_state.program, "gamma");
+		glUseProgram(gamma_pass_state.program);
+		glUniform1i(glGetUniformLocation(gamma_pass_state.program, "frame"), 0);
+		glGenVertexArrays(1, &gamma_pass_state.vertex_array);
+		glGenTextures(1, &gamma_pass_state.frame_copy);
+	}
+	if (gamma_pass_state.width != width || gamma_pass_state.height != height)
+	{
+		glBindTexture(GL_TEXTURE_2D, gamma_pass_state.frame_copy);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		gamma_pass_state.width = width;
+		gamma_pass_state.height = height;
+	}
+	glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(gamma_pass_state.frame_copy, 0));
+	glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
+	glViewport(0, 0, width, height);
+	glBindVertexArray(gamma_pass_state.vertex_array);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_BLEND);
+	glDepthMask(GL_FALSE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+	glUseProgram(gamma_pass_state.program);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, gamma_pass_state.frame_copy);
+	glBindSampler(0, 0);
+	glUniform1f(gamma_pass_state.gamma, gamma);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_TRUE);
+	glBindVertexArray(device.vertex_array);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, depth->target.texture));
+	xgpu_gl_state_invalidate();
+}
+
 static void halo_bloom_pass_install(void)
 {
 #ifndef HALO_ANDROID
 	halo_bloom_pass = bloom_pass;
+	halo_gamma_pass = gamma_pass;
 	halo_weather_plate_pass = weather_plate_pass;
 	halo_depth_of_field_pass = depth_of_field_pass;
 	halo_crossfade_pass = crossfade_pass;

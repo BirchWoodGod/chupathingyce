@@ -14704,6 +14704,9 @@ H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsign
 	writef(out + 4, readf(p));
 	writef(out + 8, readf(p + 4));
 	writef(out + 12, readf(p + 8));
+	/* (and its gamma power: Halo 2 raises the whole frame to it, h2_bloom.c -
+	Street Sweeper's and Turf's 1.1) */
+	writef(out + 16, readf(p + 12));
 	platform_log("h2 level: sky %d: its bloom override: amount %.2f threshold %.2f brightness %.2f gamma %.2f",
 		which, readf(p), readf(p + 4), readf(p + 8), readf(p + 12));
 }
