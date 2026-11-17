@@ -5845,6 +5845,21 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* (port, test) "@hideplayer [0]": every player's unit not drawn (0: drawn
+		again) - the Halo 2 tag test's (object_hide (player0) 1) before a
+		harness's shot (h2_scripts.c's hidden list) */
+		else if (!strncmp(commands[index].command, "@hideplayer", 11))
+		{
+			extern void h2_scripts_object_hide(long object_index, boolean hide);
+			struct data_iterator iterator;
+			struct player_datum *player;
+			boolean hide = strcmp(commands[index].command, "@hideplayer 0") != 0;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				h2_scripts_object_hide(player->unit_index, hide);
+			platform_log("hideplayer: the players' units %s", hide ? "hidden" : "drawn");
+		}
 		else if (!strcmp(commands[index].command, "@seat"))
 		{
 			struct data_iterator iterator;
