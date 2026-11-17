@@ -4932,6 +4932,24 @@ boolean h2_scripts_cinematic_lighting(
 	return FALSE;
 }
 
+/* (a test's, main.c "@hideplayer": object_hide's list from the harness -
+the tag test's (object_hide (player0) 1) before its shots) */
+void h2_scripts_object_hide(
+	long object_index,
+	boolean hide)
+{
+	long i;
+
+	if (object_index == NONE)
+		return;
+	for (i = 0; i < h2_scripts_globals.hidden_count && h2_scripts_globals.hidden[i] != object_index; i++)
+		;
+	if (hide && i == h2_scripts_globals.hidden_count && h2_scripts_globals.hidden_count < (long)NUMBEROF(h2_scripts_globals.hidden))
+		h2_scripts_globals.hidden[h2_scripts_globals.hidden_count++] = object_index;
+	else if (!hide && i < h2_scripts_globals.hidden_count)
+		h2_scripts_globals.hidden[i] = h2_scripts_globals.hidden[--h2_scripts_globals.hidden_count];
+}
+
 boolean h2_scripts_object_hidden(
 	long object_index)
 {

@@ -149,6 +149,7 @@ void h2_scripts_weather_set(struct h2_scripts_weather const *weather);
 
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);
+void h2_scripts_object_hide(long object_index, boolean hide);
 /* whether an object is lit by Halo 2's cinematic lighting (it or what it is
 attached to: object_uses_cinematic_lighting), and its lights: the ambient,
 the primary's and secondary's travel directions and colours */
