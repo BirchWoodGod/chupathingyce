@@ -1106,12 +1106,34 @@ static void h2_lighting_halo2_terms(float const light[3], float s, float const d
 
 	if (gain < 0.0f)
 		gain = getenv("HALO_H2_OBJECT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_OBJECT_LIGHT_GAIN")) : 2.0f;
-	/* (the record's lightmap sample: twice the page's texel, this light;
-	the rule's own unit is the sample's, the factor measured: with the texel
-	itself every object drew half as bright as MCC's on Zanzibar and
-	Coagulation) */
-	for (i = 0; i < 3; i++)
-		l[i] = pin(light[i], 0.0f, 1.0f);
+	/* (the record's lightmap sample: the page's texel itself - Halo 2's
+	h2_draw_lighting_evaluate (decompilation, draw_queue.c) packs the
+	texel h2_bitmap_lightmap_rgb reads (its palette's entry, 0..1) as the
+	sample's colour, no scale -; the light handed here is that texel
+	doubled (h2_lighting_object_lightmap_color, the light a surface facing
+	it has), so it is halved back. Until session 15 of h2/render-accuracy
+	the doubled light was the sample, set by eye to MCC frames: against the
+	H2EK tag test every object drew about twice as bright - Cairo's
+	crates, shields and racks real/ours 0.45-0.56, Colossus, Burial
+	Mounds, Cyclotron's 0.40-0.52. HALO_H2_OBJECT_SAMPLE_DOUBLED=1: the
+	old doubled sample, which the Vita and its null build keep - not
+	measured there) */
+	{
+		static int doubled = -1;
+
+		if (doubled < 0)
+		{
+			char const *setting = getenv("HALO_H2_OBJECT_SAMPLE_DOUBLED");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			doubled = !setting || atoi(setting) != 0;
+#else
+			doubled = setting && atoi(setting) != 0;
+#endif
+		}
+		for (i = 0; i < 3; i++)
+			l[i] = pin(doubled ? light[i] : 0.5f * light[i], 0.0f, 1.0f);
+	}
 	for (i = 0; i < h2_global_lighting.count; i++)
 	{
 		if (h2_global_lighting.entries[i].flags & (1UL << (h2_lighting_type + 1) | 1UL))
