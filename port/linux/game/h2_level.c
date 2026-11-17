@@ -921,6 +921,11 @@ a maker that makes more than one may leave out what that one does not need */
 	long placed_count, placed_capacity;
 	struct placed_page light_pages[256];  /* (page_of_cluster_light's) */
 	long light_page_count;
+	/* (h2/render-accuracy, the world read from the map: each per-vertex lit
+	instance's own patch - section_vertex_lit -, placed in the counting pass
+	and found again in the filling one; atlas NONE: none made) */
+	struct placed_page *vertex_pages;
+	long vertex_page_count;
 	float lightmap_scale;
 	long lightmap_shift;
 	float lightmap_gamma;       /* (the response: scale * light^gamma) */
@@ -9777,6 +9782,175 @@ enum
 	PAGE_NOT_PLACED = -2
 };
 
+/* (h2/render-accuracy) an instance Halo 2 lights per vertex (no lightmap
+page: lightmap_pervertex, va_color - its bucket's baked colour at each
+vertex, interpolated across each triangle as the vertex colour is): its
+section made again with no vertex shared - three of its own a triangle -
+and its own patch in the atlas, a 2 x 2 block of texels a triangle: its
+corners' colours at three texels' centres, the fourth B + C - A, so the
+atlas's bilinear sample inside the triangle is A + s(B - A) + t(C - A),
+the vertex colours' own interpolation. The patch placed in the world's
+counting pass (its texels written then, while its atlas is open) and found
+again in the filling one (vertex_pages, by instance). corner gives each
+new vertex its old one (malloc'd, the caller's to free, as out's arrays:
+section_free). FALSE: not made (too many triangles for 16-bit indices, no
+room) - the caller lights it as before */
+H2_ALIGN static boolean section_vertex_lit(struct build *build, struct section const *s, unsigned long const *colors, long instance,
+	struct section *out, struct placed_page **page_out, long **corner_out)
+{
+	long p, t, triangles = 0, made, cols, rows, *corner;
+	struct placed_page *page;
+
+	memset(out, 0, sizeof(*out));
+	*corner_out = NULL;
+	if (instance < 0 || s->nodes || !colors)
+		return FALSE;
+	for (p = 0; p < s->part_count; p++)
+	{
+		struct section_part const *part = &s->parts[p];
+		long count = part->count - part->count % 3;
+
+		if (part->first < 0 || count < 3 || part->first + count > s->index_count)
+			continue;
+		for (t = part->first; t < part->first + count; t += 3)
+		{
+			long a = s->indices[t], b = s->indices[t + 1], c = s->indices[t + 2];
+
+			if (a < s->vertex_count && b < s->vertex_count && c < s->vertex_count && a != b && b != c && a != c)
+				triangles++;
+		}
+	}
+	if (!triangles || 3 * triangles > 65535)
+		return FALSE;
+	cols = (long)ceil(sqrt((double)triangles));
+	rows = (triangles + cols - 1) / cols;
+	if (2 * cols > LIGHTMAP_ATLAS || 2 * rows > LIGHTMAP_ATLAS)
+		return FALSE;
+	/* (its patch: the counting pass's, or placed now) */
+	if (!build->vertex_pages || instance >= build->vertex_page_count)
+	{
+		long count = instance + 1 > 1024 ? instance + 1 : 1024, i;
+		struct placed_page *grown = realloc(build->vertex_pages, count * sizeof(*grown));
+
+		if (!grown)
+			return FALSE;
+		for (i = build->vertex_page_count; i < count; i++)
+		{
+			memset(&grown[i], 0, sizeof(grown[i]));
+			grown[i].atlas = PAGE_NOT_PLACED;   /* (not asked yet) */
+		}
+		build->vertex_pages = grown;
+		build->vertex_page_count = count;
+	}
+	page = &build->vertex_pages[instance];
+	if (page->atlas == PAGE_NOT_PLACED)
+	{
+		long x, y;
+
+		if (build->world_placing)
+			return FALSE;
+		page->atlas = atlas_place(build, 2 * cols, 2 * rows, &x, &y);
+		page->x = x;
+		page->y = y;
+		page->w = 2 * cols;
+		page->h = 2 * rows;
+		page->page = 0x40000000L + 256 + instance;   /* (past every page and light patch: its incident directions kept) */
+		page->palette = 0;
+	}
+	if (page->atlas == NONE)
+		return FALSE;
+	out->vertex_count = 3 * triangles;
+	out->index_count = 3 * triangles;
+	out->part_count = s->part_count;
+	out->coordinates_compressed = s->coordinates_compressed;
+	memcpy(out->coordinate_bounds, s->coordinate_bounds, sizeof(out->coordinate_bounds));
+	out->positions = malloc(out->vertex_count * 3 * sizeof(float));
+	out->coordinates = malloc(out->vertex_count * 2 * sizeof(float));
+	out->packed = malloc(out->vertex_count * 3 * sizeof(unsigned long));
+	out->lightmap_coordinates = malloc(out->vertex_count * 2 * sizeof(float));
+	out->incident = s->incident ? malloc(out->vertex_count * 3 * sizeof(float)) : NULL;
+	out->colors = s->colors ? malloc(out->vertex_count * sizeof(unsigned long)) : NULL;
+	out->prt = s->prt ? malloc(out->vertex_count * 5 * sizeof(float)) : NULL;
+	out->indices = malloc(out->index_count * sizeof(unsigned short));
+	out->parts = malloc((s->part_count ? s->part_count : 1) * sizeof(*out->parts));
+	corner = malloc(out->vertex_count * sizeof(*corner));
+	if (!out->positions || !out->coordinates || !out->packed || !out->lightmap_coordinates || (s->incident && !out->incident) ||
+		(s->colors && !out->colors) || (s->prt && !out->prt) || !out->indices || !out->parts || !corner)
+	{
+		free(corner);
+		section_free(out);
+		return FALSE;
+	}
+	made = 0;
+	for (p = 0; p < s->part_count; p++)
+	{
+		struct section_part const *part = &s->parts[p];
+		long count = part->count - part->count % 3;
+
+		out->parts[p] = *part;
+		out->parts[p].first = 3 * made;
+		out->parts[p].count = 0;
+		if (part->first < 0 || count < 3 || part->first + count > s->index_count)
+			continue;
+		for (t = part->first; t < part->first + count; t += 3)
+		{
+			long v[3] = { s->indices[t], s->indices[t + 1], s->indices[t + 2] };
+			long bx = 2 * (made % cols), by = 2 * (made / cols), k, j;
+			unsigned char texel[4][3];
+			static float const centre[3][2] = { { 0.5f, 0.5f }, { 1.5f, 0.5f }, { 0.5f, 1.5f } };
+
+			if (v[0] >= s->vertex_count || v[1] >= s->vertex_count || v[2] >= s->vertex_count || v[0] == v[1] || v[1] == v[2] ||
+				v[0] == v[2])
+			{
+				continue;
+			}
+			for (k = 0; k < 3; k++)
+			{
+				long n = v[k], o = 3 * made + k;
+				float light[3];
+
+				memcpy(out->positions + 3 * o, s->positions + 3 * n, 3 * sizeof(float));
+				memcpy(out->coordinates + 2 * o, s->coordinates + 2 * n, 2 * sizeof(float));
+				memcpy(out->packed + 3 * o, s->packed + 3 * n, 3 * sizeof(unsigned long));
+				if (out->incident)
+					memcpy(out->incident + 3 * o, s->incident + 3 * n, 3 * sizeof(float));
+				if (out->colors)
+					out->colors[o] = s->colors[n];
+				if (out->prt)
+					memcpy(out->prt + 5 * o, s->prt + 5 * n, 5 * sizeof(float));
+				out->lightmap_coordinates[2 * o] = ((float)bx + centre[k][0]) / (float)page->w;
+				out->lightmap_coordinates[2 * o + 1] = ((float)by + centre[k][1]) / (float)page->h;
+				out->indices[o] = (unsigned short)o;
+				corner[o] = n;
+				light[0] = (float)(colors[n] & 0xFF) / 255.0f;
+				light[1] = (float)((colors[n] >> 8) & 0xFF) / 255.0f;
+				light[2] = (float)((colors[n] >> 16) & 0xFF) / 255.0f;
+				lightmap_texel_write(build, light, texel[k]);
+			}
+			for (j = 0; j < 3; j++)
+			{
+				long d = (long)texel[1][j] + (long)texel[2][j] - (long)texel[0][j];
+
+				texel[3][j] = (unsigned char)(d < 0 ? 0 : d > 255 ? 255 : d);
+			}
+			if (build->atlases[page->atlas].rgb)
+			{
+				unsigned char *rgb = build->atlases[page->atlas].rgb;
+
+				memcpy(rgb + 3 * ((page->y + by) * LIGHTMAP_ATLAS + page->x + bx), texel[0], 3);
+				memcpy(rgb + 3 * ((page->y + by) * LIGHTMAP_ATLAS + page->x + bx + 1), texel[1], 3);
+				memcpy(rgb + 3 * ((page->y + by + 1) * LIGHTMAP_ATLAS + page->x + bx), texel[2], 3);
+				memcpy(rgb + 3 * ((page->y + by + 1) * LIGHTMAP_ATLAS + page->x + bx + 1), texel[3], 3);
+			}
+			out->parts[p].count += 3;
+			made++;
+		}
+	}
+	*page_out = page;
+	*corner_out = corner;
+	return TRUE;
+}
+
 H2_ALIGN static struct placed_page *page_not_placed(struct build *build, long page, long palette, char const *why)
 {
 	if (!build->world_pages_not_placed++)
@@ -9889,6 +10063,82 @@ H2_ALIGN static boolean page_texels_convert(struct build *build, unsigned char c
 	return TRUE;
 }
 
+/* (h2/render-accuracy) a truecolor page's unused texels (alpha under 255:
+the lightmapper's fill, a checker of 128 128 64 / 128 64 64, alpha 0 or 128
+- 45% of Street Sweeper's) given the light of the used texels beside them,
+as far as 16 texels out: sampled between texels at a chart's edge, the
+fill's half-bright orange and purple bled into the chart. A page with every
+texel used (the palette pages MCC made 32-bit: alpha 255) is left as it is.
+HALO_H2_TRUECOLOR_FILL_OLD=1 leaves every page as it is; the desktop's
+alone (the Vita and its null build: HALO_H2_TRUECOLOR_FILL=1) */
+H2_ALIGN static void page_unused_texels_fill(unsigned char *bgra, long w, long h)
+{
+	unsigned char *used, *next;
+	long u, v, pass, unused = 0;
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (!HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL") || atoi(HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL")) != 1)
+		return;
+#else
+	if (HALO_ENV_ONCE("HALO_H2_TRUECOLOR_FILL_OLD"))
+		return;
+#endif
+	for (v = 0; v < w * h; v++)
+		unused += bgra[4 * v + 3] != 255;
+	if (!unused || unused == w * h)
+		return;
+	used = malloc((unsigned long)w * h);
+	next = malloc((unsigned long)w * h);
+	if (!used || !next)
+	{
+		free(used);
+		free(next);
+		return;
+	}
+	for (v = 0; v < w * h; v++)
+		used[v] = bgra[4 * v + 3] == 255;
+	for (pass = 0; pass < 16 && unused; pass++)
+	{
+		memcpy(next, used, (unsigned long)w * h);
+		for (v = 0; v < h; v++)
+		{
+			for (u = 0; u < w; u++)
+			{
+				long sum[3] = { 0, 0, 0 }, n = 0, du, dv, k;
+				unsigned char *c = bgra + 4 * (v * w + u);
+
+				if (used[v * w + u])
+					continue;
+				for (dv = -1; dv <= 1; dv++)
+				{
+					for (du = -1; du <= 1; du++)
+					{
+						long x = u + du, y = v + dv;
+
+						if ((du || dv) && x >= 0 && x < w && y >= 0 && y < h && used[y * w + x])
+						{
+							unsigned char const *o = bgra + 4 * (y * w + x);
+
+							for (k = 0; k < 3; k++)
+								sum[k] += o[k];
+							n++;
+						}
+					}
+				}
+				if (!n)
+					continue;
+				for (k = 0; k < 3; k++)
+					c[k] = (unsigned char)((sum[k] + n / 2) / n);
+				next[v * w + u] = 1;
+				unused--;
+			}
+		}
+		memcpy(used, next, (unsigned long)w * h);
+	}
+	free(used);
+	free(next);
+}
+
 /* (the pool's) one tile decoded and converted */
 H2_ALIGN static void page_tile_job(void *context, long index)
 {
@@ -9925,6 +10175,7 @@ H2_ALIGN static void page_tile_job(void *context, long index)
 		return;
 	}
 	started = microseconds_now();
+	page_unused_texels_fill(bgra, rw, rh);
 	shift = build->lightmap_shift - read_shift;
 	t->tile_w = rw >> shift;
 	t->tile_h = rh >> shift;
