@@ -2688,6 +2688,174 @@ void _rasterizer_environment_specular_lightmap_begin(
 	return;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+/* (h2/render-accuracy) Halo 2's lightmap specular as its PC lightmap passes
+compute it (H2EK rasterizer\pixel_shaders_dx9\shaders_shader_passes_lightmap_
+lightmap_tex_detail_0.psh, $lightmap_type 1..3, lines 24-77; every bumped
+lightmap_tex_* pass the same terms), with the inputs Halo 2's lightmap_perpixel
+vertex shaders give it (H2EK vertex_shaders_dx9\lightmap_perpixel_tex_detail):
+
+	R = 2((N.I)(N.E) - (I.E)/2), I the incident direction normalized, E the
+	    CAMERA's back vector (its c[6] - one for the frame, h2_draw_frame_
+	    constants' 0x50: not the eye vector of each pixel)
+	R^8 (dull R^2, shiny 2R^8 - 1)
+	m = brightness x sat((2|I| - 1) x mask)    (|I| its oD1.w: the light's
+	    directionality - none where the light is under half directional)
+	specular = sat(2 R^n x sat(2 m sat(2 c L)))    (c the specular colour, L
+	    the lightmap texel, the clamps the PC's)
+
+added over the diffuse light. The mask as the template's pass makes it
+(h2_materials.c's specular_mask_*_templates): the lightmap_tex_detail family
+(tex_bump ...) sat((2|I| - 1) base.a) x base.a, the base-alone passes
+sat((2|I| - 1) base.a) - the base map bound in stage 2 for it, the blend
+whole -, the detail_overlay and no_specular templates none; the others
+(their mask the details' alphas too, or the texaccum's) the destination
+alpha the diffuse pass wrote, by the blend (outside the clamps). Before:
+Halo CE's eye vector of each vertex, no directionality, no clamps, the
+destination alpha for every template (base.a x detail.a: Turf's concrete
+sheened where Halo 2's base.a squared leaves it matte), one brightness for
+every shader (0.12, chosen by eye) - HALO_H2_SPECULAR_OLD=1. h2u[1] the
+colour and brightness, h2u[2] the curve, the mask (HALO_H2_SPECULAR_MASK=
+0/1/2 one for all, a test), a gain (HALO_H2_SPECULAR_GAIN; below 0 a debug
+view: red |I|, green R, blue the lightmap's green) and the directionality
+switch (HALO_H2_SPECULAR_NO_DIRECTIONALITY=1); HALO_H2_SPECULAR_LOG=1 logs
+each shader's colour, flags, curve and brightness; HALO_H2_SPECULAR_EYE_
+FORWARD=1 the camera's forward vector for E (a test: Lockout's sun side
+loses its sheen - the back vector is Halo 2's) */
+static char const h2_specular_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform sampler2D tex2;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[3];\n"
+	"void main()\n"
+	"{\n"
+	"	vec3 n = 2.0 * texture(tex0, xT0.xy * texture_scale[0].xy).rgb - 1.0;\n"
+	"	vec3 l = texture(tex1, xT1.xy * texture_scale[1].xy).rgb;\n"
+	"	vec3 i = normalize(xT3.xyz);\n"
+	"	vec3 e = 2.0 * xD0.xyz - 1.0;\n"
+	"	float a = h2u[2].w > 0.5 ? 1.0 : clamp(2.0 * xD0.w - 1.0, 0.0, 1.0);\n"
+	"	float mask = texture(tex2, xT2.xy * texture_scale[2].xy).a;\n"
+	"	if (h2u[2].y > 1.5) a = clamp(a * mask, 0.0, 1.0) * mask;\n"
+	"	else if (h2u[2].y > 0.5) a = clamp(a * mask, 0.0, 1.0);\n"
+	"	float r = clamp(2.0 * dot(n, i) * dot(n, e) - dot(i, e), 0.0, 1.0);\n"
+	"	float r2 = r * r, r8 = r2 * r2 * r2 * r2;\n"
+	"	float rn = h2u[2].x > 2.5 ? clamp(2.0 * r8 - 1.0, 0.0, 1.0) : h2u[2].x > 1.5 ? r2 : r8;\n"
+	"	vec3 d = clamp(2.0 * clamp(2.0 * h2u[1].rgb * l, 0.0, 1.0) * (h2u[1].a * a), 0.0, 1.0);\n"
+	"	fragment_color = vec4(h2u[2].z * clamp(2.0 * rn * d, 0.0, 1.0), 1.0);\n"
+	"	if (h2u[2].z < 0.0) fragment_color = vec4(xD0.w, r, l.g, 1.0);\n"
+	"}\n";
+
+#include <stdlib.h>
+
+void platform_log(char const *format, ...);
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
+/* the switches, read once */
+static int h2_specular_setting(
+	char const *name)
+{
+	char const *value = getenv(name);
+
+	return value && atoi(value) != 0;
+}
+
+/* whether the pass is Halo 2's (the desktop's GL device: a fragment program
+of its own) */
+static boolean h2_specular_halo2(
+	void)
+{
+	static int old = -1;
+
+	if (old < 0)
+		old = h2_specular_setting("HALO_H2_SPECULAR_OLD");
+	return !old && halo_custom_fragment_program != NULL;
+}
+
+/* its constants: c[50] the camera's back vector for the vertex shader's
+hook (nv2a_vsh.c), the fragment program's uniforms */
+static int h2_specular_halo2_begin(
+	struct h2_material_extension const *extension)
+{
+	static float uniforms[2][4];
+	static float gain = -1.0f;
+	static int mask_mode = -1, no_directionality;
+	float back[4];
+	unsigned long colour = extension->specular_color;
+
+	if (gain < 0.0f)
+	{
+		char const *value = getenv("HALO_H2_SPECULAR_GAIN");
+
+		gain = value ? (float)atof(value) : 1.0f;
+		{
+			char const *value = getenv("HALO_H2_SPECULAR_MASK");
+
+			mask_mode = value ? atoi(value) : -1;
+		}
+		no_directionality = h2_specular_setting("HALO_H2_SPECULAR_NO_DIRECTIONALITY");
+	}
+	{
+		float sign = h2_specular_setting("HALO_H2_SPECULAR_EYE_FORWARD") ? 1.0f : -1.0f;
+
+		back[0] = sign * global_window_parameters.camera.forward.i;
+		back[1] = sign * global_window_parameters.camera.forward.j;
+		back[2] = sign * global_window_parameters.camera.forward.k;
+	}
+	back[3] = -1.0f;
+	D3DDevice_SetVertexShaderConstant(50 - 96, back, 1);
+	uniforms[0][0] = ((colour >> 16) & 255) / 255.0f;
+	uniforms[0][1] = ((colour >> 8) & 255) / 255.0f;
+	uniforms[0][2] = (colour & 255) / 255.0f;
+	/* (a shader with no brightness read: Halo 2's default for the field,
+	1 - the objects') */
+	uniforms[0][3] = (extension->flags & _h2_material_specular_brightness_bit) ? ((colour >> 24) & 255) / 64.0f : 1.0f;
+	uniforms[1][0] = (float)extension->lightmap_type;
+	/* (the template's mask - h2_materials.c's specular_mask_*_templates;
+	HALO_H2_SPECULAR_MASK=0/1/2 one for every shader, a test) */
+	uniforms[1][1] = mask_mode >= 0 ? (float)mask_mode :
+		(extension->flags & _h2_material_specular_mask_double_bit) ? 2.0f :
+		(extension->flags & _h2_material_specular_mask_base_bit) ? 1.0f : 0.0f;
+	uniforms[1][2] = gain;
+	uniforms[1][3] = no_directionality ? 1.0f : 0.0f;
+	halo_custom_fragment_program(h2_specular_fragment_source, &uniforms[0][0], 2);
+	if (h2_specular_setting("HALO_H2_SPECULAR_LOG"))
+	{
+		static void const *seen[512];
+		static int seen_count;
+		int k;
+
+		for (k = 0; k < seen_count && seen[k] != extension; k++)
+			;
+		if (k == seen_count && seen_count < 512)
+		{
+			seen[seen_count++] = extension;
+			platform_log("h2 specular: extension %p colour %08lx flags %04x type %d brightness %.3f", (void const *)extension,
+				colour, (unsigned)extension->flags, (int)extension->lightmap_type, uniforms[0][3]);
+		}
+	}
+	return (int)uniforms[1][1];
+}
+
+static void h2_specular_halo2_end(
+	void)
+{
+	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+	halo_custom_fragment_program(NULL, NULL, 0);
+	D3DDevice_SetVertexShaderConstant(50 - 96, zero, 1);
+}
+#endif
+
 /* (port) a Halo 2 material's specular lightmap pass (h2_materials.h): the
 textures and vertex shader the pass's own, Halo 2's program; the pass's
 program (lightmaps_begin's) back for the next shader */
@@ -2736,6 +2904,48 @@ static void rasterizer_environment_h2_specular_lightmap_draw(
 	D3DDevice_SetVertexShaderConstant(-84, texture_transform_constants, 3);
 	h2_material_specular_program(extension, &pixel_shader);
 	rasterizer_set_pixel_shader(&pixel_shader);
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	if (h2_specular_halo2() && (extension->flags & _h2_material_specular_masked_out_bit))
+	{
+		/* (Halo 2's pass for its template has no specular: its mask 0) */
+	}
+	else if (h2_specular_halo2())
+	{
+		int mask = h2_specular_halo2_begin(extension);
+
+		/* (the mask from the base map's alpha in the program: stage 2 the base
+		map, the blend whole) */
+		if (mask > 0)
+		{
+			rasterizer_set_texture(2, 0, 1, shader_environment->environment.diffuse.base_map.index, bitmap_index);
+			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+			D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+			pixel_shader.texture_modes = (pixel_shader.texture_modes & ~(31UL << 10)) | (1UL << 10);
+			rasterizer_set_pixel_shader(&pixel_shader);
+		}
+		if (getenv("HALO_H2_SPECULAR_GAIN") && atof(getenv("HALO_H2_SPECULAR_GAIN")) < 0.0)
+		{
+			D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+			D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		}
+		rasterizer_draw_dynamic_triangles_static_vertices2(
+			dynamic_triangle_buffer_index,
+			first_triangle_index,
+			triangle_count,
+			vertex_buffer,
+			vertex_buffer + 1);
+		h2_specular_halo2_end();
+		if (mask > 0)
+		{
+			rasterizer_set_texture_direct(2, global_rasterizer_data->vector_normalization.index, 0);
+			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+			D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+			D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_DESTALPHA);
+		}
+	}
+	else
+#endif
 	rasterizer_draw_dynamic_triangles_static_vertices2(
 		dynamic_triangle_buffer_index,
 		first_triangle_index,

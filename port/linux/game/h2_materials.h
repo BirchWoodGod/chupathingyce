@@ -85,6 +85,19 @@ enum
 	engine's primary, secondary and micro detail maps;
 	rasterizer_xbox_environment.c's texture pass) */
 	_h2_material_three_detail_bit = 0x0010,
+	/* (h2/render-accuracy: the shader's own 'lightmap specular brightness'
+	- Halo 2's $lightmap_specular_brightness, the shader tag's 0x44 - in the
+	specular colour's top byte, times 64: the desktop's specular pass,
+	h2_material_specular_brightness) */
+	_h2_material_specular_brightness_bit = 0x0020,
+	/* (h2/render-accuracy: the specular's mask as the template's PC
+	lightmap pass makes it - h2_material_specular_mask: the lightmap_tex_
+	detail family sat((2|I| - 1) base.a) base.a, the base alone ones
+	sat((2|I| - 1) base.a), the detail_overlay and no_specular ones none;
+	the rest the destination alpha, the details' alphas in it) */
+	_h2_material_specular_mask_double_bit = 0x0040,
+	_h2_material_specular_mask_base_bit = 0x0080,
+	_h2_material_specular_masked_out_bit = 0x0100,
 };
 
 /* the model extension's flags */
@@ -194,6 +207,11 @@ struct h2_material
 	/* (the shader's own "specular type", 0x3E: _h2_specular_type_*, the
 	object light passes' curve; -1 not read) */
 	signed char shader_specular_type;
+	/* (the shader's own "lightmap specular brightness", 0x44 - the
+	lightmap passes' C1a, $lightmap_specular_brightness; -1 not read) */
+	float lightmap_specular_brightness;
+	/* (its specular mask: the extension's _h2_material_specular_mask_* bits) */
+	unsigned short specular_mask;
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;

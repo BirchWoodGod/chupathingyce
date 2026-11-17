@@ -80,6 +80,45 @@ constant (its xyz; a value one component) */
 
 /* ---------- globals */
 
+/* (h2/render-accuracy) the specular mask of each opaque template's lightmap
+pass, its PC implementation (H2EK shader_templates\opaque\*: the lightmap
+pass each names; pixel_shaders_dx9\shaders_shader_passes_lightmap_*_0.psh,
+$lightmap_type 1-3: T1a = EXPAND(D1a) x T0a, then T1a x T0a again in the
+lightmap_tex_detail family, T0a the base's alpha; 0 in lightmap_tex_detail_
+overlay; no specular term in lightmap_tex_detail_no_specular) */
+static char const *const specular_mask_double_templates[] =
+{
+	"tex_bump", "tex_bump_active_camo", "tex_bump_detail_keep", "tex_bump_dprs_env", "tex_bump_dprs_env_illum",
+	"tex_bump_env_fast_masked", "tex_bump_env_four_change_color", "tex_bump_env_illum_3_channel",
+	"tex_bump_env_illum_3_channel_occlusion_combined", "tex_bump_env_illum_four_change_color_no_lod",
+	"tex_bump_env_illum_two_change_color", "tex_bump_env_illum_two_change_color_combined", "tex_bump_env_two_change_color",
+	"tex_bump_env_two_change_color_combined", "tex_bump_env_two_change_color_indexed", "tex_bump_four_change_color",
+	"tex_bump_illum", "tex_bump_illum_bloom", "tex_bump_illum_detail", "tex_bump_meter_illum", "tex_bump_no_alpha",
+	"tex_bump_plasma", "tex_bump_plasma_one_channel_illum", "tex_bump_shiny", "tex_bump_two_change_color", "tex_illum",
+	"tex_illum_bloom", NULL
+};
+static char const *const specular_mask_base_templates[] =
+{
+	"tex_bump_env_no_detail", "tex_bump_illum_3_channel", "tex_env", "tex_env_3_channel_illum", NULL
+};
+static char const *const specular_masked_out_templates[] =
+{
+	"tex_bump_detail_overlay", "tex_bump_env_detail_overlay", "tex_bump_env_detail_overlay_combined",
+	"tex_bump_illum_no_specular", NULL
+};
+
+static boolean template_listed(
+	char const *const *list,
+	char const *name)
+{
+	for (; *list; list++)
+	{
+		if (!strcmp(*list, name))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* (pcmap.py and scalemap.py, ~/halo-test-out/h2materials/tools: each H2EK
 shader's parameters matched with the MCC map's constants, every shader of
 Zanzibar and shared.map the H2EK has) */
@@ -389,6 +428,21 @@ H2_ALIGN boolean h2_material_read(
 		p = h2_cache_at(cache, shader_address + 0x3E, 2);
 		type = p ? (short)(p[0] | p[1] << 8) : -1;
 		material->shader_specular_type = type >= 0 && type <= 3 ? (signed char)type : -1;
+		/* (h2/render-accuracy: its "lightmap specular brightness" after the
+		lightmap type - the H2EK's shader tag 0x44; Lockout's walls 0.1..0.6,
+		the objects' 1) */
+		p = h2_cache_at(cache, shader_address + 0x44, 4);
+		material->lightmap_specular_brightness = p ? read_float(p) : -1.0f;
+		if (!(material->lightmap_specular_brightness >= 0.0f && material->lightmap_specular_brightness < 64.0f))
+			material->lightmap_specular_brightness = -1.0f;
+	}
+	{
+		char const *leaf = strrchr(template_name, '\\');
+
+		leaf = leaf ? leaf + 1 : template_name;
+		material->specular_mask = template_listed(specular_mask_double_templates, leaf) ? _h2_material_specular_mask_double_bit :
+			template_listed(specular_mask_base_templates, leaf) ? _h2_material_specular_mask_base_bit :
+			template_listed(specular_masked_out_templates, leaf) ? _h2_material_specular_masked_out_bit : 0;
 	}
 	material->bump_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_bump);
 	material->base_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_base);
@@ -610,7 +664,21 @@ H2_ALIGN void h2_material_shader_write(
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);
 	write_float(extension + 12, secondary_aspect);
-	write_long(extension + 16, material->specular_color);
+	/* (h2/render-accuracy: the shader's own lightmap specular brightness in
+	the specular colour's top byte, times 64 - HALO_H2_SPECULAR_OLD's pass
+	reads the colour's rgb alone) */
+	if (material->lightmap_specular_brightness >= 0.0f)
+	{
+		float brightness = material->lightmap_specular_brightness * 64.0f + 0.5f;
+		unsigned long byte = brightness > 255.0f ? 255UL : (unsigned long)brightness;
+
+		flags |= _h2_material_specular_brightness_bit | material->specular_mask;
+		extension[6] = (unsigned char)flags;
+		extension[7] = (unsigned char)(flags >> 8);
+		write_long(extension + 16, (material->specular_color & 0xFFFFFFUL) | (byte << 24));
+	}
+	else
+		write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
 }
 
