@@ -7764,6 +7764,38 @@ static void main_test_commands_update(
 		@biped test biped if there is one, else the first local player's unit;
 		each blast's shield and body taken logged (hit points), the target
 		whole again after each (the weapons and damage audit's measure) */
+		/* "@damage name": every player's unit damaged once by the first damage
+		effect whose name has `name` in it, at its own origin - Halo 2's
+		damage_players, which the command line cannot call (the audit's shield
+		recharge measure, matched by the tag test's damage_players) */
+		else if (!strncmp(commands[index].command, "@damage ", 8))
+		{
+			struct tag_iterator tags;
+			long tag_index, found = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			tag_iterator_new(&tags, 'jpt!');
+			while (found == NONE && (tag_index = tag_iterator_next(&tags)) != NONE)
+			{
+				if (strstr(tag_get_name(tag_index), commands[index].command + 8))
+					found = tag_index;
+			}
+			platform_log("test command: @damage %s", found != NONE ? tag_get_name(found) : "(none)");
+			data_iterator_new(&iterator, player_data);
+			while (found != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (player->unit_index != NONE && object_try_and_get(player->unit_index))
+				{
+					struct damage_data damage;
+
+					damage_data_new(&damage, found);
+					object_get_origin(player->unit_index, &damage.origin);
+					damage.epicenter = damage.origin;
+					object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@blast ", 7))
 		{
 			char name[64], *plus;

@@ -1756,9 +1756,19 @@ boolean h2_vehicle_physics_update(
 		torque.i += alpha_torque.i / (real)(TICKS_PER_SECOND * TICKS_PER_SECOND);
 		torque.j += alpha_torque.j / (real)(TICKS_PER_SECOND * TICKS_PER_SECOND);
 		torque.k += alpha_torque.k / (real)(TICKS_PER_SECOND * TICKS_PER_SECOND);
-		/* (its weight at Halo 2's centre of mass, not the stand-in's - the
-		body turns about the stand-in's: its weight's turn about it) */
-		if (d->has_center_of_mass && !d->weight_at_body)
+		/* (its weight at Halo 2's centre of mass C, not the stand-in's P -
+		the body turns about P: its weight's turn about it. About P a body
+		whose mass is at C turns by its forces' moments less (C - P) x m a:
+		supported (on its pads or wheels) that is the weight's moment, as
+		here; falling free (a = g) it is none - a Ghost off a ledge kept its
+		attitude in Halo 2 and pitched 25-37 degrees nose up here before it
+		landed. HALO_H2_COM_FREEFALL=1: none while no pad or wheel touches (a
+		vehicle with neither - the Scarab, turrets - as before); OFF by default
+		for now: it moves 08b's FAST run onto a path whose Tartarus fight never
+		completes a cycle (h2audit-runs NOTES), to be understood first) */
+		if (d->has_center_of_mass && !d->weight_at_body &&
+			(!HALO_ENV_ONCE("HALO_H2_COM_FREEFALL") || step.touching_friction > 0 || step.touching_antigrav > 0 ||
+			(d->friction_count == 0 && d->antigrav_count == 0)))
 		{
 			float offset[3];
 			real_point3d at;
