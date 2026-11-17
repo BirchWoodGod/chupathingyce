@@ -13,7 +13,18 @@ threshold, brightness) pulls both toward its own by its amount: zero on
 Zanzibar, Coagulation, Lockout, one on Backwash, 0.6 on Warlock. The pass is
 d3d8_gl.c's.
 
-HALO_H2_BLOOM=0: off; 2: the bloom target alone, over black (a debug view).
+The sky's BLOOM OVERRIDE also carries a gamma power (retail 0x12efb0: each
+sky with an amount over 0 weighs in its gamma power, 0 read as 1; 0x12a50:
+the frame's gamma moves from 1 toward it by the amount, and goes into the
+display's gamma ramp, pow(i / 255, gamma) - the whole frame). Street Sweeper's
+and Turf's 1.1, Desolation's 1.1 at 0.25, Tombstone's 0.7 at 0.6; every other
+multiplayer sky none. The H2EK's tag test draws it (Street Sweeper and Turf
+were 1.08x at the brightest to 1.3x in the dark over its frames - x^-0.1).
+Here over the 3D frame, after the bloom and the crossfade, before the
+interface.
+
+HALO_H2_BLOOM=0: no bloom; 2: the bloom target alone, over black (a debug view).
+HALO_H2_SKY_GAMMA=0: no frame gamma (the look before).
 */
 
 #include "cseries/cseries.h"
@@ -40,6 +51,7 @@ float h2_cinematics_crossfade(void);
 void (*halo_bloom_pass)(float threshold, float brightness);
 void (*halo_depth_of_field_pass)(float separation, float near_amount, float far_amount, float z_near, float z_far);
 void (*halo_crossfade_pass)(float opacity);
+void (*halo_gamma_pass)(float gamma);
 
 /* the scripts' override (rasterizer_bloom_override*): -1 unset; each value
 set replaces the frame's, after the sky's and the curve (MCC halo2.dll
@@ -80,13 +92,12 @@ void h2_bloom_render(void)
 	static long scenario_index = NONE;
 	static boolean level;
 	char const *setting = HALO_ENV_ONCE("HALO_H2_BLOOM");
-	float threshold = 0.9f, amount = 0.5f, brightness = 0.5f;
+	char const *gamma_setting = HALO_ENV_ONCE("HALO_H2_SKY_GAMMA");
+	float threshold = 0.9f, amount = 0.5f, brightness = 0.5f, gamma = 1.0f;
 	struct sky *sky;
 	unsigned char const *override;
 
 	if (!halo_bloom_pass)
-		return;
-	if (setting && !atoi(setting))
 		return;
 	if (scenario_index != global_scenario_index)
 	{
@@ -118,8 +129,11 @@ void h2_bloom_render(void)
 
 		if (values[0] > 0.0f)
 		{
+			float sky_gamma = values[3] != 0.0f ? values[3] : 1.0f;
+
 			threshold += (values[1] - threshold) * values[0];
 			brightness += (values[2] - brightness) * values[0];
+			gamma += (sky_gamma - gamma) * h2_bloom_saturate(values[0]);
 		}
 	}
 	if (h2_bloom_override.on)
@@ -131,7 +145,7 @@ void h2_bloom_render(void)
 	}
 	threshold = h2_bloom_saturate(threshold);
 	brightness = h2_bloom_saturate(brightness);
-	if (brightness > 0.0f)
+	if (brightness > 0.0f && !(setting && !atoi(setting)))
 		halo_bloom_pass(threshold, setting && atoi(setting) == 2 ? -brightness : brightness);
 	/* (a cinematic's crossfade, last: the frame before it kept until it is
 	asked for) */
@@ -142,4 +156,7 @@ void h2_bloom_render(void)
 		if (opacity >= 0.0f)
 			halo_crossfade_pass(opacity);
 	}
+	/* (the frame gamma, last: the Xbox's display ramp) */
+	if (halo_gamma_pass && gamma > 0.0f && gamma != 1.0f && !(gamma_setting && !atoi(gamma_setting)))
+		halo_gamma_pass(gamma);
 }
