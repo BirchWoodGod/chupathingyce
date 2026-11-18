@@ -1041,8 +1041,39 @@ static boolean h2_lighting_function_read(struct h2_cache *cache, unsigned long a
 	f->flags = bytes[1];
 	memcpy(&f->lower, bytes + 4, 4);
 	memcpy(&f->upper, bytes + 8, 4);
-	reals = (long)((size - 12) / 4);
-	memcpy(f->parameters, bytes + 12, 4 * (unsigned long)(reals > H2_LIGHTING_FUNCTION_REALS ? H2_LIGHTING_FUNCTION_REALS : reals));
+	/* (the parameters from byte 0x14, where Halo 2's evaluator reads them -
+	h2_material_scalar_curve, decompilation material_queries.c: p = curve +
+	0x14; linear: p+0x10 x input + p+0x14, linear key: its ramps at p+0x24,
+	p+0x34, p+0x40, p+0x44 - the indices above. Until session 16 of
+	h2/render-accuracy they were read from byte 12, 8 bytes early: every
+	global lighting curve took the wrong words - the ambient's scale rose
+	with the light (0.3 + 0.7 luma) where Halo 2's falls (1 - 0.7 luma,
+	global_lighting_multiplayer's points (0,1) (1,0)), the env brightness
+	held at its top, 0.6, where Halo 2's ramps 0 -> 0.6 over luma 0.2 -> 0.8.
+	(Checked against the H2EK's globals\global_lighting_multiplayer: its
+	linear functions' bytes from 0x14 are the points (0,0) (1,1) and then
+	slope 1, offset 0 - from 12 the reading took a point for the slope.)
+	HALO_H2_LIGHTING_FUNCTION_OLD=1: the old reading, which the Vita and
+	its null build keep - not measured there, and they keep the doubled
+	sample it was set with) */
+	{
+		static int old = -1;
+		unsigned long start;
+
+		if (old < 0)
+		{
+			char const *setting = getenv("HALO_H2_LIGHTING_FUNCTION_OLD");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			old = !setting || atoi(setting) != 0;
+#else
+			old = setting && atoi(setting) != 0;
+#endif
+		}
+		start = old ? 12 : 0x14;
+		reals = size > start ? (long)((size - start) / 4) : 0;
+		memcpy(f->parameters, bytes + start, 4 * (unsigned long)(reals > H2_LIGHTING_FUNCTION_REALS ? H2_LIGHTING_FUNCTION_REALS : reals));
+	}
 	return TRUE;
 }
 
@@ -1094,6 +1125,17 @@ void h2_lighting_global_lighting_read(struct h2_cache *cache)
 		h2_cache_tag_name(cache, index), h2_global_lighting.count, count,
 		h2_global_lighting.count > 0 ? h2_global_lighting.entries[0].lower0[0] : 0.0f,
 		h2_global_lighting.count > 1 ? h2_global_lighting.entries[1].lower0[0] : 0.0f);
+	for (i = 0; i < h2_global_lighting.count; i++)
+	{
+		struct h2_lighting_entry const *e = &h2_global_lighting.entries[i];
+
+		platform_log("h2 lighting: entry %ld (flags %lx): primary scale %.3f..%.3f, secondary %.3f..%.3f, ambient %.3f..%.3f, env %.3f %.3f %.3f %.3f (at 0, 0.5, 1 / env at 0.2 0.5 0.8 1)",
+			i, e->flags, h2_lighting_function_value(&e->scale1, 0.0f), h2_lighting_function_value(&e->scale1, 1.0f),
+			h2_lighting_function_value(&e->scale2, 0.0f), h2_lighting_function_value(&e->scale2, 1.0f),
+			h2_lighting_function_value(&e->scale0, 0.0f), h2_lighting_function_value(&e->scale0, 1.0f),
+			h2_lighting_function_value(&e->env, 0.2f), h2_lighting_function_value(&e->env, 0.5f),
+			h2_lighting_function_value(&e->env, 0.8f), h2_lighting_function_value(&e->env, 1.0f));
+	}
 }
 
 static void h2_lighting_halo2_terms(float const light[3], float s, float const diffuse[3], float ambient[3], float direct[3],

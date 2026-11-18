@@ -4223,6 +4223,36 @@ void lights_prepare_for_object_static(
 		csmemset(lighting, 0, sizeof(struct render_lighting));
 		lighting->distant_light_count = 2;
 	}
+#ifdef HALO_LINUX
+	/* (port, h2/render-accuracy) a Halo 2 level's object: lit from ONE sample,
+	its centre's - Halo 2's record (decompilation object_update_recovery.c
+	h2_object_lighting_descriptor, retail d1850) takes the one ray from the
+	object's centre (object+0x30, the point h2_object_lighting_refresh
+	measures its movement from); it averages no corners. This engine's four
+	corner samples at 0.7 of the bounding radius drew a big object standing
+	in sun next to shade with the shade's light mixed in (Ascension's
+	antennas, radius 5.6: centre L 1.36, a corner 0.39; until session 16 of
+	h2/render-accuracy). The corners stay as the fallback when the centre
+	finds nothing. HALO_H2_OBJECT_CORNER_SAMPLES=1: the corners as before;
+	the Vita and its null build keep them (not measured there) */
+	if (sampled && h2_lighting_overbright())
+	{
+		static int corners = -1;
+
+		if (corners < 0)
+		{
+			char const *setting = getenv("HALO_H2_OBJECT_CORNER_SAMPLES");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			corners = !setting || atoi(setting) != 0;
+#else
+			corners = setting && atoi(setting) != 0;
+#endif
+		}
+		if (!corners)
+			return;
+	}
+#endif
 	for (corner_index = 0; corner_index < 4; corner_index++)
 	{
 		real_point3d point;
