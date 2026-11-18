@@ -954,6 +954,7 @@ a maker that makes more than one may leave out what that one does not need */
 	bump_bitmap_make) */
 	long bump_placeholder_tags[512], bump_placeholders[512];
 	long bump_placeholder_count;
+	long flat_bump_plus1;       /* (the level's flat bump map, made once - shader_flat_bump) */
 
 	/* (a campaign level's structure BSPs, all of them: each one's gathered
 	state (its materials, clusters, instances...) kept in bsps until its
@@ -2676,6 +2677,46 @@ H2_ALIGN static long bitmap_for_tiled(struct build *build, long tag, unsigned ch
 	return build->bitmap_count++;
 }
 
+/* (MCC's monochrome cube maps made 32-bit: h2/render-accuracy, the
+desktop's alone - the Vita and its null build as before;
+HALO_H2_MONOCHROME_CUBES_OLD=1 none, as before) */
+H2_ALIGN static boolean cube_monochrome_wanted(void)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return FALSE;
+#else
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_H2_MONOCHROME_CUBES_OLD") == NULL;
+	return wanted != 0;
+#endif
+}
+
+/* a cube map texel's bytes in textures.dat: DXT 0 (by blocks), else by
+its format - 32-bit 4, a8y8 2, a8/y8/ay8 1 */
+H2_ALIGN static unsigned long cube_texel_bytes(unsigned short format)
+{
+	return format >= 14 && format <= 16 ? 0 : format == 10 || format == 11 ? 4 : format == 3 ? 2 : 1;
+}
+
+/* one face level of a monochrome cube map as A8R8G8B8 (B, G, R, A in
+memory), as Direct3D samples them: a8 (0, 0, 0, a), y8 (y, y, y, 1), ay8
+(y, y, y, y), a8y8 (y, y, y, a - the y first, the a second) */
+H2_ALIGN static void cube_texel_expand(unsigned char *out, unsigned char const *in, unsigned long count, unsigned short format)
+{
+	unsigned long k;
+
+	for (k = 0; k < count; k++)
+	{
+		unsigned char y = format == 0 ? 0 : in[format == 3 ? 2 * k : k];
+		unsigned char a = format == 0 ? in[k] : format == 1 ? 255 : format == 2 ? in[k] : in[2 * k + 1];
+
+		out[4 * k + 0] = out[4 * k + 1] = out[4 * k + 2] = y;
+		out[4 * k + 3] = a;
+	}
+}
+
 /* a bitmap tag's first image as this builder takes it (b filled, no path):
 FALSE if there is none it draws */
 H2_ALIGN static boolean bitmap_describe(struct build *build, long tag, struct bitmap *b)
@@ -2703,9 +2744,14 @@ H2_ALIGN static boolean bitmap_describe(struct build *build, long tag, struct bi
 	b->reference = read32(image + IMAGE_REFERENCE(build));
 	b->size = read32(image + IMAGE_BYTES(build));
 	/* a 2D image whose pixels are there, in a format this engine draws */
-	/* (cube maps (type 2): MCC's, DXT1/3/5 or 32-bit, for environment maps) */
+	/* (cube maps (type 2): MCC's, DXT1/3/5 or 32-bit, for environment maps;
+	and the monochrome ones - a8, y8, ay8, a8y8 -, made 32-bit
+	(cube_texel_expand): Triplicate's cubemap_triplicate_metal is y8, its
+	walls' and ladder's reflection left out without it, 0.6-0.7x the tag
+	test - cube_monochrome_wanted) */
 	if (read16(image + 0xA) == 2 && h2_cache_is_mcc(build->cache) &&
-		(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 10 || b->format == 11))
+		(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 10 || b->format == 11 ||
+			(b->format <= 3 && cube_monochrome_wanted())))
 	{
 		b->type = 2;
 	}
@@ -2731,6 +2777,19 @@ H2_ALIGN static boolean bitmap_tag_is_cube(struct build *build, long tag)
 	return h2_cache_tag_get(build->cache, tag, &t) &&
 		h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) && count > 0 &&
 		(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))) != NULL && read16(image + 0xA) == 2;
+}
+
+/* whether a bitmap tag's first image is monochrome (a8, y8, ay8, a8y8) */
+H2_ALIGN static boolean bitmap_tag_monochrome(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+	unsigned char const *image;
+
+	return h2_cache_tag_get(build->cache, tag, &t) &&
+		h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) && count > 0 &&
+		(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))) != NULL && (unsigned short)read16(image + 0xC) <= 3;
 }
 
 /* the shader an H2 shader tag is (its index, whether drawn or not), NONE
@@ -5821,6 +5880,52 @@ H2_ALIGN static long shader_bump_make(struct build *build, struct shader const *
 	return bump_bitmap_make(build, s->material.bump_tag);
 }
 
+/* a level shader's flat bump map when its Halo 2 template draws without
+one (tex_env, tex_env_3_channel_illum; a shader whose bump_map is the
+template's default_vector): Halo 2's PC lightmap passes then take the
+normal as the constant (0, 0, 1) - lightmap_tex_env_no_bump's C0 =
+{128, 128, 255} - for the bumped lightmap (N.L - Lz = 0: the texel as it
+is), the lightmap specular (R from N.L, N.E) and the reflection. This
+engine's passes read the shader's bump map for all three; with none they
+read the default 2D texture (the lightmap pass's relief from it, no
+specular pass at all - rasterizer_environment_h2_specular_lightmap_draw
+- and the flat reflection type): Triplicate's matte_grey/metal_slats walls
+0.7x the tag test. One 4x4 (128, 128, 255) map for the level. The
+desktop's alone (the Vita and its null build as before);
+HALO_H2_FLAT_BUMP_OLD=1 none, as before */
+H2_ALIGN static long shader_flat_bump(struct build *build, struct shader const *s)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)build;
+	(void)s;
+	return NONE;
+#else
+	unsigned char *flat;
+	long made;
+	int texel;
+
+	if (s->alpha_tested || s->material.bump_tag != NONE || getenv("HALO_H2_FLAT_BUMP_OLD"))
+		return NONE;
+	if (build->flat_bump_plus1)
+		return build->flat_bump_plus1 - 1;
+	if ((flat = malloc(4 * 4 * 4)) == NULL)
+		return NONE;
+	for (texel = 0; texel < 16; texel++)
+	{
+		flat[4 * texel + 0] = 255;   /* B: z */
+		flat[4 * texel + 1] = 128;
+		flat[4 * texel + 2] = 128;
+		flat[4 * texel + 3] = 255;
+	}
+	made = bitmap_made(build, "h2\\bitmaps\\flat bump", 4, 4, 11, 0, 0, flat, 4 * 4 * 4);
+	if (made == NONE)
+		return NONE;
+	build->bitmaps[made].usage = 5;
+	build->flat_bump_plus1 = made + 1;
+	return made;
+#endif
+}
+
 H2_ALIGN static void shader_bumps_make(struct build *build)
 {
 	long i, made = 0;
@@ -5849,8 +5954,18 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 			made++;
 			continue;
 		}
-		if (!s->material.known || !s->in_bsp || s->group != 'senv' || (d = shader_bump_make(build, s)) == NONE)
+		if (!s->material.known || !s->in_bsp || s->group != 'senv')
+			continue;
+		if ((d = shader_bump_make(build, s)) == NONE)
 		{
+			/* (a Halo 2 shader without a bump map of its own - tex_env,
+			or its template's default_vector: Halo 2's flat normal) */
+			if ((d = shader_flat_bump(build, s)) != NONE)
+			{
+				s->bump_bitmap = d;
+				s->bump_scale = 1.0f;
+				made++;
+			}
 			continue;
 		}
 		s->bump_bitmap = d;
@@ -8970,8 +9085,15 @@ plasma_done:;
 					/* (a cube map only: the template's other maps - its bump map,
 					its active camouflage's - are not made, which took their
 					room in the cache file for nothing) */
+					/* (a monochrome cube - bitmap_describe - not for
+					tex_bump_env_fast_masked: its reflection Halo 2 masks by its
+					environment_mask - colour: the cube or the cube to the fourth,
+					alpha: the brightness -, which this engine's reflection pass
+					does not draw; unmasked, Cairo's panel_hab walls were red
+					sheets, 1.2x the tag test) */
 					if ((strstr(template_name, "env") || strstr(template_name, "\\prt_")) && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
-						bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+						bitmap_tag_is_cube(build, b) && !(strstr(template_name, "fast_masked") && bitmap_tag_monochrome(build, b)) &&
+						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
 					{
 						int c;
 
@@ -21560,22 +21682,25 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 	{
 		/* (an MCC cube: its levels largest first, each level the six
 		faces; this engine's: each face its levels, 128 bytes aligned) */
-		unsigned long level_bytes[16], face_bytes = 0, at, k;
+		unsigned long level_bytes[16], source_bytes[16], face_bytes = 0, at, k;
 		long levels = 0, f, l;
 		unsigned long lw = b->width, lh = b->height;
-		unsigned char *out;
+		unsigned char *out, *expanded = NULL;
 		boolean dxt = b->format >= 14 && b->format <= 16;
+		unsigned long texel = cube_texel_bytes(b->format);
 
 		at = 0;
 		while (levels < 16)
 		{
 			unsigned long bytes = b->format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 :
 				dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * 4;
+			unsigned long source = dxt ? bytes : lw * lh * texel;
 
-			if (at + 6 * bytes > got)
+			if (at + 6 * source > got)
 				break;
+			source_bytes[levels] = source;
 			level_bytes[levels++] = bytes;
-			at += 6 * bytes;
+			at += 6 * source;
 			face_bytes += bytes;
 			if (lw <= (dxt ? 4UL : 1UL) && lh <= (dxt ? 4UL : 1UL))
 				break;
@@ -21584,6 +21709,11 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 		}
 		face_bytes = (face_bytes + 0x7F) & ~0x7FUL;
 		out = levels ? calloc(6, face_bytes) : NULL;
+		if (out && !dxt && texel != 4 && (expanded = malloc((unsigned long)b->width * b->height * 4)) == NULL)
+		{
+			free(out);
+			out = NULL;
+		}
 		if (out)
 		{
 			for (f = 0; f < 6; f++)
@@ -21592,7 +21722,7 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 
 				for (l = 0; l < levels; l++)
 				{
-					unsigned long src = from + (unsigned long)f * level_bytes[l];
+					unsigned long src = from + (unsigned long)f * source_bytes[l];
 
 					if (dxt)
 						memcpy(out + to, p + src, level_bytes[l]);
@@ -21600,17 +21730,26 @@ H2_ALIGN static boolean bitmap_pixels_made(struct build *build, struct bitmap *b
 					{
 						unsigned long w2 = b->width >> l ? b->width >> l : 1, h2 = b->height >> l ? b->height >> l : 1;
 
-						swizzle_into(out + to, p + src, w2, h2, 4);
+						if (expanded)
+						{
+							cube_texel_expand(expanded, p + src, w2 * h2, b->format);
+							swizzle_into(out + to, expanded, w2, h2, 4);
+						}
+						else
+							swizzle_into(out + to, p + src, w2, h2, 4);
 					}
 					to += level_bytes[l];
-					from += 6 * level_bytes[l];
+					from += 6 * source_bytes[l];
 				}
 			}
+			free(expanded);
 			window_free(p, 0);
 			p = out;
 			got = 6 * face_bytes;
 			b->mipmaps = (unsigned short)(levels - 1);
 			b->ce_flags = dxt ? 0x83 : 0x89;
+			if (!dxt)
+				b->format = 11;
 		}
 		(void)k;
 	}
@@ -22146,16 +22285,17 @@ H2_ALIGN static boolean dat_any_predict(struct build *build, struct bitmap *b, u
 	if (c.type == 2)
 	{
 		unsigned long level_bytes, face_bytes = 0, at = 0, lw = c.width, lh = c.height;
+		unsigned long texel = cube_texel_bytes(c.format);
 		long levels = 0;
 
 		dxt = c.format >= 14 && c.format <= 16;
 		while (levels < 16)
 		{
 			level_bytes = c.format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 : dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * 4;
-			if (at + 6 * level_bytes > got)
+			if (at + 6 * (dxt ? level_bytes : lw * lh * texel) > got)
 				break;
 			levels++;
-			at += 6 * level_bytes;
+			at += 6 * (dxt ? level_bytes : lw * lh * texel);
 			face_bytes += level_bytes;
 			if (lw <= (dxt ? 4UL : 1UL) && lh <= (dxt ? 4UL : 1UL))
 				break;
@@ -22168,6 +22308,8 @@ H2_ALIGN static boolean dat_any_predict(struct build *build, struct bitmap *b, u
 		got = 6 * face_bytes;
 		c.mipmaps = (unsigned short)(levels - 1);
 		c.ce_flags = dxt ? 0x83 : 0x89;
+		if (!dxt)
+			c.format = 11;
 	}
 	else
 	{
