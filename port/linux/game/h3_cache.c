@@ -719,6 +719,27 @@ H3_ALIGN float h3_cache_readf(struct h3_cache *cache, unsigned long address)
 	return f;
 }
 
+/* a tag data reference at address (its size at 0, its pointer at 0xC): the
+size and the bytes' address; FALSE if they are not in the map */
+H3_ALIGN boolean h3_cache_data(struct h3_cache *cache, unsigned long address, unsigned long *size, unsigned long *bytes)
+{
+	unsigned char b[0x10];
+	unsigned long at;
+
+	*size = 0;
+	*bytes = 0;
+	if (!h3_cache_read(cache, address, sizeof(b), b))
+		return FALSE;
+	if (le32(b) == 0)
+		return TRUE;
+	at = address_of_pointer(cache, le32(b + 0xC));
+	if (at == 0xFFFFFFFFUL || le32(b) > 0x1000000 || le32(b) > cache->map.section_size[2] - at)
+		return FALSE;
+	*size = le32(b);
+	*bytes = at;
+	return TRUE;
+}
+
 H3_ALIGN boolean h3_cache_block(struct h3_cache *cache, unsigned long address, unsigned long element_size, long *count,
 	unsigned long *elements)
 {
