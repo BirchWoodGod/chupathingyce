@@ -302,6 +302,7 @@ struct shader
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
 	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
+	boolean glow_added;         /* (senv) its glow map an illum_templates entry's, neither pure nor three channels: Halo 2 adds it, unlit (h2_materials.h _h2_material_glow_added_bit) */
 	float cube_tint[2][3], illum_color[3];
 	/* (senv, its environment map) Halo 2's own tints and brightnesses apart -
 	[0] glancing, [1] facing: rgb, brightness - this engine's reflection pass
@@ -6745,6 +6746,26 @@ H2_ALIGN static long illum_template_find(char const *template_name)
 	return NONE;
 }
 
+/* an illum_templates entry's glow colour (its pixel constant, -1 white).
+(h2/render-accuracy) tex_illum_bloom's is its first: the template's PC
+pass, lightmap_tex_detail_illum_no_bump, takes $self_illum_color as T2's
+constant (line 38: T2 = C0 T2, SRCCOLOR = T2 + [R0 + D1]), and MCC's four
+constants for Triplicate's light_flourescent_white/_sepia are self_illum_
+color, specular_color, specular_glancing_color (bbbba8 and 555048 exactly
+the H2EK's 0.733/0.733/0.659 and 0.333/0.314/0.282) and the bloom (alpha
+1); the table's 1 drew the glow in the specular colour, the strip lights
+0.73x and greyer than the tag test's. The desktop's alone;
+HALO_H2_ILLUM_BLOOM_OLD=1 the second, as before, which the Vita and its
+null build keep */
+H2_ALIGN static signed char illum_template_colour(long entry)
+{
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	if (!strcmp(illum_templates[entry].name, "tex_illum_bloom") && !getenv("HALO_H2_ILLUM_BLOOM_OLD"))
+		return 0;
+#endif
+	return illum_templates[entry].colour;
+}
+
 /* a bitmap's copy times a colour (R G B), 32-bit, made once a bitmap and
 colour: an overlay's tint (decal_letters_red/_blue over decal_letters);
 NONE if it cannot be */
@@ -9012,7 +9033,7 @@ plasma_done:;
 					if (illum_entry != NONE && k == illum_templates[illum_entry].map && s->illum_bitmap == NONE &&
 						!getenv("HALO_H2_NO_ILLUM"))
 					{
-						signed char ci = illum_templates[illum_entry].colour;
+						signed char ci = illum_template_colour(illum_entry);
 						unsigned long colour = ci >= 0 && ci < colour_count ? colours[ci] : 0xFFFFFFUL;
 						int c;
 
@@ -9064,6 +9085,7 @@ plasma_done:;
 							s->illum_bitmap = made;
 							if (illum_templates[illum_entry].three)
 								s->illum_three_tag = b;
+							s->glow_added = !illum_templates[illum_entry].pure && !illum_templates[illum_entry].three;
 							for (c = 0; c < 3; c++)
 								s->illum_color[c] = illum_templates[illum_entry].three ? 1.0f : ((colour >> (16 - 8 * c)) & 255) / 255.0f;
 							h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
@@ -16878,6 +16900,72 @@ it a sprite). The structure BSPs place them: their runtime decals (0xF4,
 16 bytes each, this engine's layout) and each cluster's first and count
 (0x7C, 0x7E) - bsp_write (halo2-decomp unknown_23aa70.cpp: Halo 2 makes a
 cluster's when it comes into view, as structure_runtime_decals.c does) */
+/* (h2/render-accuracy) a scenario decal whose bitmap is a sprite group
+(its tag's type 3) sized as Halo 2 sizes a sprite decal (halo2-decomp
+unknown_17cb00.cpp 0x17cb00: the sprite's bitmap's width and height times
+radius / the decal's +0xA4 - its "maximum sprite extent", 16 in every MCC
+decal -, about its registration point); a 2D bitmap's is +-radius, as this
+engine's decals.c draws a decal whose bitmap has no sprites. This engine's
+scenario decal draws its bitmap's first image whole at +-radius: a sprite's
+of one sprite over the whole image (the blast scorches' default_scorch, 64
+pixels: 4 radii across in Halo 2) its radius made W / (2 extent) times
+Halo 2's, its height by the image's aspect (the preserve aspect flag, set
+where the image is not square) - the registration point taken as the
+image's middle (default_scorch's 0.5, 0.516: 1.6% of its height off).
+Cairo's large_scorch on q2_0's floor was 3 m across where Halo 2's is 6 m,
+mostly behind the camera; the tag test's dark wedge is its front. A sheet
+of several sprites (the blood splats) as before. The desktop's alone;
+HALO_H2_DECAL_SPRITE_SIZE_OLD=1 +-radius, as before, which the Vita and
+its null build keep */
+H2_ALIGN static void decal_sprite_size(struct build *build, struct decal_made *d, long bitmap_tag, float sprite_extent)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)build;
+	(void)d;
+	(void)bitmap_tag;
+	(void)sprite_extent;
+#else
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	unsigned char const *head, *sprite;
+	unsigned long sequences, sprites;
+	long sequence_count, sprite_count;
+	struct bitmap const *b = &build->bitmaps[d->bitmap];
+	float factor;
+
+	if (getenv("HALO_H2_DECAL_SPRITE_SIZE_OLD") || !(sprite_extent > 0.0f) || !h2_cache_tag_get(cache, bitmap_tag, &t) ||
+		!(head = h2_cache_at(cache, t.address, 2)) || read16(head) != 3 ||
+		!h2_cache_block(cache, t.address + 0x3C, 0x3C, &sequence_count, &sequences) || sequence_count != 1 ||
+		!h2_cache_block(cache, sequences + 0x34, 0x20, &sprite_count, &sprites) || sprite_count != 1 ||
+		!(sprite = h2_cache_at(cache, sprites, 0x20)) || read16(sprite) != 0 ||
+		readf(sprite + 8) != 0.0f || readf(sprite + 0xC) != 1.0f || readf(sprite + 0x10) != 0.0f || readf(sprite + 0x14) != 1.0f ||
+		(b->width != b->height && (d->flags & 0x100)) || !b->width || !b->height)
+	{
+		return;
+	}
+	/* (the image's full size: its first level's - a reduced level keeps the
+	proportion, Halo 2's width the tag's own) */
+	{
+		unsigned long images;
+		long image_count;
+		unsigned char const *image;
+		float width;
+
+		if (!h2_cache_block(cache, t.address + 0x44, IMAGE_SIZE(build), &image_count, &images) || image_count < 1 ||
+			!(image = h2_cache_at(cache, images, IMAGE_SIZE(build))) || !read16(image + 4))
+		{
+			return;
+		}
+		width = (float)(unsigned short)read16(image + 4);
+		factor = width / (2.0f * sprite_extent);
+	}
+	d->radius[0] *= factor;
+	d->radius[1] *= factor;
+	if (b->width != b->height)
+		d->flags |= 0x100;
+#endif
+}
+
 /* one of the scenario's decal tags made this engine's (build->decals'
 index, NONE if it cannot be), its "next decal in chain" (0x08) made after it
 and named: Halo 2 places the whole chain (halo2-decomp unknown_17d9a0.cpp
@@ -16935,11 +17023,17 @@ H2_ALIGN static short decals_gather_one(struct build *build, long tag, int depth
 	d->lifetime[1] = readf(h + 0x38);
 	d->decay[0] = readf(h + 0x3C);
 	d->decay[1] = readf(h + 0x40);
+	decal_sprite_size(build, d, bitmap_tag, readf(h + 0xA4));
 	if (getenv("HALO_H2_DEBUG"))
-		fprintf(stderr, "h2 level: decal %s: flags %x type %d layer %d radius %.3f..%.3f overlap %d x %.2f, %s %dx%d format %d\n",
+	{
+		struct h2_cache_tag bt;
+		unsigned char const *bh = h2_cache_tag_get(cache, bitmap_tag, &bt) ? h2_cache_at(cache, bt.address, 4) : NULL;
+
+		fprintf(stderr, "h2 level: decal %s: flags %x type %d layer %d radius %.3f..%.3f overlap %d x %.2f, %s %dx%d format %d, bitmap type %d, sprite extent %.2f\n",
 			h2_cache_tag_name(cache, tag), d->flags, d->type, d->layer, d->radius[0], d->radius[1], d->overlap_limit, d->overlap_scale,
 			build->bitmaps[bitmap].path, build->bitmaps[bitmap].width, build->bitmaps[bitmap].height,
-			build->bitmaps[bitmap].format);
+			build->bitmaps[bitmap].format, bh ? (int)read16(bh) : -1, readf(h + 0xA4));
+	}
 	/* (its chain: made after it - build->decals may move) */
 	chain = h2_cache_reference(cache, t.address + 0x08);
 	if (chain != NONE && chain != tag)
@@ -27445,7 +27539,19 @@ H2_ALIGN static boolean level_make(
 				}
 				/* (Halo 2's material: blended details, bump scales, the
 				extension the renderer reads - h2_materials.h) */
-				h2_material_shader_write(region_at(&tags, root), &sh->material, sh->bump_bitmap != NONE);
+				{
+					/* (its glow added after the texture pass, unlit, as
+					Halo 2's self-illumination passes add it - not where its
+					base map is the glow itself, a plasma's or three
+					channels') */
+					struct h2_material material = sh->material;
+
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+					material.glow_added = sh->glow_added && sh->illum_bitmap != NONE && sh->bitmap != sh->illum_bitmap &&
+						sh->plasma_illum_bitmap == NONE && sh->illum_three_tag == NONE;
+#endif
+					h2_material_shader_write(region_at(&tags, root), &material, sh->bump_bitmap != NONE);
+				}
 			}
 			if (build->shaders[i].alpha_tested)
 				write16(region_at(&tags, root + 0x28), 1);

@@ -2381,6 +2381,27 @@ void decals_reconnect_to_structure_bsp(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (h2/render-accuracy) whether a permanent decal is left out of the light
+where it is (decal_new_from_collision): a converted Halo 2 level's decal
+that is not one of its lit alpha-blends (h2_level.c marks those with the
+shader flags' top bit, DECAL_SHADER_H2_LIT_BIT) - the desktop's alone;
+HALO_H2_DECAL_LIGHT_ALL=1, the Vita and its null build: none left out */
+static boolean decal_permanent_light_skips(struct decal_definition const *definition)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)definition;
+	return FALSE;
+#else
+	static int light_all = -1;
+
+	if (light_all < 0)
+		light_all = getenv("HALO_H2_DECAL_LIGHT_ALL") && atoi(getenv("HALO_H2_DECAL_LIGHT_ALL"));
+	return !light_all && decals_h2_rules && !TEST_FLAG(definition->shader.flags, 15);
+#endif
+}
+#endif
+
 void decal_new_from_collision(
 	long decal_definition_index,
 	struct collision_result const *collision,
@@ -3179,7 +3200,21 @@ void decal_new_from_collision(
 #ifdef HALO_LINUX
 								/* (port) a converted Halo 2 level's own decal in
 								the light where it is (structure_runtime_decals.c) */
-								if (permanent && decal_permanent_light)
+								/* (h2/render-accuracy) only a lit one: Halo 2
+								samples the light for its two lit alpha-blend
+								layers alone (halo2-decomp unknown_180d80.cpp
+								0x180d80: function_d47d0 when the decal's layer,
+								tag +4, is 0 or 1); its double multiply,
+								multiply, max and add decals keep their colour
+								bounds as they are. Darkened by the light, a
+								double multiply's colour pulled its texture to
+								the neutral grey (rasterizer_xbox_decals.c's
+								combiner: lerp(0.5, map, colour)) - Cairo's
+								large_scorch on q2_0's floor drew nothing.
+								The desktop's alone; HALO_H2_DECAL_LIGHT_ALL=1
+								every permanent decal lit, as before, which the
+								Vita and its null build keep */
+								if (permanent && decal_permanent_light && !decal_permanent_light_skips(definition))
 								{
 									color.red *= decal_permanent_light->red;
 									color.green *= decal_permanent_light->green;
