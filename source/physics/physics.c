@@ -1745,7 +1745,7 @@ void physics_update_new(
 				{
 #ifdef HALO_LINUX
 					/* port: (a Halo 2 vehicle's collision damage: the velocity it loses into the surface) */
-					h2_collision_damage_sweep(instance->object_index, worst_collision.object_index, (t - 1.0f)*normal_dot_velocity,
+					h2_collision_damage_sweep(instance->object_index, worst_collision.type == _collision_result_object ? worst_collision.object_index : NONE, (t - 1.0f)*normal_dot_velocity,
 						&worst_collision.point, &worst_collision.plane.n);
 #endif
 					PHYSICS_POINT_FROM_LINE3D(
@@ -2672,7 +2672,7 @@ void physics_hull_move(
 
 			if (normal_dot_velocity < 0.0f)
 			{
-				h2_collision_damage_sweep(object_index, worst.object_index, (t - 1.0f) * normal_dot_velocity, &worst.point, &worst.plane.n);
+				h2_collision_damage_sweep(object_index, worst.type == _collision_result_object ? worst.object_index : NONE, (t - 1.0f) * normal_dot_velocity, &worst.point, &worst.plane.n);
 				PHYSICS_POINT_FROM_LINE3D(velocity, &worst.plane.n, (t - 1.0f) * normal_dot_velocity, velocity);
 			}
 			position.x = object->object.position.x + (position.x - object->object.position.x) * t;

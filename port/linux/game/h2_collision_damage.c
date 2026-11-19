@@ -117,6 +117,8 @@ struct h2cd_body
 	long other;
 	unsigned long grounded_last, grounded_now; /* the hull points on the ground last tick, this tick */
 	unsigned long hull_mask;    /* its hull's mass points (h2_collision_damage_hull) */
+	long crash_tick;            /* the tick of its crash's first damage (NONE: none), and the scales the crash dealt by each rule */
+	real crash_scale[2];
 	struct
 	{
 		long other, tick;
@@ -171,6 +173,7 @@ static struct h2cd_body *h2cd_body_get(long object_index, boolean create)
 	h2cd_bodies[free_slot].object_index = object_index;
 	h2cd_bodies[free_slot].tick = tick;
 	h2cd_bodies[free_slot].other = NONE;
+	h2cd_bodies[free_slot].crash_tick = NONE;
 	for (i = 0; i < H2CD_MAXIMUM_PAIRS; i++)
 	{
 		h2cd_bodies[free_slot].pairs[i].other = NONE;
@@ -412,9 +415,52 @@ static void h2cd_damage(long vehicle_index, long responsible_index, real scale, 
 	if (!(normalize3d(&damage.direction) > 0.0f))
 		set_real_vector3d(&damage.direction, 0.0f, 0.0f, -1.0f);
 	if (h2cd_log())
-		platform_log("h2 damage: %08lx hit by %s: impulse %.2f wu/s, scale %.3f, owner %08lx",
-			(unsigned long)vehicle_index, why, (double)impulse, (double)scale, (unsigned long)responsible_index);
+		platform_log("h2 damage: %08lx hit by %s at tick %ld: impulse %.2f wu/s, scale %.3f, owner %08lx",
+			(unsigned long)vehicle_index, why, (long)game_time_get(), (double)impulse, (double)scale, (unsigned long)responsible_index);
 	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
+}
+
+/* one crash, one blow: the scale a rule's damage is dealt with this tick -
+the rule's whole scale for a crash's first damage, else only what it is over
+the largest the same crash already dealt (0: none). Halo 2's Havok body
+resolves a crash's contacts in the step it meets the surface - one
+damaging tick a crash (the H2EK tag test, debug_damage: a Ghost driven into
+the wall by Zanzibar's gate at 12-20 wu/s, every angle, takes exactly one
+'collision' hit) -; this engine's hull is the stand-in's mass points on
+penalty springs, which stop the same crash over two to four ticks as its
+points meet the surfaces one after another (each tick its own blow by the
+decomp's rule: two to three hits, together up to 2.5x Halo 2's). A crash is
+the ticks within 0.35 s of its first damage (the window Halo 2 keeps a
+body's recent impulse for, unknown_1d96d0.cpp function_1d96d4: 0.35 x the
+ticks a second). HALO_H2_CRASH_EACH_TICK=1: every tick its whole blow
+(before) */
+static real h2cd_crash_scale(struct h2cd_body *body, int rule, real scale)
+{
+	static int each_tick = -1;
+	long tick = game_time_get();
+
+	if (each_tick < 0)
+		each_tick = getenv("HALO_H2_CRASH_EACH_TICK") && atoi(getenv("HALO_H2_CRASH_EACH_TICK")) ? 1 : 0;
+	if (each_tick || scale <= 0.0f)
+		return scale;
+	if (body->crash_tick == NONE || tick < body->crash_tick || tick - body->crash_tick > (long)((real)TICKS_PER_SECOND * 0.35f))
+	{
+		body->crash_tick = tick;
+		body->crash_scale[0] = body->crash_scale[1] = 0.0f;
+	}
+	if (scale <= body->crash_scale[rule])
+	{
+		if (h2cd_log())
+			platform_log("h2 damage: %08lx's crash (tick %ld) goes on at tick %ld: scale %.3f, %.3f already dealt", (unsigned long)body->object_index,
+				body->crash_tick, tick, (double)scale, (double)body->crash_scale[rule]);
+		return 0.0f;
+	}
+	{
+		real dealt = scale - body->crash_scale[rule];
+
+		body->crash_scale[rule] = scale;
+		return dealt;
+	}
 }
 
 void h2_collision_damage_tick(long vehicle_index, float const collision[9], real speed_before)
@@ -463,7 +509,7 @@ void h2_collision_damage_tick(long vehicle_index, float const collision[9], real
 				scale = PIN(scale, collision[3], collision[4]);
 				owner = h2cd_responsible(other);
 				hit_by_other = TRUE;
-				h2cd_damage(vehicle_index, owner, scale, "another body", force);
+				h2cd_damage(vehicle_index, owner, h2cd_crash_scale(body, 0, scale), "another body", force);
 			}
 		}
 	}
@@ -474,6 +520,6 @@ void h2_collision_damage_tick(long vehicle_index, float const collision[9], real
 		real scale = (collision_speed - collision[5]) * (collision[8] - collision[7]) / (collision[6] - collision[5]) + collision[7];
 
 		scale = PIN(scale, collision[7], collision[8]);
-		h2cd_damage(vehicle_index, hit_by_other ? owner : h2cd_responsible(vehicle_index), scale, "its own speed", collision_speed);
+		h2cd_damage(vehicle_index, hit_by_other ? owner : h2cd_responsible(vehicle_index), h2cd_crash_scale(body, 1, scale), "its own speed", collision_speed);
 	}
 }
