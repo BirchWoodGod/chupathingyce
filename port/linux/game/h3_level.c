@@ -491,6 +491,8 @@ struct build
 	boolean exposure_set;        /* HALO_H3_LIGHTMAP_SCALE given: no auto exposure */
 	float exposure;              /* the level's (lightprobe_bake) */
 	struct atmosphere atmosphere_level, atmosphere_sky;
+	double sky_extinction_sum;   /* (sky_add, h3/pc-acc) the sky setting's extinction to the sky model's vertices, rgb's mean, summed */
+	long sky_extinction_count;
 	float view_point[3];         /* (the atmosphere's) the level's middle */
 	float sky_dome_albedo[3];    /* (the sky dome's render method's albedo colour: what the atmosphere's extinction shows of space) */
 	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
@@ -5945,6 +5947,132 @@ H3_ALIGN static void sky_atmosphere_color(struct build *build, float elevation, 
 	}
 }
 
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+/* (h3/pc-acc, the desktop) the level's atmosphere (its first setting, the
+one Halo 3 draws the level's surfaces through - atmosphere.fx's
+compute_scattering, atmosphere_scatter) as this engine's sky's outdoor fog,
+the one a CE sky gives every cluster that shows it: a linear ramp of
+density from start to opaque distance up to a most, toward one colour
+(render_sky.c / the rasterizer's per-vertex fog). Halo 3's
+scene * extinction + inscatter seen level from the level's middle, around
+the compass: the fog's share 1 - extinction (its rgb's mean), the colour
+the inscatter over that share - Halo 3's sun-lit haze - at the level's
+exposure, as drawn (sky_atmosphere_color's rule); the most the share at the
+setting's maximum thickness (at most 1), the ramp through the share's half
+way point (twice its distance: the ramp's half there too). Under Halo 3's
+height falloff the fog of a level view is its view height's: the view
+point's. fog: colour, most, start, opaque distance. FALSE: no atmosphere,
+or HALO_H3_FOG=0 (the level unfogged, as before h3/pc-acc) */
+H3_ALIGN static boolean atmosphere_fog(struct build *build, float fog[6])
+{
+	struct atmosphere const *a = &build->atmosphere_level;
+	float far_distance = a->maximum_thickness > 1.0f ? a->maximum_thickness : 2048.0f;
+	float most = 0.0f, half = 0.0f, colour[3] = { 0.0f, 0.0f, 0.0f };
+	double inscatter_sum[3] = { 0.0, 0.0, 0.0 }, share_sum = 0.0;
+	char const *env = getenv("HALO_H3_FOG");
+	int step, k;
+
+	if (!a->on || (env && atoi(env) == 0))
+		return FALSE;
+	/* (the share at a distance, around the compass; the colour from the
+	far distance's light) */
+	for (step = 0; step <= 64; step++)
+	{
+		float distance = far_distance * (float)step / 64.0f;
+		double share = 0.0;
+		int azimuth;
+
+		for (azimuth = 0; azimuth < 16; azimuth++)
+		{
+			float angle = azimuth * 3.1415926535f / 8.0f, scene[3], extinction[3], inscatter[3];
+
+			scene[0] = build->view_point[0] + distance * cosf(angle);
+			scene[1] = build->view_point[1] + distance * sinf(angle);
+			scene[2] = build->view_point[2];
+			atmosphere_scatter(a, build->view_point, scene, extinction, inscatter);
+			share += (3.0 - extinction[0] - extinction[1] - extinction[2]) / 3.0 / 16.0;
+			if (step == 64)
+			{
+				for (k = 0; k < 3; k++)
+					inscatter_sum[k] += inscatter[k] / 16.0;
+				share_sum += (3.0 - extinction[0] - extinction[1] - extinction[2]) / 3.0 / 16.0;
+			}
+		}
+		if (step == 64)
+			most = (float)share;
+	}
+	if (most <= 0.001f || share_sum <= 0.0)
+		return FALSE;
+	if (most > 1.0f)
+		most = 1.0f;
+	/* (the half way point: the distance whose share is half the most,
+	halved down to a hundredth of a unit - the share grows with distance) */
+	{
+		float low = 0.0f, high = far_distance;
+		int round;
+
+		for (round = 0; round < 40 && high - low > 0.01f; round++)
+		{
+			float distance = 0.5f * (low + high), scene[3], extinction[3], inscatter[3];
+
+			scene[0] = build->view_point[0] + distance;
+			scene[1] = build->view_point[1];
+			scene[2] = build->view_point[2];
+			atmosphere_scatter(a, build->view_point, scene, extinction, inscatter);
+			if ((3.0f - extinction[0] - extinction[1] - extinction[2]) / 3.0f >= 0.5f * most)
+				high = distance;
+			else
+				low = distance;
+		}
+		half = high;
+	}
+	if (half <= 0.0f)
+		half = far_distance * 0.5f;
+	for (k = 0; k < 3; k++)
+	{
+		float v = sqrtf((float)(inscatter_sum[k] / share_sum) * (build->exposure > 0.0f ? build->exposure : 1.0f));
+
+		colour[k] = v > 1.0f ? 1.0f : v;
+	}
+	fog[0] = colour[0];
+	fog[1] = colour[1];
+	fog[2] = colour[2];
+	fog[3] = most * env_float("HALO_H3_FOG_DENSITY", 1.0f);
+	if (fog[3] > 1.0f)
+		fog[3] = 1.0f;
+	/* (Halo 3's distance bias: a negative one leaves the first units clear -
+	the ramp starts there) */
+	fog[4] = a->distance_bias < 0.0f ? -a->distance_bias : 0.0f;
+	if (fog[4] > half)
+		fog[4] = 0.0f;
+	fog[5] = fog[4] + 2.0f * (half - fog[4]) * env_float("HALO_H3_FOG_DISTANCE", 1.0f);
+	platform_log("h3 level: fog from the atmosphere %s: colour %.3f %.3f %.3f, most %.2f, %.1f to %.1f (share half at %.1f; sea level %.1f, bias %.1f, thickness %.1f, the view at %.1f %.1f %.1f)",
+		a->name, fog[0], fog[1], fog[2], fog[3], fog[4], fog[5], half, a->sea_level, a->distance_bias, a->maximum_thickness, build->view_point[0], build->view_point[1], build->view_point[2]);
+	return TRUE;
+}
+
+/* (h3/pc-acc, the desktop) whether Halo 3 draws the level's sky as its
+atmosphere's inscatter alone: the sky setting's extinction to the sky
+model's vertices (sky_add: Halo 3 scatters to each sky vertex, as the
+haze of the sky's maps does here), their mean, under HALO_H3_FOG_SKY_LEFT
+(0.3) - Guardian's forest haze - its sky model's colours hardly show; this
+engine's sky then draws no model, and the frame's clear colour, the fog's
+(rasterizer_xbox.c), stands in for the inscatter. HALO_H3_FOG_SKY=0: the
+model drawn as before */
+H3_ALIGN static boolean atmosphere_sky_hidden(struct build *build)
+{
+	char const *env = getenv("HALO_H3_FOG_SKY");
+	float mean;
+
+	if (!build->atmosphere_sky.on || build->sky_extinction_count <= 0 || (env && atoi(env) == 0))
+		return FALSE;
+	mean = (float)(build->sky_extinction_sum / build->sky_extinction_count);
+	platform_log("h3 level: the sky model's vertices keep %.3f of their colour through the sky's atmosphere (%ld vertices)", mean,
+		build->sky_extinction_count);
+	return mean < env_float("HALO_H3_FOG_SKY_LEFT", 0.3f);
+}
+#endif
+
 /* the sky's maps held for their haze (bitmap_got) written: each texel's
 light (its drawn colour squared) times its sky vertices' mean extinction
 plus their mean inscatter at the level's exposure - Halo 3's
@@ -8318,6 +8446,20 @@ H3_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 
 		if (!section_read(build, &build->sky_geometry, i, &s))
 			continue;
+		/* (h3/pc-acc: how much of the sky model Halo 3's sky atmosphere
+		lets through, its vertices' mean - atmosphere_sky_hidden) */
+		{
+			long v;
+
+			for (v = 0; v < s.vertex_count && build->atmosphere_sky.on; v++)
+			{
+				float extinction[3], inscatter[3];
+
+				atmosphere_scatter(&build->atmosphere_sky, build->view_point, s.positions + 3 * v, extinction, inscatter);
+				build->sky_extinction_sum += (extinction[0] + extinction[1] + extinction[2]) / 3.0;
+				build->sky_extinction_count++;
+			}
+		}
 		if (getenv("HALO_H3_DEBUG"))
 			fprintf(stderr, "h3 level: sky mesh %ld: %ld vertices, %ld indices, %ld parts, material %d\n", i, s.vertex_count,
 				s.index_count, s.part_count, s.part_count ? s.parts[0].material : -1);
@@ -11315,8 +11457,35 @@ H3_ALIGN static boolean level_make(
 			unsigned long root = region_alloc(&tags, 0xD0);
 			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
 
+			boolean sky_model = TRUE;
+
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * sky_index + 20), tags.link + root);
-			region_reference(&tags, root, 'mode', tag_id(layout.model_first + build->sky_model_index));
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (h3/pc-acc: the level's atmosphere as its outdoor fog,
+			atmosphere_fog - HALO_H3_FOG=0 none, as before -; a sky Halo 3
+			draws as the haze alone, no model: atmosphere_sky_hidden) */
+			{
+				float fog[6];
+
+				if (!tags.b.failed && atmosphere_fog(build, fog))
+				{
+					unsigned char *o = region_at(&tags, root);
+					int c;
+
+					for (c = 0; c < 3; c++)
+						writef(o + 0x58 + 4 * c, fog[c]);
+					writef(o + 0x6C, fog[3]);
+					writef(o + 0x70, fog[4]);
+					writef(o + 0x74, fog[5]);
+					if (fog[3] >= 0.99f && atmosphere_sky_hidden(build))
+					{
+						sky_model = FALSE;
+						platform_log("h3 level: the sky drawn as its atmosphere's haze alone (its model's colours under it): no sky model");
+					}
+				}
+			}
+#endif
+			region_reference(&tags, root, 'mode', sky_model ? tag_id(layout.model_first + build->sky_model_index) : 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
 			if (!tags.b.failed)
