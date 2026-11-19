@@ -10688,7 +10688,57 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 	long i;
 
 	if (!ng->multiplayer)
-		return;
+	{
+		/* a campaign level's weapons and equipment: scenario placements of
+		their own kind (0x270, 0x5C each, palette 0x27C; 0x258, 0x28 each,
+		palette 0x264), there when the level starts */
+		int kind;
+
+		for (kind = 0; kind < 2 && !tags->b.failed; kind++)
+		{
+			unsigned long group = kind ? 'eqip' : 'weap', size = kind ? 0x28 : 0x5C;
+			long slot[NETGAME_MAXIMUM_KEYS], slots = 0, placed = 0, done = 0;
+			unsigned long out;
+
+			for (i = 0; i < ng->key_count; i++)
+				slot[i] = NONE;
+			for (i = 0; i < ng->item_count; i++)
+			{
+				long key = ng->items[i].key;
+
+				if (ng->keys[key].group != group)
+					continue;
+				if (slot[key] == NONE)
+					slot[key] = slots++;
+				placed++;
+			}
+			if (!placed)
+				continue;
+			palette = region_block(tags, scenario_root + (kind ? 0x264 : 0x27C), slots, 48);
+			for (i = 0; i < ng->key_count && !tags->b.failed; i++)
+			{
+				if (slot[i] != NONE)
+					region_reference(tags, palette + 48 * slot[i], group, netgame_key_id(tags, ng, i, instances, sandbox_first));
+			}
+			out = region_block(tags, scenario_root + (kind ? 0x258 : 0x270), placed, size);
+			for (i = 0; i < ng->item_count && !tags->b.failed; i++)
+			{
+				unsigned char *o;
+
+				if (ng->keys[ng->items[i].key].group != group)
+					continue;
+				o = region_at(tags, out + size * done++);
+				write16(o, (short)slot[ng->items[i].key]);
+				write16(o + 2, -1);
+				write16(o + 6, -1);
+				memcpy(o + 8, ng->items[i].position, 12);
+				writef(o + 0x14, ng->items[i].yaw);
+				o[0x24] = 0xFF;
+			}
+		}
+	}
+	else
+	{
 	write16(region_at(tags, scenario_root + 0x3C), 1);
 	starts = region_block(tags, scenario_root + 0x354, ng->start_count, 52);
 	for (i = 0; i < ng->start_count && !tags->b.failed; i++)
@@ -10726,6 +10776,7 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 					region_reference(tags, starting + 0x3C + 16 * n++, 'itmc', tag_id(itmc_first + ng->itmc[ng->start_key[k]]));
 			}
 		}
+	}
 	}
 	palette = region_block(tags, scenario_root + 0x24C, ng->vehicle_kinds, 48);
 	for (i = 0; i < ng->key_count && !tags->b.failed; i++)
@@ -11048,12 +11099,82 @@ H3_ALIGN static boolean level_make(
 			build_fail(build, "it has no structure BSP, lightmap or scenario");
 			goto done;
 		}
+		h3_cache_tag_get(build->cache, scenario, &t);
+		build->scenario = t.address;
+		/* a campaign level's structure BSP: the one the Chief's first
+		starting location is in (its world bounds hold it; the smallest
+		such), with the lightmap BSP of its place in the map's order - the
+		map's first when none holds it, as a multiplayer level's one is.
+		HALO_H3_BSP=n: the map's nth */
+		{
+			long start_count = 0, i, n = 0, best = NONE, wanted = getenv("HALO_H3_BSP") ? atol(getenv("HALO_H3_BSP")) : NONE;
+			unsigned long starts = 0;
+			float p[3], best_volume = 0.0f;
+			boolean have = FALSE;
+
+			if (h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &starts))
+			{
+				for (i = 0; i < start_count && !have; i++)
+				{
+					unsigned char e[0x18];
+
+					if (h3_cache_read(build->cache, starts + 0x18 * i, sizeof(e), e) && read16(e + 0x16) == 0)
+					{
+						memcpy(p, e, 12);
+						have = TRUE;
+					}
+				}
+			}
+			for (i = 0; (have || wanted != NONE) && i < h3_cache_tag_count(build->cache); i++)
+			{
+				struct h3_cache_tag s;
+				unsigned char const *b;
+
+				if (!h3_cache_tag_get(build->cache, i, &s) || s.group_tag != 'sbsp')
+					continue;
+				b = h3_cache_at(build->cache, s.address + H3_SBSP_WORLD_BOUNDS, 24);
+				if (n == wanted)
+				{
+					best = n;
+					sbsp = i;
+					break;
+				}
+				if (b && wanted == NONE && p[0] >= readf(b) && p[0] <= readf(b + 4) && p[1] >= readf(b + 8) && p[1] <= readf(b + 12) &&
+					p[2] >= readf(b + 16) && p[2] <= readf(b + 20))
+				{
+					float volume = (readf(b + 4) - readf(b)) * (readf(b + 12) - readf(b + 8)) * (readf(b + 20) - readf(b + 16));
+
+					if (best == NONE || volume < best_volume)
+					{
+						best = n;
+						best_volume = volume;
+						sbsp = i;
+					}
+				}
+				n++;
+			}
+			if (best > 0)
+			{
+				for (i = n = 0; i < h3_cache_tag_count(build->cache); i++)
+				{
+					struct h3_cache_tag s;
+
+					if (!h3_cache_tag_get(build->cache, i, &s) || s.group_tag != 'Lbsp')
+						continue;
+					if (n++ == best)
+					{
+						lbsp = i;
+						break;
+					}
+				}
+				platform_log("h3 level: structure BSP %ld (%s; lightmap %s): the player's start %.1f %.1f %.1f is in it", best,
+					h3_cache_tag_name(build->cache, sbsp), h3_cache_tag_name(build->cache, lbsp), p[0], p[1], p[2]);
+			}
+		}
 		h3_cache_tag_get(build->cache, sbsp, &t);
 		build->sbsp = t.address;
 		h3_cache_tag_get(build->cache, lbsp, &t);
 		build->lbsp = t.address;
-		h3_cache_tag_get(build->cache, scenario, &t);
-		build->scenario = t.address;
 	}
 
 	/* the player's things */
@@ -11414,37 +11535,134 @@ H3_ALIGN static boolean level_make(
 
 				region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
 			}
-			/* (Halo 3's player starting locations: 0x18 each, position and facing) */
+			/* Halo 3's player starting locations (0x24C; 0x18 each: position,
+			facing, pitch, and at 0x16 the campaign player it is for - 0 the
+			Chief, the rest the cooperative players'): a campaign level's are
+			the Chief's (all of them if none says so); a multiplayer level's
+			are its spawn markers (netgame_write) */
 			h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &h3_starts);
 			if (start_count > 64)
 				start_count = 64;
-			starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
-			for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
 			{
-				unsigned char *o = region_at(&tags, starts + 52 * count);
+				unsigned char h[64][0x18];
+				long kept = 0, chiefs = 0;
 
-				if (start_count)
-					h3_cache_read(build->cache, h3_starts + 0x18 * count, 16, o);
-				else
-					writef(o + 8, 1.0f);
+				for (count = 0; count < start_count; count++)
+				{
+					if (h3_cache_read(build->cache, h3_starts + 0x18 * count, 0x18, h[kept]))
+					{
+						if (read16(h[kept] + 0x16) == 0)
+							chiefs++;
+						kept++;
+					}
+				}
+				if (chiefs && !getenv("HALO_H3_ALL_STARTS"))
+				{
+					long n = 0;
+
+					for (count = 0; count < kept; count++)
+					{
+						if (read16(h[count] + 0x16) == 0)
+							memmove(h[n++], h[count], 0x18);
+					}
+					kept = n;
+				}
+				start_count = kept;
+				starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
+				for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
+				{
+					unsigned char *o = region_at(&tags, starts + 52 * count);
+
+					if (start_count)
+					{
+						memcpy(o, h[count], 16);
+						if (!ng->multiplayer)
+							platform_log("h3 level: player start %ld at %.2f %.2f %.2f facing %.1f", count, readf(o), readf(o + 4),
+								readf(o + 8), readf(o + 12) * 57.29578f);
+					}
+					else
+						writef(o + 8, 1.0f);
+				}
 			}
-			profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
-			if (!tags.b.failed)
+			/* a campaign level's starting profiles: Halo 3's (0x240, 0x58
+			each, this engine's own layout through the grenades: name,
+			starting health and shield damage at 0x20, primary weapon at 0x28
+			and its rounds loaded and total at 0x38, the secondary's at 0x3C
+			and 0x4C, frag and plasma grenades at 0x50), in its order - the
+			player spawns with the first. Their weapons are the sandbox's
+			Halo 3 ones (the kit's stand-in where one is not made) */
 			{
-				unsigned char *o = region_at(&tags, profiles);
+				long profile_count = 0, done = 0;
+				unsigned long h3_profiles = 0;
 
-				memcpy(o, "h3_start", 9);
-				writef(o + 0x20, 1.0f);
-				writef(o + 0x24, 1.0f);
-				region_reference(&tags, profiles + 0x28, 'weap', ar != NONE ? read32(region_at(&tags, instances + 32 * ar + 12)) : 0xFFFFFFFFUL);
-				o = region_at(&tags, profiles);
-				write16(o + 0x38, 60);
-				write16(o + 0x3A, 240);
-				region_reference(&tags, profiles + 0x3C, 'weap', pistol != NONE ? read32(region_at(&tags, instances + 32 * pistol + 12)) : 0xFFFFFFFFUL);
-				o = region_at(&tags, profiles);
-				write16(o + 0x4C, 12);
-				write16(o + 0x4E, 48);
-				o[0x50] = 2;
+				if (!ng->multiplayer && !getenv("HALO_H3_NO_PROFILES"))
+					h3_cache_block(build->cache, build->scenario + 0x240, 0x58, &profile_count, &h3_profiles);
+				if (profile_count > 32)
+					profile_count = 32;
+				profiles = region_block(&tags, scenario_root + 0x348, profile_count > 0 ? profile_count : 1, 104);
+				for (count = 0; count < profile_count && !tags.b.failed; count++)
+				{
+					unsigned char h[0x58];
+					unsigned long weapon[2];
+					int k;
+
+					if (!h3_cache_read(build->cache, h3_profiles + 0x58 * count, sizeof(h), h))
+						break;
+					for (k = 0; k < 2; k++)
+					{
+						char const *path = h3_cache_tag_name(build->cache, h3_cache_reference(build->cache,
+							h3_profiles + 0x58 * count + (k ? 0x3C : 0x28)));
+						long made = path ? h3_sandbox_weapon(sandbox, path) : NONE;
+						long stand_in = path ? h3_stand_in(path) : NONE;
+						unsigned long field = profiles + 104 * count + (k ? 0x3C : 0x28);
+						short loaded = (short)read16(h + (k ? 0x4C : 0x38)), total = (short)read16(h + (k ? 0x4E : 0x3A));
+
+						weapon[k] = 0xFFFFFFFFUL;
+						if (made != NONE)
+							weapon[k] = tag_id(sandbox_first + made);
+						else if (stand_in != NONE && h3_stand_ins[stand_in].group == 'weap' && ng->kit[stand_in] != NONE)
+							weapon[k] = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[stand_in] + 12));
+						region_reference(&tags, field, 'weap', weapon[k]);
+						/* (Halo 3's rounds total counts the loaded ones too, as
+						Halo 2's does; this engine's profile's is the rest) */
+						write16(region_at(&tags, field + 0x10), weapon[k] != 0xFFFFFFFFUL ? loaded : 0);
+						write16(region_at(&tags, field + 0x12), weapon[k] != 0xFFFFFFFFUL && total > loaded ? total - loaded : 0);
+						if (count == 0)
+							platform_log("h3 level: starting profile '%.31s' weapon %d: %s (%s), %d loaded of %d", (char const *)h, k,
+								path ? path : "none", made != NONE ? "Halo 3's" : weapon[k] != 0xFFFFFFFFUL ? "the kit's STAND-IN" : "none",
+								loaded, total);
+					}
+					{
+						unsigned char *o = region_at(&tags, profiles + 104 * count);
+
+						memcpy(o, h, 31);
+						o[31] = 0;
+						/* (this engine's modifiers are added to a unit's emptied
+						vitality: full less Halo 3's damage) */
+						writef(o + 0x20, 1.0f - readf(h + 0x20));
+						writef(o + 0x24, 1.0f - readf(h + 0x24));
+						o[0x50] = h[0x50];
+						o[0x51] = h[0x51];
+					}
+					done++;
+				}
+				if (!tags.b.failed && !done)
+				{
+					unsigned char *o = region_at(&tags, profiles);
+
+					memcpy(o, "h3_start", 9);
+					writef(o + 0x20, 1.0f);
+					writef(o + 0x24, 1.0f);
+					region_reference(&tags, profiles + 0x28, 'weap', ar != NONE ? read32(region_at(&tags, instances + 32 * ar + 12)) : 0xFFFFFFFFUL);
+					o = region_at(&tags, profiles);
+					write16(o + 0x38, 60);
+					write16(o + 0x3A, 240);
+					region_reference(&tags, profiles + 0x3C, 'weap', pistol != NONE ? read32(region_at(&tags, instances + 32 * pistol + 12)) : 0xFFFFFFFFUL);
+					o = region_at(&tags, profiles);
+					write16(o + 0x4C, 12);
+					write16(o + 0x4E, 48);
+					o[0x50] = 2;
+				}
 			}
 		}
 
