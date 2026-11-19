@@ -619,20 +619,23 @@ static boolean model_read_sandbox;
 P8 bump - the level's bump maps' format (h3_level.c), a byte a texel where
 A8R8G8B8 normals took four -, and a base map whose sides are not powers of two
 DXT-encoded at its made side as the level's are (h3_level.c bitmap_got), not
-A8R8G8B8. The desktop keeps A8R8G8B8 (its memory allows it; the shots of the
-h3up lane stand). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
-either way on either tier */
+A8R8G8B8. (h3/pc-acc) The desktop too, the sandbox's reads only: decoded
+A8R8G8B8 up to 1024 a side its 17-21 weapons' and vehicles' maps were
+107-131 bitmaps of 120-145 MB of pixels, more than the desktop's 96 MB
+texture cache by themselves (physical_memory_map.h) - the cache thrashed
+(a level map read again 100-200 times a minute) and the world drew through
+the weapons' bump maps, red/green, on 11 of the 27 multiplayer maps once
+the bots' weapons loaded (~/halo-test-out/h3pc-out/NOTES.md); encoded, 38-86
+MB and no bands. Halo 3 holds these maps block-compressed itself (DXT
+bases, DXN bumps). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
+either way on either tier (0 and 0: the desktop's A8R8G8B8 as before) */
 H3_ALIGN static boolean sandbox_setting(char const *name)
 {
 	char const *setting = getenv(name);
 
 	if (setting)
 		return atoi(setting) != 0;
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	return model_read_sandbox;
-#else
-	return FALSE;
-#endif
 }
 
 /* (h3_level.c's rule) the power of two a side is made at: the one below it,
