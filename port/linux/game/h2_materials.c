@@ -149,7 +149,22 @@ static struct material_template const material_templates[] =
 	glow map after: 00a's battle cruiser hull, the Covenant strip lights.
 	Read as defaults they drew flat, no bump, no metal reflection) */
 	{ "tex_bump_env_illum", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	/* (h2/render-accuracy) tex_bump_env_illum_combined's constants are not
+	tex_bump_env_combined's: its PC passes are default_texture_zwrite (vs
+	constants detail_map, base_map) then lightmap_env (bump_map, base_map),
+	so MCC's vertex constants run detail, base, bump - and its pixel
+	constants have one before the reflection's (env_midrange_tint_color's
+	place, white): tints 1 and 2, brightnesses 3 and 4, specular 5 and 6
+	(H2EK midship_strip_a_grey_lit: detail x4, bump x1, specular 0.12 0.17
+	0.27, env tint 0.42 0.49 0.91 = MCC's vertex constants 0 and 6, pixel
+	constants 1 and 5). Read as tex_bump_env_combined's, Midship's platform
+	rim drew its bump map four times over (concentric bands where Halo 2
+	has one groove to each light), its detail map at a quarter of its
+	scale, no specular and a white reflection tint. The desktop's;
+	HALO_H2_ILLUM_COMBINED_OLD=1 (and the Vita and its null build) the old
+	reading, the @old row */
+	{ "tex_bump_env_illum_combined", 0, 2, 3, -1, 4, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_combined@old", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_alpha_test", 0, 3, 4, -1, 5, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_dprs_env", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
 	/* change colours: bump, camouflage bump, base, detail, change colour, cube */
@@ -264,6 +279,17 @@ H2_ALIGN static void write_long(unsigned char *p, unsigned long v)
 	p[3] = (unsigned char)(v >> 24);
 }
 
+/* (tex_bump_env_illum_combined's old reading: the Vita and its null build,
+or HALO_H2_ILLUM_COMBINED_OLD - the material_templates rows) */
+H2_ALIGN static boolean illum_combined_old(void)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return TRUE;
+#else
+	return getenv("HALO_H2_ILLUM_COMBINED_OLD") != NULL;
+#endif
+}
+
 H2_ALIGN static struct material_template const *template_find(char const *template_name)
 {
 	char const *slash = strrchr(template_name, '\\');
@@ -279,8 +305,13 @@ H2_ALIGN static struct material_template const *template_find(char const *templa
 			/* (a row's old reading kept beside it, name@old: HALO_H2_THREE_DETAIL_OLD) */
 			if (!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
 				continue;
+			if (!strcmp(name, "tex_bump_env_illum_combined") && illum_combined_old())
+				continue;
 			return &material_templates[i];
 		}
+		if (!strcmp(material_templates[i].name, "tex_bump_env_illum_combined@old") &&
+			!strcmp(name, "tex_bump_env_illum_combined") && illum_combined_old())
+			return &material_templates[i];
 		if (!strcmp(material_templates[i].name, "tex_bump_three_detail_blend@old") &&
 			!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
 			return &material_templates[i];
@@ -480,6 +511,9 @@ H2_ALIGN boolean h2_material_read(
 	tex_bump* parameters in order: base_map then detail_map, each its own
 	scale; the alpha test ones keep another map there) */
 	if (t->scale_bump == 0 && t->scale_detail == 2 && !t->blended && !strstr(t->name, "alpha") && !strstr(t->name, "keep"))
+		material_scale((float const (*)[4])scales, constant_count, 1, material->base_scale);
+	/* (tex_bump_env_illum_combined's: detail, base, bump - its base the second too) */
+	else if (!strcmp(t->name, "tex_bump_env_illum_combined"))
 		material_scale((float const (*)[4])scales, constant_count, 1, material->base_scale);
 	material->specular_color = material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count,
 		t->specular, NULL);
