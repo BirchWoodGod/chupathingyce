@@ -6936,8 +6936,17 @@ Halo 2's AI point of an object (ai.cpp 0x1caa40) - a biped's or vehicle's
 raised 0.5: 08b's Johnson, told to face and aim at Tartarus, aimed 3-4
 degrees under his head and the fight's "objects_can_see_object .25" (from his
 head along his look to Tartarus's head) never passed while Tartarus stood.
-HALO_H2_CS_OBJECT_POINT_OLD=1: the old point */
-static void cs_object_point(long object_index, real_point3d *point)
+HALO_H2_CS_OBJECT_POINT_OLD=1: the old point.
+Looking (a facing or looking order, not aiming or shooting), Halo 2 takes a
+biped's or vehicle's HEAD instead: the target resolver 0x2967b0, case 6 (an
+object) with aiming false, reads unit 0xcaf60 - the "head" marker, string id
+0x4000095 - (a player's eye, 0xcafc0), and only the aiming arm 0x1caa40's body
+marker. 08b's Johnson thus looks at Tartarus's head, where the fight's
+objects_can_see_object .25 tests (0x29f7a0: the target's head marker, from the
+looker's head along its look); on the body point his look sat 1.6-2.2 degrees
+under it and FIRE waited for Tartarus to move through the line.
+HALO_H2_CS_LOOK_BODY=1: the body point for looking too (before) */
+static void cs_object_point(long object_index, real_point3d *point, boolean looking)
 {
 	struct object_datum *object = object_get(object_index);
 
@@ -6945,6 +6954,21 @@ static void cs_object_point(long object_index, real_point3d *point)
 	{
 		object_get_origin(object_index, point);
 		point->z += 0.5f;
+	}
+	else if (looking && (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle) &&
+		!HALO_ENV_ONCE("HALO_H2_CS_LOOK_BODY"))
+	{
+		long player_index = ((struct unit_datum *)object)->unit.player_index;
+
+		if (player_index != NONE)
+			unit_get_head_position(object_index, point);
+		else
+		{
+			struct object_marker marker;
+
+			object_get_marker_by_name(object_index, "head", &marker, 1);
+			*point = marker.matrix.position;
+		}
 	}
 	else if (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle)
 	{
@@ -7009,7 +7033,7 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 			place each tick) */
 			c->look_object = object_try_and_get(a[1]) ? a[1] : NONE;
 			if (c->look_object != NONE)
-				cs_object_point(c->look_object, &c->look_point);
+				cs_object_point(c->look_object, &c->look_point, bit != CS_AIM);
 			has_point = c->look_object != NONE;
 		}
 		else if (shooting)
@@ -7025,7 +7049,7 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 					c->look_object = object_try_and_get(a[1]) ? a[1] : NONE;
 					if (c->look_object != NONE)
 					{
-						cs_object_point(c->look_object, &c->look_point);
+						cs_object_point(c->look_object, &c->look_point, FALSE);
 						c->flags |= CS_SHOOT_POINT | CS_AIM;
 					}
 				}
@@ -8221,8 +8245,10 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.move.override_movement_type = c->force_status >= 4 ? _actor_movement_type_combat :
 			c->force_status == 3 || (c->flags & CS_MOVE) ? _actor_movement_type_alert : _actor_movement_type_asleep;
 	}
+	/* (looking at its head while it faces or looks at it and does not
+	shoot at it: cs_object_point) */
 	if (c->look_object != NONE && object_try_and_get(c->look_object))
-		cs_object_point(c->look_object, &c->look_point);
+		cs_object_point(c->look_object, &c->look_point, (c->flags & (CS_FACE | CS_LOOK)) && !((c->flags & CS_SHOOT) && (c->flags & CS_SHOOT_POINT)));
 	/* (Halo 2 keeps a command script's facing and its aiming apart
 	(function_25a380: the facing direction at actor +0x430, the aiming at
 	+0x41c, each its own object or point): an actor told both to face and to
