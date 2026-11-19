@@ -1698,9 +1698,19 @@ static boolean tag_validate_tags_unlocked(
 	byte *tags = tag_header;
 	unsigned long long started = vita_host_time_us();
 	boolean result;
+	byte *scratch = tags + (tag_data_size < 0 ? 0 : tag_data_size);
 
+	/* (port, h3vita: a direct Halo 3 level's BSP is made where it loads, right
+	after the tags, before this check: the scratch begins past it) */
+	{
+		boolean h3_level_direct_in_place_range(unsigned char **first, unsigned char **end);
+		unsigned char *first, *end;
+
+		if (h3_level_direct_in_place_range(&first, &end) && end > scratch && first < tags + TAG_CACHE_SIZE)
+			scratch = end;
+	}
 	if (tag_data_size < 0 || tag_data_size > TAG_CACHE_SIZE ||
-		!claims_acquire(tags, (unsigned long)tag_data_size, tags + tag_data_size, tags + TAG_CACHE_SIZE))
+		!claims_acquire(tags, (unsigned long)tag_data_size, scratch, tags + TAG_CACHE_SIZE))
 	{
 		struct tag_validation validation;
 

@@ -3118,6 +3118,18 @@ void scene_packs_free_room_clear(
 		kept[2].first = scene_packs.scratch;
 		kept[2].end = scene_packs.scratch + scene_packs.scratch_size;
 	}
+	/* (h3vita: a direct Halo 3 level's BSP, made where the loader reads it
+	to - after the tags - and served from there: not filled over) */
+	{
+		boolean h3_level_direct_in_place_range(unsigned char **first, unsigned char **end);
+		unsigned char *first, *end;
+
+		if (h3_level_direct_in_place_range(&first, &end))
+		{
+			kept[3].first = first;
+			kept[3].end = end;
+		}
+	}
 	scene_pack_room_fill(tags_end, base + TAG_CACHE_SIZE, kept, SCENE_PACK_ROOM_KEPT_RANGES, 0xCD);
 }
 

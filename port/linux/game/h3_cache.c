@@ -46,6 +46,12 @@ tag fields 0): they are opened for their pages only.
 #undef realloc
 #undef calloc
 
+/* (h3up: the Vita tier - what a Halo 3 level's make allocates is the
+builder's own heap's, user RAM outside newlib's 48 MB C heap, as Halo 2's
+make's: h2_build_heap.h; the desktop's PC tier as before) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H3_ALIGN __attribute__((force_align_arg_pointer))
 
 /* ---------- constants */
@@ -299,8 +305,9 @@ H3_ALIGN static int request_compare(void const *a, void const *b)
 }
 
 /* the bytes [at, at + size) of a page's data given to the requests that
-want them (sorted by offset: first the first that may) */
-H3_ALIGN static void requests_feed(struct h3_page_request **requests, long count, long *first, unsigned long at,
+want them (sorted by offset: first the first that may); a request's buffer
+made as its first byte comes (FALSE: no memory for one) */
+H3_ALIGN static boolean requests_feed(struct h3_page_request **requests, long count, long *first, unsigned long at,
 	unsigned char const *data, unsigned long size)
 {
 	long i;
@@ -320,6 +327,8 @@ H3_ALIGN static void requests_feed(struct h3_page_request **requests, long count
 		}
 		lo = r->offset > at ? r->offset : at;
 		hi = r->offset + r->size < at + size ? r->offset + r->size : at + size;
+		if (!r->out && !(r->out = malloc(r->size + 1)))
+			return FALSE;
 		memcpy(r->out + (lo - r->offset), data + (lo - at), hi - lo);
 		if (hi == r->offset + r->size)
 		{
@@ -328,6 +337,7 @@ H3_ALIGN static void requests_feed(struct h3_page_request **requests, long count
 				r->done(r->context, r);
 		}
 	}
+	return TRUE;
 }
 
 /* ---------- public code */
@@ -922,24 +932,23 @@ H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_requ
 			ok = FALSE;
 			break;
 		}
-		/* the requests' buffers */
-		for (i = first; i < last; i++)
-		{
-			if (!sorted[i]->out && !(sorted[i]->out = malloc(sorted[i]->size + 1)))
-			{
-				why_set(why, why_size, "out of memory");
-				ok = FALSE;
-			}
-		}
-		if (!ok)
-			break;
+		/* (h3vita) a request's buffer is made when its first byte arrives
+		(requests_feed), not all of a page's here: a Halo 3 level's one pass
+		over shared.map's page 228 named 2000 requests, 29 MB of buffers
+		taken at once before a byte was inflated, while each is given to its
+		done call - and freed or kept by it - as soon as it is whole */
 		next = first;
 		if (compressed == size)
 		{
 			/* stored: each read where it is */
 			for (i = first; i < last && ok; i++)
 			{
-				if (!read_watch(control, sorted[i]->size, &since_progress))
+				if (!sorted[i]->out && !(sorted[i]->out = malloc(sorted[i]->size + 1)))
+				{
+					why_set(why, why_size, "out of memory");
+					ok = FALSE;
+				}
+				else if (!read_watch(control, sorted[i]->size, &since_progress))
 					ok = FALSE, stopped = TRUE;
 				else if (!file_read_at(file->file, offset + sorted[i]->offset, sorted[i]->out, sorted[i]->size))
 					ok = FALSE;
@@ -992,7 +1001,12 @@ H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_requ
 				}
 				if (H3_WINDOW - stream.avail_out)
 				{
-					requests_feed(sorted + 0, last, &next, at, out, H3_WINDOW - stream.avail_out);
+					if (!requests_feed(sorted + 0, last, &next, at, out, H3_WINDOW - stream.avail_out))
+					{
+						why_set(why, why_size, "out of memory");
+						ok = FALSE;
+						break;
+					}
 					at += H3_WINDOW - stream.avail_out;
 				}
 			}

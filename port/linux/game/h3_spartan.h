@@ -28,6 +28,7 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 #include "h2_animation.h"
 
 struct h3_cache_read_control;
+struct h3_cache;
 
 /* ---------- constants */
 
@@ -49,6 +50,9 @@ enum
 	/* this engine's bitmap formats of the maps made here: A8R8G8B8, swizzled,
 	with its mip levels (a multipurpose map, a bump map's normals) */
 	H3_SPARTAN_FORMAT_A8R8G8B8 = 11,
+	/* (h3vita) this engine's P8 bump: a bump map made for the sandbox on the
+	Vita tier (h3_level.c's bump_p8_make, as the level's bump maps) */
+	H3_SPARTAN_FORMAT_P8_BUMP = 17,
 };
 
 /* the map files tried for its tags, the first found (any multiplayer map) */
@@ -239,6 +243,20 @@ struct h3_spartan *h3_spartan_read(
 
 void h3_spartan_free(
 	struct h3_spartan *spartan);
+
+/* any Halo 3 render model (the 'mode' tag at mode_tag of an open cache) read
+on its own skeleton - its nodes as the model holds them, in its order, so a
+part's node indices are the model's own -: a weapon's, the first-person
+arms' (h3_weapons.c). look names a region's permutation ("region=permutation",
+NULL: each region's "base", else its first with a mesh); no idle, no hands.
+NULL and why if it cannot be. The cache stays the caller's */
+struct h3_spartan *h3_model_read(
+	struct h3_cache *cache,
+	long mode_tag,
+	char const *look,
+	struct h3_cache_read_control const *control,
+	char *why,
+	long why_size);
 
 /* every region's permutations, written to the log (h3_spartan_command) */
 void h3_spartan_log_permutations(

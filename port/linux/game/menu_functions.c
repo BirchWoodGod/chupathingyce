@@ -5377,7 +5377,8 @@ static void h3_mp_map_playable(void)
 	h3_mp_maps_read();
 	for (index = H3_MAP_COUNT; index < h3_mp.map_count; index++)
 	{
-		if (h3_mp.map_kinds[index] != _custom_edition_maps_kind_halo2 && map_check_playable(h3_mp.map_paths[index]))
+		if (h3_mp.map_kinds[index] != _custom_edition_maps_kind_halo2 && h3_mp.map_kinds[index] != _custom_edition_maps_kind_halo3 &&
+			map_check_playable(h3_mp.map_paths[index]))
 		{
 			platform_log("menus: h3 mp: none of the Xbox's maps can be played (%s): the lobby's map is %s", why,
 				h3_mp.map_names[index]);
@@ -5710,6 +5711,8 @@ static char const *h3_mp_folder_name(short kind)
 	{
 	case _custom_edition_maps_kind_halo2:
 		return T("HALO 2");
+	case _custom_edition_maps_kind_halo3:
+		return T("HALO 3");
 	case _custom_edition_maps_kind_custom:
 		return T("CUSTOM MAPS");
 	case _custom_edition_maps_kind_mod:
@@ -5867,10 +5870,11 @@ static void h3_mp_maps_read(void)
 	h3_mp.map_said[0] = 0;
 	h3_mp.picking_variant = FALSE;
 	h3_mp.pick_refocus = FALSE;
-	platform_log("menus: h3 mp: the map picker: %d maps (%d custom): %s%d Halo CE, %d Halo 2, %d custom, %d mods",
+	platform_log("menus: h3 mp: the map picker: %d maps (%d custom): %s%d Halo CE, %d Halo 2, %d Halo 3, %d custom, %d mods",
 		h3_mp.map_count, MAX(h3_mp.map_count - H3_MAP_COUNT, 0), h3_mp.folders_on ? "folders, " : "one list, ",
 		h3_mp.folder_counts[_custom_edition_maps_kind_halo1], h3_mp.folder_counts[_custom_edition_maps_kind_halo2],
-		h3_mp.folder_counts[_custom_edition_maps_kind_custom], h3_mp.folder_counts[_custom_edition_maps_kind_mod]);
+		h3_mp.folder_counts[_custom_edition_maps_kind_halo3], h3_mp.folder_counts[_custom_edition_maps_kind_custom],
+		h3_mp.folder_counts[_custom_edition_maps_kind_mod]);
 }
 
 /* (port h3 maps) the map picker's rows (item_0 to item_12): the maps,
@@ -24738,13 +24742,14 @@ marked CUSTOM; HALO 2: Halo 2's, from the player's files), column 2 the highligh
 lobby's maps, h3_mp_maps_read); a map of Halo CE's with saved map variants slides over to them - the
 maps in column 1, the map itself first and its variants in column 2, as Halo 3's map -> variant. The
 chosen map's game is the game played */
-enum { CASCADE_GAME_CE, CASCADE_GAME_H2, CASCADE_GAMES };
+enum { CASCADE_GAME_CE, CASCADE_GAME_H2, CASCADE_GAME_H3, CASCADE_GAMES };
 static short cascade_mp_maps[H3_MAXIMUM_MAPS];
 static short cascade_mp_games[CASCADE_GAMES];
 
 static short cascade_mp_game_of(short map)
 {
-	return h3_mp.map_kinds[map] == _custom_edition_maps_kind_halo2 ? CASCADE_GAME_H2 : CASCADE_GAME_CE;
+	return h3_mp.map_kinds[map] == _custom_edition_maps_kind_halo2 ? CASCADE_GAME_H2 :
+		h3_mp.map_kinds[map] == _custom_edition_maps_kind_halo3 ? CASCADE_GAME_H3 : CASCADE_GAME_CE;
 }
 
 static int cascade_mp_groups(void)
@@ -24767,7 +24772,8 @@ static int cascade_mp_groups(void)
 
 static void cascade_mp_group_name(int group, char *text, int size)
 {
-	snprintf(text, (size_t)size, "%s", cascade_mp_games[group] == CASCADE_GAME_H2 ? T("HALO 2") : T("HALO CE"));
+	snprintf(text, (size_t)size, "%s", cascade_mp_games[group] == CASCADE_GAME_H2 ? T("HALO 2") :
+		cascade_mp_games[group] == CASCADE_GAME_H3 ? T("HALO 3") : T("HALO CE"));
 }
 
 /* (a game's maps: their indices in cascade_mp_maps, their count) */
@@ -24878,8 +24884,10 @@ static void cascade_mp_panel(struct widget_instance *screen, int group, int item
 {
 	if (item == NONE)
 	{
-		cascade_panel_words(screen, cascade_mp_games[group] == CASCADE_GAME_H2 ? T("HALO 2") : T("HALO CE"),
+		cascade_panel_words(screen, cascade_mp_games[group] == CASCADE_GAME_H2 ? T("HALO 2") :
+			cascade_mp_games[group] == CASCADE_GAME_H3 ? T("HALO 3") : T("HALO CE"),
 			cascade_mp_games[group] == CASCADE_GAME_H2 ? T("Halo 2's maps, from your own files. A map chosen here plays Halo 2.") :
+			cascade_mp_games[group] == CASCADE_GAME_H3 ? T("Halo 3's maps, from your own files. A map chosen here plays Halo 3.") :
 			T("Halo CE's maps, and the custom maps and mods made for it. A map chosen here plays Halo CE."), NULL);
 		return;
 	}
@@ -24964,7 +24972,7 @@ static boolean cascade_mp_variant_choose(int group, int item, int variant)
 	/* (the map's game the lobby's: the game played) */
 	h3_mp.folder = h3_mp.map_kinds[map];
 	platform_log("menus: h3 mp: game %s, from the map chosen (%s)", cascade_mp_games[group] == CASCADE_GAME_H2 ? "Halo 2" :
-		"Halo CE", h3_mp.map_names[map]);
+		cascade_mp_games[group] == CASCADE_GAME_H3 ? "Halo 3" : "Halo CE", h3_mp.map_names[map]);
 	return h3_mp_map_choose(map, entry ? entry->file_name : NULL, entry ? entry->title : NULL);
 }
 

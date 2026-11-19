@@ -43,6 +43,12 @@ Every count and offset is checked: the file is anyone's.
 #undef realloc
 #undef calloc
 
+/* (h3up: the Vita tier - what a Halo 3 level's make allocates is the
+builder's own heap's, user RAM outside newlib's 48 MB C heap, as Halo 2's
+make's: h2_build_heap.h; the desktop's PC tier as before) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H3_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
@@ -597,6 +603,69 @@ H3_ALIGN static boolean buffer_find(struct h3_resource const *r, short vertex_bu
 }
 
 /* a bitmap's requests: what it takes */
+/* (h3up) the largest side a made map keeps: the level's textures' rule
+(h3_level.c, HALO_H3_MAXIMUM_TEXTURE: 1024 on PC, the Vita's texture cache
+256) - the sandbox's weapon, vehicle and arms maps are made as A8R8G8B8
+with their mips, so at 1024 a side a Halo 3 level's sandbox kept 133 MB of
+pixels (Guardian), more than the Vita's whole user memory allows beside the
+make. A measured Vita fallback, the real fix named: keep the maps' own DXT
+blocks (or DXT-compress the made ones) and stream the top mips (M-V2) */
+/* (h3vita) a model read for the sandbox (h3_model_read: a weapon's, a
+vehicle's, the arms'), not the player's Spartan for the look pack
+(scene_pack_blocks.c reads A8R8G8B8 or DXT of the maps made here) */
+static boolean model_read_sandbox;
+
+/* (h3vita) the sandbox's maps on the Vita tier: a bump map as this engine's
+P8 bump - the level's bump maps' format (h3_level.c), a byte a texel where
+A8R8G8B8 normals took four -, and a base map whose sides are not powers of two
+DXT-encoded at its made side as the level's are (h3_level.c bitmap_got), not
+A8R8G8B8. (h3/pc-acc) The desktop too, the sandbox's reads only: decoded
+A8R8G8B8 up to 1024 a side its 17-21 weapons' and vehicles' maps were
+107-131 bitmaps of 120-145 MB of pixels, more than the desktop's 96 MB
+texture cache by themselves (physical_memory_map.h) - the cache thrashed
+(a level map read again 100-200 times a minute) and the world drew through
+the weapons' bump maps, red/green, on 11 of the 27 multiplayer maps once
+the bots' weapons loaded (~/halo-test-out/h3pc-out/NOTES.md); encoded, 38-86
+MB and no bands. Halo 3 holds these maps block-compressed itself (DXT
+bases, DXN bumps). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
+either way on either tier (0 and 0: the desktop's A8R8G8B8 as before) */
+H3_ALIGN static boolean sandbox_setting(char const *name)
+{
+	char const *setting = getenv(name);
+
+	if (setting)
+		return atoi(setting) != 0;
+	return model_read_sandbox;
+}
+
+/* (h3_level.c's rule) the power of two a side is made at: the one below it,
+or the one above when the side is within 40% of it; not more than the limit */
+H3_ALIGN static unsigned long side_made(unsigned long side, unsigned long limit)
+{
+	unsigned long p = 1;
+
+	while (p * 2 <= side)
+		p *= 2;
+	if (p != side && side * 10 >= p * 14)
+		p *= 2;
+	while (p > limit)
+		p /= 2;
+	return p < 4 ? 4 : p;
+}
+
+H3_ALIGN static unsigned long base_side_limit(void)
+{
+	char const *setting = getenv("HALO_H3_MAXIMUM_TEXTURE");
+	unsigned long limit;
+
+#ifdef HALO_VITA
+	limit = setting ? (unsigned long)atol(setting) : 256;
+#else
+	limit = setting ? (unsigned long)atol(setting) : MAXIMUM_BASE_SIDE;
+#endif
+	return limit < 4 ? 4 : limit > MAXIMUM_BASE_SIDE ? MAXIMUM_BASE_SIDE : limit;
+}
+
 H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned long limit, struct image_wanted *image,
 	struct h3_page_request *requests, long *request_count, long *resource_kept, struct h3_resource *resources, long maximum)
 {
@@ -635,8 +704,22 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	(*resource_kept)++;
 	req_size = h3_resource_read32(r, 0);
 	opt_size = h3_resource_read32(r, 0x14);
-	while (level + 1 < image->levels && ((unsigned long)image->width >> level > limit || (unsigned long)image->height >> level > limit))
-		level++;
+	if ((image->width & (image->width - 1)) || (image->height & (image->height - 1)))
+	{
+		/* (sides not powers of two - 768, 1536 -: made again at side_made's
+		(base_bitmap_make), from the smallest level not under it: the level's
+		rule. Before, the level under the limit, resampled up to 1024 whatever
+		the limit: six 5.3 MB maps of Guardian's sandbox at the Vita's 256) */
+		unsigned long made = side_made(image->width > image->height ? image->width : image->height, limit);
+
+		while (level + 1 < image->levels && ((unsigned long)image->width >> (level + 1)) >= made && ((unsigned long)image->height >> (level + 1)) >= made)
+			level++;
+	}
+	else
+	{
+		while (level + 1 < image->levels && ((unsigned long)image->width >> level > limit || (unsigned long)image->height >> level > limit))
+			level++;
+	}
 	/* (a side the levels shift to nothing: nothing to keep) */
 	if (!((unsigned long)image->width >> level) || !((unsigned long)image->height >> level))
 		return FALSE;
@@ -726,6 +809,28 @@ H3_ALIGN static unsigned char *image_rgba(struct image_wanted const *image, unsi
 		image->chain ? dxt_rgba(image->chain, image->chain_size, *w, *h, image->format) : NULL;
 }
 
+/* a bitmap made in this engine's format (pixels taken: its levels one after
+another, DXT or P8 bump as h3_level.c lays them): its index */
+H3_ALIGN static short made_bitmap_add(struct h3_spartan *spartan, char const *name, char const *suffix, unsigned char *pixels,
+	unsigned long size, unsigned long side, unsigned short format, unsigned short mipmaps)
+{
+	struct h3_spartan_bitmap *bitmap;
+
+	if (spartan->bitmap_count >= H3_SPARTAN_MAXIMUM_BITMAPS || !pixels)
+	{
+		free(pixels);
+		return NONE;
+	}
+	bitmap = &spartan->bitmaps[spartan->bitmap_count];
+	snprintf(bitmap->name, sizeof(bitmap->name), "%.48s %s", name, suffix);
+	bitmap->width = bitmap->height = (unsigned short)side;
+	bitmap->format = format;
+	bitmap->mipmaps = mipmaps;
+	bitmap->pixels = pixels;
+	bitmap->size = size;
+	return spartan->bitmap_count++;
+}
+
 /* a square map of side's RGBA as A8R8G8B8 with its mip levels, swizzled, a
 bitmap of the Spartan's (rgba taken): its index */
 H3_ALIGN static short argb_bitmap_make(struct h3_spartan *spartan, char const *name, char const *suffix, unsigned char *rgba,
@@ -793,8 +898,9 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out, *grown;
 
 	/* (no larger than what it is made from: an armour's maps are 512s, and an
-	armoury holds some twenty of them) */
-	while (b && side < MULTIPURPOSE_SIDE && (side < bw || side < bh || side < cw || side < ch || side < iw || side < ih))
+	armoury holds some twenty of them; nor than the limit the maps are kept
+	at - a base of 768 keeps its 384 level for its made 256) */
+	while (b && side < MULTIPURPOSE_SIDE && side < base_side_limit() && (side < bw || side < bh || side < cw || side < ch || side < iw || side < ih))
 		side *= 2;
 	out = malloc(side * side * 4);
 	if (!b || !out || (cc && !c))
@@ -862,6 +968,21 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	free(b);
 	free(c);
 	free(g);
+	/* (HALO_H3_SPARTAN_MP_DXT=1: the multipurpose map DXT-encoded - a quarter
+	of the bytes, but its four masks share each block's one colour line: a
+	visual fallback, measured, off by default on every tier) */
+	if (getenv("HALO_H3_SPARTAN_MP_DXT") && atoi(getenv("HALO_H3_SPARTAN_MP_DXT")))
+	{
+		unsigned char *encoded = NULL;
+		unsigned long encoded_size = 0;
+		unsigned short format = 0, mipmaps = 0;
+
+		if (!h3_level_image_encode(out, side, side, &encoded, &encoded_size, &format, &mipmaps))
+			encoded = NULL;
+		free(out);
+		*made = made_bitmap_add(spartan, name, "multipurpose", encoded, encoded_size, side, format, mipmaps);
+		return *made != NONE;
+	}
 	*made = argb_bitmap_make(spartan, name, "multipurpose", out, side);
 	return *made != NONE;
 }
@@ -875,8 +996,9 @@ H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, st
 	unsigned long size = image->top ? image->top_size : image->chain_size;
 	unsigned char *xy, *out;
 
-	/* (no larger than what it is made from: multipurpose_make's) */
-	while (side < BUMP_SIDE && (side < w || side < h))
+	/* (no larger than what it is made from: multipurpose_make's; nor than
+	the limit the maps are kept at) */
+	while (side < BUMP_SIDE && side < base_side_limit() && (side < w || side < h))
 		side *= 2;
 	xy = malloc(w * h * 2);
 	out = malloc(side * side * 4);
@@ -938,6 +1060,15 @@ H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, st
 		}
 	}
 	free(xy);
+	if (sandbox_setting("HALO_H3_SPARTAN_P8_BUMP"))
+	{
+		unsigned long p8_size = 0;
+		unsigned short p8_mipmaps = 0;
+		unsigned char *p8 = h3_level_bump_p8_make(out, side, side, &p8_size, &p8_mipmaps);
+
+		free(out);
+		return made_bitmap_add(spartan, name, "bump", p8, p8_size, side, H3_SPARTAN_FORMAT_P8_BUMP, p8_mipmaps);
+	}
 	return argb_bitmap_make(spartan, name, "bump", out, side);
 }
 
@@ -957,7 +1088,9 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 
 		if ((w & (w - 1)) || (h & (h - 1)))
 		{
-			unsigned long iw, ih, side = 1024, x, y;
+			/* (the side it is made at: side_made's of the image's top, not more
+			than the limit - image_plan kept the level for it) */
+			unsigned long iw, ih, side = side_made(image->width > image->height ? image->width : image->height, base_side_limit()), x, y;
 			unsigned char *from = image_rgba(image, &iw, &ih), *to = malloc(side * side * 4);
 
 			if (!from || !to)
@@ -972,6 +1105,17 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 					memcpy(to + 4 * (y * side + x), from + 4 * ((y * ih / side) * iw + x * iw / side), 4);
 			}
 			free(from);
+			if (sandbox_setting("HALO_H3_SPARTAN_DXT"))
+			{
+				unsigned char *encoded = NULL;
+				unsigned long encoded_size = 0;
+				unsigned short format = 0, mipmaps = 0;
+
+				if (!h3_level_image_encode(to, side, side, &encoded, &encoded_size, &format, &mipmaps))
+					encoded = NULL;
+				free(to);
+				return made_bitmap_add(spartan, name, "base", encoded, encoded_size, side, format, mipmaps);
+			}
 			return argb_bitmap_make(spartan, name, "base", to, side);
 		}
 	}
@@ -1858,12 +2002,14 @@ H3_ALIGN static boolean read_stopped(struct h3_cache_read_control const *control
 	return TRUE;
 }
 
-H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look,
-	struct h3_cache_read_control const *control, char *why, long why_size)
+/* a render model (the tag at index tag of cache) read and rebound to skeleton:
+the Spartan or the Elite (biped: the look's armour, its idle and hands read
+with it - h3_spartan_read), or any other model on its own bones (h3_model_read:
+a weapon's, its first-person arms' - no idle, a region's permutation the look
+names, else "base", else its first with a mesh). The cache stays the caller's */
+H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, struct h3_spartan_skeleton const *skeleton, char const *look,
+	boolean biped, struct h3_cache_read_control const *control, char *why, long why_size)
 {
-	char directory[1100];
-	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
-	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory), mode_tag);
 	struct h3_spartan *spartan = NULL;
 	struct h3_resource geometry;
 	struct h3_resource *image_resources = NULL;
@@ -1882,13 +2028,13 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	short *part_materials[MAXIMUM_MESHES];
 	long image_count = 0;
 	float bounds[10];
-	long tag, i, j, wanted = 0;
+	long i, j, wanted = 0;
 	boolean ok = FALSE;
 	char log_look[256] = "";
 	int log_length = 0;
 	char flag_text[8];
-	boolean own = look_value(look, "own", flag_text, sizeof(flag_text));
-	boolean armoury = look_value(look, "armoury", flag_text, sizeof(flag_text));
+	boolean own = biped && look_value(look, "own", flag_text, sizeof(flag_text));
+	boolean armoury = biped && look_value(look, "armoury", flag_text, sizeof(flag_text));
 	struct idle_wanted idle, aim;
 	short slot_count = 1, slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
 	unsigned long long started = vita_host_time_us(), times[3] = { 0, 0, 0 };
@@ -1900,8 +2046,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	memset(part_materials, 0, sizeof(part_materials));
 	if (!cache)
 		return NULL;
-	tag = h3_cache_find_tag(cache, 'mode', mode_tag);
-	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) ||
+	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) || mode.group_tag != 'mode' ||
 		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 || node_count > MAXIMUM_H3_NODES ||
 		!h3_cache_block(cache, mode.address + MODE_REGIONS, MODE_REGION_SIZE, &region_count, &regions) || region_count < 1 ||
 		!h3_cache_block(cache, mode.address + MODE_MATERIALS, MODE_MATERIAL_SIZE, &material_count, &materials) ||
@@ -2073,6 +2218,10 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			}
 			if (!strcmp(text, "base"))
 				chosen = j;
+			/* (another model - a weapon's "standard" -: its first with a mesh
+			where it has no "base"; the biped's shared regions keep none) */
+			if (!biped && chosen == NONE && !named)
+				chosen = j;
 		}
 		if (chosen == NONE)
 			continue;
@@ -2164,7 +2313,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 							material_images[m][texture] = (short)k;
 					}
 					if (material_images[m][texture] == NONE && image_count < H3_SPARTAN_MAXIMUM_BITMAPS &&
-						request_count + 2 <= MAXIMUM_REQUESTS && image_plan(cache, wanted_tag, MAXIMUM_BASE_SIDE, &images[image_count],
+						request_count + 2 <= MAXIMUM_REQUESTS && image_plan(cache, wanted_tag, base_side_limit(), &images[image_count],
 							requests, &request_count, &image_resource_count, image_resources, H3_SPARTAN_MAXIMUM_BITMAPS))
 					{
 						material_images[m][texture] = (short)image_count++;
@@ -2178,22 +2327,36 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	}
 	/* (a pack on a level's bones is only drawn: only the preview's has an idle; each
 reads it, for its fingers: fingers_held) */
-	idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
-	if (!skeleton->nodes || own)
-		idle_plan(cache, look_model(look), "combat:rifle:aim_still_up", &aim, requests, &request_count);
+	if (biped)
+	{
+		idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
+		if (!skeleton->nodes || own)
+			idle_plan(cache, look_model(look), "combat:rifle:aim_still_up", &aim, requests, &request_count);
+	}
 	times[0] = vita_host_time_us();
 	if (read_stopped(control, why, why_size) || !h3_cache_pages_read(cache, requests, request_count, why, why_size, control))
 		goto done;
 	times[1] = vita_host_time_us();
 	for (i = 0; i < request_count; i++)
 		spartan->source_bytes += requests[i].size;
+	/* (HALO_H2_DEBUG: the idle's bytes hashed, beside h3_animation.c's read
+	of the same animation for the biped's graph: the two must agree) */
+	if (idle.data && getenv("HALO_H2_DEBUG"))
+	{
+		unsigned long k, hash = 2166136261UL;
+
+		for (k = 0; k < idle.size; k++)
+			hash = (hash ^ idle.data[k]) * 16777619UL;
+		platform_log("h3 spartan: idle check: combat:rifle:idle %d frames %ld nodes, %lu bytes (static %lu animated %lu flags %lu+%lu) hash %08lx",
+			(int)idle.frames, idle.jmad_nodes, idle.size, idle.static_size, idle.animated_size, idle.static_flags, idle.animated_flags, hash);
+	}
 	spartan->hand_node = NONE;
 	if (idle.data && (!skeleton->nodes || own))
 		idle_make(cache, spartan, skeleton, own, nodes, node_count, &idle, &aim);
 	if (idle.data && !own)
 		fingers_held(cache, skeleton, nodes, node_count, &idle, maps);
 	/* (its own idle's hands: where the weapon goes in them) */
-	if (!skeleton->nodes || own)
+	if (biped && (!skeleton->nodes || own))
 		hand_read(cache, spartan, mode.address, own, maps, node_count);
 	for (i = 0; i < wanted; i++)
 	{
@@ -2327,12 +2490,74 @@ done:
 	h3_resource_free(&idle.resource);
 	h3_resource_free(&aim.resource);
 	h3_resource_free(&geometry);
-	h3_cache_close(cache);
 	if (!ok && spartan)
 	{
 		h3_spartan_free(spartan);
 		spartan = NULL;
 	}
+	return spartan;
+}
+
+H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size)
+{
+	char directory[1100];
+	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
+	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory), mode_tag);
+	struct h3_spartan *spartan;
+
+	if (!cache)
+		return NULL;
+	spartan = model_read(cache, h3_cache_find_tag(cache, 'mode', mode_tag), skeleton, look, TRUE, control, why, why_size);
+	h3_cache_close(cache);
+	return spartan;
+}
+
+H3_ALIGN struct h3_spartan *h3_model_read(struct h3_cache *cache, long mode_tag, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size)
+{
+	struct h3_spartan_skeleton *skeleton = calloc(1, sizeof(*skeleton));
+	struct h3_cache_tag mode;
+	struct h3_spartan *spartan;
+	long node_count = 0, i;
+	unsigned long nodes = 0;
+
+	if (!skeleton)
+	{
+		why_set(why, why_size, "out of memory%s", NULL);
+		return NULL;
+	}
+	/* its own skeleton: each node's name, parent and inverse as the model
+	holds them (every node its own: nothing moved, every bone kept) */
+	if (mode_tag == NONE || !h3_cache_tag_get(cache, mode_tag, &mode) || mode.group_tag != 'mode' ||
+		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 ||
+		node_count > H3_SPARTAN_MAXIMUM_NODES)
+	{
+		why_set(why, why_size, "Halo 3's model is not as expected%s", NULL);
+		free(skeleton);
+		return NULL;
+	}
+	skeleton->node_count = (short)node_count;
+	for (i = 0; i < node_count; i++)
+	{
+		unsigned char node[MODE_NODE_SIZE];
+		int f;
+
+		if (!h3_cache_read(cache, nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE, node))
+		{
+			why_set(why, why_size, "Halo 3's model's nodes cannot be read%s", NULL);
+			free(skeleton);
+			return NULL;
+		}
+		snprintf(skeleton->names[i], sizeof(skeleton->names[i]), "%s", h3_cache_string(cache, read32(node)));
+		skeleton->parents[i] = read16(node + 4);
+		for (f = 0; f < 13; f++)
+			skeleton->inverse[i][f] = readf(node + 0x28 + 4 * f);
+	}
+	model_read_sandbox = TRUE;
+	spartan = model_read(cache, mode_tag, skeleton, look, FALSE, control, why, why_size);
+	model_read_sandbox = FALSE;
+	free(skeleton);
 	return spartan;
 }
 

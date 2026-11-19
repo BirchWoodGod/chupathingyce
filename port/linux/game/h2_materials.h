@@ -106,6 +106,11 @@ enum
 	in the texture pass. The desktop's environment passes add it
 	(rasterizer_xbox_environment.c h2_glow_added); the Vita as before) */
 	_h2_material_glow_added_bit = 0x0200,
+	/* (a Halo 3 level's, h3_level.c) the relief as the formula has it, once:
+	Halo 3's dominant light's share is its a - not H2_LEVEL_RELIEF's
+	doubling, chosen against Halo 2's frames; 0x0008 on h3/vita-mem,
+	moved here at the 1.2.0 merge: 0x0008-0x0200 are 1.2.0's) */
+	_h2_material_relief_once_bit = 0x0400,
 };
 
 /* the model extension's flags */

@@ -75,7 +75,77 @@ struct h2_graph_report
 	long missing;               /* slots with no Halo 2 animation */
 };
 
+/* ---------- a graph's source
+
+Where a graph's tag data is read from and how it is laid out. Halo 2's is this
+file's own (over an h2_cache; h2_graph_make). Halo 3's graphs are the same
+design - nodes, blend screens, animations, modes of weapon classes of weapon
+types with actions and overlays, deaths and damage, variants - at other offsets
+(MCC's 12-byte blocks), with the animations' data in resource pages instead of
+the tag: h3_animation.c reads them through one of these (h2_graph_make_from),
+and everything after the read - the tables, the baking, the variants, this
+engine's compression and the tag written - is this file's, shared. */
+
+/* a graph's offsets: where each block is in the tag and in its elements */
+struct h2_graph_layout
+{
+	unsigned short nodes, node_size;              /* (a node: its name at 0) */
+	unsigned short blend_screens, blend_screen_size;   /* (a screen: its name, then 24 bytes) */
+	unsigned short animations, animation_size;
+	unsigned short modes, mode_size;              /* (a mode: its name, its classes block at 4) */
+	unsigned short class_size;                    /* (a class: its name, its types block at 4) */
+	unsigned short type_size, type_overlays, type_damage;   /* (a type: its name, its actions block at 4) */
+	unsigned short damage_size, direction_size;   /* (a damage entry: its label, its directions block at 4; a direction: its regions block at 0) */
+	unsigned short inheritance, inheritance_size; /* (0: none) */
+	/* an animation entry's fields */
+	unsigned short a_type, a_frame_info_type, a_screen, a_frames, a_weight, a_loop, a_next, a_events;
+	/* whether the graph's node names are matched to the model's loosely (case,
+	'_' and ' ', a "bip01 " prefix): Halo 3's l_thigh is Halo 2's l thigh */
+	boolean names_loose;
+};
+
+/* an animation's data: Halo 2's layout (the top of this file) */
+struct h2_animation_data
+{
+	unsigned char const *bytes;
+	unsigned long static_size, animated_size;
+	unsigned long static_flags, animated_flags;
+	unsigned long movement;
+};
+
+struct h2_graph_source
+{
+	void *context;
+	struct h2_graph_layout const *layout;
+	/* a tag's group and address (FALSE: no such tag) */
+	boolean (*tag_get)(void *context, long tag, unsigned long *group_tag, unsigned long *address);
+	char const *(*tag_name)(void *context, long tag);
+	/* a block at address: its count and its elements' address */
+	boolean (*block)(void *context, unsigned long address, unsigned long element_size, long *count, unsigned long *elements);
+	/* size bytes at address, good until the next few calls (NULL: not there) */
+	void const *(*at)(void *context, unsigned long address, unsigned long size);
+	/* a tag reference's tag (NONE) */
+	long (*reference)(void *context, unsigned long address);
+	boolean (*string)(void *context, unsigned long id, char *out, long size);
+	/* the animation entry's data (FALSE: not there); bytes good until the next call */
+	boolean (*animation_data)(void *context, unsigned long entry_address, struct h2_animation_data *out);
+};
+
 /* ---------- prototypes/H2_ANIMATION.C */
+
+/* the graph of a jmad tag read through a source (h2_graph_make's arguments
+otherwise). The source is copied; its context must outlive the make (the
+graph reads nothing after it) */
+struct h2_graph *h2_graph_make_from(
+	struct h2_graph_source const *source,
+	long jmad_tag,
+	char const (*node_names)[32],
+	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
+	short node_count,
+	int flies,
+	char *why,
+	long why_size);
 
 /* an animation's data in Halo 2's and Halo 3's form (the top of this file: static
 block, animated block, their flags) decoded over poses (frame_count frames of

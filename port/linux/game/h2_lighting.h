@@ -126,6 +126,10 @@ void h2_lighting_level_resolved(char const *name, unsigned long build_key);
 the h2 tier: its lightmap texels hold half the light, the environment
 texture pass doubles (rasterizer_xbox_environment.c), and objects' light
 sampled from the lightmap is doubled (object_lights.c) */
+/* whether a Halo 3 level (h3_level.c) is baked for, and drawn with, the
+overbright texture pass: its texel half its light (the tier h2, not
+HALO_H3_OVERBRIGHT=0) */
+boolean h2_lighting_h3_overbright(void);
 boolean h2_lighting_overbright(void);
 
 /* (object_lights.c) a lightmap colour sampled for an object's light, as

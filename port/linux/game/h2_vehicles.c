@@ -24,7 +24,7 @@ rate of fire, projectile speed and damage).
 
 enum
 {
-	H2V_MAXIMUM_VEHICLES = 12,         /* (03b_newmombasa places nine kinds) */
+	H2V_MAXIMUM_VEHICLES = 24,         /* (03b_newmombasa places nine kinds; Halo 3's rows beside them, h3_vehicles.c) */
 	H2V_MAXIMUM_DEBRIS = 40,
 	H2V_MAXIMUM_EXTRA_DEBRIS = 32,     /* (Halo 2's garbage its vehicles' damage effects throw, past h2v_debris_names) */
 	/* (a second barrel: its projectile, its impact damage and its
@@ -329,6 +329,12 @@ static struct h2v_seat_name const h2v_spectre_seats[] =
 	{ NULL, NULL, NULL },
 };
 
+/* (h3_vehicles.c: Halo 3's vehicles of no Halo 2 twin - the Mongoose on the
+Warthog's stand-in, the Hornet and the Chopper on the Ghost's) */
+static struct h2v_seat_name const h3v_mongoose_seats[] = { { "W-driver", "mongoose_d", NULL }, { "W-passenger", "mongoose_p", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h3v_hornet_seats[] = { { "G-driver", "hornet_d", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h3v_chopper_seats[] = { { "G-driver", "chopper_d", NULL }, { NULL, NULL, NULL } };
+
 /* the vehicles converted: the netgame collection's name, the kit's
 vehicle it is made from, its skeleton and Halo 2's names for it, its
 pieces, and (a Gauss Warthog's) Halo 2's weapon its gun becomes */
@@ -352,6 +358,7 @@ static struct h2v_kind
 	boolean own_graph;          /* its own rig and graph: Halo 2's nodes as they are (no stand-in rig), its animations Halo 2's (h2v_graph_make; one more tag) */
 	struct h2v_seat_name const *extra_seats;   /* (NULL none) seats past its stand-in's: each a copy of the stand-in's seat
 	                                              named ce (a gunner's - "_g" - its weapon's, the rest riders), Halo 2's label and marker */
+	boolean h3;                 /* (h3_vehicles.c) a Halo 3 vehicle's row: pieces[0] its vehi's path in the Halo 3 map, never made from a Halo 2 map */
 } const h2v_kinds[] =
 {
 	{
@@ -508,6 +515,55 @@ static struct h2v_kind
 		},
 		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_insertion_pod_seats, TRUE,
+	},	/* ---- Halo 3's (h3_vehicles.c, HALO_H3_VEHICLES=1): pieces[0] the vehi's
+	path in the Halo 3 map (its hlmt's mode, its default variant's child
+	objects at their markers), Halo 3's own rig and graph, its physics
+	model's body; the gun its child's or its own unit weapon (read there,
+	not by name here); flags as the Halo 2 kind of the same stand-in */
+	{
+		"warthog", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\vehicles\\warthog\\warthog", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, NULL, TRUE, NULL, TRUE,
+	},
+	{
+		"warthog_gauss", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\vehicles\\warthog\\warthog_gauss", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, NULL, TRUE, NULL, TRUE,
+	},
+	{
+		"mongoose", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\vehicles\\mongoose\\mongoose", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_mongoose_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"ghost", "vehicles\\ghost\\ghost_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\ghost\\ghost", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, NULL, TRUE, NULL, TRUE,
+	},
+	{
+		"banshee", "vehicles\\ghost\\ghost_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\banshee\\banshee", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h2v_banshee_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"hornet", "vehicles\\ghost\\ghost_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\hornet\\hornet", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_hornet_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"brute_chopper", "vehicles\\ghost\\ghost_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\brute_chopper\\brute_chopper", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_chopper_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"wraith", "vehicles\\ghost\\ghost_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\wraith\\wraith", { 0.0f, 0.0f, 0.0f } } },
+		NULL, TRUE, FALSE, FALSE, TRUE, TRUE, FALSE, TRUE, h2v_wraith_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"scorpion", "vehicles\\scorpion\\scorpion_mp", NULL, 0, NULL,
+		{ { "objects\\vehicles\\scorpion\\scorpion", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h2v_scorpion_seats, TRUE, NULL, TRUE,
 	},
 };
 
@@ -706,6 +762,20 @@ static struct
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
 
+/* (h3_vehicles.c, which h2_level.c compiles after h3_weapons.c: Halo 3's
+vehicles on the rows from the first h3 one) */
+static boolean h3_vehicles_replaces(long kind);
+static void h3_vehicles_gather(struct build *build);
+H2_ALIGN static long h2v_h3_kind_first(void)
+{
+	long k;
+
+	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && !h2v_kinds[k].h3; k++)
+		;
+	return k;
+}
+#define H2V_H3_KIND_FIRST h2v_h3_kind_first()
+
 /* ---------- private code */
 
 static long h2v_tags(struct h2v_vehicle const *v);
@@ -714,6 +784,9 @@ H2_ALIGN static long h2v_tag_named(struct h2_cache *cache, unsigned long group, 
 {
 	long i;
 
+	/* (no Halo 2 map: a Halo 3 level's sandbox, h3_sandbox.c) */
+	if (!cache)
+		return NONE;
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
 		struct h2_cache_tag c;
@@ -3383,6 +3456,10 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		one - HALO_H2_ALL_VEHICLES every one) */
 		if (h2v_kinds[k].placed_only && !getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
 			continue;
+		/* (Halo 3's rows are h3_vehicles_gather's; a Halo 2 kind Halo 3's
+		vehicle of the collection replaces is not made) */
+		if (h2v_kinds[k].h3 || h3_vehicles_replaces(k))
+			continue;
 		/* (Halo 2's main menu: no vehicle placed, none's models in its map -
 		each tried was "not made": not tried, piece H) */
 		if (h2_level_is_main_menu(build->cache))
@@ -3406,6 +3483,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			h2v.vehicles[h2v.count++] = v;
 		}
 	}
+	h3_vehicles_gather(build);
 	/* (each vehicle's name in Halo 2's words: its HUD strings'
 	"<name>_flip", "to flip Shadow" - the prompts' names, hud.c) */
 	h2_vehicle_prompt_names_clear();
@@ -4308,6 +4386,9 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	short parents[H2W_MAXIMUM_NODES];
 	long skeleton_count;
 
+	if (!cache)
+		return FALSE;
+
 	if (!h2_cache_tag_get(cache, v->h2_collision, &t) || !h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions) ||
 		!h2_cache_tag_get(cache, v->h2_render_model, &model) || !h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &h2_nodes))
 	{
@@ -5012,7 +5093,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		tag's by variant, C and D as a biped's (h2_biped.c), A and B white.
 		None, the plates were the base map's bare white: tan and pink in the
 		sun. Human vehicles keep the stand-in's) */
-		if (h2v_kinds[v->kind].placed_only && strncmp(v->name, "warthog", 7) && strncmp(v->name, "scorpion", 8))
+		if (build->cache && h2v_kinds[v->kind].placed_only && strncmp(v->name, "warthog", 7) && strncmp(v->name, "scorpion", 8))
 		{
 			struct h2_change_colours *cc = malloc(sizeof(*cc));
 			long tag = h2_cache_tag_find(build->cache, 'vehi', h2v_kinds[v->kind].pieces[0].render_model);
@@ -5488,7 +5569,7 @@ Halo 2's is) */
 							offsetof(struct projectile_definition, projectile.impact_damage) + 12)) : NONE;
 						unsigned long bullet_root = bullet >= 0 ? h2w_root(r, instances, bullet) : 0;
 
-						if (bullet_root)
+						if (bullet_root && build->cache)
 							h2_damage_effect_write(build->cache, v->gun2_impact_tag, region_at(r, bullet_root), h2w_write_real);
 					}
 					/* (its detonation: the stand-in's effect copied, its damage
@@ -5595,7 +5676,7 @@ Halo 2's is) */
 							the kit rocket's explosion carrying the Banshee bomb's
 							damage, h2w_projectile_write; its particles Halo 2's
 							detonation's, h2_effects.c) */
-							if (v->gun2_projectile != NONE)
+							if (v->gun2_projectile != NONE && build->cache)
 							{
 								struct h2w_projectile p2;
 								char bomb_name[96];
@@ -5694,6 +5775,34 @@ rider mass, turnover, flags, collision limits, gears, aim limits. Not what
 it places by the model's markers and nodes (friction and anti-gravity
 points, the hull, the death push, the centre of mass and damping): those
 stay the level's. Only a force model of this version, whole */
+/* whether the vehicle made under name (h2\\vehicles\\<collection>) is a Halo 3
+one (h3_vehicles.c marks its force model's pad word) */
+H2_ALIGN static boolean h2v_made_is_h3(char const *vehicle_name)
+{
+	char name[192];
+	struct tag_iterator iterator;
+	long index;
+
+	snprintf(name, sizeof(name), "%s physics", vehicle_name);
+	tag_iterator_new(&iterator, 'str#');
+	while ((index = tag_iterator_next(&iterator)) != NONE)
+	{
+		struct tag_block const *strings;
+		struct tag_data const *string;
+		struct h2vp_definition const *to;
+
+		if (!tag_get_name(index) || strcmp(tag_get_name(index), name))
+			continue;
+		strings = (struct tag_block const *)tag_get('str#', index);
+		if (strings->count < 1 || !strings->address)
+			return FALSE;
+		string = (struct tag_data const *)strings->address;
+		to = (struct h2vp_definition const *)string->address;
+		return string->size == (long)sizeof(*to) && to && to->magic == H2VP_MAGIC && to->pad == 1;
+	}
+	return FALSE;
+}
+
 H2_ALIGN static void h2v_force_model_scalars_write(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long address,
 	char const *vehicle_name)
 {
@@ -5801,6 +5910,10 @@ H2_ALIGN static long h2v_values_map_loaded(struct h2_cache *cache, struct region
 				made = index;
 		}
 		if (made == NONE || (source = h2v_source_tag(cache, kind)) == NONE || !h2_cache_tag_get(cache, source, &t))
+			continue;
+		/* (a Halo 3 vehicle made under the name - its force model's pad word
+		marks it, h3_vehicles.c -: its values are its own map's) */
+		if (h2v_made_is_h3(name))
 			continue;
 		memset(v, 0, sizeof(*v));
 		v->kind = kind;

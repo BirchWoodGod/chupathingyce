@@ -51,6 +51,13 @@ given back if nothing of it is in use; its figures logged) */
 void h2_build_heap_begin(void);
 void h2_build_heap_end(void);
 
+/* (h3vita) whether the builds from here may take blocks of video memory
+(CDRAM, read uncached by the CPU) once user RAM is at its floor - a Halo 3
+level's make around itself: its peak is past what the Vita's user RAM has
+beside the game -; HALO_H2_BUILD_HEAP_CDRAM=0/1 overrides at a build's begin.
+Harness: HALO_CDRAM_MB=n adds that room */
+void h2_build_heap_video_memory(int allowed);
+
 void *h2_build_heap_malloc(size_t size);
 void *h2_build_heap_calloc(size_t count, size_t size);
 void *h2_build_heap_realloc(void *pointer, size_t size);
@@ -95,7 +102,16 @@ void *h2_user_block_alloc(unsigned long size);
 /* (the same, the block named for the user RAM census: Jolt's large
 allocations the C heap had no room for, physics_jolt.cpp) */
 void *h2_user_block_alloc_named(char const *name, unsigned long size);
+/* (h3vita: a Halo 3 level's kept pixels, h3_level.c) a block of the Vita's
+physically contiguous main memory - 26 MB free beside user RAM through a
+run, the movie decoder's alone - and only that; NULL where there is none
+(the harness, or taken). h2_user_block_free gives it back */
+void *h2_phycont_block_alloc_named(char const *name, unsigned long size);
 void *h2_any_block_alloc_named(char const *name, unsigned long size, int *where);
+/* (h3vita) a block of video memory alone (the Vita's CDRAM, read uncached by
+the CPU; NULL elsewhere): what a Halo 3 level keeps when neither the
+contiguous main memory nor user RAM has the room */
+void *h2_video_block_alloc_named(char const *name, unsigned long size);
 int h2_user_block_free(void *data);
 
 /* whether pointer is in the heap's blocks */

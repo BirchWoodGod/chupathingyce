@@ -155,17 +155,17 @@ static boolean compare_surface_indices(
 	long surface_index1,
 	long surface_index2);
 static void structure_render_dynamic_triangles_from_bitvector(
-	short surface_count,
+	render_surface_count surface_count,
 	long *surface_indices,
 	unsigned long *surface_flags,
 	short *triangles);
 static void structure_render_dynamic_triangles_from_indices(
-	short surface_count,
+	render_surface_count surface_count,
 	long *surface_indices,
 	short *triangles);
 static long structure_render_build_dynamic_triangles(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	unsigned long *surface_flags);
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 /* (port, the Vita's native renderer: rasterizer_vita_environment.c's
@@ -370,7 +370,7 @@ static void structure_merge_partition(long first_triangle_index, long triangle_c
 
 static void structure_render_pass(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	long dynamic_triangles_index,
 	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
 	void (*draw_triangles)(
@@ -478,13 +478,13 @@ static boolean compare_surface_indices(
 }
 
 static void structure_render_dynamic_triangles_from_bitvector(
-	short surface_count,
+	render_surface_count surface_count,
 	long *surface_indices,
 	unsigned long *surface_flags,
 	short *triangles)
 {
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
-	short surface_index_index = 0;
+	render_surface_count surface_index_index = 0;
 	long surface_index = 0;
 
 #ifdef HALO_LINUX
@@ -731,12 +731,12 @@ static void structure_render_sort_surface_indices(
 #endif
 
 static void structure_render_dynamic_triangles_from_indices(
-	short surface_count,
+	render_surface_count surface_count,
 	long *surface_indices,
 	short *triangles)
 {
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
-	short surface_index_index;
+	render_surface_count surface_index_index;
 
 #ifdef HALO_LINUX
 	/* (port) the surface indices into ascending order - one order whatever
@@ -770,7 +770,7 @@ static void structure_render_dynamic_triangles_from_indices(
 
 static long structure_render_build_dynamic_triangles(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	unsigned long *surface_flags)
 {
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
@@ -853,7 +853,7 @@ static struct
 {
 	int enabled;
 	long *surface_indices;
-	short surface_count;
+	render_surface_count surface_count;
 	long dynamic_triangles_index;
 	struct structure_bsp *structure_bsp;
 	boolean valid;
@@ -878,7 +878,7 @@ static boolean structure_pass_cache_enabled(void)
 pass) */
 static void structure_pass_cache_reset(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	long dynamic_triangles_index)
 {
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
@@ -921,7 +921,7 @@ static void structure_pass_cache_reset(
 /* this pass is over the preprocess's list, and the cache can hold the BSP */
 static boolean structure_pass_cache_applies(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	long dynamic_triangles_index)
 {
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
@@ -2310,7 +2310,7 @@ static void structure_render_world_pass_walk(
 
 static void structure_render_pass(
 	long *surface_indices,
-	short surface_count,
+	render_surface_count surface_count,
 	long dynamic_triangles_index,
 	void (*begin_lightmap)(struct bitmap_data const *lightmap_bitmap),
 	void (*draw_triangles)(

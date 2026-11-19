@@ -253,7 +253,11 @@ struct _weapon_definition
 	real properties_unused;
 	real ai_minimum_target_range;
 	real ai_idle_look_time_modifier;
-	real ai_unused;
+	/* port: (Halo 3's gravity hammer, port/linux/game/h3_weapons.c) the
+	explosion its strike makes where it lands - a jpt! tag index, its
+	area damage and acceleration done from the strike's point (units/units.c);
+	0 or NONE: none - in what was an unused word */
+	long port_melee_area_damage;
 	real integrated_light_poweron_time;
 	real integrated_light_poweroff_time;
 	struct tag_reference integrated_light_on_effect;
