@@ -38,6 +38,7 @@ written as the primary.
 #include "cseries.h"
 #include "h2_materials.h"
 #include "h2_cache.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -78,6 +79,45 @@ constant (its xyz; a value one component) */
 #define ENV_NONE -1, -1, -1, -1
 
 /* ---------- globals */
+
+/* (h2/render-accuracy) the specular mask of each opaque template's lightmap
+pass, its PC implementation (H2EK shader_templates\opaque\*: the lightmap
+pass each names; pixel_shaders_dx9\shaders_shader_passes_lightmap_*_0.psh,
+$lightmap_type 1-3: T1a = EXPAND(D1a) x T0a, then T1a x T0a again in the
+lightmap_tex_detail family, T0a the base's alpha; 0 in lightmap_tex_detail_
+overlay; no specular term in lightmap_tex_detail_no_specular) */
+static char const *const specular_mask_double_templates[] =
+{
+	"tex_bump", "tex_bump_active_camo", "tex_bump_detail_keep", "tex_bump_dprs_env", "tex_bump_dprs_env_illum",
+	"tex_bump_env_fast_masked", "tex_bump_env_four_change_color", "tex_bump_env_illum_3_channel",
+	"tex_bump_env_illum_3_channel_occlusion_combined", "tex_bump_env_illum_four_change_color_no_lod",
+	"tex_bump_env_illum_two_change_color", "tex_bump_env_illum_two_change_color_combined", "tex_bump_env_two_change_color",
+	"tex_bump_env_two_change_color_combined", "tex_bump_env_two_change_color_indexed", "tex_bump_four_change_color",
+	"tex_bump_illum", "tex_bump_illum_bloom", "tex_bump_illum_detail", "tex_bump_meter_illum", "tex_bump_no_alpha",
+	"tex_bump_plasma", "tex_bump_plasma_one_channel_illum", "tex_bump_shiny", "tex_bump_two_change_color", "tex_illum",
+	"tex_illum_bloom", NULL
+};
+static char const *const specular_mask_base_templates[] =
+{
+	"tex_bump_env_no_detail", "tex_bump_illum_3_channel", "tex_env", "tex_env_3_channel_illum", NULL
+};
+static char const *const specular_masked_out_templates[] =
+{
+	"tex_bump_detail_overlay", "tex_bump_env_detail_overlay", "tex_bump_env_detail_overlay_combined",
+	"tex_bump_illum_no_specular", NULL
+};
+
+static boolean template_listed(
+	char const *const *list,
+	char const *name)
+{
+	for (; *list; list++)
+	{
+		if (!strcmp(*list, name))
+			return TRUE;
+	}
+	return FALSE;
+}
 
 /* (pcmap.py and scalemap.py, ~/halo-test-out/h2materials/tools: each H2EK
 shader's parameters matched with the MCC map's constants, every shader of
@@ -333,7 +373,8 @@ H2_ALIGN boolean h2_material_read(
 
 	memset(material, 0, sizeof(*material));
 	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = material->change_colour_tag = NONE;
-	material->alpha_test_tag = NONE;
+	material->alpha_test_tag = material->overlay_tag = NONE;
+	material->overlay_scale[0] = material->overlay_scale[1] = 1.0f;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -387,6 +428,21 @@ H2_ALIGN boolean h2_material_read(
 		p = h2_cache_at(cache, shader_address + 0x3E, 2);
 		type = p ? (short)(p[0] | p[1] << 8) : -1;
 		material->shader_specular_type = type >= 0 && type <= 3 ? (signed char)type : -1;
+		/* (h2/render-accuracy: its "lightmap specular brightness" after the
+		lightmap type - the H2EK's shader tag 0x44; Lockout's walls 0.1..0.6,
+		the objects' 1) */
+		p = h2_cache_at(cache, shader_address + 0x44, 4);
+		material->lightmap_specular_brightness = p ? read_float(p) : -1.0f;
+		if (!(material->lightmap_specular_brightness >= 0.0f && material->lightmap_specular_brightness < 64.0f))
+			material->lightmap_specular_brightness = -1.0f;
+	}
+	{
+		char const *leaf = strrchr(template_name, '\\');
+
+		leaf = leaf ? leaf + 1 : template_name;
+		material->specular_mask = template_listed(specular_mask_double_templates, leaf) ? _h2_material_specular_mask_double_bit :
+			template_listed(specular_mask_base_templates, leaf) ? _h2_material_specular_mask_base_bit :
+			template_listed(specular_masked_out_templates, leaf) ? _h2_material_specular_masked_out_bit : 0;
 	}
 	material->bump_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_bump);
 	material->base_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_base);
@@ -433,6 +489,10 @@ H2_ALIGN boolean h2_material_read(
 	{
 		material->has_env = TRUE;
 		material->env_pass = strstr(template_name, "_dprs_") != NULL;
+		/* (the PC's first implementation of tex_bump_env_detail_overlay(_combined):
+		lightmap_tex_detail_overlay writes its mask 0 - T0a= 0 -, the
+		environment map pass after it adds its reflection times that) */
+		material->env_masked_out = strstr(template_name, "tex_bump_env_detail_overlay") != NULL;
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_tint,
 			material->env_tint);
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_glancing_tint,
@@ -441,6 +501,87 @@ H2_ALIGN boolean h2_material_read(
 			constant_count, t->env_brightness);
 		material->env_glancing_brightness = material_value(colour_values, colour_count, (float const (*)[4])scales,
 			constant_count, t->env_glancing_brightness);
+	}
+	/* (tex_bump_detail_blend_detail's overlay detail, map 4: the pass
+	(H2EK pixel_shaders_dx9 lightmap_tex_detail_blend_detail) multiplies the
+	blended details by twice it - left out before; its scale the vertex
+	constant 4's z and w (x and y the second detail's offset), else its x
+	and y. HALO_H2_NO_OVERLAY=1: left out, as before) */
+	{
+		/* (tex_bump_detail_overlay: R0 = 2 detail x secondary detail, the
+		secondary map 3 - H2EK lightmap_tex_detail_overlay; its scale the
+		constant 3's x and y, else z and w) */
+		int overlay_map = -1, overlay_constant = -1;
+
+		if (!strcmp(t->name, "tex_bump_detail_blend_detail"))
+			overlay_map = 4, overlay_constant = 4;
+		else if (!strcmp(t->name, "tex_bump_detail_overlay"))
+			overlay_map = 3, overlay_constant = 3;
+		if (overlay_map >= 0 && bitmap_count > overlay_map && !getenv("HALO_H2_NO_OVERLAY"))
+		{
+			int c = overlay_constant;
+
+			material->overlay_tag = material_bitmap(cache, bitmap_tags, bitmap_count, overlay_map);
+			if (constant_count > c && scales[c][0] > 0.0f && scales[c][1] > 0.0f && scales[c][3] == 0.0f)
+				material_scale((float const (*)[4])scales, constant_count, c, material->overlay_scale);
+			else if (constant_count > c && scales[c][2] > 0.0f && scales[c][3] > 0.0f)
+			{
+				material->overlay_scale[0] = scales[c][2];
+				material->overlay_scale[1] = scales[c][3];
+			}
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				int k2;
+
+				fprintf(stderr, "h2 materials: overlay (%s) %s scale %.2f %.2f; constants:", t->name,
+					material->overlay_tag != NONE ? h2_cache_tag_name(cache, material->overlay_tag) : "-",
+					material->overlay_scale[0], material->overlay_scale[1]);
+				for (k2 = 0; k2 < constant_count && k2 < 6; k2++)
+					fprintf(stderr, " [%.2f %.2f %.2f %.2f]", scales[k2][0], scales[k2][1], scales[k2][2], scales[k2][3]);
+				fprintf(stderr, " maps:");
+				for (k2 = 0; k2 < bitmap_count && k2 < 6; k2++)
+					fprintf(stderr, " %s", bitmap_tags[k2] != NONE ? h2_cache_tag_name(cache, bitmap_tags[k2]) : "-");
+				fprintf(stderr, "\n");
+			}
+		}
+	}
+	/* (tex_bump_three_detail_blend: its maps bump, base, detail a, b, c;
+	scales bump 0, base 1, a 2, b 3, c 4 (or 4's z and w). Its PC pass
+	(H2EK lightmap_tex_three_detail_blend, implementation 0: stages base,
+	a, bump, lightmap, b, c - kit pass XML) blends all three by the base's
+	alpha: x1 = sat(2 a), x2 = sat(2 a - 1); lerp(a, b, x1) then lerp(., c,
+	x2), times twice the base. Before (and HALO_H2_THREE_DETAIL_A_ONLY=1)
+	detail a alone - its textures block was read as binding a alone) */
+	if (!strcmp(t->name, "tex_bump_three_detail_blend") && !getenv("HALO_H2_THREE_DETAIL_A_ONLY"))
+	{
+		long b = material_bitmap(cache, bitmap_tags, bitmap_count, 3), c = material_bitmap(cache, bitmap_tags, bitmap_count, 4);
+
+		if (material->detail_tag != NONE && b != NONE && c != NONE)
+		{
+			material->three_detail = TRUE;
+			material->secondary_tag = b;
+			material_scale((float const (*)[4])scales, constant_count, 3, material->secondary_scale);
+			material->overlay_tag = c;
+			if (constant_count > 4 && scales[4][0] > 0.0f && scales[4][1] > 0.0f && scales[4][3] == 0.0f)
+				material_scale((float const (*)[4])scales, constant_count, 4, material->overlay_scale);
+			else if (constant_count > 4 && scales[4][2] > 0.0f && scales[4][3] > 0.0f)
+			{
+				material->overlay_scale[0] = scales[4][2];
+				material->overlay_scale[1] = scales[4][3];
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			int k2;
+
+			fprintf(stderr, "h2 materials: three detail %s: a %s x%.1f b %s x%.1f c %s x%.1f; constants:", material->three_detail ? "on" : "off",
+				material->detail_tag != NONE ? h2_cache_tag_name(cache, material->detail_tag) : "-", material->detail_scale[0],
+				b != NONE ? h2_cache_tag_name(cache, b) : "-", material->secondary_scale[0],
+				c != NONE ? h2_cache_tag_name(cache, c) : "-", material->overlay_scale[0]);
+			for (k2 = 0; k2 < constant_count && k2 < 6; k2++)
+				fprintf(stderr, " [%.2f %.2f %.2f %.2f]", scales[k2][0], scales[k2][1], scales[k2][2], scales[k2][3]);
+			fprintf(stderr, "\n");
+		}
 	}
 	/* (a blend whose two maps are one: a single detail) */
 	if (material->blended && (material->secondary_tag == NONE || material->secondary_tag == material->detail_tag))
@@ -475,7 +616,10 @@ H2_ALIGN void h2_material_shader_write(
 		write_long(extension, H2_MATERIAL_MAGIC);
 		extension[4] = H2_MATERIAL_VERSION;
 		extension[5] = _h2_lightmap_type_default;
+		if (material->glow_added)
+			flags |= _h2_material_glow_added_bit;
 		extension[6] = (unsigned char)flags;
+		extension[7] = (unsigned char)(flags >> 8);
 		write_float(extension + 8, 1.0f);
 		write_float(extension + 12, 1.0f);
 		return;
@@ -494,7 +638,8 @@ H2_ALIGN void h2_material_shader_write(
 	}
 	primary_aspect = material->blended ?
 		material->secondary_scale[1] / material->secondary_scale[0] : material->detail_scale[1] / material->detail_scale[0];
-	secondary_aspect = material->blended ? material->detail_scale[1] / material->detail_scale[0] : 1.0f;
+	secondary_aspect = material->blended ? material->detail_scale[1] / material->detail_scale[0] :
+		material->three_detail ? material->secondary_scale[1] / material->secondary_scale[0] : 1.0f;
 	if (primary_aspect != 1.0f || secondary_aspect != 1.0f)
 		flags |= _h2_material_detail_aspect_bit;
 	/* (the lightmap's specular pass as the shader's lightmap type says: none
@@ -514,11 +659,31 @@ H2_ALIGN void h2_material_shader_write(
 		extension[4] = H2_MATERIAL_VERSION;
 		extension[5] = lightmap_type;
 	}
+	if (material->has_env && material->env_masked_out)
+		flags |= _h2_material_env_masked_out_bit;
+	if (material->three_detail)
+		flags |= _h2_material_three_detail_bit;
+	if (material->glow_added)
+		flags |= _h2_material_glow_added_bit;
 	extension[6] = (unsigned char)flags;
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);
 	write_float(extension + 12, secondary_aspect);
-	write_long(extension + 16, material->specular_color);
+	/* (h2/render-accuracy: the shader's own lightmap specular brightness in
+	the specular colour's top byte, times 64 - HALO_H2_SPECULAR_OLD's pass
+	reads the colour's rgb alone) */
+	if (material->lightmap_specular_brightness >= 0.0f)
+	{
+		float brightness = material->lightmap_specular_brightness * 64.0f + 0.5f;
+		unsigned long byte = brightness > 255.0f ? 255UL : (unsigned long)brightness;
+
+		flags |= _h2_material_specular_brightness_bit | material->specular_mask;
+		extension[6] = (unsigned char)flags;
+		extension[7] = (unsigned char)(flags >> 8);
+		write_long(extension + 16, (material->specular_color & 0xFFFFFFUL) | (byte << 24));
+	}
+	else
+		write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
 }
 

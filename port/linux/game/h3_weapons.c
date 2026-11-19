@@ -504,6 +504,7 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan *sp, sho
 	sh->material.specular_glancing_color = m->specular_glancing_color;
 	sh->material.shader_specular_type = (signed char)m->specular_type;
 	sh->material.shader_lightmap_type = -1;
+	sh->material.lightmap_specular_brightness = -1.0f;
 	snprintf(sh->path, sizeof(sh->path), "%s", path);
 	return (short)build->shader_count++;
 }

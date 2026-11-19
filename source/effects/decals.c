@@ -2381,6 +2381,27 @@ void decals_reconnect_to_structure_bsp(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (h2/render-accuracy) whether a permanent decal is left out of the light
+where it is (decal_new_from_collision): a converted Halo 2 level's decal
+that is not one of its lit alpha-blends (h2_level.c marks those with the
+shader flags' top bit, DECAL_SHADER_H2_LIT_BIT) - the desktop's alone;
+HALO_H2_DECAL_LIGHT_ALL=1, the Vita and its null build: none left out */
+static boolean decal_permanent_light_skips(struct decal_definition const *definition)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)definition;
+	return FALSE;
+#else
+	static int light_all = -1;
+
+	if (light_all < 0)
+		light_all = getenv("HALO_H2_DECAL_LIGHT_ALL") && atoi(getenv("HALO_H2_DECAL_LIGHT_ALL"));
+	return !light_all && decals_h2_rules && !TEST_FLAG(definition->shader.flags, 15);
+#endif
+}
+#endif
+
 void decal_new_from_collision(
 	long decal_definition_index,
 	struct collision_result const *collision,
@@ -3179,7 +3200,21 @@ void decal_new_from_collision(
 #ifdef HALO_LINUX
 								/* (port) a converted Halo 2 level's own decal in
 								the light where it is (structure_runtime_decals.c) */
-								if (permanent && decal_permanent_light)
+								/* (h2/render-accuracy) only a lit one: Halo 2
+								samples the light for its two lit alpha-blend
+								layers alone (halo2-decomp unknown_180d80.cpp
+								0x180d80: function_d47d0 when the decal's layer,
+								tag +4, is 0 or 1); its double multiply,
+								multiply, max and add decals keep their colour
+								bounds as they are. Darkened by the light, a
+								double multiply's colour pulled its texture to
+								the neutral grey (rasterizer_xbox_decals.c's
+								combiner: lerp(0.5, map, colour)) - Cairo's
+								large_scorch on q2_0's floor drew nothing.
+								The desktop's alone; HALO_H2_DECAL_LIGHT_ALL=1
+								every permanent decal lit, as before, which the
+								Vita and its null build keep */
+								if (permanent && decal_permanent_light && !decal_permanent_light_skips(definition))
 								{
 									color.red *= decal_permanent_light->red;
 									color.green *= decal_permanent_light->green;
@@ -3473,6 +3508,10 @@ static boolean decal_h2_object_is_instance(
 	return name && !strncmp(name, "h2\\instances\\", 13);
 }
 
+/* (whether decal_h2_new is placing a level's own permanent decal - its
+runtime decals: structure_runtime_decals.c) */
+static boolean decal_h2_permanent = FALSE;
+
 /* a decal on an instance (Halo 2's type 3 placement): the collision carried
 into the node's space, the decal clipped against that node's collision BSP
 there, its vertices carried back to the world */
@@ -3529,7 +3568,7 @@ static void decal_h2_new_on_instance(
 	decal_object_world_point = collision->point;
 	decal_object_world_plane = collision->plane;
 	decal_last_placed = FALSE;
-	decal_new_from_collision(definition_index, &local, &local_velocity, radius_modifier, FALSE, forced_sequence_index, NULL);
+	decal_new_from_collision(definition_index, &local, &local_velocity, radius_modifier, decal_h2_permanent, forced_sequence_index, NULL);
 	decal_object_bsp = NULL;
 	decal_object_matrix = NULL;
 	decal_object_cluster = NONE;
@@ -3604,7 +3643,7 @@ static void decal_h2_new(
 		if (collision.type == _collision_result_structure && !TEST_FLAG(definition->flags, _decal_definition_water_effect_bit))
 		{
 			decal_last_placed = FALSE;
-			decal_new_from_collision(definition_index, &collision, velocity, radius_modifier, FALSE, forced_sequence_index, NULL);
+			decal_new_from_collision(definition_index, &collision, velocity, radius_modifier, decal_h2_permanent, forced_sequence_index, NULL);
 			placed = decal_last_placed;
 			on_world = TRUE;
 			center = collision.point;
@@ -3678,7 +3717,7 @@ static void decal_h2_new(
 					world.type == _collision_result_structure && world.location.cluster_index != NONE)
 				{
 					decal_last_placed = FALSE;
-					decal_new_from_collision(definition_index, &world, &axis_ray, radius_modifier, FALSE, forced_sequence_index, NULL);
+					decal_new_from_collision(definition_index, &world, &axis_ray, radius_modifier, decal_h2_permanent, forced_sequence_index, NULL);
 					if (decals_h2_log)
 						platform_log("h2 decals: %s %s the structure about the instance, axis %d, at %.2f %.2f %.2f",
 							decal_h2_short_name(definition_index), decal_last_placed ? "on" : "NOT on", axis, world.point.x, world.point.y, world.point.z);
@@ -3736,6 +3775,29 @@ void decal_new(
 		if (decals_h2_rules && !permanent && !editor_geometry)
 		{
 			decal_h2_new(decal_definition_index, origin, velocity, radius_modifier, forced_sequence_index);
+		}
+		/* (h2/render-accuracy: a level's own decals - its runtime decals -
+		placed as Halo 2 places them, halo2-decomp unknown_17d9a0.cpp 0x17e670:
+		the ray from 1 cm back along its direction, the structure, the
+		instances (Halo 2's mask 0x20800007, type 3) and through objects -
+		Halo CE's ray from the point itself, the structure alone, missed every
+		sign on an instance or whose point is on its wall: Cairo's
+		danger_biohazard on the emergency light's pillar, the armory's R.01.
+		HALO_H2_RUNTIME_DECALS_OLD=1: Halo CE's) */
+		else if (decals_h2_rules && permanent && !editor_geometry && !HALO_ENV_ONCE("HALO_H2_RUNTIME_DECALS_OLD"))
+		{
+			real_point3d start = *origin;
+			real_vector3d direction = *velocity;
+
+			if (normalize3d(&direction) > 0.0f)
+			{
+				start.x -= direction.i * 0.01f;
+				start.y -= direction.j * 0.01f;
+				start.z -= direction.k * 0.01f;
+			}
+			decal_h2_permanent = TRUE;
+			decal_h2_new(decal_definition_index, &start, velocity, radius_modifier, forced_sequence_index);
+			decal_h2_permanent = FALSE;
 		}
 		else
 #endif

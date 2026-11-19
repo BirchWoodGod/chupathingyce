@@ -1557,6 +1557,30 @@ void _rasterizer_decals_draw(
 		key[1] = shader->map.index;
 		key[2] = ((long)(char)decal->bitmap_index << 8) ^ (long)(color & 0x00ffffff) * 512;
 		key[3] = (long)intensity;
+		/* (fix/h2-decals) a decal on a Halo 2 instance (decals.c's
+		_decal_h2_instance_bit, bit 2) is drawn with no culling: with
+		D3DCULL_CCW its quads never show though placed right (AUDIT.md).
+		(h2/render-accuracy) The change of cull mode flushes the batch here,
+		before this decal's blend, shader and texture are set: made after
+		them, the flush closed the batch this decal's quads then went into
+		(open FALSE, quads in it), the next decal of another bitmap did not
+		flush it, and they were drawn with that decal's texture - Cairo's
+		biohazard sign, on an instance, drawn with the COMMONS R.01 banner's
+		picture, every instance decal with the bitmap of the decal after it */
+		{
+			boolean wants = TEST_FLAG(decal->flags, 2) != 0;
+
+			if (wants != decal_cull_none)
+			{
+				if (decal_batch_open || decal_batch_quads > 0)
+				{
+					decal_batch_flush();
+					decal_batch_open = FALSE;
+				}
+				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, wants ? D3DCULL_NONE : D3DCULL_CCW);
+				decal_cull_none = wants;
+			}
+		}
 		decal_batch_ensure();
 		decal_stats_decals++;
 		if (decal_color_stream_enabled())
@@ -1777,23 +1801,6 @@ void _rasterizer_decals_draw(
 		/* (a block with no pages - first_page_index NONE right after a
 		structure bsp switch - has an offset outside the buffer: its
 		vertices are not there to copy) */
-		/* (fix/h2-decals) a decal on a Halo 2 instance (decals.c's
-		_decal_h2_instance_bit, bit 2) is drawn with no culling: with
-		D3DCULL_CCW its quads never show though placed right (AUDIT.md) */
-		{
-			boolean wants = TEST_FLAG(decal->flags, 2) != 0;
-
-			if (wants != decal_cull_none)
-			{
-				if (decal_batch_open)
-				{
-					decal_batch_flush();
-					decal_batch_open = FALSE;
-				}
-				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, wants ? D3DCULL_NONE : D3DCULL_CCW);
-				decal_cull_none = wants;
-			}
-		}
 		if (decal_batch_vertices && decal->quad_count > 0 && decal->quad_count * 4 <= DECAL_BATCH_VERTICES &&
 			vertex_data_offset < DECAL_VERTEX_CACHE_SIZE &&
 			vertex_data_offset + decal->quad_count * 4 * sizeof(struct decal_vertex) <= DECAL_VERTEX_CACHE_SIZE)

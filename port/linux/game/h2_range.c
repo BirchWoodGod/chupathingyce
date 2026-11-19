@@ -854,7 +854,7 @@ per-round log in AI mode) */
 struct test_fire
 {
 	char weapon[48], target[32], mode[8], aim[40];
-	int pulls, interval, done_pulls;
+	int pulls, interval, done_pulls, hold;   /* (hold: ticks the trigger is held each pull, 1 a tap) */
 	long next_pull, trigger_off, end_tick;
 	int kill_pull;           /* the pull in whose window the target died (0: it did not) */
 	/* (the window of the pull now: what the counters were when it began) */
@@ -1050,7 +1050,7 @@ static boolean test_fire_update(void)
 			F.window_shield_fraction = T.shield_fraction, F.window_body_fraction = T.body_fraction;
 			F.window_open = 1;
 			R.trigger = 1.0f;
-			F.trigger_off = now + 1;
+			F.trigger_off = now + (F.hold > 1 ? F.hold : 1);
 			F.next_pull = now + F.interval;
 			F.done_pulls++;
 		}
@@ -2130,6 +2130,10 @@ static boolean line_start(char const *line)
 			sscanf(k, "%39s", F.aim);
 		if ((k = (char *)arg_value(line, "interval=")) != NULL)
 			F.interval = atoi(k);
+		if ((k = (char *)arg_value(line, "hold=")) != NULL)
+			F.hold = atoi(k);
+		if (F.hold > 1 && F.interval <= F.hold)
+			F.interval = F.hold + 1;
 		return TRUE;
 	}
 	if (!strcmp(word, "ai"))

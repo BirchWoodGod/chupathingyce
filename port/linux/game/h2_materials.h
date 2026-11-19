@@ -75,10 +75,42 @@ enum
 	_h2_material_specular_bit = 0x0002,
 	/* the detail maps' v scales: their u scales times detail_aspect */
 	_h2_material_detail_aspect_bit = 0x0004,
+	/* (an environment mapped template whose PC lightmap pass writes the
+	reflection's mask 0 - lightmap_tex_detail_overlay: Halo 2 draws no
+	reflection on it; rasterizer_xbox_environment.c h2_env_sheen_mode) */
+	_h2_material_env_masked_out_bit = 0x0008,
+	/* (tex_bump_three_detail_blend: its three details blended by the base
+	map's alpha - detail a to b over 0..0.5, to c over 0.5..1: the PC's
+	lightmap_tex_three_detail_blend, its texture stages base, a, b, c - this
+	engine's primary, secondary and micro detail maps;
+	rasterizer_xbox_environment.c's texture pass) */
+	_h2_material_three_detail_bit = 0x0010,
+	/* (h2/render-accuracy: the shader's own 'lightmap specular brightness'
+	- Halo 2's $lightmap_specular_brightness, the shader tag's 0x44 - in the
+	specular colour's top byte, times 64: the desktop's specular pass,
+	h2_material_specular_brightness) */
+	_h2_material_specular_brightness_bit = 0x0020,
+	/* (h2/render-accuracy: the specular's mask as the template's PC
+	lightmap pass makes it - h2_material_specular_mask: the lightmap_tex_
+	detail family sat((2|I| - 1) base.a) base.a, the base alone ones
+	sat((2|I| - 1) base.a), the detail_overlay and no_specular ones none;
+	the rest the destination alpha, the details' alphas in it) */
+	_h2_material_specular_mask_double_bit = 0x0040,
+	_h2_material_specular_mask_base_bit = 0x0080,
+	_h2_material_specular_masked_out_bit = 0x0100,
+	/* (h2/render-accuracy: a glow Halo 2 adds after the lit pass - its
+	self-illumination passes, default_self_illumination(_scroll, _detail),
+	"add" T0 x $self_illum_color, and lightmap_tex_detail_illum_no_bump's
+	SRCCOLOR = T2 + [R0 + D1] -, unlit and not times the base map; this
+	engine's self-illumination is light in the lightmap pass, times the base
+	in the texture pass. The desktop's environment passes add it
+	(rasterizer_xbox_environment.c h2_glow_added); the Vita as before) */
+	_h2_material_glow_added_bit = 0x0200,
 	/* (a Halo 3 level's, h3_level.c) the relief as the formula has it, once:
 	Halo 3's dominant light's share is its a - not H2_LEVEL_RELIEF's
-	doubling, chosen against Halo 2's frames */
-	_h2_material_relief_once_bit = 0x0008,
+	doubling, chosen against Halo 2's frames; 0x0008 on h3/vita-mem,
+	moved here at the 1.2.0 merge: 0x0008-0x0200 are 1.2.0's) */
+	_h2_material_relief_once_bit = 0x0400,
 };
 
 /* the model extension's flags */
@@ -188,18 +220,31 @@ struct h2_material
 	/* (the shader's own "specular type", 0x3E: _h2_specular_type_*, the
 	object light passes' curve; -1 not read) */
 	signed char shader_specular_type;
+	/* (the shader's own "lightmap specular brightness", 0x44 - the
+	lightmap passes' C1a, $lightmap_specular_brightness; -1 not read) */
+	float lightmap_specular_brightness;
+	/* (its specular mask: the extension's _h2_material_specular_mask_* bits) */
+	unsigned short specular_mask;
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;
 	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
 	boolean env_pass;           /* (its template has an environment map pass of its own: tex_bump_dprs_env) */
+	boolean env_masked_out;     /* (its template's PC lightmap pass writes the reflection's mask 0: tex_bump_env_detail_overlay) */
+	boolean three_detail;       /* (tex_bump_three_detail_blend: detail a detail_tag, b secondary_tag, c overlay_tag) */
 	boolean prt;                /* (a prt_ template: lit by the lighting environment, h2_lighting_prt_environment) */
+	boolean glow_added;         /* (its glow added after the texture pass: _h2_material_glow_added_bit - h2_level.c sets it as it writes the shader) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
 	/* (alpha test templates) the map whose alpha the template tests - the
 	palms' fronds' bump map: their base maps DXT1, no alpha; NONE none */
 	long alpha_test_tag;
+	/* (tex_bump_detail_blend_detail) its overlay detail map, times twice it
+	after the blend (H2EK lightmap_tex_detail_blend_detail: R0 = 2 R0 T6);
+	NONE none */
+	long overlay_tag;
+	float overlay_scale[2];
 };
 
 /* ---------- prototypes/H2_MATERIALS.C */

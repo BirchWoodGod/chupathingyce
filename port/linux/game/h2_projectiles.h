@@ -54,6 +54,10 @@ enum
 	_h2_projectile_damage_scales_with_distance_bit = 0,
 	_h2_projectile_accelerates_bit,
 	_h2_projectile_super_combines_bit,
+	/* (Halo 2's "travels instantaneously", its flag 5: the battle rifle's,
+	magnum's, sniper rifle's, carbine's, beam rifle's rounds - moved one
+	tick's way the moment they are fired, weapons.c) */
+	_h2_projectile_travels_instantaneously_bit,
 };
 
 enum

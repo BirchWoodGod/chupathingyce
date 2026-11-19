@@ -81,7 +81,10 @@ unsigned long h2_lighting_build_key(void)
 	classic tier's 0: the files made before this module still current) */
 	if (h2_lighting_tier() == _h2_lighting_tier_classic)
 		return 0;
-	return 0x4C000000UL | (unsigned long)h2_lighting_atlas_32bit() << 16 | (unsigned long)h2_lighting_tier() << 8 | 3;
+	/* (the pages whole - h2_lighting_lightmap_shift 0, the desktop's - keyed
+	too: bit 20; the halves' key as before) */
+	return 0x4C000000UL | (unsigned long)(h2_lighting_lightmap_shift() == 0) << 20 |
+		(unsigned long)h2_lighting_atlas_32bit() << 16 | (unsigned long)h2_lighting_tier() << 8 | 3;
 }
 
 boolean h2_lighting_atlas_32bit(void)
@@ -93,10 +96,24 @@ boolean h2_lighting_atlas_32bit(void)
 
 long h2_lighting_lightmap_shift(void)
 {
-	/* (half each way in both tiers: Halo 2's pages whole are 3 atlases,
-	12 MB at 32 bits - past the multiplayer map cache (49,283,072 bytes)
-	on Zanzibar; HALO_H2_LIGHTMAP_SHIFT=0 has them whole where they fit) */
+	/* (the Vita and its null build: half each way in both tiers - Halo 2's
+	pages whole are 3 atlases, 12 MB at 32 bits, past the multiplayer map
+	cache (49,283,072 bytes) on Zanzibar; HALO_H2_LIGHTMAP_SHIFT=0 has them
+	whole where they fit.
+	h2/render-accuracy: the desktop's pages whole, as Halo 2 samples them
+	(H2EK lightmap_tex_* passes: the page's texel, no other). Halved, the
+	small charts of an interior's pages (Cairo's: walls a few texels across,
+	packed edge to edge with lit floors and light fixtures) took their
+	neighbours' light in the average and in the bilinear tap past their
+	edge - Cairo q0_0 1.45x the tag test's brightness, its walls in
+	triangle-shaped patches of another chart's light. The pages' texels
+	are the H2EK's own, byte for byte (01b bsp 0: 400 pages, tool
+	export-bitmap-tga vs MCC's). HALO_H2_LIGHTMAP_SHIFT_OLD=1 the halves) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 	return 1;
+#else
+	return HALO_ENV_ONCE("HALO_H2_LIGHTMAP_SHIFT_OLD") ? 1 : 0;
+#endif
 }
 
 boolean h2_lighting_incident_directions(void)
@@ -249,8 +266,17 @@ static short le16(unsigned char const *p) { return (short)(p[0] | p[1] << 8); }
 
 /* a bucket's incident-direction buffer (and its vertex count): its
 resource read whole, as a section's is (h2_level.c section_read: 'blkh',
-the section, then the resources' data); NULL if it has none */
+the section, then the resources' data); NULL if it has none. With colors,
+its baked colour buffer too (MCC's 0x2E: a word a vertex, R G B A bytes;
+NULL none) */
+static float *bucket_read(struct h2_cache *cache, unsigned long bucket, long *vertex_count, unsigned long **colors);
+
 static float *bucket_incident(struct h2_cache *cache, unsigned long bucket, long *vertex_count)
+{
+	return bucket_read(cache, bucket, vertex_count, NULL);
+}
+
+static float *bucket_read(struct h2_cache *cache, unsigned long bucket, long *vertex_count, unsigned long **colors)
 {
 	unsigned char const *g = h2_cache_at(cache, bucket, 0x24);
 	unsigned long reference, size, section_size, resources, data;
@@ -261,8 +287,11 @@ static float *bucket_incident(struct h2_cache *cache, unsigned long bucket, long
 	unsigned char const *buffers[8] = { 0 };
 	unsigned long buffer_sizes[8] = { 0 };
 	float *incident = NULL;
+	unsigned long color_bytes = 0;
 
 	*vertex_count = 0;
+	if (colors)
+		*colors = NULL;
 	if (!g)
 		return NULL;
 	reference = le32(g + 0x0C);
@@ -309,6 +338,18 @@ static float *bucket_incident(struct h2_cache *cache, unsigned long bucket, long
 			memcpy(incident, buffers[i], buffer_sizes[i]);
 			*vertex_count = (long)(buffer_sizes[i] / 12);
 		}
+		else if (descriptors[32 * i] == 0x2E && colors && buffers[i] && !*colors && (*colors = malloc(buffer_sizes[i] + 4)) != NULL)
+		{
+			memcpy(*colors, buffers[i], buffer_sizes[i]);
+			color_bytes = buffer_sizes[i];
+		}
+	}
+	/* (the colours' count the directions': a bucket of colours without
+	directions has none - Halo 2's buckets carry both, flags 3) */
+	if (colors && *colors && (!incident || color_bytes / 4 != (unsigned long)*vertex_count))
+	{
+		free(*colors);
+		*colors = NULL;
 	}
 	free(raw);
 
@@ -897,6 +938,8 @@ long h2_lighting_prt_cluster_constants(float const sh[3][9], real_matrix4x3 cons
 static short h2_lighting_type;
 static float h2_lighting_env_brightness = 1.0f;
 
+boolean h2_lighting_trace_on;
+
 void h2_lighting_object_type(short type)
 {
 	h2_lighting_type = type;
@@ -1014,8 +1057,39 @@ static boolean h2_lighting_function_read(struct h2_cache *cache, unsigned long a
 	f->flags = bytes[1];
 	memcpy(&f->lower, bytes + 4, 4);
 	memcpy(&f->upper, bytes + 8, 4);
-	reals = (long)((size - 12) / 4);
-	memcpy(f->parameters, bytes + 12, 4 * (unsigned long)(reals > H2_LIGHTING_FUNCTION_REALS ? H2_LIGHTING_FUNCTION_REALS : reals));
+	/* (the parameters from byte 0x14, where Halo 2's evaluator reads them -
+	h2_material_scalar_curve, decompilation material_queries.c: p = curve +
+	0x14; linear: p+0x10 x input + p+0x14, linear key: its ramps at p+0x24,
+	p+0x34, p+0x40, p+0x44 - the indices above. Until session 16 of
+	h2/render-accuracy they were read from byte 12, 8 bytes early: every
+	global lighting curve took the wrong words - the ambient's scale rose
+	with the light (0.3 + 0.7 luma) where Halo 2's falls (1 - 0.7 luma,
+	global_lighting_multiplayer's points (0,1) (1,0)), the env brightness
+	held at its top, 0.6, where Halo 2's ramps 0 -> 0.6 over luma 0.2 -> 0.8.
+	(Checked against the H2EK's globals\global_lighting_multiplayer: its
+	linear functions' bytes from 0x14 are the points (0,0) (1,1) and then
+	slope 1, offset 0 - from 12 the reading took a point for the slope.)
+	HALO_H2_LIGHTING_FUNCTION_OLD=1: the old reading, which the Vita and
+	its null build keep - not measured there, and they keep the doubled
+	sample it was set with) */
+	{
+		static int old = -1;
+		unsigned long start;
+
+		if (old < 0)
+		{
+			char const *setting = getenv("HALO_H2_LIGHTING_FUNCTION_OLD");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			old = !setting || atoi(setting) != 0;
+#else
+			old = setting && atoi(setting) != 0;
+#endif
+		}
+		start = old ? 12 : 0x14;
+		reals = size > start ? (long)((size - start) / 4) : 0;
+		memcpy(f->parameters, bytes + start, 4 * (unsigned long)(reals > H2_LIGHTING_FUNCTION_REALS ? H2_LIGHTING_FUNCTION_REALS : reals));
+	}
 	return TRUE;
 }
 
@@ -1067,6 +1141,17 @@ void h2_lighting_global_lighting_read(struct h2_cache *cache)
 		h2_cache_tag_name(cache, index), h2_global_lighting.count, count,
 		h2_global_lighting.count > 0 ? h2_global_lighting.entries[0].lower0[0] : 0.0f,
 		h2_global_lighting.count > 1 ? h2_global_lighting.entries[1].lower0[0] : 0.0f);
+	for (i = 0; i < h2_global_lighting.count; i++)
+	{
+		struct h2_lighting_entry const *e = &h2_global_lighting.entries[i];
+
+		platform_log("h2 lighting: entry %ld (flags %lx): primary scale %.3f..%.3f, secondary %.3f..%.3f, ambient %.3f..%.3f, env %.3f %.3f %.3f %.3f (at 0, 0.5, 1 / env at 0.2 0.5 0.8 1)",
+			i, e->flags, h2_lighting_function_value(&e->scale1, 0.0f), h2_lighting_function_value(&e->scale1, 1.0f),
+			h2_lighting_function_value(&e->scale2, 0.0f), h2_lighting_function_value(&e->scale2, 1.0f),
+			h2_lighting_function_value(&e->scale0, 0.0f), h2_lighting_function_value(&e->scale0, 1.0f),
+			h2_lighting_function_value(&e->env, 0.2f), h2_lighting_function_value(&e->env, 0.5f),
+			h2_lighting_function_value(&e->env, 0.8f), h2_lighting_function_value(&e->env, 1.0f));
+	}
 }
 
 static void h2_lighting_halo2_terms(float const light[3], float s, float const diffuse[3], float ambient[3], float direct[3],
@@ -1079,12 +1164,34 @@ static void h2_lighting_halo2_terms(float const light[3], float s, float const d
 
 	if (gain < 0.0f)
 		gain = getenv("HALO_H2_OBJECT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_OBJECT_LIGHT_GAIN")) : 2.0f;
-	/* (the record's lightmap sample: twice the page's texel, this light;
-	the rule's own unit is the sample's, the factor measured: with the texel
-	itself every object drew half as bright as MCC's on Zanzibar and
-	Coagulation) */
-	for (i = 0; i < 3; i++)
-		l[i] = pin(light[i], 0.0f, 1.0f);
+	/* (the record's lightmap sample: the page's texel itself - Halo 2's
+	h2_draw_lighting_evaluate (decompilation, draw_queue.c) packs the
+	texel h2_bitmap_lightmap_rgb reads (its palette's entry, 0..1) as the
+	sample's colour, no scale -; the light handed here is that texel
+	doubled (h2_lighting_object_lightmap_color, the light a surface facing
+	it has), so it is halved back. Until session 15 of h2/render-accuracy
+	the doubled light was the sample, set by eye to MCC frames: against the
+	H2EK tag test every object drew about twice as bright - Cairo's
+	crates, shields and racks real/ours 0.45-0.56, Colossus, Burial
+	Mounds, Cyclotron's 0.40-0.52. HALO_H2_OBJECT_SAMPLE_DOUBLED=1: the
+	old doubled sample, which the Vita and its null build keep - not
+	measured there) */
+	{
+		static int doubled = -1;
+
+		if (doubled < 0)
+		{
+			char const *setting = getenv("HALO_H2_OBJECT_SAMPLE_DOUBLED");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+			doubled = !setting || atoi(setting) != 0;
+#else
+			doubled = setting && atoi(setting) != 0;
+#endif
+		}
+		for (i = 0; i < 3; i++)
+			l[i] = pin(doubled ? light[i] : 0.5f * light[i], 0.0f, 1.0f);
+	}
 	for (i = 0; i < h2_global_lighting.count; i++)
 	{
 		if (h2_global_lighting.entries[i].flags & (1UL << (h2_lighting_type + 1) | 1UL))
@@ -1225,6 +1332,12 @@ boolean h2_lighting_object_terms(
 				h2_lighting_type, light[0], light[1], light[2], a, diffuse[0], diffuse[1], diffuse[2], ambient[0], ambient[1], ambient[2],
 				direct[0], direct[1], direct[2], bounce[0], bounce[1], bounce[2]);
 	}
+	/* (HALO_H2_OBJECT_TRACE=<name part>: every term of the objects so named,
+	object_lights.c's mark - a test's) */
+	if (h2_lighting_trace_on)
+		platform_log("h2 trace: terms: L %.3f %.3f %.3f s %.3f albedo %.3f %.3f %.3f -> ambient %.3f %.3f %.3f direct %.3f %.3f %.3f bounce %.3f %.3f %.3f (halo2 %d, env %.3f)",
+			light[0], light[1], light[2], a, diffuse[0], diffuse[1], diffuse[2], ambient[0], ambient[1], ambient[2],
+			direct[0], direct[1], direct[2], bounce[0], bounce[1], bounce[2], (int)h2_lighting_object_halo2(), h2_lighting_env_brightness);
 	if (getenv("HALO_H2_OBJECT_LIGHT_LOG"))
 	{
 		static int count;
@@ -1234,5 +1347,513 @@ boolean h2_lighting_object_terms(
 				light[0], light[1], light[2], a, ambient[0], ambient[1], ambient[2], direct[1], bounce[1], (int)h2_lighting_sky_set,
 				h2_lighting_sky[0], h2_lighting_sky[1], h2_lighting_sky[2]);
 	}
+	return TRUE;
+}
+
+/* ---------- baked scenery light (h2/render-accuracy)
+
+Halo 2 lights its placed scenery from the lightmap, not as it lights what
+moves: the lightmap tag's group (0x80, 0x68 each) holds 'scenery object
+info' (0x58, 0xC each: the placement's unique id at 0, its origin BSP at 4,
+its type at 6 - every one 6, scenery, on Zanzibar and 03a's three BSPs:
+10, 81, 48, 41 -, its source at 7, its render model's checksum at 8) and,
+one for one, 'scenery object bucket refs' (0x60, 0xC each: a geometry
+bucket at 2 and, for each of the render model's sections, where its
+vertices begin in that bucket - a block of shorts at 4). The bucket (0x40,
+0x38 each, flags 3: colour and incident direction) holds a vertex's
+primary lightmap colour and incident direction, one per vertex of each
+section, in the section's own vertex order.
+Halo 2 draws such an object with its pervertex lightmap pass (H2EK
+rasterizer\vertex_shaders_dx9\lightmap_pervertex_tex: oD1.rgb the vertex's
+colour, oD1.a its incident direction's length, oT3 the direction in tangent
+space; pixel_shaders_dx9 lightmap_tex_1, $lightmap_type 1: R0 = D1 +
+D1 * |I|(N.I - Iz), then 2 R0 base) - the BSP's own lightmap formula with
+the vertex's colour as the texel -; the dynamic lights add after it (its
+lightaccum passes). This engine: the level builder keeps each object model
+part's Halo 2 section and each vertex's index in it (h2_level.c, the
+model's 'h2bk' words at 0x44) and each scenery placement's unique id
+(its permutation's unused word at 0x44, scenery.c hands it here); a part
+of such an object is drawn with its vertices' colour as its light
+(rasterizer_xbox_models.c: an extra vertex stream, 2 x colour in place of
+the object's ambient and distant lights, its point lights added as
+before), and the object's lights - the relief and specular passes', and
+the Vita's - the mean of its vertices' (lights_prepare_for_object_static).
+HALO_H2_BAKED_OBJECTS=0: lit as it moves, as before. */
+
+struct h2_baked_entry
+{
+	unsigned long uid;
+	short bucket;
+	short type;
+	long section_count;
+	unsigned short *section_offsets;   /* (Halo 2's shorts: read unsigned, a bucket has up to 65535 vertices) */
+};
+
+struct h2_baked_bucket
+{
+	long vertex_count;
+	unsigned long *colors;      /* R G B A bytes a vertex */
+	float *incident;            /* 3 a vertex: toward the light, its length the light's directionality */
+};
+
+struct h2_baked_bsp
+{
+	long entry_count;
+	struct h2_baked_entry *entries;
+	long bucket_count;
+	struct h2_baked_bucket *buckets;
+};
+
+enum { H2_BAKED_OBJECT_SLOTS = 4096 };
+
+static struct
+{
+	long bsp_count;
+	struct h2_baked_bsp *bsps;
+	/* the placed objects (by the object's absolute index): the object's
+	index, its placement's unique id, and its mean light (summary_bsp + 1:
+	the BSP it was taken for, 0 not yet) */
+	struct h2_baked_placed
+	{
+		long object_index;
+		unsigned long uid;
+		long summary_bsp_plus1;
+		boolean summary_good;
+		float color[3], incident[3];
+	} placed[H2_BAKED_OBJECT_SLOTS];
+} h2_baked;
+
+boolean h2_lighting_baked_objects(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		char const *setting = getenv("HALO_H2_BAKED_OBJECTS");
+
+		/* (the desktop's GL renderer: its vertex programs take the extra
+		stream - nv2a_vsh.c; the Vita's and its null build's do not) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		enabled = setting && atoi(setting) != 0;
+#else
+		enabled = !setting || atoi(setting) != 0;
+#endif
+	}
+	return enabled && h2_lighting_tier() == _h2_lighting_tier_h2;
+}
+
+static void h2_baked_free(void)
+{
+	long k, i;
+
+	for (k = 0; k < h2_baked.bsp_count; k++)
+	{
+		struct h2_baked_bsp *b = &h2_baked.bsps[k];
+
+		for (i = 0; i < b->entry_count; i++)
+			free(b->entries[i].section_offsets);
+		for (i = 0; i < b->bucket_count; i++)
+		{
+			free(b->buckets[i].colors);
+			free(b->buckets[i].incident);
+		}
+		free(b->entries);
+		free(b->buckets);
+	}
+	free(h2_baked.bsps);
+	memset(&h2_baked, 0, sizeof(h2_baked));
+}
+
+void h2_lighting_baked_read(struct h2_cache *cache)
+{
+	long structures = h2_cache_structure_count(cache), k;
+	long total_entries = 0, total_vertices = 0;
+
+	h2_baked_free();
+	if (structures <= 0 || !h2_lighting_baked_objects())
+		return;
+	h2_baked.bsps = calloc((size_t)structures, sizeof(*h2_baked.bsps));
+	if (!h2_baked.bsps)
+		return;
+	h2_baked.bsp_count = structures;
+	for (k = 0; k < structures; k++)
+	{
+		struct h2_baked_bsp *b = &h2_baked.bsps[k];
+		unsigned long sbsp = 0, lightmap = 0, group = 0, info = 0, refs = 0, buckets = 0;
+		long groups = 0, info_count = 0, ref_count = 0, bucket_count = 0, i;
+		char why[128];
+
+		if (!h2_cache_structure_load(cache, k, &sbsp, &lightmap, why, sizeof(why)) || !lightmap ||
+			!h2_cache_block(cache, lightmap + 0x80, 0x68, &groups, &group) || groups < 1 ||
+			!h2_cache_block(cache, group + 0x58, 0xC, &info_count, &info) || info_count <= 0 ||
+			!h2_cache_block(cache, group + 0x60, 0xC, &ref_count, &refs) || ref_count != info_count ||
+			!h2_cache_block(cache, group + 0x40, 0x38, &bucket_count, &buckets) || bucket_count <= 0)
+		{
+			continue;
+		}
+		b->entries = calloc((size_t)info_count, sizeof(*b->entries));
+		b->buckets = calloc((size_t)bucket_count, sizeof(*b->buckets));
+		if (!b->entries || !b->buckets)
+		{
+			free(b->entries);
+			free(b->buckets);
+			b->entries = NULL;
+			b->buckets = NULL;
+			continue;
+		}
+		b->bucket_count = bucket_count;
+		for (i = 0; i < info_count; i++)
+		{
+			unsigned char const *e = h2_cache_at(cache, info + 0xC * (unsigned long)i, 0xC);
+			unsigned char const *r = h2_cache_at(cache, refs + 0xC * (unsigned long)i, 0xC);
+			struct h2_baked_entry *out = &b->entries[b->entry_count];
+			long offsets_count = 0, s;
+			unsigned long offsets = 0;
+			short bucket;
+
+			if (!e || !r)
+				continue;
+			bucket = le16(r + 2);
+			if (bucket < 0 || bucket >= bucket_count ||
+				!h2_cache_block(cache, refs + 0xC * (unsigned long)i + 4, 2, &offsets_count, &offsets) || offsets_count <= 0 ||
+				!(out->section_offsets = malloc((size_t)offsets_count * sizeof(unsigned short))))
+			{
+				continue;
+			}
+			out->uid = le32(e);
+			out->type = e[6];
+			out->bucket = bucket;
+			out->section_count = offsets_count;
+			for (s = 0; s < offsets_count; s++)
+			{
+				unsigned char const *o = h2_cache_at(cache, offsets + 2 * (unsigned long)s, 2);
+
+				out->section_offsets[s] = o ? (unsigned short)le16(o) : 0xFFFF;
+			}
+			/* (its bucket's colours and directions, read once for all its objects) */
+			if (!b->buckets[bucket].incident)
+			{
+				b->buckets[bucket].incident = bucket_read(cache, buckets + 0x38 * (unsigned long)bucket,
+					&b->buckets[bucket].vertex_count, &b->buckets[bucket].colors);
+				if (!b->buckets[bucket].colors)
+				{
+					free(b->buckets[bucket].incident);
+					b->buckets[bucket].incident = NULL;
+					b->buckets[bucket].vertex_count = 0;
+				}
+				total_vertices += b->buckets[bucket].vertex_count;
+			}
+			if (getenv("HALO_H2_BAKED_DEBUG"))
+			{
+				struct h2_baked_bucket const *bk = &b->buckets[bucket];
+				unsigned long first = bk->colors && out->section_offsets[0] < bk->vertex_count ?
+					bk->colors[out->section_offsets[0]] : 0;
+
+				platform_log("h2 baked: bsp %ld object %ld: unique id %08lx type %d source %d bucket %d (%ld vertices), %ld sections, first at %d colour %08lx",
+					k, i, out->uid, (int)e[6], (int)e[7], (int)bucket, bk->vertex_count, offsets_count, (int)out->section_offsets[0], first);
+			}
+			b->entry_count++;
+		}
+		total_entries += b->entry_count;
+	}
+	if (total_entries)
+		platform_log("h2 lighting: %ld scenery objects lit by their baked lightmap colours over %ld structure bsps (%ld bucket vertices)",
+			total_entries, structures, total_vertices);
+}
+
+void h2_lighting_baked_object_placed(long object_index, unsigned long uid)
+{
+	long slot = object_index & 0xFFFF;
+
+	if (object_index == NONE || slot >= H2_BAKED_OBJECT_SLOTS)
+		return;
+	h2_baked.placed[slot].object_index = uid ? object_index : NONE;
+	h2_baked.placed[slot].uid = uid;
+	h2_baked.placed[slot].summary_bsp_plus1 = 0;
+}
+
+/* an object's baked entry in a BSP and its bucket; NULL none */
+static struct h2_baked_entry const *h2_baked_find(long object_index, short bsp, struct h2_baked_bucket const **bucket)
+{
+	long slot = object_index & 0xFFFF, i;
+	struct h2_baked_bsp const *b;
+	unsigned long uid;
+
+	if (object_index == NONE || slot >= H2_BAKED_OBJECT_SLOTS || h2_baked.placed[slot].object_index != object_index ||
+		bsp < 0 || bsp >= h2_baked.bsp_count || !h2_lighting_baked_objects())
+	{
+		return NULL;
+	}
+	uid = h2_baked.placed[slot].uid;
+	b = &h2_baked.bsps[bsp];
+	for (i = 0; i < b->entry_count; i++)
+	{
+		if (b->entries[i].uid == uid)
+		{
+			*bucket = &b->buckets[b->entries[i].bucket];
+			return (*bucket)->colors ? &b->entries[i] : NULL;
+		}
+	}
+	return NULL;
+}
+
+boolean h2_lighting_baked_object(long object_index, short bsp)
+{
+	struct h2_baked_bucket const *bucket;
+
+	return h2_baked_find(object_index, bsp, &bucket) != NULL;
+}
+
+/* the model's 'h2bk' words (h2_level.c model_made_write): the signature,
+the part count K and geometry count G, each geometry's parts' model part
+(G x K shorts: the part's place in the geometry, -1 none), then for each
+part its section (short, -1 none), a pad, its vertex count and the first of
+its vertices' section indices (longs), then those indices (shorts) */
+struct h2_baked_part
+{
+	short section;
+	long vertex_count;
+	unsigned short const *indices;
+};
+
+static boolean h2_baked_model_part(unsigned char const *block, long bytes, long k, struct h2_baked_part *part)
+{
+	unsigned long parts, geometries, at, first;
+
+	if (!block || bytes < 8 || le32(block) != 0x6B623268UL)   /* 'h2bk' */
+		return FALSE;
+	parts = (unsigned short)le16(block + 4);
+	geometries = (unsigned short)le16(block + 6);
+	at = (8 + 2 * parts * geometries + 3) & ~3UL;
+	if (k < 0 || (unsigned long)k >= parts || at + 12 * parts > (unsigned long)bytes)
+		return FALSE;
+	part->section = le16(block + at + 12 * k);
+	part->vertex_count = (long)le32(block + at + 12 * k + 4);
+	first = le32(block + at + 12 * k + 8);
+	if (part->section < 0 || at + 12 * parts + 2 * (first + (unsigned long)part->vertex_count) > (unsigned long)bytes)
+		return FALSE;
+	part->indices = (unsigned short const *)(block + at + 12 * parts + 2 * first);
+	return TRUE;
+}
+
+/* the model part drawn as a geometry's part_index-th; NONE none */
+static long h2_baked_model_part_index(unsigned char const *block, long bytes, short geometry, short part_index)
+{
+	unsigned long parts, geometries, k;
+
+	if (!block || bytes < 8 || le32(block) != 0x6B623268UL)
+		return NONE;
+	parts = (unsigned short)le16(block + 4);
+	geometries = (unsigned short)le16(block + 6);
+	if (geometry < 0 || (unsigned long)geometry >= geometries || 8 + 2 * parts * geometries > (unsigned long)bytes)
+		return NONE;
+	for (k = 0; k < parts; k++)
+	{
+		if (le16(block + 8 + 2 * ((unsigned long)geometry * parts + k)) == part_index)
+			return (long)k;
+	}
+	return NONE;
+}
+
+static float h2_baked_channel(unsigned long word, int c)
+{
+	return (float)((word >> (8 * c)) & 0xFF) / 255.0f;
+}
+
+boolean h2_lighting_baked_part(long object_index, short bsp, void const *model_block, long model_block_bytes, short geometry,
+	short part_index, long vertex_count, float (*out)[4], float gain)
+{
+	struct h2_baked_bucket const *bucket;
+	struct h2_baked_entry const *entry = h2_baked_find(object_index, bsp, &bucket);
+	struct h2_baked_part part;
+	long k, v, first;
+
+	if (!entry || vertex_count <= 0 ||
+		(k = h2_baked_model_part_index(model_block, model_block_bytes, geometry, part_index)) == NONE ||
+		!h2_baked_model_part(model_block, model_block_bytes, k, &part) || part.vertex_count != vertex_count ||
+		part.section >= entry->section_count || (first = entry->section_offsets[part.section]) == 0xFFFF)
+	{
+		return FALSE;
+	}
+	for (v = 0; v < vertex_count; v++)
+	{
+		long at = first + part.indices[v];
+		float const *i;
+
+		if (at >= bucket->vertex_count)
+			return FALSE;
+		i = bucket->incident + 3 * at;
+		out[v][0] = gain * h2_baked_channel(bucket->colors[at], 0);
+		out[v][1] = gain * h2_baked_channel(bucket->colors[at], 1);
+		out[v][2] = gain * h2_baked_channel(bucket->colors[at], 2);
+		out[v][3] = sqrtf(i[0] * i[0] + i[1] * i[1] + i[2] * i[2]);
+	}
+	return TRUE;
+}
+
+boolean h2_lighting_baked_summary(long object_index, short bsp, void const *model_block, long model_block_bytes,
+	float color[3], float incident[3])
+{
+	struct h2_baked_bucket const *bucket;
+	struct h2_baked_entry const *entry = h2_baked_find(object_index, bsp, &bucket);
+	struct h2_baked_placed *placed;
+	unsigned char const *block = model_block;
+	long k, parts;
+
+	if (!entry)
+		return FALSE;
+	placed = &h2_baked.placed[object_index & 0xFFFF];
+	if (placed->summary_bsp_plus1 != bsp + 1)
+	{
+		double sum[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		long n = 0;
+
+		parts = block && model_block_bytes >= 8 && le32(block) == 0x6B623268UL ? (unsigned short)le16(block + 4) : 0;
+		for (k = 0; k < parts; k++)
+		{
+			struct h2_baked_part part;
+			long v, first;
+
+			if (!h2_baked_model_part(block, model_block_bytes, k, &part) || part.section >= entry->section_count ||
+				(first = entry->section_offsets[part.section]) == 0xFFFF)
+			{
+				continue;
+			}
+			for (v = 0; v < part.vertex_count; v++)
+			{
+				long at = first + part.indices[v];
+				int c;
+
+				if (at >= bucket->vertex_count)
+					break;
+				for (c = 0; c < 3; c++)
+				{
+					sum[c] += h2_baked_channel(bucket->colors[at], c);
+					sum[3 + c] += bucket->incident[3 * at + c];
+				}
+				n++;
+			}
+		}
+		placed->summary_good = n > 0;
+		for (k = 0; k < 3 && n > 0; k++)
+		{
+			placed->color[k] = (float)(sum[k] / n);
+			placed->incident[k] = (float)(sum[3 + k] / n);
+		}
+		placed->summary_bsp_plus1 = bsp + 1;
+		if (getenv("HALO_H2_BAKED_DEBUG"))
+			platform_log("h2 baked: object %08lx (unique id %08lx) in bsp %d: %ld vertices, mean colour %.3f %.3f %.3f, incident %.2f %.2f %.2f",
+				(unsigned long)object_index, entry->uid, (int)bsp, n, placed->color[0], placed->color[1], placed->color[2],
+				placed->incident[0], placed->incident[1], placed->incident[2]);
+	}
+	if (!placed->summary_good)
+		return FALSE;
+	memcpy(color, placed->color, sizeof(placed->color));
+	memcpy(incident, placed->incident, sizeof(placed->incident));
+	return TRUE;
+}
+
+/* ---------- a light's brightness animation (h2/render-accuracy) */
+
+float h2_light_animation_scale(void const *light_definition, float seconds)
+{
+	static int on = -1;
+	unsigned char const *p = (unsigned char const *)light_definition + H2_LIGHT_ANIMATION_OFFSET;
+	float const *d;
+	float minimum, maximum, brightness, wave, fraction, value;
+	unsigned long magic;
+
+	if (on < 0)
+	{
+		char const *setting = getenv("HALO_H2_LIGHT_ANIMATION");
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		on = setting && *setting == '1';
+#else
+		on = !setting || *setting != '0';
+#endif
+	}
+	if (!on || !light_definition)
+		return 1.0f;
+	memcpy(&magic, p, 4);
+	if (magic != H2_LIGHT_ANIMATION_MAGIC || p[4] != 3)
+		return 1.0f;
+	memcpy(&minimum, p + 0x08, 4);
+	memcpy(&maximum, p + 0x0C, 4);
+	memcpy(&brightness, p + 0x30, 4);
+	if (!(brightness > 0.0f))
+		return 1.0f;
+	d = (float const *)(p + 0x10);
+	/* (Halo 2's periodic curve as h2_effects.c reads it: frequency, phase,
+	then the curve's two ends - a cosine for shapes 2 and 3, the others'
+	middle; its first curve, the range input none) */
+	wave = p[6] == 2 || p[6] == 3 ? 0.5f - 0.5f * cosf(6.2831853f * (d[0] * seconds + d[1])) : 0.5f;
+	fraction = d[2] + (d[3] - d[2]) * wave;
+	value = minimum + (maximum - minimum) * fraction;
+	value /= brightness;
+	return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+}
+
+/* (h2/render-accuracy) an instance Halo 2 lights per vertex - no lightmap
+page of its own (its render info's page -1; lightmap_pervertex): its
+bucket's baked colours (MCC 0x2E, R G B A bytes, R the low byte - a texel's
+light), one for each of its vertices (malloc'd, vertex_count of them); NULL
+if its bucket has none */
+unsigned long *h2_lighting_instance_baked_colors(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count)
+{
+	long ref_count, bucket_count, offsets_count, bucket_vertices;
+	unsigned long refs, buckets, offsets;
+	unsigned char const *ref;
+	unsigned long *colors = NULL, *out;
+	float *incident;
+	short bucket_index, offset;
+
+	if (!lightmap_group || vertex_count <= 0 ||
+		!h2_cache_block(cache, lightmap_group + 0x50, 12, &ref_count, &refs) || instance < 0 || instance >= ref_count ||
+		!h2_cache_block(cache, lightmap_group + 0x40, 0x38, &bucket_count, &buckets))
+	{
+		return NULL;
+	}
+	ref = h2_cache_at(cache, refs + 12 * instance, 12);
+	bucket_index = ref ? le16(ref + 2) : -1;
+	if (!ref || bucket_index < 0 || bucket_index >= bucket_count ||
+		!h2_cache_block(cache, refs + 12 * instance + 4, 2, &offsets_count, &offsets) || offsets_count < 1)
+	{
+		return NULL;
+	}
+	offset = le16(h2_cache_at(cache, offsets, 2));
+	incident = bucket_read(cache, buckets + 0x38 * bucket_index, &bucket_vertices, &colors);
+	free(incident);
+	if (!colors || offset < 0 || offset + vertex_count > bucket_vertices || (out = malloc(vertex_count * sizeof(*out))) == NULL)
+	{
+		free(colors);
+		return NULL;
+	}
+	memcpy(out, colors + offset, vertex_count * sizeof(*out));
+	free(colors);
+	return out;
+}
+
+/* (h2_lighting_instance_baked_colors') their mean (0..1); FALSE none */
+boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
+	float rgb[3])
+{
+	unsigned long *colors = h2_lighting_instance_baked_colors(cache, lightmap_group, instance, vertex_count);
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	long v;
+
+	if (!colors)
+		return FALSE;
+	for (v = 0; v < vertex_count; v++)
+	{
+		unsigned long c = colors[v];
+
+		sum[0] += (double)(c & 0xFF);
+		sum[1] += (double)((c >> 8) & 0xFF);
+		sum[2] += (double)((c >> 16) & 0xFF);
+	}
+	free(colors);
+	for (v = 0; v < 3; v++)
+		rgb[v] = (float)(sum[v] / (255.0 * (double)vertex_count));
 	return TRUE;
 }

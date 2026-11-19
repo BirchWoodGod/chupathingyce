@@ -372,6 +372,26 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		"\tif (c[50].w > 0.5) { int pk = 4 * clamp(int(v3.y * 64.0), 0, 31); vec4 pw = vec4(v2.xyz, v3.x);\n"
 		"\t\toD0.xyz = c[50].x * (prt[pk].xyz + vec3(dot(pw, prt[pk + 1]), dot(pw, prt[pk + 2]), dot(pw, prt[pk + 3]))\n"
 		"\t\t\t+ prt_palette[clamp(int(v3.z * 256.0), 0, 255)].xyz); }\n"
+		/* (port) a placed Halo 2 scenery's part lit by its vertices' baked
+		light (Halo 2's lightmap_pervertex: the vertex's colour as the
+		lightmap's): v13 its colour (times 2), from an extra stream, in place
+		of the ambient and distant lights the constants no longer hold, the
+		point lights' kept - rasterizer_xbox_models.c's
+		rasterizer_model_baked_part_begin, c[50].z the switch */
+		"\telse if (c[50].z > 0.5) { oD0.xyz = c[50].y * oD0.xyz + c[50].x * v13.xyz; }\n"
+		/* (h2/render-accuracy) a Halo 2 surface's specular lightmap pass as
+		Halo 2's lightmap_perpixel vertex shaders feed it: D0 the camera's
+		back vector (c[50].xyz, Halo 2's c[6] - one for the whole frame, not
+		the eye vector of each vertex) in the vertex's tangent space (v3, v2,
+		v1: tangent, binormal, normal), packed, and D0a the incident light's
+		directionality |I| (v7's squared length: h2_level.c writes the
+		incident direction at the square root of it) - Halo 2's oD1.w; T2
+		the base map's coordinates (the bump's before its scale: c[13],
+		c[14] the texture animation) for the specular mask -
+		rasterizer_xbox_environment.c's h2 specular draw, c[50].w -1 */
+		"\telse if (c[50].w < -0.5) { oD0 = vec4(0.5 + 0.5 * vec3(dot(c[50].xyz, v3.xyz), dot(c[50].xyz, v2.xyz),\n"
+		"\t\tdot(c[50].xyz, v1.xyz)), clamp(dot(v7.xyz, v7.xyz), 0.0, 1.0));\n"
+		"\t\toT2 = vec4(dot(v4.xyz, c[13].xyz) + c[13].w, dot(v4.xyz, c[14].xyz) + c[14].w, 0.0, 1.0); }\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"
 		"\txB0 = clamp(oB0, 0.0, 1.0);\n"

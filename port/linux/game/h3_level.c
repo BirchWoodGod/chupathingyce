@@ -11539,6 +11539,9 @@ H3_ALIGN static boolean level_make(
 				material.specular_glancing_color = s->specular_color;
 				material.lightmap_type = s->specular_color ? s->lightmap_type : _h2_lightmap_type_none;
 				material.shader_lightmap_type = -1;
+				/* (1.2.0's own lightmap specular brightness: not read - Halo 3's
+				highlight as before the merge) */
+				material.lightmap_specular_brightness = -1.0f;
 				material.shader_specular_type = -1;
 				if (s->bump != NONE)
 					region_reference(&tags, root + 0x128, 'bitm', tag_id(bitmap_first + s->bump));
@@ -11550,7 +11553,7 @@ H3_ALIGN static boolean level_make(
 					/* (no bump map: no relief - the pass would read none) */
 					if (s->bump == NONE)
 						extension[6] &= (unsigned char)~_h2_material_relative_bump_bit;
-					extension[6] |= _h2_material_relief_once_bit;
+					extension[7] |= (unsigned char)(_h2_material_relief_once_bit >> 8);
 				}
 			}
 			if (s->scrolled)

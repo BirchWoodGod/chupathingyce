@@ -540,6 +540,175 @@ long h2_world_triangles_near(float const center[3], float radius,
 	return given;
 }
 
+/* (object_lights.c, h2/render-accuracy) the highest of the world's solid
+render triangles under point, within depth below it - Halo 2's object light
+ray's hit (its structure's and its instances' surfaces alike: the
+decompilation's h2_draw_lighting_ray_query, kinds 1 and 3) -: its height,
+lightmap atlas, corners' vertices (compressed environment vertices, 32 bytes)
+and lightmap vertices (8), the point's place in it (s, t: point = v0 + s (v1
+- v0) + t (v2 - v0)) and its shader. A level whose world is read from the
+map has no structure surfaces for the engine's own ray (its BSP a stub):
+without this every object took the BSP's default light */
+boolean h2_world_surface_below(float const point[3], float depth, float *height, short *atlas, void const *vertex[3],
+	void const *lightmap_vertex[3], float *s_out, float *t_out, long *shader_tag)
+{
+	boolean breakable_surface_extant(short breakable_surface_index);
+	boolean found = FALSE;
+	float best = point[2] - depth;
+	long g, r, t;
+
+	if (!h2_world.loaded)
+		return FALSE;
+	for (g = 0; g < h2_world.group_count; g++)
+	{
+		struct h2_world_group *group = &h2_world.groups[g];
+		BYTE *vertices = NULL, *indices = NULL, *lightmaps = NULL;
+
+		/* (an environment shader's run - not water, a transparent or overlay
+		one, a decorator's: what the ray's collision is) */
+		if (!group->takes_decals)
+			group->takes_decals = tag_loaded('senv', group->path) != NONE ? 1 : -1;
+		if (group->shader_tag == -2 || group->takes_decals < 0 || group->atlas < 0 || !group->ranges || !group->index_buffer ||
+			!group->buffers || !group->buffers[0].hardware_format || !group->buffers[1].hardware_format ||
+			(group->breakable_surface_index != NONE && !breakable_surface_extant(group->breakable_surface_index)))
+		{
+			continue;
+		}
+		for (r = 0; r < group->range_count; r++)
+		{
+			struct h2_world_range const *range = &group->ranges[r];
+			float dx = range->center[0] - point[0], dy = range->center[1] - point[1];
+			long end = range->first + range->count < group->triangle_count ? range->first + range->count : group->triangle_count;
+
+			if (dx * dx + dy * dy > range->radius * range->radius || range->center[2] - range->radius > point[2] ||
+				range->center[2] + range->radius < best)
+			{
+				continue;
+			}
+			for (t = range->first; t < end; t++)
+			{
+				unsigned short const *triangle;
+				float const *p0, *p1, *p2;
+				float e1[3], e2[3], nz, z, det, u, v, px, py;
+
+				if (!vertices)
+				{
+					IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[0].hardware_format, 0, 0, &vertices, D3DLOCK_READONLY);
+					IDirect3DVertexBuffer8_Lock((D3DVertexBuffer *)group->buffers[1].hardware_format, 0, 0, &lightmaps, D3DLOCK_READONLY);
+					IDirect3DIndexBuffer8_Lock((D3DIndexBuffer *)group->index_buffer, 0, 0, &indices, D3DLOCK_READONLY);
+					if (!vertices || !indices || !lightmaps)
+						break;
+				}
+				triangle = (unsigned short const *)indices + 3 * t;
+				if (triangle[0] >= group->vertex_count || triangle[1] >= group->vertex_count || triangle[2] >= group->vertex_count)
+					continue;
+				p0 = (float const *)(vertices + 32 * (unsigned long)triangle[0]);
+				p1 = (float const *)(vertices + 32 * (unsigned long)triangle[1]);
+				p2 = (float const *)(vertices + 32 * (unsigned long)triangle[2]);
+				e1[0] = p1[0] - p0[0], e1[1] = p1[1] - p0[1], e1[2] = p1[2] - p0[2];
+				e2[0] = p2[0] - p0[0], e2[1] = p2[1] - p0[1], e2[2] = p2[2] - p0[2];
+				det = e1[0] * e2[1] - e1[1] * e2[0];
+				nz = det;
+				if (fabsf(nz) < 1e-6f)
+					continue;
+				px = point[0] - p0[0];
+				py = point[1] - p0[1];
+				u = (px * e2[1] - py * e2[0]) / det;
+				v = (e1[0] * py - e1[1] * px) / det;
+				if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f)
+					continue;
+				z = p0[2] + u * e1[2] + v * e2[2];
+				if (z <= best || z > point[2] + 0.01f)
+					continue;
+				best = z;
+				found = TRUE;
+				*height = z;
+				*atlas = group->atlas;
+				vertex[0] = p0, vertex[1] = p1, vertex[2] = p2;
+				lightmap_vertex[0] = lightmaps + 8 * (unsigned long)triangle[0];
+				lightmap_vertex[1] = lightmaps + 8 * (unsigned long)triangle[1];
+				lightmap_vertex[2] = lightmaps + 8 * (unsigned long)triangle[2];
+				*s_out = u;
+				*t_out = v;
+				*shader_tag = group->shader_tag;
+			}
+		}
+	}
+	return found;
+}
+
+/* (object_lights.c) an atlas's texel at u, v (0..1) as 0..1 rgb - its
+stored value (a Halo 2 level's texel holds half the light, h2_lighting.h):
+the atlas's swizzled 32-bit or r5g6b5 texels; FALSE none */
+boolean h2_world_atlas_texel(short atlas, float u, float v, float rgb[3])
+{
+	struct bitmap_data const *bitmap;
+	unsigned char const *texels;
+	long x, y;
+
+	if (atlas < 0 || atlas >= h2_world.atlas_count || !(texels = h2_world.atlas_texels[atlas]))
+		return FALSE;
+	bitmap = &h2_world.atlas_bitmaps[atlas];
+	u -= floorf(u), v -= floorf(v);
+	x = (long)(u * bitmap->width), y = (long)(v * bitmap->height);
+	x = x < 0 ? 0 : x >= bitmap->width ? bitmap->width - 1 : x;
+	y = y < 0 ? 0 : y >= bitmap->height ? bitmap->height - 1 : y;
+	if (bitmap->format == 11)
+	{
+		unsigned long c = read32(texels + 4 * morton((unsigned long)x, (unsigned long)y));
+
+		rgb[0] = (float)((c >> 16) & 255) / 255.0f, rgb[1] = (float)((c >> 8) & 255) / 255.0f, rgb[2] = (float)(c & 255) / 255.0f;
+	}
+	else
+	{
+		unsigned long c = (unsigned short)read16(texels + 2 * morton((unsigned long)x, (unsigned long)y));
+
+		rgb[0] = (float)((c >> 11) & 31) / 31.0f, rgb[1] = (float)((c >> 5) & 63) / 63.0f, rgb[2] = (float)(c & 31) / 31.0f;
+	}
+	return TRUE;
+}
+
+boolean h2_world_vertex_lit_triangle(short atlas, void const *coordinates)
+{
+	float const *uv = coordinates;
+	struct bitmap_data const *bitmap;
+	float x[3], y[3];
+	int k;
+
+	if (atlas < 0 || atlas >= h2_world.atlas_count || !h2_world.atlas_texels[atlas])
+		return FALSE;
+	bitmap = &h2_world.atlas_bitmaps[atlas];
+	for (k = 0; k < 3; k++)
+	{
+		x[k] = uv[2 * k] * bitmap->width - 0.5f;
+		y[k] = uv[2 * k + 1] * bitmap->height - 0.5f;
+		/* (each at a texel's centre: the 16-bit coordinates' rounding) */
+		if (fabsf(x[k] - floorf(x[k] + 0.5f)) > 0.05f || fabsf(y[k] - floorf(y[k] + 0.5f)) > 0.05f)
+			return FALSE;
+	}
+	/* (in any order - the triangles are wound the other way here -: one at
+	the block's first texel, one a texel along, one a texel down) */
+	{
+		float low_x = fminf(x[0], fminf(x[1], x[2])), low_y = fminf(y[0], fminf(y[1], y[2]));
+		int seen = 0;
+
+		for (k = 0; k < 3; k++)
+		{
+			long dx = lroundf(x[k] - low_x), dy = lroundf(y[k] - low_y);
+
+			if (dx == 0 && dy == 0)
+				seen |= 1;
+			else if (dx == 1 && dy == 0)
+				seen |= 2;
+			else if (dx == 0 && dy == 1)
+				seen |= 4;
+			else
+				return FALSE;
+		}
+		return seen == 7;
+	}
+}
+
 short h2_world_atlas_count(void)
 {
 	return h2_world.atlas_count;
@@ -721,6 +890,9 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 		struct section *s;
 		struct placed_page *page = page_neutral(build);
 		int k;
+		boolean vertex_lit = FALSE;
+		struct section vertex_section;
+		long *vertex_corner = NULL;
 
 		if (definition < 0 || definition >= definition_count)
 			continue;
@@ -741,16 +913,88 @@ H2_ALIGN static boolean world_gather_pass(struct build *build)
 
 			WORLD_PART_TIMED(1, page = page_place(build, read16(info), (signed char)info[2]));
 		}
+		/* (h2/render-accuracy: no page of its own - Halo 2 lights it per
+		vertex, lightmap_pervertex: its bucket's baked colours. Here their
+		mean, one patch an instance (quantized to 8 levels a channel step,
+		page_of_cluster_light's 256 patches) - a visual approximation of
+		Halo 2's per-vertex gradient. The neutral grey patch it had lit
+		05a's hanging vines (131 such instances on bsp 1, 712 over the
+		level) at half the light's top, pale in the shade.
+		HALO_H2_INSTANCE_BAKED_OLD=1 the grey; the desktop's alone - the
+		Vita and its null build keep the grey, HALO_H2_INSTANCE_BAKED=1 there) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+		if (page->page < 0 && getenv("HALO_H2_INSTANCE_BAKED") && atoi(getenv("HALO_H2_INSTANCE_BAKED")) == 1)
+#else
+		if (page->page < 0 && !getenv("HALO_H2_INSTANCE_BAKED_OLD"))
+#endif
+		{
+			float baked[3];
+
+			/* (its colours at its vertices, interpolated, as Halo 2 draws
+			them: section_vertex_lit's own patch and its triangles' own
+			vertices - the mean's one patch lit a long instance's dark end
+			as its lit one: 03b's tunnel strip under the Scorpion, Cairo's
+			railings. HALO_H2_INSTANCE_VERTEX_OLD=1 the mean) */
+			if (!HALO_ENV_ONCE("HALO_H2_INSTANCE_VERTEX_OLD"))
+			{
+				unsigned long *colors = h2_lighting_instance_baked_colors(cache, build->lightmap_group, i, s->vertex_count);
+
+				if (colors)
+				{
+					vertex_lit = section_vertex_lit(build, s, colors, i, &vertex_section, &page, &vertex_corner);
+					free(colors);
+					if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+						platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: %ld vertices, %s (atlas %d at %ld %ld, %ld x %ld)", i,
+							matrix[9], matrix[10], matrix[11], s->vertex_count, vertex_lit ? "own patch" : "not made", vertex_lit ? (int)page->atlas : -1,
+							vertex_lit ? page->x : 0, vertex_lit ? page->y : 0, vertex_lit ? page->w : 0, vertex_lit ? page->h : 0);
+				}
+				else if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+				{
+					platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: no baked colours", i, matrix[9], matrix[10], matrix[11]);
+				}
+			}
+			if (vertex_lit)
+				;
+			else if (h2_lighting_instance_baked_mean(cache, build->lightmap_group, i, s->vertex_count, baked))
+			{
+				unsigned char rgb[3];
+
+				lightmap_texel_write(build, baked, rgb);
+				for (k = 0; k < 3; k++)
+					rgb[k] = (unsigned char)(rgb[k] & 0xF8);
+				page = page_of_cluster_light(build, rgb);
+				if (HALO_ENV_ONCE("HALO_H2_INSTANCE_BAKED_DEBUG") && !build->world_counting)
+					platform_log("h2 world: instance %ld at %.1f %.1f %.1f per vertex: baked mean %.3f %.3f %.3f -> %d %d %d", i, matrix[9],
+						matrix[10], matrix[11], baked[0], baked[1], baked[2], rgb[0], rgb[1], rgb[2]);
+			}
+		}
 		build->instance_incident = page->page >= 0 && !build->world_counting ?
 			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
+		/* (a per-vertex lit instance's vertices made again, one a corner:
+		its incident directions with them) */
+		if (vertex_lit && build->instance_incident)
+		{
+			float *spread = malloc(vertex_section.vertex_count * 3 * sizeof(float));
+			long v;
+
+			for (v = 0; spread && v < vertex_section.vertex_count; v++)
+				memcpy(spread + 3 * v, build->instance_incident + 3 * vertex_corner[v], 3 * sizeof(float));
+			free(build->instance_incident);
+			build->instance_incident = spread;
+		}
 		/* (its own breakable panes split from it, as the builder's
 		geometry_add splits them: 03a's windows) */
 		build->adding_instance_plus1 = i + 1;
 		build->adding_definition = definitions + H2_INSTANCE_DEFINITION_SIZE * definition;
-		WORLD_PART_TIMED(2, geometry_add(build, s, NONE, matrix, page));
+		WORLD_PART_TIMED(2, geometry_add(build, vertex_lit ? &vertex_section : s, NONE, matrix, page));
 		build->adding_instance_plus1 = 0;
 		free(build->instance_incident);
 		build->instance_incident = NULL;
+		if (vertex_lit)
+		{
+			section_free(&vertex_section);
+			free(vertex_corner);
+		}
 		if (definition_last && definition_last[definition] == i)
 			section_free(s);
 	}
@@ -1104,6 +1348,7 @@ H2_ALIGN static void world_build_free(struct build *build)
 	for (a = 0; a < build->atlas_count; a++)
 		window_free(build->atlases[a].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 	free(build->placed);
+	free(build->vertex_pages);
 	free(build->material_shader);
 	/* (breakables_read's: each load's - 300 KB of the C heap a load kept) */
 	free(build->pane_polygons);
@@ -1761,6 +2006,23 @@ H2_ALIGN static void world_load_body(char const *maps_directory, char const *nam
 					ids.fog = ids.fogs[0];
 			}
 			ids.shader_id = world_shader_id;
+			/* (h2/render-accuracy: its runtime decals - the signs, arrows,
+			warning labels Halo 2 makes as their clusters come into view,
+			structure_runtime_decals.c - written by bsp_write only with the
+			scenario's decal palette counted; the level file's own scenario
+			holds the palette (decals_gather made it as the file was made),
+			the world's load had none: every level decal was missing on the
+			desktop. HALO_H2_WORLD_NO_RUNTIME_DECALS=1: none, as before) */
+			if (!build->decal_palette_count && !getenv("HALO_H2_NO_DECALS") && !getenv("HALO_H2_WORLD_NO_RUNTIME_DECALS"))
+			{
+				struct h2_cache_tag scenario;
+				unsigned long palette;
+				long count;
+
+				if (h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+					h2_cache_block(build->cache, scenario.address + 0x140, 8, &count, &palette) && count > 0)
+					build->decal_palette_count = count > MAXIMUM_DECAL_PALETTE ? MAXIMUM_DECAL_PALETTE : count;
+			}
 			why[0] = 0;
 			memset(&r, 0, sizeof(r));
 			r.b.data = room;

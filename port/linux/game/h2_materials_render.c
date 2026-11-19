@@ -102,16 +102,17 @@ battle rifle were chrome, and at 2.5 their flat tops still a white band;
 MCC's are matte with a faint line along the top edge, its Warthog a dark
 green with the hood's highlights alone); and their environment maps' gain
 (HALO_H2_MODEL_SPECULAR, HALO_H2_MODEL_ENV) */
-/* the level's lightmap relief (its bump map's directional term) twice the
-pass's formula: Halo 2's term as disassembled (h2_lighting.h) drawn here
-measured weaker than MCC's - the owner's Zanzibar frames' cliffs (the dome,
-the seawall's rocks) dark-streaked along their stretch where ours were pale
-and smooth - with the incident directions Halo 2's (lengths 0.9..1, the
-accuracy a 1 at the combiner: forcing it changed nothing), the bump maps'
-normals MCC's (P8 nearest of the vector palette, its tilts kept); the cause
-of the factor not found, the factor chosen against those frames (1 plain,
-4 too black). The full tier only: the cheap tier's pass has no relief */
-#define H2_LEVEL_RELIEF 2
+/* the level's lightmap relief (its bump map's directional term): Halo 2's
+term as disassembled (h2_lighting.h), scale 1. It was 2 from Oct, chosen by
+eye against the owner's MCC Zanzibar frames; measured against the real
+engine (the H2EK's halo2_tag_test, the same cameras, 26 views on 6 maps,
+~/halo-test-out/h2acc-render-runs) scale 1 is the closer on every one: the
+mean pixel difference 11.6 -> 10.3 grey levels, the surfaces' fine contrast
+(a 9-pixel high pass) 1.2-1.4x the real engine's at 2, 0.9-1.1x at 1 (the
+doubled term darkened every bump's slopes: Burial Mounds' rock 0.87 of the
+real brightness, Zanzibar's base floor plates' studs). The full tier only:
+the cheap tier's pass has no relief. HALO_H2_LEVEL_RELIEF=2 the old look */
+#define H2_LEVEL_RELIEF 1
 
 #define H2_MODEL_SPECULAR_BRIGHTNESS 1.5f
 #define H2_MODEL_SPECULAR_SKY 1.0f

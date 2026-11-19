@@ -1337,6 +1337,7 @@ static void screenshot_record(
 #ifdef HALO_LINUX
 /* port/linux/game/field_of_view.c */
 real field_of_view_world_scale(short local_player_index, real observer_field_of_view);
+real field_of_view_level_aspect_scale(short screen_width, short screen_height);
 #endif
 
 void set_window_camera_values(
@@ -1354,6 +1355,17 @@ void set_window_camera_values(
 		field_of_view_scale = field_of_view_world_scale(
 			window->local_player_index,
 			observer->field_of_view);
+		/* port: a Halo 2 level's cinematic spans its field of view across
+		the whole screen's width, as the Xbox's (field_of_view.c
+		field_of_view_level_aspect_scale) */
+		{
+			rectangle2d screen_viewport, screen_window;
+
+			compute_window_bounds(0, 1, &screen_viewport, &screen_window);
+			field_of_view_scale *= field_of_view_level_aspect_scale(
+				screen_viewport.x1 - screen_viewport.x0,
+				screen_viewport.y1 - screen_viewport.y0);
+		}
 #endif
 		window->rasterizer_camera.position = observer->position;
 		window->rasterizer_camera.forward = observer->forward;
@@ -5833,6 +5845,21 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* (port, test) "@hideplayer [0]": every player's unit not drawn (0: drawn
+		again) - the Halo 2 tag test's (object_hide (player0) 1) before a
+		harness's shot (h2_scripts.c's hidden list) */
+		else if (!strncmp(commands[index].command, "@hideplayer", 11))
+		{
+			extern void h2_scripts_object_hide(long object_index, boolean hide);
+			struct data_iterator iterator;
+			struct player_datum *player;
+			boolean hide = strcmp(commands[index].command, "@hideplayer 0") != 0;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				h2_scripts_object_hide(player->unit_index, hide);
+			platform_log("hideplayer: the players' units %s", hide ? "hidden" : "drawn");
+		}
 		else if (!strcmp(commands[index].command, "@seat"))
 		{
 			struct data_iterator iterator;
@@ -7737,6 +7764,38 @@ static void main_test_commands_update(
 		@biped test biped if there is one, else the first local player's unit;
 		each blast's shield and body taken logged (hit points), the target
 		whole again after each (the weapons and damage audit's measure) */
+		/* "@damage name": every player's unit damaged once by the first damage
+		effect whose name has `name` in it, at its own origin - Halo 2's
+		damage_players, which the command line cannot call (the audit's shield
+		recharge measure, matched by the tag test's damage_players) */
+		else if (!strncmp(commands[index].command, "@damage ", 8))
+		{
+			struct tag_iterator tags;
+			long tag_index, found = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			tag_iterator_new(&tags, 'jpt!');
+			while (found == NONE && (tag_index = tag_iterator_next(&tags)) != NONE)
+			{
+				if (strstr(tag_get_name(tag_index), commands[index].command + 8))
+					found = tag_index;
+			}
+			platform_log("test command: @damage %s", found != NONE ? tag_get_name(found) : "(none)");
+			data_iterator_new(&iterator, player_data);
+			while (found != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (player->unit_index != NONE && object_try_and_get(player->unit_index))
+				{
+					struct damage_data damage;
+
+					damage_data_new(&damage, found);
+					object_get_origin(player->unit_index, &damage.origin);
+					damage.epicenter = damage.origin;
+					object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@blast ", 7))
 		{
 			char name[64], *plus;

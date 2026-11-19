@@ -148,6 +148,8 @@ void h2_lighting_object_sky(float const rgb[3]);
 /* the object being lit's type (objects.h: biped 0, vehicle 1, weapon 2...):
 Halo 2's ambient weights its light's brightness by it */
 void h2_lighting_object_type(short type);
+/* (a test's: HALO_H2_OBJECT_TRACE) the object being lit is traced */
+extern boolean h2_lighting_trace_on;
 /* whether an object's light sample is left out: a static object's (scenery,
 machines, controls...) over a texel all but black (HALO_H2_OBJECT_DARK, the
 luminance under which) */
@@ -206,5 +208,53 @@ boolean h2_lighting_surface_below_point(union real_point3d const *point, float d
 /* (the GL renderer, d3d8_gl.c) the modulate-2x blend's alpha multiplied
 once (set around the overbright texture pass) */
 extern unsigned char halo_blend_alpha_single;
+
+/* (h2/render-accuracy) Halo 2's baked scenery light - the lightmap's scenery
+object info and its buckets' per-vertex colours (h2_lighting.c's notes):
+whether it is used (HALO_H2_BAKED_OBJECTS, default on the desktop's GL
+renderer in the h2 tier, off on the Vita and its null build) */
+boolean h2_lighting_baked_objects(void);
+/* (h2_level.c, as a level is resolved - the MCC map open) every structure
+BSP's baked scenery objects and their buckets kept */
+void h2_lighting_baked_read(struct h2_cache *cache);
+/* (scenery.c) a scenery made from a placement with Halo 2's unique id */
+void h2_lighting_baked_object_placed(long object_index, unsigned long uid);
+/* whether the object has its baked light in that BSP */
+boolean h2_lighting_baked_object(long object_index, short bsp);
+/* (rasterizer_xbox_models.c) a part's vertices' baked light - each its
+colour times gain and its incident direction's length - from the model's
+'h2bk' words (model_block, model_block_bytes) for its geometry's
+part_index-th part; FALSE none (drawn as before) */
+boolean h2_lighting_baked_part(long object_index, short bsp, void const *model_block, long model_block_bytes, short geometry,
+	short part_index, long vertex_count, float (*out)[4], float gain);
+/* (object_lights.c) the object's mean baked colour and incident direction
+(their mean: its length the light's directionality); FALSE none */
+boolean h2_lighting_baked_summary(long object_index, short bsp, void const *model_block, long model_block_bytes,
+	float color[3], float incident[3]);
+
+/* (h2/render-accuracy) a Halo 2 light's brightness animation (its light
+tag's 0xC4: a function of the game's time in seconds - Cairo's emergency
+lights flash, a cosine clipped to on and off), written by h2_effects.c into
+the made light tag's free bytes: 'H2BA', type, flags, shapes, the
+function's range, four floats a curve (two curves), the brightness the
+light's colour was made at. Halo 2's periodic type alone (the others: kept
+whole) */
+enum
+{
+	H2_LIGHT_ANIMATION_MAGIC = 0x48324241, /* 'H2BA' */
+	H2_LIGHT_ANIMATION_OFFSET = 0x120,
+};
+/* (object_lights.c) the light colour's scale at the game's time seconds -
+the animation's brightness over the light's own, 0..1 -; 1 for a light
+without one or with HALO_H2_LIGHT_ANIMATION=0 (the old look; the
+desktop's alone by default: =1 forces it on the Vita and its null build) */
+float h2_light_animation_scale(void const *light_definition, float seconds);
+/* (h2_level.c) an instance Halo 2 lights per vertex (no lightmap page): its
+baked colours' mean (0..1, a lightmap texel's light), FALSE none */
+boolean h2_lighting_instance_baked_mean(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count,
+	float rgb[3]);
+/* (h2_level.c) its baked colours themselves, one a vertex (R G B A bytes, R
+the low byte; malloc'd), NULL none */
+unsigned long *h2_lighting_instance_baked_colors(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count);
 
 #endif

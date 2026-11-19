@@ -2389,13 +2389,19 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 		degrees = 89.0f;
 	/* (this engine's wide view adds side strips to 4:3's, Hor+; MCC's scene
 	keeps 4:3's width across the wide screen: its Chief and pilots 4/3 the
-	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. So the
-	tangent 640/848 of the script's. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
+	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. While a
+	cinematic runs every Halo 2 view spans its field of view across the whole
+	screen's width, as the Xbox's (field_of_view.c
+	field_of_view_level_aspect_scale, the screen's own shape); with that off
+	(HALO_H2_FOV_HOR_PLUS=1) this camera alone keeps the tangent 640/848 of
+	the script's as before. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
 	*field_of_view = degrees * 3.14159265f / 180.0f;
 	{
+		boolean field_of_view_level_aspect_enabled(void);
 		char const *display = HALO_ENV_ONCE("HALO_DISPLAY_WIDTH");
 
-		if (!HALO_ENV_ONCE("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
+		if (!field_of_view_level_aspect_enabled() &&
+			!HALO_ENV_ONCE("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
 			*field_of_view = 2.0f * atanf(tanf(*field_of_view * 0.5f) * (640.0f / 848.0f));
 	}
 	return valid_real_vector3d_axes2(forward, up) &&
@@ -2820,6 +2826,19 @@ boolean h2_cinematics_device_track(long device_index, char const *name, real int
 				b->overlay_ticks = h2_pending_overlays[k].ticks;
 			}
 		}
+	}
+	if (getenv("HALO_H2_DEVICE_LOG"))
+	{
+		struct object_datum *o = object_get(device_index);
+		real_matrix4x3 const *m = object_get_node_matrices(device_index);
+		short count = object_definition_get(o->definition_index)->object.model.index != NONE ?
+			(short)model_definition_get(object_definition_get(o->definition_index)->object.model.index)->nodes.count : 1;
+
+		platform_log("h2 cinematics: device %08lx posed at the switch: cluster %d leaf %ld, middle %.2f %.2f %.2f r %.2f, node 0 %.2f %.2f %.2f, node %d %.2f %.2f %.2f up %.2f %.2f %.2f",
+			(unsigned long)device_index, (int)o->object.location.cluster_index, (long)o->object.location.leaf_index,
+			o->object.bounding_sphere_center.x, o->object.bounding_sphere_center.y, o->object.bounding_sphere_center.z, o->object.bounding_sphere_radius,
+			m[0].position.x, m[0].position.y, m[0].position.z, count - 1, m[count - 1].position.x, m[count - 1].position.y, m[count - 1].position.z,
+			m[count - 1].up.i, m[count - 1].up.j, m[count - 1].up.k);
 	}
 	if (getenv("HALO_H2_DEVICE_LOG"))
 		platform_log("h2 cinematics: device %08lx track %s: %d frames, anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, blend %ld ticks",

@@ -102,6 +102,16 @@ long h2_scripts_effect_tags(
 	long *tags,
 	long maximum);
 
+/* (the level builder) the tags the map's scripts name as constants of a
+Halo 2 value type (33 effect, 34 damage: h2_vehicles.c makes the damage
+effects, "h2\\" and their names, for damage_new and damage_players), each
+once; how many */
+long h2_scripts_constant_tags(
+	struct h2_cache *cache,
+	short h2_type,
+	long *tags,
+	long maximum);
+
 /* whether the loaded scenario's scripts are a Halo 2 level's */
 boolean h2_scripts_level(void);
 
@@ -139,6 +149,7 @@ void h2_scripts_weather_set(struct h2_scripts_weather const *weather);
 
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);
+void h2_scripts_object_hide(long object_index, boolean hide);
 /* whether an object is lit by Halo 2's cinematic lighting (it or what it is
 attached to: object_uses_cinematic_lighting), and its lights: the ambient,
 the primary's and secondary's travel directions and colours */

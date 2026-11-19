@@ -183,6 +183,31 @@ static boolean grid_build(struct structure_bsp *structure)
 	grid.structure = structure;
 	grid.surface_count = structure->surfaces.count;
 	triangles_visit(structure, TRUE, bounds, NULL);
+	if (getenv("HALO_H2_OBJECT_TRACE"))
+	{
+		short l, m;
+		long materials = 0, usable = 0, no_bitmap = 0, no_vertices = 0, other_type = 0;
+
+		for (l = 0; l < structure->lightmaps.count; l++)
+		{
+			struct structure_lightmap *lightmap = TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, l, struct structure_lightmap);
+
+			for (m = 0; m < lightmap->materials.count; m++)
+			{
+				struct structure_material *material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, m, struct structure_material);
+
+				materials++;
+				usable += material_usable(lightmap, material);
+				no_bitmap += lightmap->bitmap_index == NONE;
+				no_vertices += !material->compressed_vertex_data.address;
+				other_type += material->vertices.type != _rasterizer_vertex_type_environment_uncompressed &&
+					material->vertices.type != _rasterizer_vertex_type_environment_compressed;
+			}
+		}
+		platform_log("h2 trace: render surface grid: %d lightmaps, %ld materials, %ld usable (no lightmap bitmap %ld, no vertex data %ld, other vertex type %ld), %ld surfaces, bounds %.1f %.1f .. %.1f %.1f",
+			(int)structure->lightmaps.count, materials, usable, no_bitmap, no_vertices, other_type, (long)structure->surfaces.count,
+			bounds[0], bounds[1], bounds[2], bounds[3]);
+	}
 	if (bounds[0] > bounds[2])
 		return FALSE;
 	grid.x0 = bounds[0];
