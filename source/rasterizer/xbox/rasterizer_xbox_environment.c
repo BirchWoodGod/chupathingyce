@@ -637,6 +637,39 @@ static int h2_env_sheen_mode(
 #endif
 }
 
+/* (port, h2/render-accuracy) whether a Halo 2 shader's glow is added after
+the texture pass, unlit and not times its base map, as Halo 2 adds it (its
+self-illumination passes, default_self_illumination: "add" T0 x
+$self_illum_color; tex_illum's lightmap_tex_detail_illum_no_bump: SRCCOLOR
+= T2 + [R0 + D1], T2 = $self_illum_color x the glow map) - the builder's
+_h2_material_glow_added_bit, an opaque shader. This engine's own
+self-illumination is light in the lightmap pass, times the base map in the
+texture pass: Triplicate's strip lights (light_flourescent_sepia, a grey
+glow map over a mottled base) drew their base's pattern at half the tag
+test's brightness. The desktop's alone; HALO_H2_GLOW_IN_LIGHT=1 the glow in
+the light as before, which the Vita and its null build keep */
+static boolean h2_glow_added(
+	struct shader_environment_definition const *shader_environment)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	(void)shader_environment;
+	return FALSE;
+#else
+	static int in_light = -1;
+	struct h2_material_extension const *extension = h2_material_extension_get(shader_environment);
+
+	if (in_light < 0)
+	{
+		char const *setting = getenv("HALO_H2_GLOW_IN_LIGHT");
+
+		in_light = setting && *setting && *setting != '0';
+	}
+	return !in_light && extension && (extension->flags & _h2_material_glow_added_bit) &&
+		shader_environment->environment.self_illumination.map.index != NONE &&
+		!TEST_FLAG(shader_environment->environment.flags, _shader_environment_alpha_tested_bit);
+#endif
+}
+
 /* the reflection pass's two constants (perpendicular, parallel) as the
 builder wrote them before 295, from Halo 2's tints and brightnesses */
 static void h2_env_sheen_old_constants(
@@ -1073,7 +1106,7 @@ void _rasterizer_environment_lightmap_draw(
 				texture_transform_constants[0].k, illumination_map_size);
 		}
 
-		if (illumination->map.index == NONE)
+		if (illumination->map.index == NONE || h2_glow_added(shader_environment))
 		{
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.combiner_count = 2;
@@ -1197,9 +1230,12 @@ void _rasterizer_environment_lightmap_draw(
 		port/linux/game/h2_materials.h. Halo CE's shaders have no extension) */
 		/* (with a self-illumination map: the lightmap unbumped - this engine's
 		pass would darken it, its incident directions Halo 2's) */
-		if (illumination->map.index != NONE && h2_material_extension_get(shader_environment))
+		if (illumination->map.index != NONE && h2_material_extension_get(shader_environment) &&
+			!h2_glow_added(shader_environment))
 			pixel_shader.alpha_inputs[4] = 0x20200000;
-		if (illumination->map.index == NONE &&
+		/* (a glow added after the texture pass, h2_glow_added: the lightmap
+		pass as a shader without one draws it) */
+		if ((illumination->map.index == NONE || h2_glow_added(shader_environment)) &&
 			!rasterizer_environment_globals.lightmap_missing &&
 			rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_normal &&
 			rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
@@ -1853,6 +1889,111 @@ void _rasterizer_environment_diffuse_textures_begin(
 	return;
 }
 
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+/* (port, h2/render-accuracy) a Halo 2 shader's glow added over its texture
+pass (h2_glow_added): the glow map times its colour - the builder writes
+Halo 2's $self_illum_color halved as the primary colours (h2_level.c
+shader_write) -, added (Halo 2's self-illumination pass: alpha-blend add,
+color only), where the texture pass drew (depth equal). Its coordinates as
+the lightmap pass has them (vertex permutation 16: the glow map's in t1);
+the texture pass's states again after it */
+static void h2_glow_draw(
+	struct shader const *shader,
+	struct shader_environment_definition const *shader_environment,
+	short bitmap_index,
+	long dynamic_triangle_buffer_index,
+	long first_triangle_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer)
+{
+	struct shader_environment_self_illumination_properties const *illumination =
+		&shader_environment->environment.self_illumination;
+	union point2d const *illumination_map_size;
+	real_vector4d texture_transform_constants[3];
+	real_rgb_color colour;
+
+	rasterizer_set_vertex_shader_permutation(16, vertex_buffer->type, shader_get_vertex_shader_permutation(shader));
+	rasterizer_set_texture(0, 0, 0, NONE, 0);
+	illumination_map_size = rasterizer_set_texture(1, 0, 0, illumination->map.index, bitmap_index);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	SetTextureStageStateSmart(1, D3DTSS_MAGFILTER,
+		TEST_FLAG(illumination->flags, _shader_environment_self_illumination_unfiltered_bit) ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+	SetTextureStageStateSmart(1, D3DTSS_MINFILTER,
+		TEST_FLAG(illumination->flags, _shader_environment_self_illumination_unfiltered_bit) ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+	SetTextureStageStateSmart(1, D3DTSS_MIPFILTER,
+		TEST_FLAG(illumination->flags, _shader_environment_self_illumination_unfiltered_bit) ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+	texture_transform_constants[0].i = shader_environment->environment.diffuse.runtime_bump_map_scale.i;
+	texture_transform_constants[0].j = shader_environment->environment.diffuse.runtime_bump_map_scale.j;
+	texture_transform_constants[0].k = illumination->map_scale;
+	texture_transform_constants[0].l = 1.0f;
+	texture_transform_constants[1].i = 1.0f;
+	texture_transform_constants[1].j = 0.0f;
+	texture_transform_constants[1].k = 0.0f;
+	texture_transform_constants[1].l = 0.0f;
+	texture_transform_constants[2].i = 0.0f;
+	texture_transform_constants[2].j = 1.0f;
+	texture_transform_constants[2].k = 0.0f;
+	texture_transform_constants[2].l = 0.0f;
+	shader_environment_texture_animation_evaluate(
+		shader,
+		global_frame_parameters.game_time_sec,
+		&texture_transform_constants[1].l,
+		&texture_transform_constants[2].l);
+	IDirect3DDevice8_SetVertexShaderConstant(global_d3d_device, -84, texture_transform_constants, 3);
+
+	/* (Halo 2's colour: the primary colour twice - the builder's halves) */
+	colour.red = PIN(2.0f * illumination->primary_on_color.red, 0.0f, 1.0f);
+	colour.green = PIN(2.0f * illumination->primary_on_color.green, 0.0f, 1.0f);
+	colour.blue = PIN(2.0f * illumination->primary_on_color.blue, 0.0f, 1.0f);
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = PS_TEXTUREMODES(
+		PS_TEXTUREMODES_NONE,
+		PS_TEXTUREMODES_PROJECT2D,
+		PS_TEXTUREMODES_NONE,
+		PS_TEXTUREMODES_NONE);
+	pixel_shader.combiner_count = 1;
+	pixel_shader.constant_0[0] = real_rgb_color_to_pixel32(&colour);
+	pixel_shader.rgb_inputs[0] = PS_COMBINERINPUTS(PS_REGISTER_T1, PS_REGISTER_C0, PS_REGISTER_ZERO, PS_REGISTER_ZERO);
+	pixel_shader.rgb_outputs[0] = PS_COMBINEROUTPUTS(PS_REGISTER_R0, PS_REGISTER_DISCARD, PS_REGISTER_DISCARD,
+		PS_COMBINEROUTPUT_IDENTITY);
+	pixel_shader.final_combiner_inputs_abcd = PS_COMBINERINPUTS(PS_REGISTER_ZERO, PS_REGISTER_ZERO, PS_REGISTER_ZERO,
+		PS_REGISTER_R0);
+	pixel_shader.final_combiner_inputs_efg = PS_COMBINERINPUTS(PS_REGISTER_ZERO, PS_REGISTER_ZERO,
+		PS_REGISTER_ONE | PS_CHANNEL_ALPHA, 0);
+	rasterizer_set_pixel_shader(&pixel_shader);
+
+	D3DDevice_SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE);
+	D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+	halo_blend_alpha_single = FALSE;
+	halo_d3d_texcoord_extent(1, environment_texcoord_extent(texture_transform_constants[0].k,
+		texture_transform_constants[0].k, illumination_map_size));
+	rasterizer_draw_dynamic_triangles_static_vertices2(
+		dynamic_triangle_buffer_index,
+		first_triangle_index,
+		triangle_count,
+		vertex_buffer,
+		vertex_buffer + !rasterizer_environment_globals.lightmap_missing);
+	environment_texcoord_extents_clear();
+
+	/* (the texture pass's states, _rasterizer_environment_diffuse_textures_begin) */
+	D3DDevice_SetRenderState(
+		D3DRS_COLORWRITEENABLE,
+		rasterizer_debug_options.environment_specular_mask_enabled
+			? D3DCOLORWRITEENABLE_ALL
+			: (D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE));
+	D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_DESTCOLOR);
+	D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+	if (h2_lighting_overbright())
+	{
+		D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+		halo_blend_alpha_single = TRUE;
+	}
+}
+#endif
+
 void _rasterizer_environment_diffuse_texture_draw(
 	struct shader const *shader,
 	short bitmap_index,
@@ -2222,6 +2363,11 @@ void _rasterizer_environment_diffuse_texture_draw(
 				triangle_count,
 				vertex_buffer);
 			environment_texcoord_extents_clear();
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			if (rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal && h2_glow_added(shader_environment))
+				h2_glow_draw(shader, shader_environment, bitmap_index, dynamic_triangle_buffer_index, first_triangle_index,
+					triangle_count, vertex_buffer);
+#endif
 			if (rasterizer_debug_options.statistics_mode == _rasterizer_statistics_mode_enabled)
 			{
 				rasterizer_frame_statistics.diffuse_texture_dynamic_draw_count++;

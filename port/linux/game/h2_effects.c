@@ -2485,6 +2485,19 @@ H2_ALIGN static short h2fx_decal_for(struct build *build, long tag)
 	d->bitmap = sh->images[0];
 	d->effect = TRUE;
 	d->extent = extent > 0.0f ? extent : (float)build->bitmaps[d->bitmap].width;
+	/* (h2/render-accuracy: Halo 2's sprite decal is its sprite's bitmap's
+	size times radius / the decal's +0xA4, its "maximum sprite extent" - 16
+	in every MCC decal (halo2-decomp unknown_17cb00.cpp 0x17cb00, factor =
+	scale / pixels per unit), which this engine's decals.c's
+	decal_sprite_get_bounds reads as runtime_maximum_sprite_extent - not
+	Halo CE's largest sprite in pixels: a grenade's 64-pixel scorch 4 radii
+	across in Halo 2, one here. The desktop's alone;
+	HALO_H2_DECAL_SPRITE_SIZE_OLD=1 the largest sprite, as before, which the
+	Vita and its null build keep) */
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	if (readf(h + 0xA4) > 0.0f && !getenv("HALO_H2_DECAL_SPRITE_SIZE_OLD"))
+		d->extent = readf(h + 0xA4);
+#endif
 	d->chain = NONE;
 	d->flags = (unsigned short)read16(h);
 	d->type = (short)read16(h + 2);

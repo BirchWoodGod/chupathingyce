@@ -616,7 +616,10 @@ H2_ALIGN void h2_material_shader_write(
 		write_long(extension, H2_MATERIAL_MAGIC);
 		extension[4] = H2_MATERIAL_VERSION;
 		extension[5] = _h2_lightmap_type_default;
+		if (material->glow_added)
+			flags |= _h2_material_glow_added_bit;
 		extension[6] = (unsigned char)flags;
+		extension[7] = (unsigned char)(flags >> 8);
 		write_float(extension + 8, 1.0f);
 		write_float(extension + 12, 1.0f);
 		return;
@@ -660,6 +663,8 @@ H2_ALIGN void h2_material_shader_write(
 		flags |= _h2_material_env_masked_out_bit;
 	if (material->three_detail)
 		flags |= _h2_material_three_detail_bit;
+	if (material->glow_added)
+		flags |= _h2_material_glow_added_bit;
 	extension[6] = (unsigned char)flags;
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);

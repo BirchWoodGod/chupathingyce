@@ -98,6 +98,14 @@ enum
 	_h2_material_specular_mask_double_bit = 0x0040,
 	_h2_material_specular_mask_base_bit = 0x0080,
 	_h2_material_specular_masked_out_bit = 0x0100,
+	/* (h2/render-accuracy: a glow Halo 2 adds after the lit pass - its
+	self-illumination passes, default_self_illumination(_scroll, _detail),
+	"add" T0 x $self_illum_color, and lightmap_tex_detail_illum_no_bump's
+	SRCCOLOR = T2 + [R0 + D1] -, unlit and not times the base map; this
+	engine's self-illumination is light in the lightmap pass, times the base
+	in the texture pass. The desktop's environment passes add it
+	(rasterizer_xbox_environment.c h2_glow_added); the Vita as before) */
+	_h2_material_glow_added_bit = 0x0200,
 };
 
 /* the model extension's flags */
@@ -221,6 +229,7 @@ struct h2_material
 	boolean env_masked_out;     /* (its template's PC lightmap pass writes the reflection's mask 0: tex_bump_env_detail_overlay) */
 	boolean three_detail;       /* (tex_bump_three_detail_blend: detail a detail_tag, b secondary_tag, c overlay_tag) */
 	boolean prt;                /* (a prt_ template: lit by the lighting environment, h2_lighting_prt_environment) */
+	boolean glow_added;         /* (its glow added after the texture pass: _h2_material_glow_added_bit - h2_level.c sets it as it writes the shader) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
 	/* (alpha test templates) the map whose alpha the template tests - the
