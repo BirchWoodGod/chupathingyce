@@ -7590,10 +7590,17 @@ H3_ALIGN static void props_find(struct build *build)
 		{ 0x5BC, 0x5C8, 0xB0 },
 		{ H3_SCNR_MACHINES, H3_SCNR_MACHINE_PALETTE, 0x88 },
 		{ 0x168, 0x174, 0x78 },
+		/* (Halo 3's equipment - the bubble shield, regenerator, power drainer,
+		trip mine, grav lift, radar jammer, flare, deployable cover: objects of
+		objects\equipment\ -: drawn where the map places it, Halo 3's own model,
+		nothing to bump into. This engine has no equipment to carry and deploy:
+		it is a thing to see, not yet to use. Before, the placement was left
+		out. HALO_H3_EQUIPMENT=0: as before) */
+		{ H3_SCNR_EQUIPMENT, H3_SCNR_EQUIPMENT_PALETTE, 0x8C },
 	};
 	struct h3_cache *cache = build->cache;
 	unsigned b;
-	long i, total = 0;
+	long i, total = 0, equipment = 0;
 
 	build->props = NULL;
 	build->prop_count = 0;
@@ -7626,6 +7633,15 @@ H3_ALIGN static void props_find(struct build *build)
 			object = h3_cache_reference(cache, palette + 0x10 * index);
 			if (!h3_cache_tag_get(cache, object, &t) || !h3_cache_tag_get(cache, h3_cache_reference(cache, t.address + 0x34), &h))
 				continue;
+			if (blocks[b].placements == H3_SCNR_EQUIPMENT)
+			{
+				char const *path = h3_cache_tag_name(cache, object);
+
+				/* (not the grenades and powerups: the netgame items') */
+				if (!path || !strstr(path, "objects\\equipment\\") || (getenv("HALO_H3_EQUIPMENT") && !atoi(getenv("HALO_H3_EQUIPMENT"))))
+					continue;
+				equipment++;
+			}
 			/* (the gear: gear_find's) */
 			if (blocks[b].placements == H3_SCNR_MACHINES && build->gear.found && h3_cache_read16(cache, t.address + 0x190) == 2)
 				continue;
@@ -7649,7 +7665,8 @@ H3_ALIGN static void props_find(struct build *build)
 				memset(prop, 0, sizeof(*prop));
 				prop->object_tag = object;
 				snprintf(prop->name, sizeof(prop->name), "%s", tag_short_name(h3_cache_tag_name(cache, object)));
-				prop_collision(build, prop, h3_cache_reference(cache, h.address + 0x10), model);
+				if (blocks[b].placements != H3_SCNR_EQUIPMENT)
+					prop_collision(build, prop, h3_cache_reference(cache, h.address + 0x10), model);
 				{
 					long material_count, k;
 					unsigned long materials;
@@ -7676,7 +7693,8 @@ H3_ALIGN static void props_find(struct build *build)
 			total++;
 		}
 	}
-	platform_log("h3 level: props: %ld placements of %ld scenario objects", total, build->prop_count);
+	platform_log("h3 level: props: %ld placements of %ld scenario objects (%ld of them Halo 3 equipment, drawn where placed)", total,
+		build->prop_count, equipment);
 	for (i = 0; i < build->prop_count && getenv("HALO_H3_DEBUG"); i++)
 	{
 		fprintf(stderr, "h3 level: prop %s: %ld placed, collision %ld surfaces (%ld BSPs left out)\n", build->props[i].name,
