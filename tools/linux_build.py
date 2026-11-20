@@ -184,6 +184,18 @@ JOLT_CXX_FLAGS = ["-std=c++17", OPTIMISATION, "-g", "-fno-rtti", "-fno-exception
                   "-fno-strict-aliasing", "-D_GLIBCXX_GTHREAD_USE_WEAK=0", "-w"]
 
 
+# Halo 2 mode (port/linux/game/halo2_mode.c), an early look: its units are
+# port/linux/game/halo2's, built only with HALO_HALO2 (configure.py --halo2,
+# on for the Linux desktop builds). Without it no unit of the game differs.
+HALO2_DIR = PORT_DIR / "game" / "halo2"
+HALO2_DEFINES = ["-DHALO_HALO2"]
+
+
+def halo2_sources() -> List[Path]:
+    """Halo 2 mode's units (port/linux/game/halo2)"""
+    return sorted(HALO2_DIR.glob("*.c"))
+
+
 def jolt_sources() -> List[Path]:
     """Jolt's units as its own build lists them (Jolt/Jolt.cmake's
     JOLT_PHYSICS_SRC_FILES), and the C face"""
@@ -638,6 +650,9 @@ class Linux32Units:
     # the ragdolls' Jolt Physics (JOLT_DEFINES): the desktop build's, not the
     # server's
     jolt: bool = False
+    # Halo 2 mode (HALO2_DEFINES, halo2_sources): the Linux desktop builds',
+    # unless configure.py --no-halo2
+    halo2: bool = False
 
 
 # the ABI flags only x86 has, which clang rejects for another target: the
@@ -676,7 +691,8 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
                    + browser_defines + CUSTOM_EDITION_DEFINES + MODS_DEFINES + COMPRESSED_MAP_DEFINES + units.extra_flags
                    + units.ffmpeg[0]
                    + ([*LUA_DEFINES, f"-idirafter {LUA_DIR}"] if units.lua else [])
-                   + (["-DHALO_JOLT"] if units.jolt else []))
+                   + (["-DHALO_JOLT"] if units.jolt else [])
+                   + (HALO2_DEFINES if units.halo2 else []))
     port_include = PORT_DIR / "include"
     sdk_flags = f"-idirafter {XDK_INCLUDE}"
     posix_flags = _retarget(POSIX_FLAGS, units.target_flags)
@@ -710,6 +726,8 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
         # the headers of the port's own game units (port/linux/game), for
         # the game sources that call them
         f"-iquote {Path(config['game_sources'])}",
+        # (and Halo 2 mode's own, for the game sources' calls into it)
+        *([f"-iquote {HALO2_DIR}"] if units.halo2 else []),
         game_defines_and_includes(config),
         sdk_flags,
     ])
@@ -721,6 +739,10 @@ def linux32_objects(n: Writer, units: Linux32Units, obj_dir: Path, extra_cflags:
         add_object(source, game_cflags)
     for source in units.game_unit_sources:
         add_object(source, game_cflags)
+    # Halo 2 mode's units (port/linux/game/halo2), as port/linux/game's
+    if units.halo2:
+        for source in halo2_sources():
+            add_object(source, game_cflags)
     # the dedicated server's director, with the game browser (server/)
     if units.game_browser:
         for source in sorted(Path("server/src").glob("*.c")):
@@ -956,6 +978,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                          semantics_header=semantics_header, platform_semantics_header=platform_semantics_header,
                          embedded_assets=embedded_assets, sysroot_flags=sysroot_cflags,
                          ffmpeg=(ffmpeg_cflags, ffmpeg_libs), lua=True, jolt=True,
+                         halo2=getattr(sln, "halo2", False),
                          # configure.py --window-rebase: the memory window wherever
                          # HALO_WINDOW_BASE puts it (source/cseries/xbox_address.h), to
                          # test on the desktop what the Switch needs; never a build to ship
