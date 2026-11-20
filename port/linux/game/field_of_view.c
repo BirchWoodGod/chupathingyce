@@ -339,6 +339,18 @@ static real field_of_view_h3_reticle_fraction(
 
 		fraction = text && atof(text) >= 0.0 && atof(text) < 0.9 ? (real)atof(text) : 7.0f / 32.0f;
 	}
+	/* (Halo 3: ODST: its reticle sits 69.5 pixels under the middle of a
+	1280 x 720 frame in the ODST kit's own game - 0.193 of the half height,
+	Halo 3's 0.21875 through ODST's 0.87 HUD frame. HALO_ODST_RETICLE=0: Halo 3's) */
+	if (h3_level_direct_loaded() && h3_level_direct_odst() && !getenv("HALO_H3_LOWERED_RETICLE"))
+	{
+		static int odst_own = -1;
+
+		if (odst_own < 0)
+			odst_own = !(getenv("HALO_ODST_RETICLE") && !atoi(getenv("HALO_ODST_RETICLE")));
+		if (odst_own)
+			return 0.193f;
+	}
 	return h3_level_direct_loaded() ? fraction : 0.0f;
 #else
 	return 0.0f;
