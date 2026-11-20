@@ -1449,7 +1449,8 @@ void hud_draw_screen(
 				/* port: a Halo 3 level's own HUD, its map's chud tags
 				(port/linux/game/h3_hud.c; the desktop's, FALSE elsewhere) */
 				extern int h3_hud_draw(short local_player_index, long unit_index);
-				boolean halo3_hud = !halo2_hud && h3_hud_draw(render.local_player_index, player->unit_index);
+				int halo3_drawn = halo2_hud ? 0 : h3_hud_draw(render.local_player_index, player->unit_index);
+				boolean halo3_hud = halo3_drawn != 0;
 #ifdef HALO_LINUX
 				if (halo2_hud)
 				{
@@ -1459,7 +1460,8 @@ void hud_draw_screen(
 				}
 #endif
 
-				if (!halo2_hud && !halo3_hud)
+				/* (2: Halo 3's unit HUD, but the weapon in hand has none of Halo 3's) */
+				if (!halo2_hud && halo3_drawn != 1)
 					hud_render_weapon_interface(player);
 				hud_show_action_response(player_index);
 				hud_play_unit_sounds_from_render(player, hud_scripted_globals->show_hud);

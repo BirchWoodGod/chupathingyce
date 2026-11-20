@@ -146,7 +146,10 @@ enum
 	CHUD_ANCHOR_GRENADE_A,
 	CHUD_ANCHOR_GRENADE_D = 9,
 	CHUD_ANCHOR_PARENT = 12,
-	CHUD_ANCHOR_BOTTOM_EDGE = 13,
+	/* (the canvas's middle: the helmet's edges hang from it. Anchor 4 is the
+	crosshair's point, which Halo 3 keeps under the middle - its lowered
+	reticle; here the middle too, where this engine aims) */
+	CHUD_ANCHOR_MIDDLE = 13,
 
 	/* the shaders (the globals' HUD shaders' order) */
 	CHUD_SHADER_SIMPLE = 0,
@@ -547,7 +550,7 @@ static long definition_read(struct h3_cache *cache, long tag)
 and middle, the grenades') */
 static boolean anchor_known(short anchor)
 {
-	return (anchor >= CHUD_ANCHOR_TOP_LEFT && anchor <= CHUD_ANCHOR_GRENADE_D) || anchor == CHUD_ANCHOR_BOTTOM_EDGE;
+	return (anchor >= CHUD_ANCHOR_TOP_LEFT && anchor <= CHUD_ANCHOR_GRENADE_D) || anchor == CHUD_ANCHOR_MIDDLE;
 }
 
 /* whether an item can come to be drawn at all (what its sprite is read for) */
@@ -903,9 +906,9 @@ static boolean anchor_point(short anchor, float *x, float *y)
 	case CHUD_ANCHOR_TOP_RIGHT: *x = w, *y = 0.0f; break;
 	case CHUD_ANCHOR_BOTTOM_RIGHT: *x = w, *y = h; break;
 	case CHUD_ANCHOR_BOTTOM_LEFT: *x = 0.0f, *y = h; break;
-	case CHUD_ANCHOR_CENTER: *x = 0.5f * w, *y = 0.5f * h; break;
+	case CHUD_ANCHOR_CENTER:
+	case CHUD_ANCHOR_MIDDLE: *x = 0.5f * w, *y = 0.5f * h; break;
 	case CHUD_ANCHOR_TOP_EDGE: *x = 0.5f * w, *y = 0.0f; break;
-	case CHUD_ANCHOR_BOTTOM_EDGE: *x = 0.5f * w, *y = h; break;
 	default:
 		if (anchor >= CHUD_ANCHOR_GRENADE_A && anchor <= CHUD_ANCHOR_GRENADE_D)
 		{
@@ -984,6 +987,15 @@ static float const *output_color(struct chud_render const *render, int k)
 	if (which >= 14 && which < 14 + 28)
 		return h3_hud.colors[which - 14];
 	return white;
+}
+
+static boolean h3_hud_gamma(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = !(h3_hud_setting("HALO_H3_HUD_GAMMA") && !atoi(h3_hud_setting("HALO_H3_HUD_GAMMA")));
+	return on;
 }
 
 /* a texel through the item's shader (the H3EK's chud_*.hlsl): t the sprite's
@@ -1082,6 +1094,13 @@ static void shade(struct chud_render const *render, float const scalar[6], float
 	}
 	for (k = 0; k < 4; k++)
 		out[k] = out[k] < 0.0f ? 0.0f : out[k] > 1.0f ? 1.0f : out[k];
+	/* (chud_compute_result_pixel: the colour goes to the gamma 2 frame as its
+	square root - render_target.fx; HALO_H3_HUD_GAMMA=0: as it is) */
+	if (h3_hud_gamma())
+	{
+		for (k = 0; k < 3; k++)
+			out[k] = sqrtf(out[k]);
+	}
 }
 
 /* an item's texture made for these values at this size on the view (pixels):
@@ -1236,8 +1255,9 @@ static void item_draw_rectangle(struct chud_item const *item, float x0, float y0
 height (canvas units) */
 static void text_draw(char const *text, float x, float y, float height, float const *rgb, float alpha)
 {
-	pixel32 color = ((pixel32)(255.0f * alpha + 0.5f) << 24) | ((pixel32)(255.0f * rgb[0] + 0.5f) << 16) |
-		((pixel32)(255.0f * rgb[1] + 0.5f) << 8) | (pixel32)(255.0f * rgb[2] + 0.5f);
+	boolean gamma = h3_hud_gamma();
+	pixel32 color = ((pixel32)(255.0f * alpha + 0.5f) << 24) | ((pixel32)(255.0f * (gamma ? sqrtf(rgb[0]) : rgb[0]) + 0.5f) << 16) |
+		((pixel32)(255.0f * (gamma ? sqrtf(rgb[1]) : rgb[1]) + 0.5f) << 8) | (pixel32)(255.0f * (gamma ? sqrtf(rgb[2]) : rgb[2]) + 0.5f);
 	float half = 0.5f * H2_FONT_STROKE * height;
 
 	if (!h3_hud.white)
@@ -1312,6 +1332,9 @@ static void definition_draw(short local_player_index, long definition, struct ch
 	{
 		struct chud_widget const *widget = &h3_hud.widgets[w];
 
+		/* (the HUD's start-up wipe: lines only its animation shows right) */
+		if (!strncmp(widget->name, "init_wipe", 9))
+			continue;
 		if (!state_holds(widget->state, values->state))
 		{
 			if (log)
@@ -1356,6 +1379,10 @@ static void definition_draw(short local_player_index, long definition, struct ch
 				if (!item->crop || !item_bake(item, values, (long)(wide * h3_hud.view_scale + 0.5f), (long)(high * h3_hud.view_scale + 0.5f)))
 					continue;
 				item_draw_rectangle(item, x0, y0, x0 + wide, y0 + high, scale[0] < 0.0f, scale[1] < 0.0f, alpha);
+				/* (flag 0: drawn again mirrored about its point - the helmet's
+				other corner) */
+				if (item->flags & 1)
+					item_draw_rectangle(item, 2.0f * x - x0 - wide, y0, 2.0f * x - x0, y0 + high, !(scale[0] < 0.0f), scale[1] < 0.0f, alpha);
 				if (log)
 					platform_log("h3 hud: %s/%s/%s: shader %d at %.1f %.1f, %.0f x %.0f (sprite %ldx%ld)", d->name, widget->name, item->name,
 						(int)item->render.shader, x0, y0, wide, high, item->crop_width, item->crop_height);
@@ -1396,7 +1423,8 @@ static long weapon_definition(long definition_index)
 	return NONE;
 }
 
-static void weapon_draw(short local_player_index, long weapon_index, struct chud_values *values, unsigned short place)
+/* (FALSE: the weapon has no Halo 3 HUD - a stand-in of the kit's) */
+static boolean weapon_draw(short local_player_index, long weapon_index, struct chud_values *values, unsigned short place)
 {
 	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
 	struct weapon_definition *definition;
@@ -1404,7 +1432,7 @@ static void weapon_draw(short local_player_index, long weapon_index, struct chud
 	boolean magazine;
 
 	if (!weapon || (hud = weapon_definition(weapon->definition_index)) == NONE)
-		return;
+		return FALSE;
 	definition = weapon_definition_get(weapon->definition_index);
 	magazine = definition->weapon.magazines.count > 0 && definition->weapon.heat_loss_per_second <= 0.0f;
 	values->clip = (float)weapon->weapon.magazines[0].rounds_loaded;
@@ -1416,6 +1444,7 @@ static void weapon_draw(short local_player_index, long weapon_index, struct chud
 	- 4, 5 and 6; what Halo 3 sets of these when is the game's own) */
 	values->state[CHUD_STATE_AMMUNITION] = magazine ? 0x0003 : 0x0070;
 	definition_draw(local_player_index, hud, values);
+	return TRUE;
 }
 
 /* ---------- public code */
@@ -1428,6 +1457,8 @@ int h3_hud_draw(
 	struct chud_values values;
 	long weapon_index = NONE, left_weapon_index;
 	float width, height;
+	boolean weapon_drawn;
+	boolean campaign = !game_engine_running();
 
 	h3_hud_load();
 	if (!h3_hud.loaded || unit_index == NONE || !(unit = unit_try_and_get(unit_index)))
@@ -1455,23 +1486,63 @@ int h3_hud_draw(
 	values.state[CHUD_STATE_BIPED] = 0x0001;
 	values.state[CHUD_STATE_SCREEN] = 0x0001;
 	values.state[CHUD_STATE_SENSOR_RANGE] = 0x0002;
-	values.state[CHUD_STATE_ZOOM] = (unsigned short)(unit->unit.current_zoom_level == NONE ? 1 : unit->unit.current_zoom_level == 0 ? 2 : 4);
-	values.state[CHUD_STATE_HANDS] = (unsigned short)(left_weapon_index != NONE ? 2 : 1);
+	/* (bit 0 not zoomed, 1 and 2 the zoom's levels. The scopes are not drawn
+	yet - their masks and rulers -, so a zoomed weapon keeps its plain
+	crosshair: always "not zoomed". HALO_H3_HUD_ZOOM_STATE=1: Halo 3's states,
+	nothing drawn while zoomed) */
+	values.state[CHUD_STATE_ZOOM] = (unsigned short)(unit->unit.current_zoom_level == NONE || !h3_hud_setting("HALO_H3_HUD_ZOOM_STATE") ? 1 :
+		unit->unit.current_zoom_level == 0 ? 2 : 4);
+	/* (bit 0 no weapon in hand - the unarmed crosshair -, bit 1 one) */
+	values.state[CHUD_STATE_HANDS] = (unsigned short)(weapon_index != NONE ? 2 : 1);
 	/* (the unit: the sensor, the grenade chosen, shields; bit 7 is set of
-	everything the Spartan's HUD shows in play) */
-	values.state[CHUD_STATE_UNIT] = (unsigned short)(0x0001 | 0x0080 | 0x8000 |
+	everything the Spartan's HUD shows in play; bit 8 the helmet's edges, which
+	the tag test shows in the campaign and not in a multiplayer game) */
+	values.state[CHUD_STATE_UNIT] = (unsigned short)(0x0001 | 0x0080 | 0x8000 | (campaign ? 0x0100 : 0) |
 		(unit->unit.current_grenade_index >= 0 && unit->unit.current_grenade_index < 4 ? 0x0004 << unit->unit.current_grenade_index : 0));
 	values.state[CHUD_STATE_AUTOAIM] = 0x0001;
 	values.state[CHUD_STATE_LOCK] = 0x0001;
-	/* (the grenade kinds' places: all four, as Halo 3 shows them; and the bit
-	the shield's parts ask) */
-	values.state[CHUD_STATE_GRENADES] = 0x0F02;
+	/* (the grenade kinds' places: all four in a multiplayer game, the frag's
+	and the plasma's in the campaign's first missions - the tag test's frames -;
+	and the bit the shield's parts ask) */
+	values.state[CHUD_STATE_GRENADES] = (unsigned short)(campaign ? 0x0302 : 0x0F02);
 
+	/* (tests: HALO_H3_HUD_BACKDROP=RRGGBB, the view filled with a colour
+	under the HUD - two of them give the HUD's own colour and alpha a pixel,
+	~/halo-test-out/h3pc3-out/hud/tools/hudlayer.py) */
+	{
+		char const *backdrop = h3_hud_setting("HALO_H3_HUD_BACKDROP");
+
+		if (backdrop && h3_hud.white)
+		{
+			float corners[4][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+
+			corners[1][0] = corners[2][0] = width;
+			corners[2][1] = corners[3][1] = height;
+			quad_draw(h3_hud.white, (float const (*)[2])corners, 0.5f, 0.5f, 0.5f, 0.5f, 0xFF000000UL | (strtoul(backdrop, NULL, 16) & 0xFFFFFFUL));
+		}
+	}
 	definition_draw(local_player_index, h3_hud.unit_definition, &values);
-	weapon_draw(local_player_index, weapon_index, &values, 0x0001);
+	weapon_drawn = weapon_draw(local_player_index, weapon_index, &values, 0x0001);
 	if (left_weapon_index != NONE)
 		weapon_draw(local_player_index, left_weapon_index, &values, 0x0002);
-	return TRUE;
+	/* (the weapon on the back: its HUD's backpack widgets) */
+	{
+		short slot;
+
+		for (slot = 0; slot < (short)NUMBEROF(unit->unit.weapon_object_indices); slot++)
+		{
+			long holstered = unit->unit.weapon_object_indices[slot];
+
+			if (holstered != NONE && holstered != weapon_index && holstered != left_weapon_index)
+			{
+				weapon_draw(local_player_index, holstered, &values, 0x0004);
+				break;
+			}
+		}
+	}
+	/* (2: the weapon in hand has no Halo 3 HUD - this engine's weapon HUD,
+	its crosshair, is drawn for it) */
+	return weapon_drawn || weapon_index == NONE ? 1 : 2;
 }
 
 #endif
