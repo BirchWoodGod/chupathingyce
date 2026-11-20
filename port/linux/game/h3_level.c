@@ -101,23 +101,67 @@ void tag_validate_pack_allow_globals(boolean allowed);
 
 /* ---------- constants */
 
+/* Halo 3: ODST (desktop). An MCC ODST map is read by this same reader: its
+header, tag index, zone and play tags are Halo 3's. What differs, read
+against the ODST kit's own tag layouts (the layout strings its tag files
+carry - a private reference, as the Halo 3 kit's are) and checked against
+the maps:
+- the structure BSP has one surface block where MCC Halo 3 has two ("large
+  structure surfaces" alone): every field from the cluster portals on lies
+  12 bytes lower (portals 0x70, clusters 0xB8, materials 0xC4, instances
+  0x1B4, decorator sets 0x1C0, the resource 0x380);
+- its resource's level collision is the LARGE collision BSP, the root's
+  second block (the first is empty): h3_collision_large_sizes.
+An ODST map is known by its tag groups (achievements, 'achi'; AI globals,
+'aigl': Halo 3 has neither). HALO_H3_ODST=0: read as Halo 3 (the level
+refused, as before) */
+static boolean h3_odst;
+
+#define H3_SBSP_FIELD(h3) ((unsigned long)(h3) - (h3_odst ? 0xC : 0))
+#define H3_SBSP_CLUSTER_PORTALS H3_SBSP_FIELD(0x7C)
+#define H3_SBSP_CLUSTERS H3_SBSP_FIELD(0xC4)
+#define H3_SBSP_MATERIALS H3_SBSP_FIELD(0xD0)
+#define H3_SBSP_INSTANCES H3_SBSP_FIELD(0x1C0)
+#define H3_SBSP_DECORATOR_SETS H3_SBSP_FIELD(0x1CC)
+#define H3_SBSP_DECORATOR_MESHES H3_SBSP_FIELD(0x1DC)
+#define H3_SBSP_DECORATOR_COMPRESSION H3_SBSP_FIELD(0x1E8)
+#define H3_SBSP_DECORATOR_RESOURCE H3_SBSP_FIELD(0x254)
+#define H3_SBSP_COLLISION_RESOURCE H3_SBSP_FIELD(0x38C)
+/* (an instanced geometry definition: ODST's 0xB8 bytes - the kit's
+structure_bsp_instanced_geometry_definition_block -, MCC Halo 3's 0xC4;
+the same through the collision BSP at 0x14) */
+#define H3_DEFINITION_SIZE (h3_odst ? 0xB8UL : 0xC4UL)
+
+/* (a scenario root field: ODST's scenario has blocks Halo 3's has not - its
+PDA definitions and campaign players before the skies, ARG devices before
+the controls, squad patrols before the character palette -: an MCC Halo 3
+offset from the skies on lies 0x1C higher, from the controls on 0x34, from
+the character palette on 0x40. Read against both games' maps block by block
+(the palettes' groups, the element sizes); a player starting location is
+0x1C bytes, the insertion point it belongs to at 0x14) */
+#define H3_SCNR(h3) ((unsigned long)(h3) + (!h3_odst || (h3) < 0x34 ? 0 : (h3) < 0x168 ? 0x1C : (h3) < 0x39C ? 0x34 : 0x40))
+#define H3_PLAYER_START_SIZE (h3_odst ? 0x1CUL : 0x18UL)
+/* (a render method's postprocess texture: ODST's 0x18 bytes - the bitmap,
+its index, the address and filter modes, the extern mode, then the
+transform's float constant at 0x15 -, MCC Halo 3's 0x1C with it at 0x16.
+Read as Halo 3's, an ODST shader's first texture alone was right: its detail
+and bump maps and every terrain material after the blend map were another
+texture's bytes) */
+#define H3_TEXTURE_SIZE (h3_odst ? 0x18UL : 0x1CUL)
+#define H3_TEXTURE_TRANSFORM (h3_odst ? 0x15 : 0x16)
+
 enum
 {
 	/* the structure BSP (sbsp) */
 	H3_SBSP_COLLISION_MATERIALS = 0x28,
 	H3_SBSP_LEAF_CLUSTERS = 0x34,
 	H3_SBSP_WORLD_BOUNDS = 0x40,
-	H3_SBSP_CLUSTER_PORTALS = 0x7C,
-	H3_SBSP_CLUSTERS = 0xC4,
-	H3_SBSP_MATERIALS = 0xD0,
-	H3_SBSP_INSTANCES = 0x1C0,
-	H3_SBSP_COLLISION_RESOURCE = 0x38C,
+	/* (H3_SBSP_CLUSTER_PORTALS and the fields after it: macros below, ODST's lie 12 bytes lower) */
 	H3_COLLISION_MATERIAL_SIZE = 0x18,
 	H3_PORTAL_SIZE = 0x28,
 	H3_CLUSTER_SIZE = 0x118,
 	H3_MATERIAL_SIZE = 0x24,
 	H3_INSTANCE_SIZE = 0x78,
-	H3_DEFINITION_SIZE = 0xC4,
 
 	/* the lightmap BSP (Lbsp) */
 	H3_LBSP_LIGHTPROBE_TEXTURE = 0xE0,
@@ -432,6 +476,7 @@ struct collision_bsp
 {
 	long counts[8];
 	unsigned char *arrays[8];
+	boolean large;   /* ODST's large collision BSP: 32-bit indices (h3_collision_large_sizes) */
 };
 
 struct stream;
@@ -2166,7 +2211,7 @@ H3_ALIGN static long shader_texture(struct build *build, unsigned long postproce
 	scale[0] = scale[1] = 1.0f;
 	if (!h3_cache_tag_get(cache, template_tag, &template_info) ||
 		!h3_cache_block(cache, template_info.address + 0x6C, 4, &name_count, &names) ||
-		!h3_cache_block(cache, postprocess + 0x10, 0x1C, &texture_count, &textures) ||
+		!h3_cache_block(cache, postprocess + 0x10, H3_TEXTURE_SIZE, &texture_count, &textures) ||
 		!h3_cache_block(cache, postprocess + 0x1C, 0x10, &constant_count, &constants))
 	{
 		return NONE;
@@ -2175,8 +2220,8 @@ H3_ALIGN static long shader_texture(struct build *build, unsigned long postproce
 	{
 		if (!strcmp(h3_cache_string(cache, h3_cache_read32(cache, names + 4 * i)), name))
 		{
-			unsigned char const *texture = h3_cache_at(cache, textures + 0x1C * i, 0x1C);
-			signed char transform = texture ? (signed char)texture[0x16] : -1;
+			unsigned char const *texture = h3_cache_at(cache, textures + H3_TEXTURE_SIZE * i, H3_TEXTURE_SIZE);
+			signed char transform = texture ? (signed char)texture[H3_TEXTURE_TRANSFORM] : -1;
 
 			if (!texture)
 				return NONE;
@@ -2629,7 +2674,7 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			if (h3_cache_tag_get(cache, template_tag, &ti) && h3_cache_block(cache, ti.address + 0x48, 4, &nc, &names) &&
 				h3_cache_block(cache, postprocess + 0x1C, 0x10, &cc, &constants) &&
 				h3_cache_block(cache, ti.address + 0x6C, 4, &tn, &tnames) &&
-				h3_cache_block(cache, postprocess + 0x10, 0x1C, &tc, &textures))
+				h3_cache_block(cache, postprocess + 0x10, H3_TEXTURE_SIZE, &tc, &textures))
 			{
 				for (q = 0; q < nc && q < cc; q++)
 					platform_log("h3 shader:   %s = %g %g %g %g", h3_cache_string(cache, h3_cache_read32(cache, names + 4 * q)),
@@ -2637,7 +2682,7 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 						h3_cache_readf(cache, constants + 0x10 * q + 8), h3_cache_readf(cache, constants + 0x10 * q + 12));
 				for (q = 0; q < tn && q < tc; q++)
 				{
-					unsigned char const *texture = h3_cache_at(cache, textures + 0x1C * q, 0x1C);
+					unsigned char const *texture = h3_cache_at(cache, textures + H3_TEXTURE_SIZE * q, H3_TEXTURE_SIZE);
 
 					platform_log("h3 shader:   texture %s = %s", h3_cache_string(cache, h3_cache_read32(cache, tnames + 4 * q)),
 						texture ? h3_cache_tag_name(cache, h3_cache_tag_from_datum(cache, read32(texture + 0xC))) : "?");
@@ -4262,15 +4307,31 @@ H3_ALIGN static void region_reference(struct region *r, unsigned long field, uns
 
 static unsigned long const h3_collision_sizes[8] = { 8, 16, 8, 4, 16, 12, 12, 16 };
 
+/* ODST's large collision BSP (its levels' own: the structure BSP resource's
+second block, the first then empty), the layout of the ODST kit's
+global_large_collision_bsp_block: 3D nodes of 12 bytes (plane, back child,
+front child: longs), planes 16, leaves 8 (flags, 2D reference count, first
+2D reference), 2D references 8 (plane, 2D node), 2D nodes 20 (a 2D plane,
+left and right child), surfaces 16 (plane, first edge, then the material,
+breakable surface set and breakable surface - shorts - and the flags at
+14), edges 24 (start and end vertex, forward and reverse edge, left and
+right surface), vertices 20 (point, first edge, sink). Its indices are
+longs, a child or plane's top bit its flag: this engine's own layout but
+for the surfaces' tail and the vertices' sink */
+static unsigned long const h3_collision_large_sizes[8] = { 12, 16, 8, 8, 20, 16, 24, 20 };
+
+#define COLLISION_SIZE(bsp, k) ((bsp)->large ? h3_collision_large_sizes[k] : h3_collision_sizes[k])
+
 /* a collision BSP's eight blocks (at control offset field of the collision
 resource): the requests for their elements */
 H3_ALIGN static boolean collision_request(struct build *build, unsigned long field, struct collision_bsp *bsp,
-	struct h3_page_request **requests, long *count, long *capacity)
+	struct h3_page_request **requests, long *count, long *capacity, boolean large)
 {
 	struct h3_resource *r = &build->collision_resource;
 	int k;
 
 	memset(bsp, 0, sizeof(*bsp));
+	bsp->large = large;
 	for (k = 0; k < 8; k++)
 	{
 		long n = (long)h3_resource_read32(r, field + 12 * k);
@@ -4283,7 +4344,7 @@ H3_ALIGN static boolean collision_request(struct build *build, unsigned long fie
 		if (!n)
 			continue;
 		if (!h3_resource_pointer(r, field + 12 * k + 4, &kind, &at) || kind != 4 ||
-			at > r->size[0] || (unsigned long)n * h3_collision_sizes[k] > r->size[0] - at)
+			at > r->size[0] || (unsigned long)n * COLLISION_SIZE(bsp, k) > r->size[0] - at)
 		{
 			return FALSE;
 		}
@@ -4301,7 +4362,7 @@ H3_ALIGN static boolean collision_request(struct build *build, unsigned long fie
 		memset(q, 0, sizeof(*q));
 		q->page = r->page[0];
 		q->offset = r->offset[0] + at;
-		q->size = (unsigned long)n * h3_collision_sizes[k];
+		q->size = (unsigned long)n * COLLISION_SIZE(bsp, k);
 		q->context = bsp;
 		q->tag = 1000 + k;
 	}
@@ -4346,6 +4407,64 @@ H3_ALIGN static long split_piece_count(long edges)
 	return edges <= SPLIT_EDGES ? 1 : 1 + (edges - SPLIT_EDGES + (SPLIT_EDGES - 3)) / (SPLIT_EDGES - 2);
 }
 
+/* (the same count over ODST's large arrays) */
+H3_ALIGN static long collision_split_count_large(struct collision_bsp const *bsp, struct collision_split *split)
+{
+	long i, extra = 0;
+
+	for (i = 0; i < bsp->counts[5]; i++)
+	{
+		unsigned char const *surface = bsp->arrays[5] + 16 * i;
+		unsigned long first = read32(surface + 4), e = first;
+		long n = 0;
+
+		if (first == 0xFFFFFFFFUL)
+			continue;
+		while (e < (unsigned long)bsp->counts[6] && n < SPLIT_RING_MOST)
+		{
+			unsigned char const *edge = bsp->arrays[6] + 24 * e;
+
+			n++;
+			e = read32(edge + 8 + 4 * (read32(edge + 20) == (unsigned long)i));
+			if (e == first)
+				break;
+		}
+		if (e != first || n <= SPLIT_EDGES)
+			continue;
+		if (!split->pieces)
+		{
+			split->pieces = calloc(bsp->counts[5], sizeof(long));
+			if (!split->pieces)
+				return 0;
+		}
+		split->pieces[i] = split_piece_count(n);
+		extra += split->pieces[i] - 1;
+	}
+	if (!split->pieces)
+		return 0;
+	for (i = 0; i < bsp->counts[4]; i++)
+	{
+		unsigned char const *node = bsp->arrays[4] + 20 * i;
+		int c;
+
+		for (c = 0; c < 2; c++)
+		{
+			unsigned long child = read32(node + 12 + 4 * c);
+
+			if ((child & 0x80000000UL) && (long)(child & 0x7FFFFFFFUL) < bsp->counts[5] && split->pieces[child & 0x7FFFFFFFUL] > 1)
+				split->extra_nodes += split->pieces[child & 0x7FFFFFFFUL] - 1;
+		}
+	}
+	for (i = 0; i < bsp->counts[3]; i++)
+	{
+		unsigned long root = read32(bsp->arrays[3] + 8 * i + 4);
+
+		if ((root & 0x80000000UL) && (long)(root & 0x7FFFFFFFUL) < bsp->counts[5] && split->pieces[root & 0x7FFFFFFFUL] > 1)
+			split->extra_nodes += split->pieces[root & 0x7FFFFFFFUL] - 1;
+	}
+	return extra;
+}
+
 /* the surfaces to cut (Halo 3's arrays): the new surfaces (and edges) they
 need; split->extra_nodes the 2D nodes, counting each place a surface ends a
 2D BSP (a node's child or a reference's root) */
@@ -4354,6 +4473,8 @@ H3_ALIGN static long collision_split_count(struct collision_bsp const *bsp, stru
 	long i, extra = 0;
 
 	memset(split, 0, sizeof(*split));
+	if (bsp->large)
+		return collision_split_count_large(bsp, split);
 	for (i = 0; i < bsp->counts[5]; i++)
 	{
 		unsigned char const *surface = bsp->arrays[5] + 12 * i;
@@ -4647,8 +4768,66 @@ H3_ALIGN static boolean collision_convert(struct region *r, unsigned long field,
 		collision_split_free(&split);
 		return FALSE;
 	}
-#define H3_AT(k, i) (bsp->arrays[k] + h3_collision_sizes[k] * (i))
+#define H3_AT(k, i) (bsp->arrays[k] + COLLISION_SIZE(bsp, k) * (i))
 #define CE_AT(k, i) (region_at(r, out[k] + ce_sizes[k] * (i)))
+	if (bsp->large)
+	{
+		/* (ODST's large collision BSP: this engine's own arrays but for the
+		surfaces - the flags at 14, the material at 8 - and the vertices'
+		sink) */
+		for (i = 0; i < bsp->counts[0]; i++)
+			memcpy(CE_AT(0, i), H3_AT(0, i), 12);
+		for (i = 0; i < bsp->counts[1]; i++)
+		{
+			memcpy(CE_AT(1, i), H3_AT(1, i), 16);
+			writef(CE_AT(1, i) + 12, readf(H3_AT(1, i) + 12) * scale);
+		}
+		for (i = 0; i < bsp->counts[2]; i++)
+		{
+			unsigned char const *l = H3_AT(2, i);
+			unsigned char *o = CE_AT(2, i);
+
+			write16(o, read16(l) & 1);
+			write16(o + 2, read16(l + 2));
+			write32(o + 4, read32(l + 4));
+		}
+		for (i = 0; i < bsp->counts[3]; i++)
+			memcpy(CE_AT(3, i), H3_AT(3, i), 8);
+		for (i = 0; i < bsp->counts[4]; i++)
+		{
+			memcpy(CE_AT(4, i), H3_AT(4, i), 20);
+			writef(CE_AT(4, i) + 8, readf(H3_AT(4, i) + 8) * scale);
+		}
+		for (i = 0; i < bsp->counts[5]; i++)
+		{
+			unsigned char const *s = H3_AT(5, i);
+			unsigned char *o = CE_AT(5, i);
+			short m = read16(s + 8);
+
+			write32(o, read32(s));
+			write32(o + 4, read32(s + 4));
+			o[8] = s[14] & 0x0F;
+			o[9] = 0xFF;
+			if (material != NONE)
+				m = material;
+			else if (m < 0 || m >= material_count)
+				m = 0;
+			write16(o + 10, m);
+		}
+		for (i = 0; i < bsp->counts[6]; i++)
+			memcpy(CE_AT(6, i), H3_AT(6, i), 24);
+		for (i = 0; i < bsp->counts[7]; i++)
+		{
+			unsigned char const *v = H3_AT(7, i);
+			unsigned char *o = CE_AT(7, i);
+
+			writef(o, readf(v) * scale);
+			writef(o + 4, readf(v + 4) * scale);
+			writef(o + 8, readf(v + 8) * scale);
+			write32(o + 12, read32(v + 12));
+		}
+		goto converted;
+	}
 #define FLAG16(v) (((unsigned long)(v) & 0x8000) ? (0x80000000UL | ((unsigned long)(v) & 0x7FFF)) : ((unsigned long)(v) & 0x7FFF))
 #define INDEX16(v) ((unsigned short)(v) == 0xFFFF ? 0xFFFFFFFFUL : (unsigned long)(unsigned short)(v))
 	for (i = 0; i < bsp->counts[0]; i++)
@@ -4731,6 +4910,7 @@ H3_ALIGN static boolean collision_convert(struct region *r, unsigned long field,
 		writef(o + 8, readf(v + 8) * scale);
 		write32(o + 12, INDEX16(read16(v + 12)));
 	}
+converted:
 	if (extra_surfaces)
 		collision_split_surfaces(r, field, out, bsp->counts, &split);
 	collision_split_free(&split);
@@ -7368,10 +7548,21 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 	}
 	if (first == NONE)
 	{
-		platform_log("h3 level: %s: no material of its blend", b->path);
-		free(rgba);
-		free(stand_in);
-		return;
+		platform_log("h3 level: %s: no material of its blend%s", b->path, h3_odst ? " (a flat grey STAND-IN)" : "");
+		if (!h3_odst)
+		{
+			free(rgba);
+			free(stand_in);
+			return;
+		}
+		/* (ODST: a terrain shader none of whose materials' maps is read does
+		not stop the level - a flat mid grey, no detail) */
+		for (i = 0; i < (long)(w * h); i++)
+		{
+			rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = 128;
+			rgba[4 * i + 3] = 0;
+		}
+		goto encode;
 	}
 	for (y = 0; y < h; y++)
 	{
@@ -7439,6 +7630,7 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 			rgba[4 * (y * w + x) + 3] = (unsigned char)(a * 255.0f + 0.5f);
 		}
 	}
+encode:
 	/* (DXT5 always: its alpha the blend) */
 	rgba[3] = rgba[3] == 255 ? 254 : rgba[3];
 	if (image_encode(rgba, w, h, &made, &made_size, &format, &mipmaps))
@@ -7453,6 +7645,8 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 		stream_put(build->stream, made, made_size);
 		b->written = TRUE;
 		build->result->bitmap_bytes += made_size;
+		if (first == NONE)
+			goto encoded;
 		shader->detail = b->sources[2 + first];
 		if (shader->terrain_bumps[first] != NONE)
 		{
@@ -7467,6 +7661,7 @@ H3_ALIGN static void bitmap_composite_write(struct build *build, long index)
 			fprintf(stderr, "h3 level: terrain %s: materials %ld (%.0f%%) and %ld, details %.1f and %.1f\n", b->path, first,
 				100.0 * use[first] / (use[0] + use[1] + use[2] + use[3] + 1), second, shader->detail_scale, shader->detail2_scale);
 	}
+encoded:
 	free(made);
 	free(rgba);
 	free(stand_in);
@@ -7872,8 +8067,8 @@ H3_ALIGN static void props_find(struct build *build)
 		long count, palette_count;
 		unsigned long placements, palette;
 
-		if (!h3_cache_block(cache, build->scenario + blocks[b].placements, blocks[b].size, &count, &placements) ||
-			!h3_cache_block(cache, build->scenario + blocks[b].palette, 0x10, &palette_count, &palette))
+		if (!h3_cache_block(cache, build->scenario + H3_SCNR(blocks[b].placements), blocks[b].size, &count, &placements) ||
+			!h3_cache_block(cache, build->scenario + H3_SCNR(blocks[b].palette), 0x10, &palette_count, &palette))
 		{
 			continue;
 		}
@@ -8096,7 +8291,7 @@ H3_ALIGN static void decorators_find(struct build *build)
 
 	build->decorators = NULL;
 	build->decorator_count = 0;
-	if (total <= 0 || !h3_cache_block(cache, build->sbsp + 0x1CC, 0x10, &set_count, &sets))
+	if (total <= 0 || !h3_cache_block(cache, build->sbsp + H3_SBSP_DECORATOR_SETS, 0x10, &set_count, &sets))
 		return;
 	for (i = 0; i < set_count; i++)
 	{
@@ -8183,8 +8378,8 @@ H3_ALIGN static void decorators_find(struct build *build)
 	if (!build->decorator_count && !build->grass_set_count)
 		return;
 	/* the placements' buffers */
-	build->decorator_buffers_open = geometry_open(build, &build->decorator_buffers, h3_cache_read32(cache, build->sbsp + 0x254),
-		build->sbsp + 0x1DC, build->sbsp + 0x1E8);
+	build->decorator_buffers_open = geometry_open(build, &build->decorator_buffers, h3_cache_read32(cache, build->sbsp + H3_SBSP_DECORATOR_RESOURCE),
+		build->sbsp + H3_SBSP_DECORATOR_MESHES, build->sbsp + H3_SBSP_DECORATOR_COMPRESSION);
 }
 
 /* the requests: each set's model (its meshes' buffers) and the placement
@@ -8266,8 +8461,8 @@ H3_ALIGN static void gear_find(struct build *build)
 	memset(&build->gear, 0, sizeof(build->gear));
 	build->gear.model_index = NONE;
 	if (getenv("HALO_H3_NO_GEARS") ||
-		!h3_cache_block(cache, build->scenario + H3_SCNR_MACHINES, 0x88, &count, &machines) ||
-		!h3_cache_block(cache, build->scenario + H3_SCNR_MACHINE_PALETTE, 0x10, &palette_count, &palette))
+		!h3_cache_block(cache, build->scenario + H3_SCNR(H3_SCNR_MACHINES), 0x88, &count, &machines) ||
+		!h3_cache_block(cache, build->scenario + H3_SCNR(H3_SCNR_MACHINE_PALETTE), 0x10, &palette_count, &palette))
 	{
 		return;
 	}
@@ -8450,7 +8645,7 @@ H3_ALIGN static long sky_model(struct build *build)
 	unsigned long skies;
 	struct h3_cache_tag t;
 
-	if (!h3_cache_block(cache, build->scenario + H3_SCNR_SKIES, 0x14, &count, &skies) || count < 1)
+	if (!h3_cache_block(cache, build->scenario + H3_SCNR(H3_SCNR_SKIES), 0x14, &count, &skies) || count < 1)
 		return NONE;
 	scenery = h3_cache_reference(cache, skies);
 	if (!h3_cache_tag_get(cache, scenery, &t))
@@ -8761,14 +8956,25 @@ H3_ALIGN static boolean level_read(struct build *build)
 		long first;
 		unsigned long kind, at, definitions;
 
-		if (datum == 0xFFFFFFFFUL || !h3_cache_resource_get(cache, (long)(datum & 0xFFFF), r) || r->page[0] == NONE ||
-			h3_resource_read32(r, r->root) < 1 || !h3_resource_pointer(r, r->root + 4, &kind, &at) || kind != 2)
+		boolean large = FALSE;
+
+		if (datum == 0xFFFFFFFFUL || !h3_cache_resource_get(cache, (long)(datum & 0xFFFF), r) || r->page[0] == NONE)
+		{
+			build_fail(build, "its collision is damaged");
+			goto done;
+		}
+		/* (ODST: the level's collision the large collision BSP, the root's
+		second block, when the first is empty) */
+		if (h3_odst && h3_resource_read32(r, r->root) < 1 && h3_resource_read32(r, r->root + 0xC) >= 1)
+			large = TRUE;
+		if (h3_resource_read32(r, r->root + (large ? 0xC : 0)) < 1 ||
+			!h3_resource_pointer(r, r->root + (large ? 0x10 : 4), &kind, &at) || kind != 2)
 		{
 			build_fail(build, "its collision is damaged");
 			goto done;
 		}
 		first = request_count;
-		if (!collision_request(build, at, &build->collision, &requests, &request_count, &request_capacity))
+		if (!collision_request(build, at, &build->collision, &requests, &request_count, &request_capacity, large))
 		{
 			build_fail(build, "its collision BSP is damaged");
 			goto done;
@@ -8777,9 +8983,21 @@ H3_ALIGN static boolean level_read(struct build *build)
 			requests[i].tag = 1000 + (requests[i].tag - 1000), requests[i].context = (void *)-1L;
 		build->definition_count = (long)h3_resource_read32(r, r->root + 0x18);
 		if (build->definition_count < 0 || build->definition_count > 0x4000 ||
-			(build->definition_count && (!h3_resource_pointer(r, r->root + 0x1C, &kind, &definitions) || kind != 2)))
+			(build->definition_count && (!h3_resource_pointer(r, r->root + 0x1C, &kind, &definitions) || kind != 2 ||
+				definitions > r->control_size || (unsigned long)build->definition_count * H3_DEFINITION_SIZE > r->control_size - definitions)))
 		{
 			build->definition_count = 0;
+		}
+		if (getenv("HALO_H3_COLLISION_DEBUG"))
+		{
+			unsigned long o;
+
+			fprintf(stderr, "h3 collision: control %lu bytes, root %lu, large %d, definitions %ld at %lu\n", r->control_size, r->root,
+				(int)large, build->definition_count, build->definition_count ? definitions : 0);
+			for (o = 0; o < 0x30; o += 4)
+				fprintf(stderr, " root+%02lX %08lX\n", o, h3_resource_read32(r, r->root + o));
+			for (o = 0; build->definition_count && o < 0x1A0 && definitions + o + 4 <= r->control_size; o += 4)
+				fprintf(stderr, " def+%03lX %08lX %g\n", o, read32(r->control + definitions + o), readf(r->control + definitions + o));
 		}
 		build->definition_collision = calloc(build->definition_count + 1, sizeof(*build->definition_collision));
 		build->definition_radius = calloc(build->definition_count + 1, sizeof(float));
@@ -8798,7 +9016,7 @@ H3_ALIGN static boolean level_read(struct build *build)
 			for (k = 0; k < 3; k++)
 				build->definition_centre[3 * i + k] = readf(r->control + definitions + H3_DEFINITION_SIZE * i + 4 + 4 * k);
 			if (!collision_request(build, definitions + H3_DEFINITION_SIZE * i + 0x14, &build->definition_collision[i],
-				&requests, &request_count, &request_capacity))
+				&requests, &request_count, &request_capacity, FALSE))
 			{
 				request_count = first;
 				memset(&build->definition_collision[i], 0, sizeof(build->definition_collision[i]));
@@ -9586,6 +9804,24 @@ H3_ALIGN static boolean point_in_level(struct build const *build, float const p[
 
 		if (node >= (unsigned long)bsp->counts[0] || depth++ > 256)
 			return FALSE;
+		if (bsp->large)
+		{
+			unsigned long large_plane;
+
+			/* (ODST's large collision BSP: longs, the top bit a leaf) */
+			n = bsp->arrays[0] + 12 * node;
+			large_plane = read32(n) & 0x7FFFFFFFUL;
+			if (large_plane >= (unsigned long)bsp->counts[1])
+				return FALSE;
+			plane = bsp->arrays[1] + 16 * large_plane;
+			d = readf(plane) * p[0] + readf(plane + 4) * p[1] + readf(plane + 8) * p[2] - readf(plane + 12);
+			node = read32(n + (d >= 0.0f ? 8 : 4));
+			if (node == 0xFFFFFFFFUL)
+				return FALSE;
+			if (node & 0x80000000UL)
+				return TRUE;
+			continue;
+		}
 		n = bsp->arrays[0] + 8 * node;
 		plane_index = (unsigned short)read16(n);
 		if (plane_index >= bsp->counts[1])
@@ -11728,7 +11964,7 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 
 		if (b == 3)
 			ng->weapon_path_count = ng->path_count;
-		if (!h3_cache_block(cache, build->scenario + blocks[b].palette, 0x10, &palette_count, &palette))
+		if (!h3_cache_block(cache, build->scenario + H3_SCNR(blocks[b].palette), 0x10, &palette_count, &palette))
 			continue;
 		for (i = 0; i < palette_count; i++)
 			netgame_path(ng, h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10 * i)));
@@ -11738,8 +11974,8 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 		long count, palette_count;
 		unsigned long placements, palette;
 
-		if (!h3_cache_block(cache, build->scenario + blocks[b].placements, blocks[b].size, &count, &placements) ||
-			!h3_cache_block(cache, build->scenario + blocks[b].palette, 0x10, &palette_count, &palette))
+		if (!h3_cache_block(cache, build->scenario + H3_SCNR(blocks[b].placements), blocks[b].size, &count, &placements) ||
+			!h3_cache_block(cache, build->scenario + H3_SCNR(blocks[b].palette), 0x10, &palette_count, &palette))
 		{
 			continue;
 		}
@@ -12300,6 +12536,13 @@ H3_ALIGN static boolean level_make(
 		build_fail(build, why);
 		goto done;
 	}
+	h3_odst = FALSE;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	h3_odst = (h3_cache_find_tag(build->cache, 'achi', NULL) != NONE || h3_cache_find_tag(build->cache, 'aigl', NULL) != NONE) &&
+		!(getenv("HALO_H3_ODST") && !atoi(getenv("HALO_H3_ODST")));
+	if (h3_odst)
+		platform_log("h3 level: %s is a Halo 3: ODST map: read by ODST's layouts", name);
+#endif
 	{
 		long sbsp = h3_cache_find_tag(build->cache, 'sbsp', NULL);
 		long lbsp = h3_cache_find_tag(build->cache, 'Lbsp', NULL);
@@ -12325,13 +12568,14 @@ H3_ALIGN static boolean level_make(
 			float p[3], best_volume = 0.0f;
 			boolean have = FALSE;
 
-			if (h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &starts))
+			if (h3_cache_block(build->cache, build->scenario + H3_SCNR(H3_SCNR_PLAYER_STARTS), H3_PLAYER_START_SIZE, &start_count, &starts))
 			{
 				for (i = 0; i < start_count && !have; i++)
 				{
 					unsigned char e[0x18];
 
-					if (h3_cache_read(build->cache, starts + 0x18 * i, sizeof(e), e) && read16(e + 0x16) == 0)
+					/* (ODST: the first insertion point's first start) */
+					if (h3_cache_read(build->cache, starts + H3_PLAYER_START_SIZE * i, sizeof(e), e) && read16(e + (h3_odst ? 0x14 : 0x16)) == 0)
 					{
 						memcpy(p, e, 12);
 						have = TRUE;
@@ -12829,7 +13073,7 @@ H3_ALIGN static boolean level_make(
 			Chief, the rest the cooperative players'): a campaign level's are
 			the Chief's (all of them if none says so); a multiplayer level's
 			are its spawn markers (netgame_write) */
-			h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &h3_starts);
+			h3_cache_block(build->cache, build->scenario + H3_SCNR(H3_SCNR_PLAYER_STARTS), H3_PLAYER_START_SIZE, &start_count, &h3_starts);
 			if (start_count > 64)
 				start_count = 64;
 			{
@@ -12838,8 +13082,11 @@ H3_ALIGN static boolean level_make(
 
 				for (count = 0; count < start_count; count++)
 				{
-					if (h3_cache_read(build->cache, h3_starts + 0x18 * count, 0x18, h[kept]))
+					if (h3_cache_read(build->cache, h3_starts + H3_PLAYER_START_SIZE * count, 0x18, h[kept]))
 					{
+						/* (ODST: the starts of the first insertion point the level's) */
+						if (h3_odst)
+							write16(h[kept] + 0x16, read16(h[kept] + 0x14));
 						if (read16(h[kept] + 0x16) == 0)
 							chiefs++;
 						kept++;
@@ -12916,7 +13163,7 @@ H3_ALIGN static boolean level_make(
 				unsigned long h3_profiles = 0;
 
 				if (!ng->multiplayer && !getenv("HALO_H3_NO_PROFILES"))
-					h3_cache_block(build->cache, build->scenario + 0x240, 0x58, &profile_count, &h3_profiles);
+					h3_cache_block(build->cache, build->scenario + H3_SCNR(0x240), 0x58, &profile_count, &h3_profiles);
 				if (profile_count > 32)
 					profile_count = 32;
 				profiles = region_block(&tags, scenario_root + 0x348, profile_count > 0 ? profile_count : 1, 104);
@@ -13976,10 +14223,41 @@ H3_ALIGN boolean h3_level_direct_read(unsigned long offset, unsigned long size, 
 			memcpy(out + (start - offset), r->memory + (start - r->offset), end - start);
 		else
 		{
-			ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0 &&
-				fread(out + (start - offset), 1, end - start, direct.pack) == end - start;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (the desktop: the bytes read through a buffer of this function's
+			own and copied. The destination may be pages the memory watch has
+			write-protected - a texture cache block: a write there faults and is
+			let through, but read() into them fails with EFAULT, the file's
+			stream then in error; the kit's pixels - the stand-in weapons' -
+			were left as they lay, noise. HALO_H3_KIT_READ_DIRECT=1: as before) */
+			if (!getenv("HALO_H3_KIT_READ_DIRECT"))
+			{
+				static unsigned char bounce[0x10000];
+				unsigned long done = 0;
+
+				ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0;
+				while (ok && done < end - start)
+				{
+					unsigned long n = end - start - done < sizeof(bounce) ? end - start - done : sizeof(bounce);
+
+					ok = fread(bounce, 1, n, direct.pack) == n;
+					if (ok)
+						memcpy(out + (start - offset) + done, bounce, n);
+					done += n;
+				}
+			}
+			else
+#endif
+			{
+				ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0 &&
+					fread(out + (start - offset), 1, end - start, direct.pack) == end - start;
+			}
 			if (!ok)
+			{
+				if (direct.pack)
+					clearerr(direct.pack);
 				platform_log("h3 level: the direct level's read of %lu bytes at %lu from the kit pack failed", end - start, start);
+			}
 		}
 	}
 	if (offset + size > zeroed)
@@ -14004,6 +14282,20 @@ H3_ALIGN void h3_level_direct_unload_named(char const *name)
 boolean h3_level_direct_loaded(void)
 {
 	return direct.made;
+}
+
+/* whether the direct level loaded is a Halo 3: ODST map's (its view is
+wider than Halo 3's: field_of_view.c) */
+boolean h3_level_direct_odst(void)
+{
+	return h3_odst && direct.made;
+}
+
+/* whether the map being made (or made last) is a Halo 3: ODST one: the
+sandbox's readers (h3_spartan.c) read its render methods by ODST's layout */
+boolean h3_level_odst(void)
+{
+	return h3_odst;
 }
 
 boolean h3_level_direct_in_place_range(unsigned char **first, unsigned char **end)
