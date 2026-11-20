@@ -273,6 +273,7 @@ struct shader
 	long ripple;                /* (swat) its ripple map, reflection cube */
 	long reflection;
 	short blend;
+	boolean edge_fade;          /* (a halogram) faded edge-on: this engine's framebuffer fade */
 	boolean rendered;
 	char path[256];
 	/* (Halo 3's material on this engine's environment shader: the Halo 2
@@ -323,6 +324,7 @@ struct bitmap
 	boolean not_colour;          /* (a terrain's blend map) weights, not colours: no curve */
 	boolean product;             /* a render method's albedo made one map (bitmap_product_write): sources base, detail, detail 2; source_scales their scales over the base's; product_option its albedo option */
 	short product_option;
+	float product_tint[3];       /* (product options 100, 101: a halogram's self-illumination) its colour times its intensity */
 	boolean hazed;               /* a sky material's map: held (held_rgba) until its haze is known, then written (sky_haze_write) */
 	unsigned char *held_rgba;    /* (hazed) its RGBA at its made size, drawn colours */
 	double haze_sum[7];          /* (hazed) its sky vertices' extinction, inscatter (linear), and their count */
@@ -2231,8 +2233,15 @@ H3_ALIGN static long bitmap_product(struct build *build, int option, long base_t
 	long index, sources[3];
 	int i;
 
-	if (getenv("HALO_H3_NO_PRODUCT") || base_tag == NONE || !bitmap_is_real(build, detail_tag) ||
-		!(option == 0 || option == 1 || option == 7 || option == 9) || ((option == 1 || option >= 7) && detail2_tag == NONE))
+	if (option == 101)
+	{
+		/* (a self-illumination map alone, tinted: no detail) */
+		if (getenv("HALO_H3_NO_PRODUCT") || base_tag == NONE)
+			return NONE;
+	}
+	else if (getenv("HALO_H3_NO_PRODUCT") || base_tag == NONE || !bitmap_is_real(build, detail_tag) ||
+		!(option == 0 || option == 1 || option == 7 || option == 9 || option == 100) ||
+		((option == 1 || (option >= 7 && option < 100)) && detail2_tag == NONE))
 	{
 		return NONE;
 	}
@@ -2240,16 +2249,16 @@ H3_ALIGN static long bitmap_product(struct build *build, int option, long base_t
 	{
 		struct bitmap const *o = &build->bitmaps[i];
 
-		if (o->product && o->product_option == option && o->sources[3] == base_tag && o->sources[4] == detail_tag &&
+		if (o->product && o->product_option == option && option < 100 && o->sources[3] == base_tag && o->sources[4] == detail_tag &&
 			o->sources[5] == (option ? detail2_tag : NONE))
 		{
 			return i;
 		}
 	}
 	sources[0] = bitmap_for_mode(build, base_tag, 2);
-	sources[1] = bitmap_for_mode(build, detail_tag, 2);
-	sources[2] = option ? bitmap_for_mode(build, detail2_tag, 2) : NONE;
-	if (sources[0] == NONE || sources[1] == NONE || (option && sources[2] == NONE))
+	sources[1] = option == 101 ? NONE : bitmap_for_mode(build, detail_tag, 2);
+	sources[2] = option && option < 100 ? bitmap_for_mode(build, detail2_tag, 2) : NONE;
+	if (sources[0] == NONE || (option != 101 && sources[1] == NONE) || (option && option < 100 && sources[2] == NONE))
 		return NONE;
 	b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
 	if (!b)
@@ -2272,13 +2281,15 @@ H3_ALIGN static long bitmap_product(struct build *build, int option, long base_t
 	b->sources[2] = sources[2];
 	b->sources[3] = base_tag;
 	b->sources[4] = detail_tag;
-	b->sources[5] = option ? detail2_tag : NONE;
+	b->sources[5] = option && option < 100 ? detail2_tag : NONE;
 	b->source_scales[0] = detail_scale[0] / (base_scale[0] > 0.0f ? base_scale[0] : 1.0f);
 	b->source_scales[1] = detail_scale[1] / (base_scale[1] > 0.0f ? base_scale[1] : 1.0f);
-	b->source_scales[2] = option && detail2_scale ? detail2_scale[0] / (base_scale[0] > 0.0f ? base_scale[0] : 1.0f) : 1.0f;
-	b->source_scales[3] = option && detail2_scale ? detail2_scale[1] / (base_scale[1] > 0.0f ? base_scale[1] : 1.0f) : 1.0f;
+	b->source_scales[2] = option && option < 100 && detail2_scale ? detail2_scale[0] / (base_scale[0] > 0.0f ? base_scale[0] : 1.0f) : 1.0f;
+	b->source_scales[3] = option && option < 100 && detail2_scale ? detail2_scale[1] / (base_scale[1] > 0.0f ? base_scale[1] : 1.0f) : 1.0f;
+	b->product_tint[0] = b->product_tint[1] = b->product_tint[2] = 1.0f;
 	b->needs_alpha = TRUE;
-	snprintf(b->path, sizeof(b->path), "h3\\bitmaps\\%s albedo", tag_short_name(h3_cache_tag_name(build->cache, base_tag)));
+	snprintf(b->path, sizeof(b->path), "h3\\bitmaps\\%s %s", tag_short_name(h3_cache_tag_name(build->cache, base_tag)),
+		option >= 100 ? "illumination" : "albedo");
 
 	return index;
 }
@@ -2756,6 +2767,58 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			}
 		}
 	}
+	/* (a halogram - Sierra 117's god rays - whose look is its self-illumination
+	alone: its base map a stand-in grey, its albedo colour black. Halo 3 draws
+	the illumination map (times its detail and the detail multiplier, option 5
+	illum_detail; alone, option 1 simple) times its colour and intensity, added,
+	and fades it edge-on (edge fade: the edge's tint to the centre's by the
+	view's angle to the surface). Drawn before as its grey base added: large
+	white see-through sheets. HALO_H3_HALOGRAM_ILLUM=0: as before) */
+	if (t.group_tag == 'rmhg' && blend_mode == 1 && (base_tag == NONE || !bitmap_is_real(build, base_tag)) &&
+		h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0 &&
+		(template_option(build, template_tag, 1) == 5 || template_option(build, template_tag, 1) == 1) &&
+		env_float("HALO_H3_HALOGRAM_ILLUM", 1.0f) != 0.0f)
+	{
+		float illum_scale[2] = { 1.0f, 1.0f }, illum_detail_scale[2] = { 1.0f, 1.0f }, colour[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		float intensity[4] = { 1.0f, 1.0f, 1.0f, 1.0f }, albedo[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		long illum_tag = shader_texture(build, postprocess, template_tag, "self_illum_map", illum_scale);
+		long illum_detail_tag = shader_texture(build, postprocess, template_tag, "self_illum_detail_map", illum_detail_scale);
+		int option = template_option(build, template_tag, 1) == 5 && bitmap_is_real(build, illum_detail_tag) ? 100 : 101;
+
+		shader_constant(build, postprocess, template_tag, "albedo_color", albedo);
+		if (illum_tag != NONE && bitmap_is_real(build, illum_tag) && albedo[0] + albedo[1] + albedo[2] < 0.05f)
+		{
+			long product = bitmap_product(build, option, illum_tag, illum_scale, illum_detail_tag, illum_detail_scale, NONE, NULL);
+
+			s = &build->shaders[build->shader_count];
+			if (product != NONE)
+			{
+				float edge[4] = { 1.0f, 1.0f, 1.0f, 1.0f }, centre[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+				int c;
+
+				shader_constant(build, postprocess, template_tag, "self_illum_color", colour);
+				shader_constant(build, postprocess, template_tag, "self_illum_intensity", intensity);
+				for (c = 0; c < 3; c++)
+					build->bitmaps[product].product_tint[c] = colour[c] * intensity[0] * env_float("HALO_H3_HALOGRAM_SCALE", 1.0f);
+				s->bitmap = product;
+				base_tag = illum_tag;
+				base_scale[0] = illum_scale[0];
+				base_scale[1] = illum_scale[1];
+				detail_tag = NONE;
+				/* (its edge fade: option 6, simple - dark edge-on, whole face-on) */
+				if (template_option(build, template_tag, 6) == 1 &&
+					shader_constant(build, postprocess, template_tag, "edge_fade_edge_tint", edge) &&
+					shader_constant(build, postprocess, template_tag, "edge_fade_center_tint", centre) &&
+					edge[0] + edge[1] + edge[2] < 0.3f && centre[0] + centre[1] + centre[2] > 1.5f)
+				{
+					s->edge_fade = TRUE;
+				}
+				platform_log("h3 level: %s: a halogram drawn by its self-illumination (%s%s, colour %.3f %.3f %.3f x %.2f%s)", name,
+					tag_short_name(h3_cache_tag_name(cache, illum_tag)), option == 100 ? " x its detail" : "", colour[0], colour[1], colour[2],
+					intensity[0], s->edge_fade ? ", faded edge-on" : "");
+			}
+		}
+	}
 	/* (a surface of a colour alone, its bump map its only texture: a lake's
 	bed - not the invisible z_ ones) */
 	if (base_tag == NONE && t.group_tag == 'rmsh' && strncmp(name, "z_", 2) && strstr(name, "lake"))
@@ -2872,6 +2935,8 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 		pre-multiplied alpha) - this engine's: 3 add, 1 multiply, 0 alpha */
 		s->group = 'schi';
 		s->blend = blend_mode == 1 ? 3 : blend_mode == 2 ? 1 : 0;
+		if (s->edge_fade)
+			s->blend |= 0x200;
 	}
 	s->rendered = s->bitmap != NONE || s->group == 'swat';
 	snprintf(s->path, sizeof(s->path), "h3\\shaders\\%s", name);
@@ -5271,6 +5336,10 @@ H3_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	write16(region_at(r, root + 0x2C), blend & 0xFF);
 	if (blend & 0x100)
 		write16(region_at(r, root + 0x28), 1 << 2);
+	/* (framebuffer fade mode: 0x200 faded edge-on, a halogram's edge fade - this
+	engine's "fade when parallel", 2: whole face-on, dark edge-on) */
+	if (blend & 0x200)
+		write16(region_at(r, root + 0x2E), (short)env_float("HALO_H3_HALOGRAM_FADE_MODE", 2.0f));
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
 	maps = region_block(r, root + 0x54, 1, 220);
 	if (r->b.failed)
@@ -6925,7 +6994,7 @@ side, or more for its details' repeats (1024 at most), each texel the
 albedo's rule of its maps' texels there, drawn (its square root) */
 H3_ALIGN static void bitmap_product_write(struct build *build, struct bitmap *b)
 {
-	struct bitmap const *base = &build->bitmaps[b->sources[0]], *detail = &build->bitmaps[b->sources[1]];
+	struct bitmap const *base = &build->bitmaps[b->sources[0]], *detail = b->sources[1] != NONE ? &build->bitmaps[b->sources[1]] : NULL;
 	struct bitmap const *detail2 = b->sources[2] != NONE ? &build->bitmaps[b->sources[2]] : NULL;
 	unsigned long w = base->made_width, h = base->made_height, x, y;
 	unsigned char *rgba, *made = NULL;
@@ -6933,14 +7002,14 @@ H3_ALIGN static void bitmap_product_write(struct build *build, struct bitmap *b)
 	unsigned short format, mipmaps;
 	float m = detail_multiplier_drawn() * detail_multiplier_drawn();
 
-	if (!base->kept || !detail->kept || (detail2 && !detail2->kept) || !w || !h)
+	if (!base->kept || (detail && !detail->kept) || (detail2 && !detail2->kept) || !w || !h)
 	{
 		platform_log("h3 level: %s: its maps were not kept: not made", b->path);
 		return;
 	}
-	while (w < 1024 && w < detail->made_width * b->source_scales[0])
+	while (detail && w < 1024 && w < detail->made_width * b->source_scales[0])
 		w *= 2;
-	while (h < 1024 && h < detail->made_height * b->source_scales[1])
+	while (detail && h < 1024 && h < detail->made_height * b->source_scales[1])
 		h *= 2;
 	rgba = malloc(w * h * 4);
 	if (!rgba)
@@ -6949,15 +7018,24 @@ H3_ALIGN static void bitmap_product_write(struct build *build, struct bitmap *b)
 	{
 		for (x = 0; x < w; x++)
 		{
-			float u = (x + 0.5f) / w, v = (y + 0.5f) / h, c[4], d[4], d2[4] = { 1.0f, 1.0f, 1.0f, 1.0f }, o[4];
+			float u = (x + 0.5f) / w, v = (y + 0.5f) / h, c[4], d[4] = { 1.0f, 1.0f, 1.0f, 1.0f }, d2[4] = { 1.0f, 1.0f, 1.0f, 1.0f }, o[4];
 			int k;
 
 			kept_sample(base, u, v, c);
-			kept_sample(detail, u * b->source_scales[0], v * b->source_scales[1], d);
+			if (detail)
+				kept_sample(detail, u * b->source_scales[0], v * b->source_scales[1], d);
 			if (detail2)
 				kept_sample(detail2, u * b->source_scales[2], v * b->source_scales[3], d2);
 			switch (b->product_option)
 			{
+			case 100:
+			case 101:
+				/* (self_illumination.fx: the illumination map times its detail
+				times the detail multiplier, times its colour and intensity; added) */
+				for (k = 0; k < 3; k++)
+					o[k] = c[k] * d[k] * (b->product_option == 100 ? m : 1.0f) * b->product_tint[k];
+				o[3] = 1.0f;
+				break;
 			case 1:
 				for (k = 0; k < 4; k++)
 					o[k] = (1.0f - c[3]) * d[k] + c[3] * d2[k];
