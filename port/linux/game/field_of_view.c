@@ -202,12 +202,51 @@ static int field_of_view_level_mode(
 	return mode;
 }
 
+/* Halo 3's view shape (desktop): the field of view spans the screen's whole
+width, in gameplay too - Halo 3 is a 16:9 game, its first person and flying
+cameras' 70 degrees measured 70.67 across 1280x720 in halo3_tag_test (two
+frames turned 10 degrees, yaw and pitch fits agree; the same 1.3 percent
+over 70 Halo 2's tag test showed), where this engine's Hor+ rule gave 86.
+HALO_H3_FOV_HOR_PLUS=1: the old view. HALO_H3_FOV_SCALE=x: the tangent
+scaled by x more (1.0126: the tag test's own excess, for matched frames) */
+boolean h3_level_direct_loaded(void);
+#define H3_FIRST_PERSON_SCALE 1.12f
+
+static real field_of_view_h3_scale(
+	short screen_width,
+	short screen_height)
+{
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	static int mode = -1;
+	static real more = 1.0f;
+
+	if (mode < 0)
+	{
+		char const *old = getenv("HALO_H3_FOV_HOR_PLUS");
+		char const *scale = getenv("HALO_H3_FOV_SCALE");
+
+		mode = old && atoi(old) ? 0 : 1;
+		if (scale && atof(scale) > 0.1 && atof(scale) < 10.0)
+			more = (real)atof(scale);
+	}
+	if (mode && screen_width > 0 && screen_height > 0 && h3_level_direct_loaded())
+		return more * (4.0f / 3.0f) * (real)screen_height / (real)screen_width;
+#else
+	(void)screen_width;
+	(void)screen_height;
+#endif
+	return 0.0f;
+}
+
 real field_of_view_level_aspect_scale(
 	short screen_width,
 	short screen_height)
 {
 	int mode = field_of_view_level_mode();
+	real h3 = field_of_view_h3_scale(screen_width, screen_height);
 
+	if (h3 > 0.0f)
+		return h3;
 	if (mode == 0 || screen_width <= 0 || screen_height <= 0 || !h2_scripts_level())
 		return 1.0f;
 	if (mode == 1 && !cinematic_in_progress())
@@ -227,7 +266,28 @@ boolean field_of_view_level_aspect_enabled(
 real field_of_view_first_person_scale(
 	short local_player_index)
 {
+	real scale = 1.0f;
+
 	if (local_player_index >= 0 && local_player_index < FIELD_OF_VIEW_LOCAL_PLAYERS)
-		return field_of_view_scales[local_player_index];
-	return 1.0f;
+		scale = field_of_view_scales[local_player_index];
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	/* Halo 3's first-person weapon (desktop): drawn larger than the world's
+	view shows it - the assault rifle at rest in halo3_tag_test measures
+	H3_FIRST_PERSON_SCALE times this engine's at the same 70-degree view
+	(its housing and stock, by hand on 1280x720 frames).
+	HALO_H3_FP_SCALE=x: another (1: the view's own, as before) */
+	{
+		static real h3 = 0.0f;
+
+		if (h3 == 0.0f)
+		{
+			char const *text = getenv("HALO_H3_FP_SCALE");
+
+			h3 = text && atof(text) > 0.1 && atof(text) < 10.0 ? (real)atof(text) : H3_FIRST_PERSON_SCALE;
+		}
+		if (h3 != 1.0f && h3_level_direct_loaded() && field_of_view_h3_scale(16, 9) > 0.0f)
+			scale *= h3;
+	}
+#endif
+	return scale;
 }

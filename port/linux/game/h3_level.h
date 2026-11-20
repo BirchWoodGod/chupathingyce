@@ -99,6 +99,36 @@ boolean h3_level_direct_read(unsigned long offset, unsigned long size, void *buf
 void h3_level_direct_unload_named(char const *name);
 /* whether the level loaded now is a direct Halo 3 one */
 boolean h3_level_direct_loaded(void);
+
+/* a made level's Halo 3 water (shader_water, the map's own values): its
+options (water_shading.fx's categories), parameters and animation periods,
+and the maps this engine's water shader has no slot for. The shader's own
+slots hold the wave slope sheet (ripple map: the slope array's slices, 4
+across), the water colour texture (base map) and the environment cube
+(reflection map) */
+struct h3_level_water
+{
+	long shader_tag;                 /* its shader's tag index in the made level */
+	long foam_tag, shape_tag;        /* bitmap tag indices, NONE */
+	int waveshape, watercolor, reflection, refraction, bankalpha, global_shape, foam;
+	float slices;
+	float wave_xform[4], slope_xform[4], foam_xform[4], foam_detail_xform[4];   /* scale x y, offset x y */
+	float time_warp_period, time_warp_aux_period;                              /* seconds a cycle; 0 still */
+	float slope_scroll[2], foam_scroll[2], foam_detail_scroll[2];              /* repeats a second */
+	float slope_range[2], detail_slope_scale[3], detail_slope_steepness;
+	float wave_height, wave_height_aux, wave_visual_damping_distance, minimal_wave_disturbance;
+	float water_color_pure[3], watercolor_coefficient, water_diffuse[3], water_murkiness;
+	float fresnel_coefficient, reflection_coefficient, sunspot_cut, shadow_intensity_mark;
+	float refraction_texcoord_shift, refraction_extinct_distance, refraction_depth_dominant_ratio;
+	float bankalpha_infuence_depth, globalshape_infuence_depth, foam_height, foam_pow;
+	float base_map[6];               /* the colour and shape maps' coordinates of a world x y: u = [0] x + [1] y + [2], v = [3] x + [4] y + [5] */
+	boolean base_map_fitted;
+	float exposure;
+	float light[3];                  /* the lightmap's light on it (the lightprobe's first coefficient, its water vertices' mean) */
+};
+
+/* the water of a made level's shader tag, NULL if it is not one */
+const struct h3_level_water *h3_level_water(long shader_tag_index);
 /* (scene_packs.c's clear of the tag cache's free room before the BSP is
 read) the range of the tag cache a made level's BSP already lies in - served
 from there when the loader reads it -: FALSE if none */
