@@ -2576,6 +2576,31 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	if (h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0)
 	{
 		template_tag = h3_cache_reference(cache, postprocess);
+		if (getenv("HALO_H3_SHADER_DEBUG") && strstr(h3_cache_tag_name(cache, tag), getenv("HALO_H3_SHADER_DEBUG")))
+		{
+			struct h3_cache_tag ti;
+			long nc = 0, cc = 0, tn = 0, tc = 0, q;
+			unsigned long names = 0, constants = 0, tnames = 0, textures = 0;
+
+			platform_log("h3 shader: %s template %s", h3_cache_tag_name(cache, tag), h3_cache_tag_name(cache, template_tag));
+			if (h3_cache_tag_get(cache, template_tag, &ti) && h3_cache_block(cache, ti.address + 0x48, 4, &nc, &names) &&
+				h3_cache_block(cache, postprocess + 0x1C, 0x10, &cc, &constants) &&
+				h3_cache_block(cache, ti.address + 0x6C, 4, &tn, &tnames) &&
+				h3_cache_block(cache, postprocess + 0x10, 0x1C, &tc, &textures))
+			{
+				for (q = 0; q < nc && q < cc; q++)
+					platform_log("h3 shader:   %s = %g %g %g %g", h3_cache_string(cache, h3_cache_read32(cache, names + 4 * q)),
+						h3_cache_readf(cache, constants + 0x10 * q), h3_cache_readf(cache, constants + 0x10 * q + 4),
+						h3_cache_readf(cache, constants + 0x10 * q + 8), h3_cache_readf(cache, constants + 0x10 * q + 12));
+				for (q = 0; q < tn && q < tc; q++)
+				{
+					unsigned char const *texture = h3_cache_at(cache, textures + 0x1C * q, 0x1C);
+
+					platform_log("h3 shader:   texture %s = %s", h3_cache_string(cache, h3_cache_read32(cache, tnames + 4 * q)),
+						texture ? h3_cache_tag_name(cache, h3_cache_tag_from_datum(cache, read32(texture + 0xC))) : "?");
+				}
+			}
+		}
 		blend_mode = (long)h3_cache_read32(cache, postprocess + 0x68);
 		if (t.group_tag == 'rmtr' && !getenv("HALO_H3_NO_TERRAIN"))
 		{
