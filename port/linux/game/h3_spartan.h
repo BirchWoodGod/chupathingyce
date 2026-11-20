@@ -137,6 +137,12 @@ struct h3_spartan_material
 	float reflection, reflection_glancing;
 	float reflection_tint[3];
 	float illum_color[3];
+	/* (a material of its self-illumination alone - an assault rifle's display:
+	no base map, a black albedo, added - its base bitmap the illumination map
+	times its colour and intensity; digit: 1 the tens' and 2 the ones' digit of
+	a weapon's counter, the model's digit_bitmaps drawn by its rounds) */
+	boolean illum_only;
+	short digit;
 };
 
 struct h3_spartan
@@ -164,6 +170,9 @@ struct h3_spartan
 	short hand_node;
 	float hand_translation[3];
 	float hand_rotation[4];
+	/* (a weapon's counter: its numbers bitmap's ten images, tinted; NONE each
+	when it has none) */
+	short digit_bitmaps[10];
 };
 
 /* the armour a model offers (h3_spartan_catalog): each region's permutations
@@ -261,5 +270,18 @@ struct h3_spartan *h3_model_read(
 /* every region's permutations, written to the log (h3_spartan_command) */
 void h3_spartan_log_permutations(
 	void);
+
+/* (h3_hud.c) bitmap tags' first images' top levels as RGBA, all their pages
+read in one pass: pixels[i] NULL where a tag could not be read (DXT1/3/5 and
+A8R8G8B8 are); each freed with h3_bitmap_free */
+void h3_bitmaps_read_rgba(
+	struct h3_cache *cache,
+	long const *tags,
+	long count,
+	unsigned char **pixels,
+	unsigned long *widths,
+	unsigned long *heights);
+void h3_bitmap_free(
+	unsigned char *pixels);
 
 #endif

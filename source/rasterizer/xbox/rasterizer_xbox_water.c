@@ -1073,7 +1073,7 @@ static char const h3_water_fragment_source[] =
 	"	if (h2u[20].z > 0.5) {\n"
 	"		vec3 rd = reflect(-inc, normal);\n"
 	"		rd.z = abs(rd.z);\n"
-	"		vec4 env = texture(tex8, rd);\n"
+	"		vec4 env = textureLod(tex8, rd, h2u[23].w < 0.0 ? -h2u[23].w : min(textureQueryLod(tex8, rd).y, h2u[23].w));\n"
 	"		if (h2u[22].w > 1.5) env.rgb *= env.rgb;\n"
 	"		float spot = clamp(env.a - h2u[13].z, 0.0, 1.0), rest = min(env.a, h2u[13].z);\n"
 	"		vec3 sun_rate = clamp(light - h2u[13].w, 0.0, 1.0);\n"
@@ -1107,7 +1107,7 @@ static char const h3_water_fragment_source[] =
 	"	if (debug > 2.5) { fragment_color = vec4(vec3(clamp(water_depth, 0.0, 1.0)), 1.0); return; }\n"
 	"	if (debug > 1.5) { fragment_color = vec4(fract(P * 0.25), 1.0); return; }\n"
 	"	if (debug > 0.5) { fragment_color = vec4(normal * 0.5 + 0.5, 1.0); return; }\n"
-	"	fragment_color = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);\n"
+	"	fragment_color = vec4(sqrt(clamp(c, 0.0, h2u[7].w)), 1.0);\n"
 	"}\n";
 
 /* this water's Halo 3 values, NULL if it is not drawn so */
@@ -1220,6 +1220,15 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	if (u[6][0] < 0.0f) u[6][0] += 1.0f;
 	if (u[6][1] < 0.0f) u[6][1] += 1.0f;
 	u[6][2] = w->slices;
+	/* (h3/light-1: the most light the water writes - white, or, into the
+	frame pass's float target (h3_frame.c), what the level's surfaces reach,
+	4: the sky's reflection made at the bake's exposure was cut at white and
+	drawn a flat grey once the pass showed it at the frame's) */
+	{
+		extern int h3_frame_enabled(void);
+
+		u[6][3] = h3_frame_enabled() ? 4.0f : 1.0f;
+	}
 	u[7][0] = w->slope_range[0], u[7][1] = w->slope_range[1], u[7][2] = w->detail_slope_steepness, u[7][3] = w->minimal_wave_disturbance;
 	u[8][0] = w->detail_slope_scale[0], u[8][1] = w->detail_slope_scale[1], u[8][2] = w->detail_slope_scale[2];
 	u[8][3] = w->wave_visual_damping_distance > 0.0f ? w->wave_visual_damping_distance : 8.0f;
@@ -1255,6 +1264,12 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	u[21][2] = TEST_FLAG(water->flags, _shader_transparent_water_atmospheric_fog_bit) ? fog->atmospheric_maximum_density : 0.0f;
 	u[21][3] = h2_water_env("HALO_H3_WATER_CUBE_GAMMA", 1.0f);
 	u[22][0] = ripple[0], u[22][1] = ripple[1], u[22][2] = rippled ? ripple[2] : 0.0f;
+	/* (the reflection's most blur: the environment map's own smallest level -
+	the cube here has every level down to one texel, made by the device, and
+	a wave's steep normal took the reflection from levels Halo 3's map does
+	not have, where the sun's spot is spread over a whole face: white
+	flickering patches. HALO_H3_WATER_CUBE_MIPS=x: another most; 16: as before) */
+	u[22][3] = h2_water_env("HALO_H3_WATER_CUBE_MIPS", w->cube_mips);
 	u[23][0] = w->light[0], u[23][1] = w->light[1], u[23][2] = w->light[2];
 	u[23][3] = h2_water_env("HALO_H3_WATER_SLOPE_SCALE", 1.0f);
 	if (h2_water_env("HALO_H3_WATER_LIGHT", 0.0f) > 0.0f)

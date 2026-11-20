@@ -284,6 +284,7 @@ symbols in this file:
 #include "game/game.h"
 #ifdef HALO_LINUX
 #include "h2_scripts.h" /* port: Halo 2 levels' scripts */
+#include "h3_campaign.h"
 #endif
 #if defined(HALO_LINUX) && !defined(HALO_RELEASE)
 /* port, test: the campaign auto-run harness's event log (h2_run.c) */
@@ -2593,6 +2594,8 @@ void hs_runtime_update(
 		h2_scripts_split_mark(_hs_split_list_gc);
 		/* port: a Halo 2 level's script counts (h2_scripts.c) */
 		h2_scripts_update();
+		/* port: a Halo 3 mission's squads placed as its scripts place them (h3_campaign.c) */
+		h3_campaign_update();
 #endif
 	}
 

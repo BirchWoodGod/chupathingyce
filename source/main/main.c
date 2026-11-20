@@ -1338,6 +1338,7 @@ static void screenshot_record(
 /* port/linux/game/field_of_view.c */
 real field_of_view_world_scale(short local_player_index, real observer_field_of_view);
 real field_of_view_level_aspect_scale(short screen_width, short screen_height);
+void field_of_view_h3_reticle_apply(short local_player_index, real vertical_field_of_view, real_vector3d *forward, real_vector3d *up);
 #endif
 
 void set_window_camera_values(
@@ -1400,6 +1401,18 @@ void set_window_camera_values(
 				&window->rasterizer_camera.forward,
 				&window->rasterizer_camera.up);
 		}
+#ifdef HALO_LINUX
+		/* port: Halo 3's lowered reticle - a Halo 3 level's first-person view
+		looks above the aim (field_of_view.c) */
+		if (window->local_player_index != NONE)
+		{
+			field_of_view_h3_reticle_apply(
+				window->local_player_index,
+				window->rasterizer_camera.vertical_field_of_view,
+				&window->rasterizer_camera.forward,
+				&window->rasterizer_camera.up);
+		}
+#endif
 	}
 	else
 	{

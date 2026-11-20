@@ -2680,6 +2680,22 @@ void decal_new_from_collision(
 
 		if (!permanent)
 		{
+#ifdef HALO_LINUX
+			/* port: the bitmap asked for, but the decal made whether or not
+			the texture cache has it yet (Chupathingy b1e96de0b, OpenH1
+			8b556bfc). The Xbox left the decal out until its bitmap was in;
+			what the cache holds is the cache file thread's and the render's,
+			by the clock, the machine's load and what was drawn, and a decal
+			left out in one run and made in another moved every local random
+			number the tick draws after it - the particles, contrails and
+			effects of the same tick, the objects later (two runs of one
+			gxm-null build apart at Zanzibar's tick 46 under load). Drawing
+			it loads its bitmap (rasterizer_set_texture) */
+			_texture_cache_bitmap_get_hardware_format(
+				TAG_BLOCK_GET_ELEMENT(&bitmap_group->bitmaps, bitmap_index, struct bitmap_data),
+				FALSE,
+				TRUE);
+#else
 			if (!_texture_cache_bitmap_get_hardware_format(
 				TAG_BLOCK_GET_ELEMENT(&bitmap_group->bitmaps, bitmap_index, struct bitmap_data),
 				FALSE,
@@ -2687,6 +2703,7 @@ void decal_new_from_collision(
 			{
 				return;
 			}
+#endif
 		}
 
 		{

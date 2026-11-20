@@ -99,6 +99,10 @@ boolean h3_level_direct_read(unsigned long offset, unsigned long size, void *buf
 void h3_level_direct_unload_named(char const *name);
 /* whether the level loaded now is a direct Halo 3 one */
 boolean h3_level_direct_loaded(void);
+/* whether that level is a Halo 3: ODST map's */
+boolean h3_level_direct_odst(void);
+/* whether the map being made (or made last) is a Halo 3: ODST one */
+boolean h3_level_odst(void);
 
 /* a made level's Halo 3 water (shader_water, the map's own values): its
 options (water_shading.fx's categories), parameters and animation periods,
@@ -125,6 +129,7 @@ struct h3_level_water
 	boolean base_map_fitted;
 	float exposure;
 	float light[3];                  /* the lightmap's light on it (the lightprobe's first coefficient, its water vertices' mean) */
+	float cube_mips;                 /* its environment map's mip levels under the first (the reflection's most blur) */
 };
 
 /* the water of a made level's shader tag, NULL if it is not one */

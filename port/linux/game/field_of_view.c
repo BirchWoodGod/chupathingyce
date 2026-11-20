@@ -210,7 +210,17 @@ over 70 Halo 2's tag test showed), where this engine's Hor+ rule gave 86.
 HALO_H3_FOV_HOR_PLUS=1: the old view. HALO_H3_FOV_SCALE=x: the tangent
 scaled by x more (1.0126: the tag test's own excess, for matched frames) */
 boolean h3_level_direct_loaded(void);
+boolean h3_level_direct_odst(void);
 #define H3_FIRST_PERSON_SCALE 1.12f
+/* (Halo 3: ODST: its own game - the ODST kit's atlas_tag_test - draws a
+wider view than Halo 3's: 88.8 degrees across 1280x720 where Halo 3's shows
+70.7. Measured by fitting the zoom that lines this engine's frame up with the
+tag test's at the same camera (the pose read back from the tag test's
+debug_camera_save): six views of two levels agree on 0.857 +- 0.002 of an
+80 degree frame, a half tangent of 0.979. Its saved camera's own field of
+view number, 1.396263 radians (80 degrees), is not the width's.
+HALO_ODST_FOV_70=1: Halo 3's 70 degrees) */
+#define ODST_FOV_TANGENT_SCALE 1.3983f
 
 static real field_of_view_h3_scale(
 	short screen_width,
@@ -219,18 +229,24 @@ static real field_of_view_h3_scale(
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	static int mode = -1;
 	static real more = 1.0f;
+	static boolean odst_wide = TRUE;
 
 	if (mode < 0)
 	{
 		char const *old = getenv("HALO_H3_FOV_HOR_PLUS");
 		char const *scale = getenv("HALO_H3_FOV_SCALE");
+		char const *odst_70 = getenv("HALO_ODST_FOV_70");
 
 		mode = old && atoi(old) ? 0 : 1;
 		if (scale && atof(scale) > 0.1 && atof(scale) < 10.0)
 			more = (real)atof(scale);
+		odst_wide = !(odst_70 && atoi(odst_70));
 	}
 	if (mode && screen_width > 0 && screen_height > 0 && h3_level_direct_loaded())
-		return more * (4.0f / 3.0f) * (real)screen_height / (real)screen_width;
+	{
+		return more * (odst_wide && h3_level_direct_odst() ? ODST_FOV_TANGENT_SCALE : 1.0f) * (4.0f / 3.0f) *
+			(real)screen_height / (real)screen_width;
+	}
 #else
 	(void)screen_width;
 	(void)screen_height;
@@ -290,4 +306,109 @@ real field_of_view_first_person_scale(
 	}
 #endif
 	return scale;
+}
+
+/* Halo 3's lowered reticle (desktop). Halo 3's first-person view looks above
+the aim: in halo3_tag_test the reticle sits 78.75 pixels under the middle of a
+1280x720 frame (7/32 of the half height; 4.99 degrees at its 70.67-degree
+view), the world's camera is an ordinary centred one (the flying camera put at
+the first-person eye shows the same frame), and the weapon, held along the aim,
+sits as much lower again (its display 90 pixels lower than this engine drew
+it: the angle times the first-person weapon's own scale). Here: an on-foot,
+unzoomed first-person view of a Halo 3 level is turned up over the aim by the
+angle that puts the aim 7/32 of the half height under the middle
+(field_of_view_h3_reticle_apply, main.c's set_window_camera_values); the
+first-person weapon is built on the aim's frame, not the view's
+(field_of_view_h3_reticle_aim, first_person_weapons.c); the crosshair is drawn
+that much lower (field_of_view_h3_reticle_pixels, hud_weapon.c). The fraction
+is measured at 720p and the tag test's one field of view: whether Halo 3 keeps
+the fraction or the angle at another is not known. Zoomed, Halo 3's reticle is
+the screen's middle. HALO_H3_LOWERED_RETICLE=0: the old view; =x: another
+fraction */
+static real h3_reticle_angles[FIELD_OF_VIEW_LOCAL_PLAYERS];
+
+static real field_of_view_h3_reticle_fraction(
+	void)
+{
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	static real fraction = -1.0f;
+
+	if (fraction < 0.0f)
+	{
+		char const *text = getenv("HALO_H3_LOWERED_RETICLE");
+
+		fraction = text && atof(text) >= 0.0 && atof(text) < 0.9 ? (real)atof(text) : 7.0f / 32.0f;
+	}
+	return h3_level_direct_loaded() ? fraction : 0.0f;
+#else
+	return 0.0f;
+#endif
+}
+
+/* a window's view turned up over the aim (forward and up changed), if it is
+one the reticle is lowered in; the angle kept for its weapon and crosshair */
+void field_of_view_h3_reticle_apply(
+	short local_player_index,
+	real vertical_field_of_view,
+	real_vector3d *forward,
+	real_vector3d *up)
+{
+	real fraction;
+	long unit_index;
+	real angle, c, s;
+	real_vector3d f, u;
+
+	if (local_player_index < 0 || local_player_index >= FIELD_OF_VIEW_LOCAL_PLAYERS)
+		return;
+	h3_reticle_angles[local_player_index] = 0.0f;
+	fraction = field_of_view_h3_reticle_fraction();
+	if (fraction <= 0.0f || director_get_perspective(local_player_index) != _director_perspective_first_person ||
+		player_control_get_zoom_level(local_player_index) != NONE)
+	{
+		return;
+	}
+	unit_index = player_control_get_unit_index(local_player_index);
+	if (unit_index == NONE || unit_get(unit_index)->object.parent_object_index != NONE)
+		return;
+	angle = (real)atan(fraction * tan(vertical_field_of_view * 0.5f));
+	c = (real)cos(angle);
+	s = (real)sin(angle);
+	f = *forward;
+	u = *up;
+	forward->i = f.i * c + u.i * s, forward->j = f.j * c + u.j * s, forward->k = f.k * c + u.k * s;
+	up->i = u.i * c - f.i * s, up->j = u.j * c - f.j * s, up->k = u.k * c - f.k * s;
+	h3_reticle_angles[local_player_index] = angle;
+}
+
+/* the aim's frame of a window's view turned up over it: forward and up turned
+back down (FALSE: the view is the aim's) */
+boolean field_of_view_h3_reticle_aim(
+	short local_player_index,
+	real_vector3d *forward,
+	real_vector3d *up)
+{
+	real angle, c, s;
+	real_vector3d f, u;
+
+	if (local_player_index < 0 || local_player_index >= FIELD_OF_VIEW_LOCAL_PLAYERS || h3_reticle_angles[local_player_index] == 0.0f)
+		return FALSE;
+	angle = h3_reticle_angles[local_player_index];
+	c = (real)cos(angle);
+	s = (real)sin(angle);
+	f = *forward;
+	u = *up;
+	forward->i = f.i * c - u.i * s, forward->j = f.j * c - u.j * s, forward->k = f.k * c - u.k * s;
+	up->i = u.i * c + f.i * s, up->j = u.j * c + f.j * s, up->k = u.k * c + f.k * s;
+	return TRUE;
+}
+
+/* how far under a window's middle its crosshair is drawn, in pixels of a
+window half_height tall each side (0: at the middle) */
+short field_of_view_h3_reticle_pixels(
+	short local_player_index,
+	short half_height)
+{
+	if (local_player_index < 0 || local_player_index >= FIELD_OF_VIEW_LOCAL_PLAYERS || h3_reticle_angles[local_player_index] == 0.0f)
+		return 0;
+	return (short)(field_of_view_h3_reticle_fraction() * (real)half_height + 0.5f);
 }

@@ -451,6 +451,17 @@ typedef char verify_lights_globals_size[
 
 /* ---------- prototypes */
 
+#ifdef HALO_LINUX
+/* (port) the last lightmap sample under an object: its lightmap's bitmap
+and coordinate (h3_object_light.c reads Halo 3's lightprobe there) */
+static struct
+{
+	boolean valid;
+	short bitmap;
+	float u, v;
+} h3_lightmap_sample;
+#endif
+
 static boolean should_render_lights(
 	void);
 static void light_marker_begin(
@@ -649,6 +660,12 @@ void sample_lightmap(
 	pixel32_to_real_rgb_color(
 		bitmap_2d_get_pixel(bitmap, &texcoord, 1.0f),
 		color);
+#ifdef HALO_LINUX
+	/* (port) the coordinate sampled, for a Halo 3 level's object
+	(h3_object_light.c) */
+	h3_lightmap_sample.u = texcoord.x;
+	h3_lightmap_sample.v = texcoord.y;
+#endif
 #ifdef HALO_LINUX
 	/* (port) a Halo 2 level's black texel - an atlas page's gutter, or a
 	face the lightmap left unlit, under the object: the lit texels about it
@@ -3878,6 +3895,8 @@ boolean lights_distant_lighting_at_point(
 						/* (port) a Halo 2 level's texel is half its light
 						(h2_lighting.h) */
 						h2_lighting_object_lightmap_color(lightmap_color.n);
+						h3_lightmap_sample.valid = TRUE;
+						h3_lightmap_sample.bitmap = lightmap->bitmap_index;
 						/* (a cinematic BSP's street: its full sun, 1.16 on 03a's
 						road, whitened the Warthogs; a fit to MCC's frame) */
 						if (over_floor)
@@ -4024,7 +4043,24 @@ void lights_prepare_for_object_static(
 			object->object.outgoing_change_colors[2].red, object->object.outgoing_change_colors[2].green, object->object.outgoing_change_colors[2].blue,
 			object->object.outgoing_change_colors[3].red, object->object.outgoing_change_colors[3].green, object->object.outgoing_change_colors[3].blue,
 			(int)definition->object.change_colors.count);
+	h3_lightmap_sample.valid = FALSE;
 	lights_prepare_for_object_static_sampled(object_index, lighting);
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	/* (port) a Halo 3 level's object: its lights from Halo 3's own probes
+	(h3_object_light.c; HALO_H3_OBJECT_LIGHT=0: as sampled) */
+	{
+		extern boolean h3_level_direct_loaded(void);
+		extern boolean h3_object_light(long object_index, struct render_lighting *lighting, boolean sampled,
+			short lightmap_bitmap, float u, float v);
+
+		if (h3_level_direct_loaded() &&
+			h3_object_light(object_index, lighting, h3_lightmap_sample.valid, h3_lightmap_sample.bitmap,
+				h3_lightmap_sample.u, h3_lightmap_sample.v))
+		{
+			return;
+		}
+	}
+#endif
 	if (h2_lighting_trace_on)
 	{
 		platform_log("h2 trace: lighting ambient %.3f %.3f %.3f | d0 %.3f %.3f %.3f dir %.2f %.2f %.2f | d1 %.3f %.3f %.3f dir %.2f %.2f %.2f | reflection %.3f %.3f %.3f a %.3f | shadow %.3f %.3f %.3f",

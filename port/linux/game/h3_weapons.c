@@ -211,6 +211,7 @@ static struct
 	{ "energy_sword", "objects\\weapons\\melee\\energy_blade\\energy_blade" },
 	{ "gravity_hammer", "objects\\weapons\\melee\\gravity_hammer\\gravity_hammer" },
 	{ "flamethrower", "objects\\weapons\\turret\\flamethrower\\flamethrower" },
+	{ "smg_silenced", "objects\\weapons\\rifle\\smg_silenced\\smg_silenced" },
 };
 #define H3W_KIND_COUNT ((long)(sizeof(h3w_kinds) / sizeof(h3w_kinds[0])))
 
@@ -465,6 +466,15 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan *sp, sho
 	sh->rendered = TRUE;
 	sh->bitmap = base;
 	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	if (m->illum_only)
+	{
+		/* (a material of its self-illumination alone - an assault rifle's
+		display: its map, tinted, added; as h2w_digit_shader's) */
+		sh->group = 'schi';
+		sh->blend = 3;
+		snprintf(sh->path, sizeof(sh->path), "%s", path);
+		return (short)build->shader_count++;
+	}
 	sh->detail_bitmap[0] = sh->detail_bitmap[1] = NONE;
 	sh->bump_bitmap = sh->cube_bitmap = sh->illum_bitmap = sh->multipurpose_bitmap = NONE;
 	sh->illum_three_tag = sh->specular_multipurpose = sh->scope_overlay_bitmap = sh->texture_camera_white = sh->sky_bitmap2 = NONE;
@@ -507,6 +517,56 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan *sp, sho
 	sh->material.lightmap_specular_brightness = -1.0f;
 	snprintf(sh->path, sizeof(sh->path), "%s", path);
 	return (short)build->shader_count++;
+}
+
+/* a Halo 3 weapon's counter's digits (its materials 'tens' and 'ones', their
+image the numbers bitmap's by the weapon's rounds): twenty added shaders of
+the model's ten digit bitmaps, the tens' 0..9 then the ones', named as
+h2w_digit_shader names Halo 2's - h2_weapon_counter.c finds them by name and
+draws the one the rounds pick; the first's index of place (0 tens, 1 ones),
+NONE if they cannot be made */
+H2_ALIGN static short h3w_digit_shader(struct build *build, struct h3_spartan *sp, int place)
+{
+	long d;
+	int p;
+
+	if (build->h2w_digit_tried)
+		return build->h2w_digit_first == NONE ? NONE : (short)(build->h2w_digit_first + 10 * place);
+	for (d = 0; d < 10; d++)
+	{
+		if (sp->digit_bitmaps[d] == NONE)
+			return NONE;
+	}
+	build->h2w_digit_tried = TRUE;
+	build->h2w_digit_first = NONE;
+	if (build->shader_count + 20 > BUILD_SHADER_ROOM(build))
+		return NONE;
+	for (p = 0; p < 2; p++)
+	{
+		for (d = 0; d < 10; d++)
+		{
+			long b = h3w_bitmap(build, sp, sp->digit_bitmaps[d]);
+			struct shader *sh = &build->shaders[build->shader_count];
+
+			if (b == NONE)
+			{
+				build->h2w_digit_first = NONE;
+				return NONE;
+			}
+			memset(sh, 0, sizeof(*sh));
+			sh->h2_tag = NONE;
+			sh->bitmap = b;
+			sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+			sh->group = 'schi';
+			sh->blend = 3;
+			sh->rendered = TRUE;
+			snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\digits %s %ld", p ? "ones" : "tens", d);
+			if (build->h2w_digit_first == NONE)
+				build->h2w_digit_first = (short)build->shader_count;
+			build->shader_count++;
+		}
+	}
+	return (short)(build->h2w_digit_first + 10 * place);
 }
 
 /* a Halo 3 render model added to m (as h2w_model_add adds a Halo 2 one): its
@@ -554,8 +614,22 @@ H2_ALIGN static void h3w_model_done(struct h3_cache *cache, long mode_tag, struc
 	h3_spartan_free(sp);
 }
 
+/* (h3_characters.c) look: the permutations wanted of its regions
+("region=permutation,...", h3_model_read's; NULL: each region's base);
+node_limit: the most nodes m may hold after it (0: no limit) - a model of
+more has its leaves let go, the fingers and toes first, their vertices
+their nearest kept ancestor's */
+H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
+	float const *offset, char const *look, long node_limit);
+
 H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
 	float const *offset)
+{
+	return h3w_model_add_look(build, m, cache, mode_tag, skip, offset, NULL, 0);
+}
+
+H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
+	float const *offset, char const *look, long node_limit)
 {
 	struct h3_cache_tag t;
 	struct h3_spartan *sp;
@@ -563,6 +637,7 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 	long node_count = 0, group_count = 0, i, p, vertices = 0, indices = 0, parts_before = m->made.part_count;
 	unsigned long nodes = 0, groups = 0;
 	short node_map[H3_SPARTAN_MAXIMUM_NODES];
+	boolean dropped[H3_SPARTAN_MAXIMUM_NODES];
 	short *shaders;
 	struct h2w_section s;
 
@@ -573,14 +648,59 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 		return FALSE;
 	}
 	why[0] = 0;
-	if (h3w_model_kept.sp && h3w_model_kept.cache == cache && h3w_model_kept.mode_tag == mode_tag)
+	if (!look && h3w_model_kept.sp && h3w_model_kept.cache == cache && h3w_model_kept.mode_tag == mode_tag)
 		sp = h3w_model_kept.sp;
 	else
-		sp = h3_model_read(cache, mode_tag, NULL, NULL, why, sizeof(why));
+		sp = h3_model_read(cache, mode_tag, look, NULL, why, sizeof(why));
 	if (!sp)
 	{
 		platform_log("h3 weapons: %s: not read: %s", h3_cache_tag_name(cache, mode_tag), why);
 		return FALSE;
+	}
+	/* (a model of more nodes than the limit: leaves let go until it fits -
+	the fingers and toes first, then the deepest) */
+	{
+		short parents[H3_SPARTAN_MAXIMUM_NODES];
+		long kept = m->node_count + node_count;
+
+		for (i = 0; i < node_count; i++)
+		{
+			unsigned char const *c = h3_cache_at(cache, nodes + H3W_MODE_NODE_SIZE * (unsigned long)i, H3W_MODE_NODE_SIZE);
+
+			parents[i] = c ? read16(c + 4) : NONE;
+			dropped[i] = FALSE;
+		}
+		while (node_limit > 0 && kept > node_limit)
+		{
+			long best = NONE, best_score = -1;
+
+			for (i = 1; i < node_count; i++)
+			{
+				unsigned char const *c;
+				char name[32];
+				long k, depth = 0, score;
+
+				if (dropped[i])
+					continue;
+				for (k = i + 1; k < node_count && (dropped[k] || parents[k] != i); k++)
+					;
+				if (k < node_count)
+					continue;
+				if (!(c = h3_cache_at(cache, nodes + H3W_MODE_NODE_SIZE * (unsigned long)i, H3W_MODE_NODE_SIZE)))
+					continue;
+				h3w_name(cache, read32(c), name, sizeof(name));
+				for (k = i; k > 0 && parents[k] >= 0 && parents[k] < k && depth < 64; k = parents[k])
+					depth++;
+				score = depth + (strstr(name, "finger") || strstr(name, "thumb") || strstr(name, "index") || strstr(name, "middle") ||
+					strstr(name, "ring") || strstr(name, "pinky") || strstr(name, "toe") ? 1000 : 0);
+				if (score >= best_score)
+					best_score = score, best = i;
+			}
+			if (best == NONE)
+				break;
+			dropped[best] = TRUE;
+			kept--;
+		}
 	}
 	/* nodes */
 	for (i = 0; i < node_count; i++)
@@ -594,6 +714,11 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 			continue;
 		h3w_name(cache, read32(c), name, sizeof(name));
 		parent = read16(c + 4);
+		if (dropped[i])
+		{
+			node_map[i] = parent >= 0 && parent < i ? node_map[parent] : 0;
+			continue;
+		}
 		n = h2w_model_node(m, name);
 		if (n == NONE && m->node_count < H2W_MAXIMUM_NODES)
 		{
@@ -683,7 +808,13 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 		return FALSE;
 	}
 	for (i = 0; i < sp->material_count; i++)
+	{
 		shaders[i] = skip && skip[0] && strstr(skip, sp->materials[i].name) ? NONE : h3w_shader(build, sp, (short)i);
+		/* (a counter's digits: the weapon's rounds'; none made: not drawn - a
+		still digit would lie) */
+		if (sp->materials[i].digit)
+			shaders[i] = h3w_digit_shader(build, sp, sp->materials[i].digit - 1);
+	}
 	for (p = 0; p < sp->part_count; p++)
 	{
 		struct h3_spartan_part const *part = &sp->parts[p];
@@ -1659,6 +1790,9 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 		for (kind = 0; kind < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && strcmp(h2w_kinds[kind].collection, h3w_kinds[i].collection); kind++)
 			;
 		if (kind >= (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])))
+			continue;
+		/* (HALO_H3_SMG_SILENCED=0: the silenced SMG left out, as before) */
+		if (!strcmp(h3w_kinds[i].collection, "smg_silenced") && getenv("HALO_H3_SMG_SILENCED") && !atoi(getenv("HALO_H3_SMG_SILENCED")))
 			continue;
 		/* (only the weapons the level can hand out, as h2_weapons_gather; a
 		Halo 3 level's: its palettes' and the start's) */

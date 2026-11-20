@@ -24,6 +24,9 @@ struct h3_sandbox
 	/* the layout, from the sandbox's first tag */
 	long weapons_first;         /* h2_weapons.c's tags: the weapons', vehicles', grenades', sounds' */
 	long shader_first, soso_first, bitmap_first, model_first, tag_count;
+	long characters_first;      /* h3_characters.c's tags (bipeds, collision models, graphs, actors, actor variants) */
+	struct h3_sandbox_palettes palettes;
+	char const *ai_weapons[32]; /* (the squads' weapons' paths, after the palettes') */
 	long soso_count;
 	short *shader_soso;         /* each shader's model shader twin (NONE: none) */
 	short *soso_shader;         /* each twin's shader */
@@ -89,26 +92,41 @@ struct h3_sandbox *h3_sandbox_gather(char const *maps_directory, char const *nam
 	}
 	sb->build = build;
 	build->multiplayer = TRUE;
-	sb->path_count = palettes->weapon_count + palettes->vehicle_count;
-	sb->paths = calloc((size_t)(sb->path_count + 1), sizeof(*sb->paths));
-	if (!sb->paths)
+	sb->palettes = *palettes;
+	/* (a mission's squads' weapons - the scenario's weapon palette -: made too) */
 	{
-		h3_sandbox_free(sb);
-		return NULL;
+		long ai_count = h3c_weapon_paths(cache, palettes, sb->ai_weapons, (long)(sizeof(sb->ai_weapons) / sizeof(sb->ai_weapons[0])));
+
+		sb->path_count = palettes->weapon_count + palettes->vehicle_count;
+		sb->paths = calloc((size_t)(sb->path_count + ai_count + 1), sizeof(*sb->paths));
+		if (!sb->paths)
+		{
+			h3_sandbox_free(sb);
+			return NULL;
+		}
+		for (i = 0; i < palettes->weapon_count; i++)
+			sb->paths[i] = palettes->weapons[i];
+		for (i = 0; i < palettes->vehicle_count; i++)
+			sb->paths[palettes->weapon_count + i] = palettes->vehicles[i];
+		for (i = 0; i < ai_count; i++)
+		{
+			for (k = 0; k < sb->path_count && strcmp(sb->paths[k], sb->ai_weapons[i]); k++)
+				;
+			if (k == sb->path_count)
+				sb->paths[sb->path_count++] = sb->ai_weapons[i];
+		}
 	}
-	for (i = 0; i < palettes->weapon_count; i++)
-		sb->paths[i] = palettes->weapons[i];
-	for (i = 0; i < palettes->vehicle_count; i++)
-		sb->paths[palettes->weapon_count + i] = palettes->vehicles[i];
 	h2_build_heap_unit("the Halo 3 level's weapons and vehicles");
 	h3_weapons_level_begin(maps_directory, name, sb->paths, sb->path_count, cache);
 	h3_sandbox_begin_state();
 	h3_weapons_gather(build);
 	weapons_before = h2w.count;
 	h3_vehicles_gather(build);
+	/* (a mission's characters: their models into this build, h3_characters.c) */
+	h3c_gather(build, cache, palettes, kit);
 	h3_weapons_level_end();
 	sb->grenades = h3_weapons_grenades_h3();
-	if (!h2w.count && !h2v.count && !sb->grenades)
+	if (!h2w.count && !h2v.count && !sb->grenades && !h3c_tag_count())
 	{
 		platform_log("h3 sandbox: %s: nothing made from the map: the kit's stand-ins", name);
 		h3_sandbox_free(sb);
@@ -146,7 +164,34 @@ struct h3_sandbox *h3_sandbox_gather(char const *maps_directory, char const *nam
 	sb->soso_first = sb->shader_first + build->shader_count;
 	sb->bitmap_first = sb->soso_first + sb->soso_count;
 	sb->model_first = sb->bitmap_first + build->bitmap_count;
-	sb->tag_count = sb->model_first + build->model_count;
+	/* (the desktop's texture cache holds 96 MB, the level's own maps in view
+	beside the sandbox's: a sandbox of more than its budget - Avalanche with
+	its seven vehicle kinds Halo 3's came to 107 MB, and the level drew red and
+	green as the cache thrashed - is gathered once more with its multipurpose
+	maps DXT-encoded, a quarter of their bytes. HALO_H3_SANDBOX_BUDGET_MB=n
+	the budget, 0 none: as before) */
+	{
+		extern int h3_spartan_multipurpose_compact;
+		char const *setting = getenv("HALO_H3_SANDBOX_BUDGET_MB");
+		unsigned long budget = (setting ? (unsigned long)atol(setting) : 84UL) * 1024UL * 1024UL, total = 0;
+
+		for (i = 0; i < build->bitmap_count; i++)
+			total += build->bitmaps[i].pixels_size;
+		if (budget && total > budget && !h3_spartan_multipurpose_compact)
+		{
+			struct h3_sandbox *again;
+
+			platform_log("h3 sandbox: %s: its maps come to %lu KB, more than its budget (%lu KB): gathered again, the multipurpose maps "
+				"DXT-encoded", name, total / 1024, budget / 1024);
+			h3_sandbox_free(sb);
+			h3_spartan_multipurpose_compact = 1;
+			again = h3_sandbox_gather(maps_directory, name, cache, palettes, kit);
+			h3_spartan_multipurpose_compact = 0;
+			return again;
+		}
+	}
+	sb->characters_first = sb->model_first + build->model_count;
+	sb->tag_count = sb->characters_first + h3c_tag_count();
 	platform_log("h3 sandbox: %s: %ld weapons, %ld vehicles%s made from the map: %ld tags (%ld h2_weapons', %ld shaders, %ld model "
 		"shaders, %ld bitmaps, %ld models), %.0f ms", name, weapons_before, h2v.count, sb->grenades ? ", the grenades" : "",
 		sb->tag_count, sb->shader_first, build->shader_count, sb->soso_count, build->bitmap_count, build->model_count,
@@ -182,8 +227,10 @@ void h3_sandbox_tag_name(struct h3_sandbox const *sandbox, long index, unsigned 
 		*group = 'soso', snprintf(text, (size_t)size, "%s model", build->shaders[sandbox->soso_shader[index - sandbox->soso_first]].path);
 	else if (index < sandbox->model_first)
 		*group = 'bitm', snprintf(text, (size_t)size, "%s", build->bitmaps[index - sandbox->bitmap_first].path);
-	else
+	else if (index < sandbox->characters_first)
 		*group = 'mode', snprintf(text, (size_t)size, "h3\\models\\%ld", index - sandbox->model_first);
+	else
+		h3c_tag_name(index - sandbox->characters_first, group, text, size);
 }
 
 void h3_sandbox_tag_parents(unsigned long group, unsigned long *parent, unsigned long *grandparent)
@@ -285,6 +332,13 @@ boolean h3_sandbox_write(struct h3_sandbox *sandbox, struct region *r, unsigned 
 	h3_weapons_level_begin("", "", sandbox->paths, sandbox->path_count, NULL);
 	h2_weapons_write(build, r, instances, first + sandbox->weapons_first, first + sandbox->model_first, scenario_root);
 	h3_weapons_level_end();
+	/* a mission's characters: bipeds, actors, the scenario's encounters */
+	if (!h3c_write(build, r, instances, first + sandbox->characters_first, first + sandbox->model_first, first + sandbox->weapons_first,
+		scenario_root, &sandbox->palettes))
+	{
+		platform_log("h3 sandbox: the characters could not be written");
+		return FALSE;
+	}
 	/* the shaders, their model shader twins */
 	for (i = 0; i < build->shader_count && !r->b.failed; i++)
 		level_shader_write(build, r, instances, first + sandbox->shader_first, i, first + sandbox->bitmap_first);
@@ -380,6 +434,11 @@ long h3_sandbox_vehicle(struct h3_sandbox const *sandbox, char const *h3_path)
 	return made != NONE ? sandbox->weapons_first + h2w.count * H2W_TAGS_PER_WEAPON + made : NONE;
 }
 
+boolean h3_sandbox_friendly_start(struct h3_sandbox const *sandbox, float *start)
+{
+	return sandbox != NULL && h3c_friendly_start(start);
+}
+
 boolean h3_sandbox_grenades_made(struct h3_sandbox const *sandbox)
 {
 	return sandbox && sandbox->grenades;
@@ -390,6 +449,7 @@ void h3_sandbox_free(struct h3_sandbox *sandbox)
 	if (!sandbox)
 		return;
 	h2_weapons_dispose();
+	h3c_free();
 	models_load_weapons_build_free(sandbox->build);
 	free(sandbox->build);
 	free(sandbox->paths);
