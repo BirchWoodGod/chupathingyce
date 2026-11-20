@@ -16125,6 +16125,11 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 	}
 	{
 		struct rt_squad *q = &rt.squads[carrier];
+
+		/* (a range actor is no squad's last man: the carrier squad's peak count, kept for brute.style's last_man_berserk,
+		made every lone range Brute berserk 1.3 s into its fight - the tag test's lone Brute stands and fires) */
+		if (carrier < MAXIMUM_SQUADS)
+			rt.squad_peak[carrier] = 0;
 		struct encounter_definition *e;
 		struct squad_definition *d;
 		struct actor_starting_location *l;

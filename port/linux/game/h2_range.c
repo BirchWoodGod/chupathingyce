@@ -629,7 +629,8 @@ static boolean layout_read(char const *name)
 			{
 				if (!strncmp(tok, "team=", 5))
 					t->team = !strcmp(tok + 5, "covenant") ? 3 : !strcmp(tok + 5, "human") ? 2 : !strcmp(tok + 5, "player") ? 1 :
-						!strcmp(tok + 5, "flood") ? 4 : !strcmp(tok + 5, "sentinel") ? 5 : -1;
+						!strcmp(tok + 5, "flood") ? 4 : !strcmp(tok + 5, "sentinel") ? 5 : !strcmp(tok + 5, "heretic") ? 6 :
+						!strcmp(tok + 5, "prophet") ? 7 : -1;
 				else if (!strncmp(tok, "rank=", 5))
 					t->rank = !strcmp(tok + 5, "major") ? 4 : 3;
 				else if (!strncmp(tok, "group=", 6))
