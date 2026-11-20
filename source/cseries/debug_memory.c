@@ -182,9 +182,11 @@ static void debug_check_pointer_overrun(
 	void *pointer,
 	const char *file,
 	long line);
+#ifndef HALO_LINUX
 static void debug_memory_fill_with_random(
 	void *pointer,
 	unsigned long size);
+#endif
 static void debug_memory_add_pointer(
 	struct debug_memory_header *header);
 static void debug_memory_remove_pointer(
@@ -720,9 +722,22 @@ void *debug_realloc(
 		result = header + 1;
 		if (size > old_size)
 		{
+#ifdef HALO_LINUX
+			/* (port) the grown bytes filled as debug_malloc fills a new
+			block (0xCA), not from the game's local random seed: the Xbox
+			reallocated on the game's thread alone, but here the scene pack
+			builder's thread grows its arrays (scene_pack.c grow) while the
+			tick runs, and each word it filled took a number from the
+			sequence the tick's effects, particles and decals draw from -
+			100 KB of growth is 50,000 numbers, landed between two of the
+			tick's at whatever moment the other thread got there, and an
+			unguarded read-modify-write of the seed besides */
+			csmemset((byte *)result + old_size, 0xCA, size - old_size);
+#else
 			debug_memory_fill_with_random(
 				(byte *)result + old_size,
 				size - old_size);
+#endif
 		}
 	}
 #ifdef HALO_LINUX
@@ -871,6 +886,7 @@ static void debug_check_pointer_overrun(
 	return;
 }
 
+#ifndef HALO_LINUX /* (the port fills a grown block as a new one: debug_realloc) */
 static void debug_memory_fill_with_random(
 	void *pointer,
 	unsigned long size)
@@ -895,6 +911,7 @@ static void debug_memory_fill_with_random(
 
 	return;
 }
+#endif
 
 static void debug_memory_add_pointer(
 	struct debug_memory_header *header)
