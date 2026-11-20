@@ -1359,6 +1359,11 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 
 		/* (the vehicles the level places: a Halo 3 level's palette's,
 		else the Halo 2 level's netgame collections') */
+		if (getenv("HALO_H3_TURRETS") && !atoi(getenv("HALO_H3_TURRETS")) && (!strcmp(h2v_kinds[k].collection, "machinegun_turret") ||
+			!strcmp(h2v_kinds[k].collection, "plasma_cannon") || !strcmp(h2v_kinds[k].collection, "shade")))
+		{
+			continue;
+		}
 		if (!getenv("HALO_H2_ALL_VEHICLES") &&
 			(h3w_level.on ? !h3w_level_names(h3v_kind_path(k)) : !h2v_placed(build->cache, h2v_kinds[k].collection)))
 		{
