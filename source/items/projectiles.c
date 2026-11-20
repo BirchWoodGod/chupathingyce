@@ -2004,11 +2004,14 @@ static void projectile_collision(
 		/* port: Halo 2's "never against units" (projectiles.cpp 0xfaa60, response flags bit 1: the potential response
 		is not taken when the thing hit is a biped or a vehicle). The needle's bounce carries it: a needle that hits
 		a unit always sticks. This engine took the bounce half the time on an Elite's head, so needles that had hit
-		flew on and a super-combine needed twice the hits. HALO_H2_NEEDLE_BOUNCE_OLD=1: the flag ignored */
+		flew on and a super-combine needed twice the hits.
+		OPT-IN for now, HALO_H2_NEEDLE_STICK=1 (HALO_H2_NEEDLE_BOUNCE_OLD=1 still forces the flag ignored): with it on,
+		the campaign harness's 04a run stalls where the mission waits for the player in a Banshee's seat and its 08b run
+		completes one Tartarus cycle instead of two - neither understood yet */
 		(!TEST_FLAG(material_response->potential_flags, _projectile_potential_response_never_against_units_bit) ||
 			!(collision->type == _collision_result_object &&
 				object_try_and_get_and_verify_type(collision->object_index, _object_mask_unit)) ||
-			HALO_ENV_ONCE("HALO_H2_NEEDLE_BOUNCE_OLD")) &&
+			!HALO_ENV_ONCE("HALO_H2_NEEDLE_STICK") || HALO_ENV_ONCE("HALO_H2_NEEDLE_BOUNCE_OLD")) &&
 #endif
 		real_random() >= material_response->potential_skip_fraction)
 	{
