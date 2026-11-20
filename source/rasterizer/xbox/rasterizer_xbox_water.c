@@ -1073,7 +1073,7 @@ static char const h3_water_fragment_source[] =
 	"	if (h2u[20].z > 0.5) {\n"
 	"		vec3 rd = reflect(-inc, normal);\n"
 	"		rd.z = abs(rd.z);\n"
-	"		vec4 env = texture(tex8, rd);\n"
+	"		vec4 env = textureLod(tex8, rd, h2u[23].w < 0.0 ? -h2u[23].w : min(textureQueryLod(tex8, rd).y, h2u[23].w));\n"
 	"		if (h2u[22].w > 1.5) env.rgb *= env.rgb;\n"
 	"		float spot = clamp(env.a - h2u[13].z, 0.0, 1.0), rest = min(env.a, h2u[13].z);\n"
 	"		vec3 sun_rate = clamp(light - h2u[13].w, 0.0, 1.0);\n"
@@ -1255,6 +1255,12 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	u[21][2] = TEST_FLAG(water->flags, _shader_transparent_water_atmospheric_fog_bit) ? fog->atmospheric_maximum_density : 0.0f;
 	u[21][3] = h2_water_env("HALO_H3_WATER_CUBE_GAMMA", 1.0f);
 	u[22][0] = ripple[0], u[22][1] = ripple[1], u[22][2] = rippled ? ripple[2] : 0.0f;
+	/* (the reflection's most blur: the environment map's own smallest level -
+	the cube here has every level down to one texel, made by the device, and
+	a wave's steep normal took the reflection from levels Halo 3's map does
+	not have, where the sun's spot is spread over a whole face: white
+	flickering patches. HALO_H3_WATER_CUBE_MIPS=x: another most; 16: as before) */
+	u[22][3] = h2_water_env("HALO_H3_WATER_CUBE_MIPS", w->cube_mips);
 	u[23][0] = w->light[0], u[23][1] = w->light[1], u[23][2] = w->light[2];
 	u[23][3] = h2_water_env("HALO_H3_WATER_SLOPE_SCALE", 1.0f);
 	if (h2_water_env("HALO_H3_WATER_LIGHT", 0.0f) > 0.0f)

@@ -2374,6 +2374,9 @@ H3_ALIGN static short water_gather(struct build *build, struct shader *s, unsign
 				(int)read16(image + 4), (int)read16(image + 6), (int)read16(image + 0xA), (int)read16(image + 0xC));
 			cube_tag = NONE;
 		}
+		/* (its environment map's own levels under the first: Halo 3 blurs the
+		reflection no further than the map's smallest level) */
+		w->cube_mips = cube_tag != NONE ? (float)image[0x14] : 16.0f;
 	}
 	if (w->waveshape != 0 || slope_tag == NONE || w->reflection != 1 || cube_tag == NONE)
 	{
