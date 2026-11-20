@@ -118,6 +118,13 @@ An ODST map is known by its tag groups (achievements, 'achi'; AI globals,
 'aigl': Halo 3 has neither). HALO_H3_ODST=0: read as Halo 3 (the level
 refused, as before) */
 static boolean h3_odst;
+/* (the lightprobe texture's side: 1024 in every Halo 3 map; ODST's levels
+have smaller ones - Kikowani Station's first structure BSP's is 768 -, which
+read as 1024 came out as bands of rainbow colors. The side is the bitmap
+tag's own; HALO_H3_LIGHTPROBE_SIZE_FIXED=1: 1024 whatever the tag says) */
+static long h3_lightprobe_size = 1024;
+#define H3_LIGHTPROBE_SIZE h3_lightprobe_size
+#define LIGHTPROBE_KEPT h3_lightprobe_size
 
 #define H3_SBSP_FIELD(h3) ((unsigned long)(h3) - (h3_odst ? 0xC : 0))
 #define H3_SBSP_CLUSTER_PORTALS H3_SBSP_FIELD(0x7C)
@@ -216,8 +223,7 @@ enum
 	MAXIMUM_PARTS_PER_GEOMETRY = 32,      /* a model geometry's parts, a model's shaders and regions */
 	/* the H3 lightprobe atlas, kept at its size: 8 slices (two for each of
 	the four spherical harmonics' coefficients), its intensity's 2 */
-	H3_LIGHTPROBE_SIZE = 1024,
-	LIGHTPROBE_KEPT = 1024,
+	H3_LIGHTPROBE_SIZE_STANDARD = 1024,
 	H3_LIGHTPROBE_SLICES = 8,
 	H3_INTENSITY_SLICES = 2,
 	/* the vertices the BSP may hold (the tag cache: about 40 bytes each)
@@ -9334,6 +9340,23 @@ H3_ALIGN static boolean level_read(struct build *build)
 		{
 			continue;
 		}
+		if (!i)
+		{
+			long image_count = 0;
+			unsigned long images = 0;
+			long side = H3_LIGHTPROBE_SIZE_STANDARD;
+
+			if (h3_cache_block(cache, t.address + 0x60, 0x30, &image_count, &images) && image_count >= 1)
+			{
+				long w = (long)(short)h3_cache_read16(cache, images + 4), h = (long)(short)h3_cache_read16(cache, images + 6);
+
+				if (w == h && w >= 64 && w <= 2048 && !(w & 3) && !(getenv("HALO_H3_LIGHTPROBE_SIZE_FIXED") && atoi(getenv("HALO_H3_LIGHTPROBE_SIZE_FIXED"))))
+					side = w;
+			}
+			if (side != H3_LIGHTPROBE_SIZE_STANDARD)
+				platform_log("h3 level: the lightprobe texture is %ld x %ld", side, side);
+			h3_lightprobe_size = side;
+		}
 		if (r.page[0] != NONE && r.size[0] >= (unsigned long)H3_LIGHTPROBE_SIZE * H3_LIGHTPROBE_SIZE * (i ? H3_INTENSITY_SLICES : H3_LIGHTPROBE_SLICES) &&
 			(q = request_add(&requests, &request_count, &request_capacity)) != NULL)
 		{
@@ -10738,6 +10761,17 @@ H3_ALIGN static boolean level_gather(struct build *build)
 			{
 				chosen = n;
 			}
+		}
+		/* (ODST: a level has a second camera fx for its VISR mode - Kikowani
+		Station's sc150_vision_mode, Data Hive's l200_vision_mode - and the
+		rule above took it. The level's own is the one the scenario names
+		(ODST 0x6A0, Halo 3 0x660); HALO_ODST_CAMERA_FX_LAST=1: as before) */
+		if (h3_odst && !(getenv("HALO_ODST_CAMERA_FX_LAST") && atoi(getenv("HALO_ODST_CAMERA_FX_LAST"))))
+		{
+			long named = h3_cache_reference(cache, build->scenario + H3_SCNR(0x660));
+
+			if (named != NONE && h3_cache_tag_get(cache, named, &cfxs) && cfxs.group_tag == 'cfxs')
+				chosen = named;
 		}
 		if (chosen != NONE && h3_cache_tag_get(cache, chosen, &cfxs))
 		{
@@ -13054,6 +13088,7 @@ H3_ALIGN static boolean level_make(
 		build_fail(build, why);
 		goto done;
 	}
+	h3_lightprobe_size = H3_LIGHTPROBE_SIZE_STANDARD;
 	h3_odst = FALSE;
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	h3_odst = (h3_cache_find_tag(build->cache, 'achi', NULL) != NONE || h3_cache_find_tag(build->cache, 'aigl', NULL) != NONE) &&
