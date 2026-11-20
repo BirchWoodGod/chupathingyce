@@ -218,6 +218,8 @@ enum projectile_detonation_timer_starts
 enum projectile_potential_response_flags
 {
 	_projectile_potential_response_only_against_units_bit = 0,
+	/* port: Halo 2's (a made Halo 2 projectile's only: port/linux/game/h2_weapons.c) */
+	_projectile_potential_response_never_against_units_bit = 1,
 	NUMBER_OF_PROJECTILE_POTENTIAL_RESPONSE_FLAGS,
 };
 
@@ -1981,6 +1983,16 @@ static void projectile_collision(
 		(!TEST_FLAG(material_response->potential_flags, _projectile_potential_response_only_against_units_bit) ||
 			(collision->type == _collision_result_object &&
 				object_try_and_get_and_verify_type(collision->object_index, _object_mask_unit))) &&
+#ifdef HALO_LINUX
+		/* port: Halo 2's "never against units" (projectiles.cpp 0xfaa60, response flags bit 1: the potential response
+		is not taken when the thing hit is a biped or a vehicle). The needle's bounce carries it: a needle that hits
+		a unit always sticks. This engine took the bounce half the time on an Elite's head, so needles that had hit
+		flew on and a super-combine needed twice the hits. HALO_H2_NEEDLE_BOUNCE_OLD=1: the flag ignored */
+		(!TEST_FLAG(material_response->potential_flags, _projectile_potential_response_never_against_units_bit) ||
+			!(collision->type == _collision_result_object &&
+				object_try_and_get_and_verify_type(collision->object_index, _object_mask_unit)) ||
+			HALO_ENV_ONCE("HALO_H2_NEEDLE_BOUNCE_OLD")) &&
+#endif
 		real_random() >= material_response->potential_skip_fraction)
 	{
 		response = material_response->potential_response;

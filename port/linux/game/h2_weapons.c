@@ -4546,9 +4546,10 @@ H2_ALIGN static void h2w_responses_write(struct region *r, unsigned long root, s
 		/* (the potential one: Halo 2's a chance of it, this engine's a
 		fraction skipped; none - no chance, or this engine's response 0,
 		which it takes as none - skipped always. "Only against units" bit 0
-		in both; Halo 2's "never against units" this engine has not) */
+		in both; Halo 2's "never against units", bit 1, kept for projectiles.c:
+		a needle's bounce is never taken against a unit - it sticks) */
 		write16(H2W_RESPONSE_AT(potential_response), potential);
-		write16(H2W_RESPONSE_AT(potential_flags), h->potential_flags & 1);
+		write16(H2W_RESPONSE_AT(potential_flags), h->potential_flags & 3);
 		writef(H2W_RESPONSE_AT(potential_skip_fraction), h->chance > 0.0f && potential ? (h->chance >= 1.0f ? 0.0f : 1.0f - h->chance) : 1.0f);
 		writef(H2W_RESPONSE_AT(potential_angle_lower_bound), h->angles[0]);
 		writef(H2W_RESPONSE_AT(potential_angle_upper_bound), h->angles[1]);
