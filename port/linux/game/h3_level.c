@@ -66,6 +66,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h2_level.h"
 #include "h3_sandbox.h"
 #include "h3_frame.h"
+#include "h3_object_light.h"
 #include "h3_animation.h"
 #include "h2_animation.h"
 #include "h2_biped.h"
@@ -510,6 +511,8 @@ struct build
 	(sky_dome_coordinates): rgb and whether drawn, four reals a texel) */
 	float *sky_dome_image;
 	float sky_dome_albedo[3];    /* (the sky dome's render method's albedo colour: what the atmosphere's extinction shows of space) */
+	float *instance_probes;      /* (the objects' light) each instance placed as an object: its position, then its per-vertex lighting's mean (15 floats) */
+	long instance_probe_count;
 	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
 	float sky_exposure;          /* (h3/light-1) the exposure the sky's maps are made at: the frame pass's own for the sky's pixels; 0 the level's */
 	boolean exposure_known;
@@ -3880,6 +3883,179 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 		atlas->pending_count = atlas->pending_capacity = 0;
 	}
 }
+
+/* ---------- private code: the objects' light probes (h3_object_light.c) */
+
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+/* the level's lightprobe texture kept after its make (a copy: 10 MB), for
+the light under an object */
+static struct
+{
+	unsigned char *lightprobe_slices, *intensity_slices;
+	float ranges[5];
+} object_lightprobe;
+
+boolean h3_level_lightprobe_at(float u, float v, float sh[4][3], float intensity[3])
+{
+	long blocks = H3_LIGHTPROBE_SIZE / 4, x, y, t;
+	unsigned long slice = (unsigned long)blocks * blocks * 16, at;
+	float block_sh[16][3];
+	int c, k;
+
+	if (!object_lightprobe.lightprobe_slices || !object_lightprobe.intensity_slices)
+		return FALSE;
+	x = (long)(u * H3_LIGHTPROBE_SIZE);
+	y = (long)(v * H3_LIGHTPROBE_SIZE);
+	x = x < 0 ? 0 : x >= H3_LIGHTPROBE_SIZE ? H3_LIGHTPROBE_SIZE - 1 : x;
+	y = y < 0 ? 0 : y >= H3_LIGHTPROBE_SIZE ? H3_LIGHTPROBE_SIZE - 1 : y;
+	at = 16UL * ((y / 4) * blocks + x / 4);
+	t = (y & 3) * 4 + (x & 3);
+	for (c = 0; c < 4; c++)
+	{
+		luvw_decode(object_lightprobe.lightprobe_slices + slice * (2 * c) + at,
+			object_lightprobe.lightprobe_slices + slice * (2 * c + 1) + at, object_lightprobe.ranges[c], block_sh);
+		for (k = 0; k < 3; k++)
+			sh[c][k] = block_sh[t][k];
+	}
+	luvw_decode(object_lightprobe.intensity_slices + at, object_lightprobe.intensity_slices + slice + at,
+		object_lightprobe.ranges[4], block_sh);
+	for (k = 0; k < 3; k++)
+		intensity[k] = block_sh[t][k];
+	return TRUE;
+}
+
+/* a 16-bit float */
+H3_ALIGN static float half_value(unsigned char const *p)
+{
+	unsigned long h = (unsigned long)p[0] | ((unsigned long)p[1] << 8);
+	long exponent = (long)((h >> 10) & 31);
+	float mantissa = (float)(h & 1023) / 1024.0f, value;
+
+	if (exponent == 0)
+		value = ldexpf(mantissa, -14);
+	else if (exponent == 31)
+		value = 0.0f;
+	else
+		value = ldexpf(1.0f + mantissa, (int)exponent - 15);
+	return (h & 0x8000) ? -value : value;
+}
+
+/* the scenario lightmap's (sLdT) probes given to h3_object_light.c: the air
+probes at 0x1C (0x5C each: position, name, flags, then the probe) and the
+scenery probes at 0x28 (0x50 each: the placement's object id - unique id,
+origin BSP, type, source -, then the probe). A probe is 36 16-bit floats:
+the dominant light's direction and a pad, its intensity and a pad, nine
+red, nine green and nine blue coefficients, a pad (the kit's tag names
+them; the directions read are unit vectors and the linear coefficients'
+luminance points along them). A scenery probe's place is its placement's
+(the scenario's scenery, its object id at 0x38). The device machines'
+probes (0x34) are not read. Then the lightprobe texture kept */
+H3_ALIGN static void object_light_gather(struct build *build)
+{
+	struct h3_cache *cache = build->cache;
+	long sldt = h3_cache_find_tag(cache, 'sLdT', NULL), count, i, air = 0, scenery = 0, unplaced = 0;
+	long placement_count = 0;
+	unsigned long elements, placements = 0;
+	struct h3_cache_tag t;
+	int pass;
+
+	h3_object_light_begin();
+	free(object_lightprobe.lightprobe_slices);
+	free(object_lightprobe.intensity_slices);
+	object_lightprobe.lightprobe_slices = object_lightprobe.intensity_slices = NULL;
+	if (getenv("HALO_H3_OBJECT_LIGHT") && !atoi(getenv("HALO_H3_OBJECT_LIGHT")))
+		return;
+	h3_cache_block(cache, build->scenario + H3_SCNR_SCENERY, 0xB4, &placement_count, &placements);
+	for (pass = 0; pass < 2 && sldt != NONE && h3_cache_tag_get(cache, sldt, &t); pass++)
+	{
+		unsigned long size = pass ? 0x50 : 0x5C, probe_at = pass ? 8 : 0x14;
+
+		if (!h3_cache_block(cache, t.address + (pass ? 0x28 : 0x1C), size, &count, &elements))
+			continue;
+		for (i = 0; i < count; i++)
+		{
+			unsigned char e[0x5C];
+			float position[3], direction[3], intensity[3], terms[9][3];
+			int c, k;
+
+			if (!h3_cache_read(cache, elements + size * i, size, e))
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				direction[k] = half_value(e + probe_at + 2 * k);
+				intensity[k] = half_value(e + probe_at + 8 + 2 * k);
+				for (c = 0; c < 9; c++)
+					terms[c][k] = half_value(e + probe_at + 16 + 2 * (9 * k + c));
+			}
+			if (!pass)
+			{
+				memcpy(position, e, 12);
+				air++;
+			}
+			else
+			{
+				long q;
+
+				for (q = 0; q < placement_count; q++)
+				{
+					unsigned char p[0x40];
+
+					if (h3_cache_read(cache, placements + 0xB4 * q, 0x40, p) && !memcmp(p + 0x38, e, 4))
+					{
+						memcpy(position, p + 8, 12);
+						break;
+					}
+				}
+				if (q == placement_count)
+				{
+					unplaced++;
+					continue;
+				}
+				scenery++;
+			}
+			h3_object_light_probe_add(pass ? _h3_object_light_probe_scenery : _h3_object_light_probe_air, position, direction,
+				intensity, terms);
+		}
+	}
+	/* (the instances placed as objects: their per-vertex lighting's mean,
+	order 2 with the dominant light as the level's surfaces') */
+	for (i = 0; i < build->instance_probe_count; i++)
+	{
+		float const *o = build->instance_probes + 18 * i;
+		float terms[9][3], direction[3] = { 0.0f, 0.0f, 1.0f };
+		int c, k;
+
+		memset(terms, 0, sizeof(terms));
+		for (c = 0; c < 4; c++)
+			for (k = 0; k < 3; k++)
+				terms[c][k] = o[6 + 3 * c + k];
+		h3_object_light_probe_add(_h3_object_light_probe_instance, o, direction, o + 3, terms);
+	}
+	if (build->lightprobe_slices && build->intensity_slices && build->lightprobe.atlas != NONE && build->lightprobe.whole &&
+		build->lightprobe.x == 0 && build->lightprobe.y == 0 && build->lightprobe.w == LIGHTMAP_ATLAS)
+	{
+		unsigned long texels = (unsigned long)H3_LIGHTPROBE_SIZE * H3_LIGHTPROBE_SIZE;
+
+		object_lightprobe.lightprobe_slices = malloc(texels * H3_LIGHTPROBE_SLICES);
+		object_lightprobe.intensity_slices = malloc(texels * H3_INTENSITY_SLICES);
+		if (object_lightprobe.lightprobe_slices && object_lightprobe.intensity_slices)
+		{
+			memcpy(object_lightprobe.lightprobe_slices, build->lightprobe_slices, texels * H3_LIGHTPROBE_SLICES);
+			memcpy(object_lightprobe.intensity_slices, build->intensity_slices, texels * H3_INTENSITY_SLICES);
+			memcpy(object_lightprobe.ranges, build->lightprobe_ranges, sizeof(object_lightprobe.ranges));
+		}
+		else
+		{
+			free(object_lightprobe.lightprobe_slices);
+			free(object_lightprobe.intensity_slices);
+			object_lightprobe.lightprobe_slices = object_lightprobe.intensity_slices = NULL;
+		}
+	}
+	h3_object_light_end(build->exposure, build->lightprobe.atlas);
+	platform_log("h3 level: objects' light: %ld air probes, %ld scenery probes at their placements (%ld with no placement), %ld instances' per-vertex lighting, the lightprobe texture %s, exposure %.2f",
+		air, scenery, unplaced, build->instance_probe_count, object_lightprobe.lightprobe_slices ? "kept" : "not kept", build->exposure);
+}
+#endif
 
 /* ---------- private code: render geometry */
 
@@ -10444,7 +10620,74 @@ H3_ALIGN static boolean level_gather(struct build *build)
 		/* (a model's: placed as an object) */
 		instance->placed = TRUE;
 		if (modelled[definition])
+		{
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (the object's light, h3_object_light.c: Halo 3 lights the
+			instance by its own per-vertex lighting - the mean of its
+			vertices' intensity and coefficients kept, the light field they
+			average to) */
+			if (index < lbsp_instance_count && s->vertex_count)
+			{
+				unsigned char const *l = h3_cache_at(cache, lbsp_instances + 8 * index, 8);
+				short block = l ? read16(l + 2) : NONE;
+				long vb = block >= 0 && block < per_vertex_count ? (long)h3_cache_read32(cache, per_vertex + 0x10 * block + 0xC) : NONE;
+
+				if (vb >= 0 && vb < build->bsp_geometry.vertex_buffer_count && build->bsp_geometry.vertex_buffers[vb].light_done &&
+					build->bsp_geometry.vertex_buffers[vb].sh && build->bsp_geometry.vertex_buffers[vb].count >= s->vertex_count)
+				{
+					float *grown = realloc(build->instance_probes, (size_t)(build->instance_probe_count + 1) * 18 * sizeof(float));
+
+					if (grown)
+					{
+						float *o = grown + 18 * build->instance_probe_count++;
+						float const *sh = build->bsp_geometry.vertex_buffers[vb].sh;
+						long n;
+
+						build->instance_probes = grown;
+						memcpy(o, instance->matrix + 9, 12);
+						for (k = 0; k < 15; k++)
+							o[3 + k] = 0.0f;
+						for (n = 0; n < s->vertex_count; n++)
+							for (k = 0; k < 15; k++)
+								o[3 + k] += sh[15 * n + k] / (float)s->vertex_count;
+						/* (one light an object where Halo 3 has one a vertex: a
+						tree's lit crown would brighten its shaded trunk. The mean
+						is scaled so that it draws as bright as the vertices do on
+						average - the screen shows the light's square root: the
+						square of the vertices' mean root over their mean.
+						HALO_H3_OBJECT_LIGHT_MEAN=1: the plain mean) */
+						if (!getenv("HALO_H3_OBJECT_LIGHT_MEAN"))
+						{
+							double mean = 0.0, mean_root = 0.0;
+
+							for (n = 0; n < s->vertex_count; n++)
+							{
+								float normal[3], turned[3], one[3], luminance;
+
+								unpack_vector(s->packed[3 * n], normal);
+								for (k = 0; k < 3; k++)
+									turned[k] = normal[0] * instance->matrix[k] + normal[1] * instance->matrix[3 + k] + normal[2] * instance->matrix[6 + k];
+								vertex_light(sh + 15 * n, turned, one);
+								luminance = 0.2126f * one[0] + 0.7152f * one[1] + 0.0722f * one[2];
+								if (luminance < 0.0f)
+									luminance = 0.0f;
+								mean += luminance;
+								mean_root += sqrtf(luminance);
+							}
+							if (mean > 0.0)
+							{
+								float scale = (float)(mean_root * mean_root / (mean * (double)s->vertex_count));
+
+								for (k = 0; k < 15; k++)
+									o[3 + k] *= scale;
+							}
+						}
+					}
+				}
+			}
+#endif
 			continue;
+		}
 		if (!s->vertex_count)
 			continue;
 		if (build->result->vertices + s->vertex_count > budget ||
@@ -12714,6 +12957,9 @@ H3_ALIGN static boolean level_make(
 	build->decorator_buffers_open = FALSE;
 	HEAP_SAMPLE();
 	lightprobe_bake(build);
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+	object_light_gather(build);
+#endif
 	sky_haze_write(build);
 	/* (h3/light-1) the frame pass's: the atmospheres and the exposure the
 	light was made at */
@@ -13757,6 +14003,7 @@ done:
 	}
 	free(build->lightprobe_slices);
 	free(build->intensity_slices);
+	free(build->instance_probes);
 	free(build->lightprobe_normals);
 	for (i = 0; i < build->bitmap_count; i++)
 	{
