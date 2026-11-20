@@ -2141,7 +2141,19 @@ void actor_combat_update(
 				actor->control.current_fire_target_line_of_sight == _ai_line_of_sight_occluded;
 
 			if (!actor->control.current_fire_target_visible &&
-				!actor->control.current_fire_target_bombardment)
+				!actor->control.current_fire_target_bombardment
+#ifdef HALO_LINUX
+				/* port: a Halo 2 command script's shot at its aim target is not held for the line of sight: the
+				script's shoot sets the actor's +0x4a0 with its point target (function_25a380 0x25a380), and the
+				combat update's visibility gate (function_1fc7e0, 0x1fd28a-0x1fd2a6) resets the fire only when
+				+0x4a0, the target's visibility (+0x738) and +0x73b are all clear. 08b's Johnson was held as
+				"not visible" on 920 of 1000 ticks he was told to shoot Tartarus (the line from his head to
+				Tartarus's body met the platform's rail). HALO_H2_CS_SHOOT_DELAYED=1: held */
+				&& !(actor->orders.combat.override_firing_restrictions &&
+					actor->control.current_fire_target_type == _actor_fire_target_manual_point &&
+					h2_player_physics_level_fast() && !HALO_ENV_ONCE("HALO_H2_CS_SHOOT_DELAYED"))
+#endif
+				)
 			{
 				firing_decision = _firing_not_visible;
 				fire = FALSE;

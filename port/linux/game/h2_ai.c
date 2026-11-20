@@ -8326,6 +8326,16 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.combat.use_manual_target_point = TRUE;
 		actor->orders.combat.target_point = c->look_point;
 		actor->orders.combat.throw_grenade = FALSE;
+		/* Halo 2's command script apply (function_25a380, retail 0x25a380): shooting at a valid aim target sets the
+		actor's point target and its "engaged" byte (+0x48b), which the combat update reads to start no first-burst
+		delay (function_1fee20 0x1fee20: the delay is 0 once engaged) and to skip the burst-disable timer, the
+		locked-direction gate and both range gates (function_1fc7e0, 0x1fd1c0, 0x1fd1e7, 0x1fd2be, 0x1fd2dc). This
+		engine's own word for it is the command lists' shoot-at order's (action_obey.c). Without it a scripted
+		shot waited out the weapon's first burst delay (0.25 to 1.25 s): 08b's Johnson, told to shoot Tartarus
+		three times for 5 ticks each, fired 19 beams in 49 tries, so the shield that the player's part of the
+		fight waits for almost never dropped. HALO_H2_CS_SHOOT_DELAYED=1: the old wait */
+		if (!HALO_ENV_ONCE("HALO_H2_CS_SHOOT_DELAYED"))
+			actor->orders.combat.override_firing_restrictions = TRUE;
 		/* (aimed at the fire target, as this engine's command lists' shoot-at
 		(action_obey.c): actor_combat.c fires only while the look is on the
 		target - looking at the point it held fire as "wrong target", and
