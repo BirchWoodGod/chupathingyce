@@ -8602,7 +8602,20 @@ H3_ALIGN static void props_find(struct build *build)
 			if (!h3_cache_read(cache, placements + blocks[b].size * i, 0x24, e))
 				continue;
 			index = read16(e);
-			if (index < 0 || index >= palette_count || (read32(e + 4) & 0x9))
+			/* (ODST: a machine the mission's script creates at the start - Coastal
+			Highway's start is on the lift that rises from Data Hive, created by
+			its script, not placed automatically: with none the player fell.
+			Such a machine right under the first starting location is placed.
+			HALO_ODST_START_MACHINE=0: as before) */
+			boolean under_start = h3_odst && blocks[b].placements == H3_SCNR_MACHINES && build->start_known &&
+				(read32(e + 4) & 0x9) == 1 && env_float("HALO_ODST_START_MACHINE", 1.0f) != 0.0f &&
+				fabsf(readf(e + 8) - build->start_point[0]) < 1.5f && fabsf(readf(e + 12) - build->start_point[1]) < 1.5f &&
+				readf(e + 16) <= build->start_point[2] + 0.2f && readf(e + 16) > build->start_point[2] - 2.0f;
+
+			if (under_start)
+				platform_log("h3 level: the machine under the player's start (script-created) placed: %s",
+					h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10 * index)));
+			if (index < 0 || index >= palette_count || ((read32(e + 4) & 0x9) && !under_start))
 				continue;
 			object = h3_cache_reference(cache, palette + 0x10 * index);
 			if (!h3_cache_tag_get(cache, object, &t) || !h3_cache_tag_get(cache, h3_cache_reference(cache, t.address + 0x34), &h))
