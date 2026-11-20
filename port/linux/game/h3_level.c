@@ -305,6 +305,8 @@ struct bitmap
 	boolean convert;             /* made again: decoded, resized, encoded */
 	boolean generated;           /* made here (the sky's gradient) */
 	short mode;                  /* 0 as it is; 1 a detail (grey, its mean a half); 2 read and kept, not written */
+	unsigned long tint_key;      /* (h3/light-1) 0 none; its material's tint (bitmap_tint_wanted): a map a tint */
+	float material_tint[3];      /* its albedo color times its diffuse coefficient (linear light) */
 	unsigned char *kept;         /* (mode 2) its RGBA at its made size */
 	float mean[4];               /* its texels' mean colour and lightness (made ones) */
 	boolean composite;           /* a terrain's base map made of its materials (bitmap_composite_write) */
@@ -1314,6 +1316,36 @@ ones below it); any other (Halo 3's sides of 384, 640, 768; its 32-bit,
 powers of two, encoded DXT1 or DXT5 with its mips (bitmap_got) */
 H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode);
 
+/* (h3/light-1) the tint the next bitmap asked for is wanted in: a
+material's albedo color times its diffuse coefficient (Halo 3's
+calc_albedo_default_ps: base x detail x 4.59 x albedo_color; its material
+models: the diffuse light times diffuse_coefficient). This engine's opaque
+shader has no tint of its own, so the base map is made in the tint - a map
+a tint, each its own bitmap. Key 0: none */
+static unsigned long bitmap_tint_key;
+static float bitmap_tint_wanted[3];
+
+H3_ALIGN static void bitmap_tint_set(float const *tint)
+{
+	bitmap_tint_key = 0;
+	if (tint)
+	{
+		int k;
+		unsigned long key = 0;
+
+		for (k = 0; k < 3; k++)
+		{
+			float v = tint[k] < 0.0f ? 0.0f : tint[k] > 4.0f ? 4.0f : tint[k];
+
+			bitmap_tint_wanted[k] = v;
+			key = key << 10 | (unsigned long)(v * 255.0f + 0.5f);
+		}
+		/* (white: no tint) */
+		if (key != ((255UL << 20) | (255UL << 10) | 255UL))
+			bitmap_tint_key = key | 0x80000000UL;
+	}
+}
+
 H3_ALIGN static long bitmap_for(struct build *build, long tag)
 {
 	return bitmap_for_mode(build, tag, 0);
@@ -1338,8 +1370,11 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 		return NONE;
 	for (i = 0; i < build->bitmap_count; i++)
 	{
-		if (build->bitmaps[i].h3_tag == tag && build->bitmaps[i].mode == mode)
+		if (build->bitmaps[i].h3_tag == tag && build->bitmaps[i].mode == mode &&
+			build->bitmaps[i].tint_key == ((mode == 0 || mode == 3) ? bitmap_tint_key : 0))
+		{
 			return i;
+		}
 	}
 	if (!h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'bitm' ||
 		!h3_cache_block(cache, t.address + 0x60, 0x30, &count, &images) || count < 1 ||
@@ -1484,6 +1519,11 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 		b->size += more;
 	}
 	b->mode = mode;
+	if ((mode == 0 || mode == 3) && bitmap_tint_key)
+	{
+		b->tint_key = bitmap_tint_key;
+		memcpy(b->material_tint, bitmap_tint_wanted, sizeof(b->material_tint));
+	}
 	b->curve = image[0x15];
 	b->scale_source = NONE;
 	/* (what it will be: a DXT5's bytes at its made sides, its mips a third) */
@@ -1491,6 +1531,12 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 	snprintf(b->path, sizeof(b->path), "h3\\bitmaps\\%s%s", tag_short_name(h3_cache_tag_name(cache, tag)),
 		mode == 1 ? " detail" : mode == 2 ? " source" : mode == 6 ? " mean" : mode == 3 ? " lit" : mode == 4 ? " ripples" : mode == 5 ? " bright" :
 		mode == 7 ? " bump" : "");
+	if (b->tint_key)
+	{
+		size_t length = strlen(b->path);
+
+		snprintf(b->path + length, sizeof(b->path) - length, " tint %08lx", b->tint_key & 0x3FFFFFFFUL);
+	}
 
 	return build->bitmap_count++;
 }
@@ -2895,6 +2941,26 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 				platform_log("h3 level: %s: its albedo made one map (option %d)", name, template_option(build, template_tag, 0));
 		}
 	}
+	/* (h3/light-1) the material's tint, the base map made in it: Halo 3's
+	albedo color (its default albedo's: base x detail x 4.59 x albedo_color)
+	times its material model's diffuse coefficient (the diffuse light times
+	it: cook_torrance.fx and the others). Guardian's walls are 0.23 0.27
+	0.27 x 0.8 of their maps - drawn white-grey before.
+	HALO_H3_MATERIAL_TINT=0: none, as before */
+	if (base_tag != NONE && s->bitmap == NONE && t.group_tag == 'rmsh' && !s->water && count > 0 &&
+		env_float("HALO_H3_MATERIAL_TINT", 1.0f) != 0.0f)
+	{
+		float tint[3] = { 1.0f, 1.0f, 1.0f }, albedo[4], diffuse[4];
+		int k;
+
+		if (template_option(build, template_tag, 0) == 0 && shader_constant(build, postprocess, template_tag, "albedo_color", albedo))
+			for (k = 0; k < 3; k++)
+				tint[k] = albedo[k];
+		if (shader_constant(build, postprocess, template_tag, "diffuse_coefficient", diffuse) && diffuse[0] >= 0.0f)
+			for (k = 0; k < 3; k++)
+				tint[k] *= diffuse[0];
+		bitmap_tint_set(tint);
+	}
 	if (base_tag != NONE && s->bitmap == NONE && !getenv("HALO_H3_NO_DETAIL") && bitmap_is_real(build, detail_tag) && !s->water)
 	{
 		long detail = bitmap_for_mode(build, detail_tag, 1);
@@ -2916,6 +2982,7 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	}
 	if (base_tag != NONE && s->bitmap == NONE)
 		s->bitmap = bitmap_for(build, base_tag);
+	bitmap_tint_set(NULL);
 	s->base_scale[0] = base_scale[0];
 	s->base_scale[1] = base_scale[1];
 	if (s->bump != NONE)
@@ -6145,6 +6212,30 @@ H3_ALIGN static float detail_multiplier_drawn(void)
 	return getenv("HALO_H3_CURVES") && !atoi(getenv("HALO_H3_CURVES")) ? multiplier : sqrtf(multiplier);
 }
 
+/* (h3/light-1) a bitmap's three channels' tables: its curve's (curve_table)
+and its material's tint - drawn, the tint's square root, as the light's is.
+FALSE: neither, the texels as they are */
+H3_ALIGN static boolean bitmap_tables(struct bitmap const *b, unsigned char tables[3][256])
+{
+	unsigned char const *curve = b->not_colour ? NULL : curve_table(b->curve);
+	int k, i;
+
+	if (!curve && !b->tint_key)
+		return FALSE;
+	for (k = 0; k < 3; k++)
+	{
+		float tint = b->tint_key ? sqrtf(b->material_tint[k]) : 1.0f;
+
+		for (i = 0; i < 256; i++)
+		{
+			float v = (float)(curve ? curve[i] : i) * tint;
+
+			tables[k][i] = (unsigned char)(v > 255.0f ? 255.0f : v + 0.5f);
+		}
+	}
+	return TRUE;
+}
+
 /* a 5- or 6-bit channel through the table */
 H3_ALIGN static unsigned long curve_channel(unsigned char const *table, unsigned long value, unsigned long top)
 {
@@ -6153,15 +6244,15 @@ H3_ALIGN static unsigned long curve_channel(unsigned char const *table, unsigned
 	return (v * top + 127) / 255;
 }
 
-H3_ALIGN static unsigned long curve_565(unsigned char const *table, unsigned long c)
+H3_ALIGN static unsigned long curve_565(unsigned char tables[3][256], unsigned long c)
 {
-	return curve_channel(table, c >> 11 & 31, 31) << 11 | curve_channel(table, c >> 5 & 63, 63) << 5 | curve_channel(table, c & 31, 31);
+	return curve_channel(tables[0], c >> 11 & 31, 31) << 11 | curve_channel(tables[1], c >> 5 & 63, 63) << 5 | curve_channel(tables[2], c & 31, 31);
 }
 
 /* DXT1/3/5 blocks' colours through the table (their two end colours: the
 texels between them follow; a DXT1 block keeps its kind - four colours
 when the first is the greater, three and transparent black when not) */
-H3_ALIGN static void curve_blocks(unsigned char const *table, unsigned char *p, unsigned long size, unsigned short format)
+H3_ALIGN static void curve_blocks(unsigned char table[3][256], unsigned char *p, unsigned long size, unsigned short format)
 {
 	unsigned long step = format == 14 ? 8 : 16, colour = format == 14 ? 0 : 8, k;
 
@@ -6431,15 +6522,17 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 			double sum[4] = { 0, 0, 0, 0 };
 
 			image_resize(rgba, b->width, b->height, resized, b->made_width, b->made_height);
-			if (b->mode != 4 && !b->not_colour && curve_table(b->curve))
 			{
-				unsigned char const *table = curve_table(b->curve);
+				unsigned char tables[3][256];
 
-				for (i = 0; i < n; i++)
+				if (b->mode != 4 && bitmap_tables(b, tables))
 				{
-					resized[4 * i] = table[resized[4 * i]];
-					resized[4 * i + 1] = table[resized[4 * i + 1]];
-					resized[4 * i + 2] = table[resized[4 * i + 2]];
+					for (i = 0; i < n; i++)
+					{
+						resized[4 * i] = tables[0][resized[4 * i]];
+						resized[4 * i + 1] = tables[1][resized[4 * i + 1]];
+						resized[4 * i + 2] = tables[2][resized[4 * i + 2]];
+					}
 				}
 			}
 			for (i = 0; i < n; i++)
@@ -6642,8 +6735,13 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 			got = 8;
 		}
 	}
-	else if (b->format >= 14 && b->format <= 16 && !b->not_colour && curve_table(b->curve))
-		curve_blocks(curve_table(b->curve), p, got, b->format);
+	else if (b->format >= 14 && b->format <= 16 && (b->tint_key || (!b->not_colour && curve_table(b->curve))))
+	{
+		unsigned char tables[3][256];
+
+		if (bitmap_tables(b, tables))
+			curve_blocks(tables, p, got, b->format);
+	}
 	else if (!(b->format >= 14 && b->format <= 16))
 	{
 		unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
