@@ -2098,6 +2098,24 @@ static boolean weapon_trigger_can_fire_again(
 	}
 #endif
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 weapon in an actor's hands, its trigger let go since its last shot: ready again after the barrel's
+	fire recovery time, not after a round's time at its rounds per second. Halo 2's barrel leaves its firing state when
+	the trigger is no longer asked for (weapons.cpp barrel update, state 1 -> 0x103e60: state 2 for the recovery's
+	ticks -> 0x103f60 -> 0x103dd0: idle, its firing timer cleared), and a new pull fires at once; the rounds per second
+	pace only a trigger that stays down. An actor pulls once every 1 / its firing pattern's rate (0x1fc7e0): the tag
+	test's Elite, pattern rate 7.8 with a plasma rifle of 6 to 9 rounds a second, lands a bolt every 0.133 s; this
+	engine's fired on every other pull (0.267 s). HALO_H2_AI_TAP_RATE_OLD=1: as before */
+	if (required_ticks > 0.0f && !TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) &&
+		TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit))
+	{
+		struct h2_weapon_fields const *h2_fields = h2_weapon_fields_get(weapon->definition_index);
+
+		if (h2_fields && h2_fields->paced_by_rounds_per_second && !HALO_ENV_ONCE("HALO_H2_AI_TAP_RATE_OLD"))
+			required_ticks = h2_fields->fire_recovery_time * TICKS_PER_SECOND;
+	}
+#endif
+
 	if (weapon_definition->weapon.age_rate_of_fire_penalty > 0.0f)
 	{
 		required_ticks = (weapon->weapon.age * weapon_definition->weapon.age_rate_of_fire_penalty + 1.0f) *

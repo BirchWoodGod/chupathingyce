@@ -35,6 +35,11 @@ struct h2_weapon_fields
 	/* Halo 2's weapon flags (weap @12C: 27 "uses the old dual fire error
 	code", dual wielding all or nothing - units/dual_wield.h) */
 	unsigned long h2_flags;
+	/* the barrel's fire recovery time, seconds (@20), and whether its shots are paced by rounds per second (@4) rather
+	than by that recovery alone: Halo 2's barrel goes back to idle that long after its trigger is let go (weapons.cpp
+	0x103e60 / 0x103f60 / 0x103dd0), the rounds per second pace only a held trigger */
+	float fire_recovery_time;
+	boolean paced_by_rounds_per_second;
 };
 
 /* (port/linux/game/h2_weapons.c) a weapon tag's fields; NULL if it has none

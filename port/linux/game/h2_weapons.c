@@ -7159,6 +7159,10 @@ H2_ALIGN static void h2w_fields_fill(struct h2_weapon_fields *f, struct h2w_weap
 	f->recoil_rise = h2w_per_tick(w->recoil_times[0]);
 	f->recoil_fall = h2w_per_tick(w->recoil_times[1]);
 	f->recoil_function = w->recoil_function;
+	f->fire_recovery_time = w->burst_recovery > 0.0f ? w->burst_recovery : 0.0f;
+	/* (a single-shot weapon's rate was made from its recovery, h2w's "no rate, the shot's recovery its time") */
+	f->paced_by_rounds_per_second = w->rounds_per_second > 0.0f &&
+		!(w->burst_recovery > 0.0f && fabsf(w->rounds_per_second * w->burst_recovery - 1.0f) < 0.01f);
 	/* (Halo 2's heat lost a second while overheated, weap @168: the
 	plasma rifle's and the Sentinel Beam's 0.35, slower than their 0.85) */
 	f->overheated_heat_loss = w->heat[1] > 0.0f && w->heat[6] > 0.0f && w->heat[6] <= 1.0f ? w->heat[6] : 0.0f;
