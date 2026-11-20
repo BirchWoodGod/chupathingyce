@@ -262,4 +262,17 @@ struct h3_spartan *h3_model_read(
 void h3_spartan_log_permutations(
 	void);
 
+/* (h3_hud.c) bitmap tags' first images' top levels as RGBA, all their pages
+read in one pass: pixels[i] NULL where a tag could not be read (DXT1/3/5 and
+A8R8G8B8 are); each freed with h3_bitmap_free */
+void h3_bitmaps_read_rgba(
+	struct h3_cache *cache,
+	long const *tags,
+	long count,
+	unsigned char **pixels,
+	unsigned long *widths,
+	unsigned long *heights);
+void h3_bitmap_free(
+	unsigned char *pixels);
+
 #endif

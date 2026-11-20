@@ -2757,3 +2757,109 @@ H3_ALIGN void h3_spartan_log_permutations(void)
 	}
 	h3_cache_close(cache);
 }
+
+/* ---------- public code: bitmaps read whole (h3_hud.c)
+
+A bitmap tag's first image's top level as RGBA, for the HUD's sprite sheets
+(ui\chud\bitmaps: DXT1/3/5 and A8R8G8B8, sides of any size): each tag's pages
+asked for in one pass (h3_cache_pages_read). pixels[i] is NULL where a tag
+could not be read; the caller frees with h3_bitmap_free. */
+
+H3_ALIGN void h3_bitmaps_read_rgba(struct h3_cache *cache, long const *tags, long count, unsigned char **pixels, unsigned long *widths,
+	unsigned long *heights)
+{
+	struct h3_page_request *requests = calloc((size_t)count + 1, sizeof(*requests));
+	unsigned short *formats = calloc((size_t)count + 1, sizeof(*formats));
+	long *owner = calloc((size_t)count + 1, sizeof(*owner));
+	long i, request_count = 0;
+	char why[H3_CACHE_WHY_SIZE];
+
+	for (i = 0; i < count; i++)
+		pixels[i] = NULL, widths[i] = heights[i] = 0;
+	if (!requests || !formats || !owner)
+		goto done;
+	for (i = 0; i < count; i++)
+	{
+		struct h3_cache_tag t;
+		struct h3_resource r;
+		long image_count, resources_count;
+		unsigned long images, resource_list, w, h, bytes;
+		unsigned char data[0x30];
+		unsigned short format;
+		int which;
+
+		if (!h3_cache_tag_get(cache, tags[i], &t) || t.group_tag != 'bitm' ||
+			!h3_cache_block(cache, t.address + 0x60, 0x30, &image_count, &images) || image_count < 1 ||
+			!h3_cache_read(cache, images, 0x30, data) ||
+			!h3_cache_block(cache, t.address + 0x8C, 8, &resources_count, &resource_list) || resources_count < 1)
+		{
+			continue;
+		}
+		w = (unsigned short)read16(data + 4);
+		h = (unsigned short)read16(data + 6);
+		format = (unsigned short)read16(data + 0xC);
+		bytes = format == 10 || format == 11 ? w * h * 4 : mip_bytes(format, w, h);
+		if (!bytes || w < 1 || h < 1 || w > 4096 || h > 4096 || format == H3_FORMAT_V8U8 || format == H3_FORMAT_DXN ||
+			!h3_cache_resource_get(cache, (long)(h3_cache_read32(cache, resource_list) & 0xFFFF), &r))
+		{
+			continue;
+		}
+		/* (the top level: the optional page's first bytes when it has one that
+		holds it, else the required page's) */
+		which = r.page[1] != NONE && h3_resource_read32(&r, 0x14) >= bytes && r.size[1] >= bytes ? 1 : 0;
+		if (r.page[which] != NONE && r.size[which] >= bytes)
+		{
+			requests[request_count].page = r.page[which];
+			requests[request_count].offset = r.offset[which];
+			requests[request_count].size = bytes;
+			requests[request_count].out = malloc(bytes);
+			if (requests[request_count].out)
+			{
+				owner[request_count] = i;
+				formats[i] = format;
+				widths[i] = w;
+				heights[i] = h;
+				request_count++;
+			}
+		}
+		h3_resource_free(&r);
+	}
+	why[0] = 0;
+	if (request_count && !h3_cache_pages_read(cache, requests, request_count, why, sizeof(why), NULL))
+		platform_log("h3 bitmaps: %s", why);
+	for (i = 0; i < request_count; i++)
+	{
+		long k = owner[i];
+		unsigned long w = widths[k], h = heights[k], n;
+
+		if (requests[i].got && requests[i].out)
+		{
+			if (formats[k] == 10 || formats[k] == 11)
+			{
+				unsigned char *out = malloc(w * h * 4);
+
+				for (n = 0; out && n < w * h; n++)
+				{
+					unsigned char const *p = requests[i].out + 4 * n;
+
+					out[4 * n] = p[2], out[4 * n + 1] = p[1], out[4 * n + 2] = p[0], out[4 * n + 3] = formats[k] == 10 ? 255 : p[3];
+				}
+				pixels[k] = out;
+			}
+			else
+				pixels[k] = dxt_rgba(requests[i].out, requests[i].size, w, h, formats[k]);
+		}
+		free(requests[i].out);
+		if (!pixels[k])
+			widths[k] = heights[k] = 0;
+	}
+done:
+	free(requests);
+	free(formats);
+	free(owner);
+}
+
+H3_ALIGN void h3_bitmap_free(unsigned char *pixels)
+{
+	free(pixels);
+}
