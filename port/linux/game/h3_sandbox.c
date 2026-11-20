@@ -164,6 +164,32 @@ struct h3_sandbox *h3_sandbox_gather(char const *maps_directory, char const *nam
 	sb->soso_first = sb->shader_first + build->shader_count;
 	sb->bitmap_first = sb->soso_first + sb->soso_count;
 	sb->model_first = sb->bitmap_first + build->bitmap_count;
+	/* (the desktop's texture cache holds 96 MB, the level's own maps in view
+	beside the sandbox's: a sandbox of more than its budget - Avalanche with
+	its seven vehicle kinds Halo 3's came to 107 MB, and the level drew red and
+	green as the cache thrashed - is gathered once more with its multipurpose
+	maps DXT-encoded, a quarter of their bytes. HALO_H3_SANDBOX_BUDGET_MB=n
+	the budget, 0 none: as before) */
+	{
+		extern int h3_spartan_multipurpose_compact;
+		char const *setting = getenv("HALO_H3_SANDBOX_BUDGET_MB");
+		unsigned long budget = (setting ? (unsigned long)atol(setting) : 84UL) * 1024UL * 1024UL, total = 0;
+
+		for (i = 0; i < build->bitmap_count; i++)
+			total += build->bitmaps[i].pixels_size;
+		if (budget && total > budget && !h3_spartan_multipurpose_compact)
+		{
+			struct h3_sandbox *again;
+
+			platform_log("h3 sandbox: %s: its maps come to %lu KB, more than its budget (%lu KB): gathered again, the multipurpose maps "
+				"DXT-encoded", name, total / 1024, budget / 1024);
+			h3_sandbox_free(sb);
+			h3_spartan_multipurpose_compact = 1;
+			again = h3_sandbox_gather(maps_directory, name, cache, palettes, kit);
+			h3_spartan_multipurpose_compact = 0;
+			return again;
+		}
+	}
 	sb->characters_first = sb->model_first + build->model_count;
 	sb->tag_count = sb->characters_first + h3c_tag_count();
 	platform_log("h3 sandbox: %s: %ld weapons, %ld vehicles%s made from the map: %ld tags (%ld h2_weapons', %ld shaders, %ld model "

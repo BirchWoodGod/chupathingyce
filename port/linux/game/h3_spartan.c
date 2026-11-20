@@ -614,6 +614,9 @@ blocks (or DXT-compress the made ones) and stream the top mips (M-V2) */
 vehicle's, the arms'), not the player's Spartan for the look pack
 (scene_pack_blocks.c reads A8R8G8B8 or DXT of the maps made here) */
 static boolean model_read_sandbox;
+/* (h3_sandbox.c) a level's sandbox whose maps came to more than its budget
+is gathered again with its multipurpose maps DXT-encoded */
+int h3_spartan_multipurpose_compact;
 
 /* (h3vita) the sandbox's maps on the Vita tier: a bump map as this engine's
 P8 bump - the level's bump maps' format (h3_level.c), a byte a texel where
@@ -971,7 +974,8 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	/* (HALO_H3_SPARTAN_MP_DXT=1: the multipurpose map DXT-encoded - a quarter
 	of the bytes, but its four masks share each block's one colour line: a
 	visual fallback, measured, off by default on every tier) */
-	if (getenv("HALO_H3_SPARTAN_MP_DXT") && atoi(getenv("HALO_H3_SPARTAN_MP_DXT")))
+	if ((getenv("HALO_H3_SPARTAN_MP_DXT") && atoi(getenv("HALO_H3_SPARTAN_MP_DXT"))) ||
+		(h3_spartan_multipurpose_compact && model_read_sandbox && !getenv("HALO_H3_SPARTAN_MP_DXT")))
 	{
 		unsigned char *encoded = NULL;
 		unsigned long encoded_size = 0;
