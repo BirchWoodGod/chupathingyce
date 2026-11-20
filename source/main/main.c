@@ -9103,6 +9103,35 @@ static boolean main_test_autoplay_boss(
 		{
 			long child;
 
+			/* (the two Banshees the script names first: the third on the ledge, ledge_banshees_01/center, is the
+			Heretic Leader's - it stays there because the harness's fight kills him before he flies off in it -
+			and the mission's (vehicle_test_seat (ai_vehicle_get_from_starting_location ledge_banshees_01/left|right)
+			..) is never true in that one. "Nearest" picked it whenever the player stood 0.2 m closer to it.
+			HALO_H2_RUN_NEAREST_BANSHEE=1: the nearest, as before) */
+			if (!HALO_ENV_ONCE("HALO_H2_RUN_NEAREST_BANSHEE"))
+			{
+				static char const *const sides[2] = { "left", "right" };
+				short side;
+
+				for (side = 0; side < 2; side++)
+				{
+					long h2_ai_harness_location_vehicle(char const *squad_name, char const *location_name);
+					long vehicle = h2_ai_harness_location_vehicle("ledge_banshees_01", sides[side]);
+					struct unit_definition const *definition;
+					short seat;
+					boolean entered = FALSE;
+
+					if (vehicle == NONE || TEST_FLAG(object_get(vehicle)->object.damage_flags, _object_dead_bit))
+						continue;
+					definition = (struct unit_definition const *)tag_get('vehi', object_get(vehicle)->definition_index);
+					for (seat = 0; definition && seat < definition->unit.seats.count && !entered; seat++)
+						entered = unit_enter_seat(player_get(player_index)->unit_index, vehicle, seat);
+					platform_log("autoplay: the mission waits for the player in a starting-location vehicle's seat: ledge_banshees_01/%s %s",
+						sides[side], entered ? "entered" : "not entered");
+					if (entered)
+						return TRUE;
+				}
+			}
 			object_iterator_new(&iterator, _object_mask_vehicle, 0);
 			while ((object = object_iterator_next(&iterator)) != NULL)
 			{

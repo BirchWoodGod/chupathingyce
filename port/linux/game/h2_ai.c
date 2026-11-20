@@ -5259,6 +5259,33 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 /* (the campaign auto-run harness's fast mode, main.c) an ai value's living
 actors that are the player's enemies killed (a script's wave waited out at
 once; its allies, whom scripts wait for too, kept); how many */
+/* (the campaign harness, main.c: 04a's ledge Banshees) the vehicle a squad's starting location placed, by the
+squad's and the location's names - what (ai_vehicle_get_from_starting_location squad/location) gives a script
+for an empty vehicle; NONE: no such vehicle now */
+H2_ALIGN long h2_ai_harness_location_vehicle(char const *squad_name, char const *location_name)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	short i, q;
+
+	for (i = 0; rt.loaded && cache && i < rt.squad_count; i++)
+	{
+		struct rt_squad *s = &rt.squads[i];
+
+		if (strcmp(s->name, squad_name))
+			continue;
+		for (q = 0; q < s->location_count; q++)
+		{
+			char name[64] = "";
+
+			h2_cache_string(cache, s->location_names[q], name, sizeof(name));
+			if (!strcmp(name, location_name) && s->location_objects[q] != NONE && object_try_and_get(s->location_objects[q]) &&
+				object_get(s->location_objects[q])->definition_index == s->location_vehicles[q])
+				return s->location_objects[q];
+		}
+	}
+	return NONE;
+}
+
 H2_ALIGN short h2_ai_harness_kill_enemies(long ai_index, short player_team)
 {
 	short squads[MAXIMUM_SQUADS], squad_count = squads_of(ai_index, squads, MAXIMUM_SQUADS), i, killed = 0;
