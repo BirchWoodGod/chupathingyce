@@ -281,6 +281,7 @@ static struct
 	struct bitmap_data *white;
 	/* the view it is drawn for */
 	float view_scale, view_width, view_height;
+	float reticle_drop;         /* (the crosshair's drop under the middle, canvas units; 0 none) */
 } h3_hud;
 
 /* ---------- private code: bytes */
@@ -907,6 +908,39 @@ static boolean anchor_point(short anchor, float *x, float *y)
 	case CHUD_ANCHOR_BOTTOM_RIGHT: *x = w, *y = h; break;
 	case CHUD_ANCHOR_BOTTOM_LEFT: *x = 0.0f, *y = h; break;
 	case CHUD_ANCHOR_CENTER:
+		/* (the crosshair's point: under the middle by Halo 3's lowered
+		reticle where the view has it - field_of_view.c -, the canvas's point
+		whose place through the curve is that far down) */
+		*x = 0.5f * w, *y = 0.5f * h;
+		if (h3_hud.reticle_drop > 0.0f)
+		{
+			float low = 0.5f * h, high = 0.5f * h + 2.0f * h3_hud.reticle_drop, ox, oy;
+			int k;
+
+			for (k = 0; k < 20; k++)
+			{
+				float middle = 0.5f * (low + high);
+
+				h3_hud_warp(0.5f * w, middle, &ox, &oy);
+				if (oy / h3_hud.view_scale < 0.5f * h + h3_hud.reticle_drop)
+					low = middle;
+				else
+					high = middle;
+			}
+			*y = 0.5f * (low + high);
+			if (h3_hud_setting("HALO_H3_HUD_LOG"))
+			{
+				static int logged;
+
+				if (logged++ < 3)
+				{
+					h3_hud_warp(0.5f * w, *y, &ox, &oy);
+					platform_log("h3 hud: the crosshair's point: drop %.2f, canvas y %.2f -> view %.2f %.2f (view scale %.3f, canvas %.0f x %.0f)",
+						h3_hud.reticle_drop, *y, ox, oy, h3_hud.view_scale, w, h);
+				}
+			}
+		}
+		break;
 	case CHUD_ANCHOR_MIDDLE: *x = 0.5f * w, *y = 0.5f * h; break;
 	case CHUD_ANCHOR_TOP_EDGE: *x = 0.5f * w, *y = 0.0f; break;
 	default:
@@ -1470,6 +1504,13 @@ int h3_hud_draw(
 	h3_hud.view_scale = height / h3_hud.resolution[1];
 	h3_hud.view_width = width / h3_hud.view_scale;
 	h3_hud.view_height = h3_hud.resolution[1];
+	/* (the crosshair under the middle where the view's reticle is lowered:
+	in the canvas's units) */
+	{
+		extern short field_of_view_h3_reticle_pixels(short local_player_index, short half_height);
+
+		h3_hud.reticle_drop = (float)field_of_view_h3_reticle_pixels(local_player_index, (short)(0.5f * height)) / h3_hud.view_scale;
+	}
 
 	memset(&values, 0, sizeof(values));
 	values.grenade = NONE;
