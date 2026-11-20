@@ -10923,6 +10923,226 @@ H3_ALIGN static void objects_write(struct build *build, struct region *tags, uns
 
 /* ---------- public code */
 
+/* ---------- private code: which structure BSP holds a point
+
+(h3_characters.c: a mission's squads and firing positions in the level
+made) A point is this level's when, of every structure BSP of the map, the
+smallest cluster whose bounds hold it is one of the made BSP's - the rule
+the player's start chooses the BSP by. The clusters' bounds of every BSP
+are read once a build. */
+
+struct bsp_clusters
+{
+	unsigned long sbsp;
+	long order;         /* the map's nth structure BSP (HALO_H3_BSP's count) */
+	long count;
+	float *bounds;      /* 6 each */
+};
+
+/* (kept after the make: the game asks which BSP holds the player,
+h3_level_point_bsp) */
+static struct
+{
+	long count;
+	long made;          /* bsps' (NONE: none) */
+	/* (the BSPs a point of this level may be in: the made one and those a
+	zone set of the mission loads with it - not its cutscenes' BSPs, which
+	lie over the others) */
+	unsigned long mask;
+	struct bsp_clusters bsps[32];
+} level_clusters = { 0, NONE, 0xFFFFFFFFUL, { { 0, 0, 0, NULL } } };
+
+/* (a mission played a structure BSP at a time: the next BSP asked for and
+where the player stands in it - h3_level_segment_request; pending until the
+game ticks in the level made for it) */
+static struct
+{
+	boolean pending;
+	long bsp;
+	float position[3];
+	float facing;
+	char name[64];
+} level_segment;
+
+H3_ALIGN static void level_clusters_free(void)
+{
+	long i;
+
+	for (i = 0; i < level_clusters.count; i++)
+		free(level_clusters.bsps[i].bounds);
+	memset(&level_clusters, 0, sizeof(level_clusters));
+	level_clusters.made = NONE;
+	level_clusters.mask = 0xFFFFFFFFUL;
+}
+
+/* every structure BSP's clusters' bounds read; the made one build->sbsp */
+H3_ALIGN static void level_clusters_read(struct build *build)
+{
+	long i, order = 0;
+
+	level_clusters_free();
+	for (i = 0; i < h3_cache_tag_count(build->cache) && level_clusters.count < 32; i++)
+	{
+		struct h3_cache_tag s;
+		struct bsp_clusters *b = &level_clusters.bsps[level_clusters.count];
+		long cluster_count = 0, c;
+		unsigned long clusters = 0;
+
+		if (!h3_cache_tag_get(build->cache, i, &s) || s.group_tag != 'sbsp')
+			continue;
+		order++;
+		if (!s.address || !h3_cache_block(build->cache, s.address + H3_SBSP_CLUSTERS, H3_CLUSTER_SIZE, &cluster_count, &clusters) ||
+			cluster_count < 1)
+		{
+			continue;
+		}
+		b->bounds = malloc(sizeof(float) * 6 * (size_t)cluster_count);
+		if (!b->bounds)
+			continue;
+		b->sbsp = s.address;
+		b->order = order - 1;
+		b->count = 0;
+		for (c = 0; c < cluster_count; c++)
+		{
+			if (h3_cache_read(build->cache, clusters + H3_CLUSTER_SIZE * c, 24, b->bounds + 6 * b->count))
+				b->count++;
+		}
+		if (s.address == build->sbsp)
+			level_clusters.made = level_clusters.count;
+		level_clusters.count++;
+	}
+	/* (the mission's zone sets, scenario 0x58, 0x28 each: the BSPs each loads
+	a mask at 0xC - those of every set that loads the made one) */
+	if (level_clusters.made != NONE && level_clusters.bsps[level_clusters.made].order < 32)
+	{
+		unsigned long made_bit = 1UL << level_clusters.bsps[level_clusters.made].order, mask = 0;
+		long set_count = 0;
+		unsigned long sets = 0;
+
+		if (h3_cache_block(build->cache, build->scenario + 0x58, 0x28, &set_count, &sets))
+		{
+			for (i = 0; i < set_count; i++)
+			{
+				unsigned long loaded = h3_cache_read32(build->cache, sets + 0x28 * (unsigned long)i + 0xC);
+
+				if (loaded & made_bit)
+					mask |= loaded;
+			}
+		}
+		level_clusters.mask = mask ? mask : 0xFFFFFFFFUL;
+	}
+}
+
+/* of every BSP's clusters, the BSP of the smallest whose bounds hold the point (NONE) */
+H3_ALIGN static long level_clusters_of(float const *p, unsigned long mask)
+{
+	long i, c, best = NONE;
+	float best_volume = 3.0e38f;
+
+	for (i = 0; i < level_clusters.count; i++)
+	{
+		struct bsp_clusters const *b = &level_clusters.bsps[i];
+
+		/* (mask: the BSPs looked at, a bit each by its order) */
+		if (b->order < 32 && !(mask & (1UL << b->order)))
+			continue;
+
+		for (c = 0; c < b->count; c++)
+		{
+			float const *q = b->bounds + 6 * c;
+
+			if (p[0] >= q[0] && p[0] <= q[1] && p[1] >= q[2] && p[1] <= q[3] && p[2] >= q[4] && p[2] <= q[5])
+			{
+				float v = (q[1] - q[0]) * (q[3] - q[2]) * (q[5] - q[4]);
+
+				if (v < best_volume)
+				{
+					best_volume = v;
+					best = i;
+				}
+			}
+		}
+	}
+	return best;
+}
+
+H3_ALIGN static boolean level_holds_point(void *context, float const *p)
+{
+	long best;
+
+	(void)context;
+	best = level_clusters_of(p, level_clusters.mask);
+	return best != NONE && best == level_clusters.made;
+}
+
+/* (h3_campaign.c) the structure BSP (the map's nth) a point is in, and the
+one made; NONE: none */
+long h3_level_point_bsp(float const *point, unsigned long mask)
+{
+	long best = level_clusters_of(point, mask);
+
+	return best != NONE ? level_clusters.bsps[best].order : NONE;
+}
+
+long h3_level_made_bsp(void)
+{
+	return level_clusters.made != NONE ? level_clusters.bsps[level_clusters.made].order : NONE;
+}
+
+/* (h3_campaign.c) the level `name` made next on its nth structure BSP, the
+player standing at position, facing (a yaw): asked before the map is loaded
+again; arrived: the game ticks in it */
+void h3_level_segment_request(char const *name, long bsp, float const *position, float facing)
+{
+	level_segment.pending = TRUE;
+	level_segment.bsp = bsp;
+	memcpy(level_segment.position, position, sizeof(level_segment.position));
+	level_segment.facing = facing;
+	snprintf(level_segment.name, sizeof(level_segment.name), "%s", name ? name : "");
+}
+
+void h3_level_segment_arrived(void)
+{
+	level_segment.pending = FALSE;
+}
+
+H3_ALIGN static boolean level_segment_for(char const *name)
+{
+	return level_segment.pending && name && !strcmp(level_segment.name, name);
+}
+
+/* (h3_characters.c) this engine's collision BSP (0x60 bytes at field of
+region - the level's tag data being laid out) from a Halo 3 one in the
+map's tag data (a collision model's: its eight blocks at address), its
+surfaces keeping their materials (below material_count); FALSE if it
+cannot be read or made */
+boolean h3_level_collision_bsp_write(void *region, unsigned long field, struct h3_cache *cache, unsigned long address,
+	long material_count)
+{
+	struct collision_bsp bsp;
+	boolean made = TRUE;
+	int k;
+
+	memset(&bsp, 0, sizeof(bsp));
+	for (k = 0; k < 8 && made; k++)
+	{
+		long count;
+		unsigned long elements;
+
+		if (!h3_cache_block(cache, address + 12 * (unsigned long)k, h3_collision_sizes[k], &count, &elements))
+			count = 0;
+		bsp.counts[k] = count;
+		if (!count)
+			continue;
+		bsp.arrays[k] = malloc((unsigned long)count * h3_collision_sizes[k]);
+		made = bsp.arrays[k] && h3_cache_read(cache, elements, (unsigned long)count * h3_collision_sizes[k], bsp.arrays[k]);
+	}
+	made = made && bsp.counts[0] > 0 && bsp.counts[5] > 0 &&
+		collision_convert(region, field, &bsp, NONE, material_count > 0 ? material_count : 1, 1.0f);
+	collision_free(&bsp);
+	return made;
+}
+
 /* ---------- private code: the multiplayer level's netgame items
 
 Halo 3's multiplayer scenario places its players' spawns as scenery (the
@@ -11693,7 +11913,8 @@ H3_ALIGN static boolean level_make(
 		map's first when none holds it, as a multiplayer level's one is.
 		HALO_H3_BSP=n: the map's nth */
 		{
-			long start_count = 0, i, n = 0, best = NONE, wanted = getenv("HALO_H3_BSP") ? atol(getenv("HALO_H3_BSP")) : NONE;
+			long start_count = 0, i, n = 0, best = NONE, wanted = level_segment_for(name) ? level_segment.bsp :
+				getenv("HALO_H3_BSP") ? atol(getenv("HALO_H3_BSP")) : NONE;
 			unsigned long starts = 0;
 			float p[3], best_volume = 0.0f;
 			boolean have = FALSE;
@@ -11784,6 +12005,8 @@ H3_ALIGN static boolean level_make(
 		build->sbsp = t.address;
 		h3_cache_tag_get(build->cache, lbsp, &t);
 		build->lbsp = t.address;
+		/* (every BSP's clusters' bounds: which BSP a point is in) */
+		level_clusters_read(build);
 	}
 
 	/* (HALO_H3_REF_DEBUG=text: the tags whose names hold it, and the tags that refer to each) */
@@ -12032,6 +12255,10 @@ H3_ALIGN static boolean level_make(
 		palettes.weapon_count = ng->weapon_path_count;
 		palettes.vehicles = ng->path_pointers + ng->weapon_path_count;
 		palettes.vehicle_count = ng->path_count - ng->weapon_path_count;
+		/* (a mission's squads and characters: h3_characters.c) */
+		palettes.scenario = ng->multiplayer ? 0 : build->scenario;
+		palettes.in_level = level_holds_point;
+		palettes.context = build;
 		sandbox = h3_sandbox_gather(maps_directory, name, build->cache, &palettes, kit);
 		if (sandbox)
 			h3_sandbox_pixels_flush(sandbox, sandbox_pixels_put, stream);
@@ -12220,6 +12447,37 @@ H3_ALIGN static boolean level_make(
 							memmove(h[n++], h[count], 0x18);
 					}
 					kept = n;
+				}
+				/* (a mission's next structure BSP: the player where he stood;
+				a BSP none of the starts is in - HALO_H3_BSP's -: beside the
+				first of its squads that is the player's side, h3_characters.c) */
+				if (!ng->multiplayer)
+				{
+					float fallback[4];
+					boolean inside = FALSE;
+					long k;
+
+					for (k = 0; k < kept && !inside; k++)
+					{
+						float p[3];
+
+						memcpy(p, h[k], 12);
+						inside = level_holds_point(build, p);
+					}
+					if (level_segment_for(name))
+					{
+						memcpy(h[0], level_segment.position, 12);
+						memcpy(h[0] + 12, &level_segment.facing, 4);
+						kept = 1;
+						platform_log("h3 level: the player's start: where he stood as the BSP changed");
+					}
+					else if (!inside && h3_sandbox_friendly_start(sandbox, fallback))
+					{
+						memset(h[0], 0, 0x18);
+						memcpy(h[0], fallback, 16);
+						kept = 1;
+						platform_log("h3 level: no player start in this BSP: beside its first friendly squad");
+					}
 				}
 				start_count = kept;
 				starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);

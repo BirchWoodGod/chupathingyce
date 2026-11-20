@@ -554,8 +554,22 @@ H2_ALIGN static void h3w_model_done(struct h3_cache *cache, long mode_tag, struc
 	h3_spartan_free(sp);
 }
 
+/* (h3_characters.c) look: the permutations wanted of its regions
+("region=permutation,...", h3_model_read's; NULL: each region's base);
+node_limit: the most nodes m may hold after it (0: no limit) - a model of
+more has its leaves let go, the fingers and toes first, their vertices
+their nearest kept ancestor's */
+H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
+	float const *offset, char const *look, long node_limit);
+
 H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
 	float const *offset)
+{
+	return h3w_model_add_look(build, m, cache, mode_tag, skip, offset, NULL, 0);
+}
+
+H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model *m, struct h3_cache *cache, long mode_tag, char const *skip,
+	float const *offset, char const *look, long node_limit)
 {
 	struct h3_cache_tag t;
 	struct h3_spartan *sp;
@@ -563,6 +577,7 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 	long node_count = 0, group_count = 0, i, p, vertices = 0, indices = 0, parts_before = m->made.part_count;
 	unsigned long nodes = 0, groups = 0;
 	short node_map[H3_SPARTAN_MAXIMUM_NODES];
+	boolean dropped[H3_SPARTAN_MAXIMUM_NODES];
 	short *shaders;
 	struct h2w_section s;
 
@@ -573,14 +588,59 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 		return FALSE;
 	}
 	why[0] = 0;
-	if (h3w_model_kept.sp && h3w_model_kept.cache == cache && h3w_model_kept.mode_tag == mode_tag)
+	if (!look && h3w_model_kept.sp && h3w_model_kept.cache == cache && h3w_model_kept.mode_tag == mode_tag)
 		sp = h3w_model_kept.sp;
 	else
-		sp = h3_model_read(cache, mode_tag, NULL, NULL, why, sizeof(why));
+		sp = h3_model_read(cache, mode_tag, look, NULL, why, sizeof(why));
 	if (!sp)
 	{
 		platform_log("h3 weapons: %s: not read: %s", h3_cache_tag_name(cache, mode_tag), why);
 		return FALSE;
+	}
+	/* (a model of more nodes than the limit: leaves let go until it fits -
+	the fingers and toes first, then the deepest) */
+	{
+		short parents[H3_SPARTAN_MAXIMUM_NODES];
+		long kept = m->node_count + node_count;
+
+		for (i = 0; i < node_count; i++)
+		{
+			unsigned char const *c = h3_cache_at(cache, nodes + H3W_MODE_NODE_SIZE * (unsigned long)i, H3W_MODE_NODE_SIZE);
+
+			parents[i] = c ? read16(c + 4) : NONE;
+			dropped[i] = FALSE;
+		}
+		while (node_limit > 0 && kept > node_limit)
+		{
+			long best = NONE, best_score = -1;
+
+			for (i = 1; i < node_count; i++)
+			{
+				unsigned char const *c;
+				char name[32];
+				long k, depth = 0, score;
+
+				if (dropped[i])
+					continue;
+				for (k = i + 1; k < node_count && (dropped[k] || parents[k] != i); k++)
+					;
+				if (k < node_count)
+					continue;
+				if (!(c = h3_cache_at(cache, nodes + H3W_MODE_NODE_SIZE * (unsigned long)i, H3W_MODE_NODE_SIZE)))
+					continue;
+				h3w_name(cache, read32(c), name, sizeof(name));
+				for (k = i; k > 0 && parents[k] >= 0 && parents[k] < k && depth < 64; k = parents[k])
+					depth++;
+				score = depth + (strstr(name, "finger") || strstr(name, "thumb") || strstr(name, "index") || strstr(name, "middle") ||
+					strstr(name, "ring") || strstr(name, "pinky") || strstr(name, "toe") ? 1000 : 0);
+				if (score >= best_score)
+					best_score = score, best = i;
+			}
+			if (best == NONE)
+				break;
+			dropped[best] = TRUE;
+			kept--;
+		}
 	}
 	/* nodes */
 	for (i = 0; i < node_count; i++)
@@ -594,6 +654,11 @@ H2_ALIGN static boolean h3w_model_add(struct build *build, struct h2w_model *m, 
 			continue;
 		h3w_name(cache, read32(c), name, sizeof(name));
 		parent = read16(c + 4);
+		if (dropped[i])
+		{
+			node_map[i] = parent >= 0 && parent < i ? node_map[parent] : 0;
+			continue;
+		}
 		n = h2w_model_node(m, name);
 		if (n == NONE && m->node_count < H2W_MAXIMUM_NODES)
 		{
