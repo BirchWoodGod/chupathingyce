@@ -4643,6 +4643,9 @@ H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instan
 		map[i] = NONE;
 		for (k = 0; k < (long)(sizeof(h2v_graph_names) / sizeof(h2v_graph_names[0])) && map[i] == NONE; k++)
 		{
+			/* (Halo 3's turrets' name: a Halo 3 kind's alone) */
+			if (!strcmp(h2v_graph_names[k].h2, ":any:any:aim_still_up") && !h2v_kinds[v->kind].h3)
+				continue;
 			if (!strcmp(name, h2v_graph_names[k].stand_in))
 				map[i] = h2v_graph_find(v->graph, h2v_graph_names[k].h2);
 		}
