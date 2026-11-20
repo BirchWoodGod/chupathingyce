@@ -8085,8 +8085,17 @@ H2_ALIGN void h2_ai_actor_orders(
 	patrol pace (0.43, 0.6 wu/s) and hold their fire, for some 20 seconds, then
 	fight at about 1 wu. Marked mine, not seen: only against a player, only
 	within 10 wu, and over once the target shoots or hurts them. Grunts: first
-	hit 25.6 s, closing to 0.7 wu, its stack not seen */
-	if (actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
+	hit 25.6 s, closing to 0.7 wu, its stack not seen.
+	OFF since Nov 19 2026 (HALO_H2_AI_SURPRISE_HOLD=1 turns it back on): the tag
+	test's range (tools/h2range layout ai_accuracy: a still player 5 to 10 wu in
+	front of a lone plasma pistol or needler Grunt or a Jackal that first sees it,
+	no magic sight) has them stand where they are - their distance to the player
+	does not change in 40 s - and open fire 2.0 to 4.3 s after they are placed.
+	The trials above ran with cheat_deathless_player, which in the tag test makes
+	the player take no hit at all (an Elite "bursting" at it for 24 s: shield
+	1.0), so a first hit could not be timed there; the walking was those level
+	squads' own orders */
+	if (HALO_ENV_ONCE("HALO_H2_AI_SURPRISE_HOLD") && actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !HALO_ENV_ONCE("HALO_H2_AI_NO_SURPRISE"))
 	{
 		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
