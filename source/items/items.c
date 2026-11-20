@@ -789,6 +789,18 @@ boolean item_update(
 					switch (collision.type)
 					{
 					case _collision_result_structure:
+						/* (a surface past the 16-bit index an item keeps - an
+						ODST level's collision has more than 32767 surfaces - is
+						not kept: the item rests where it stopped, without the
+						surface, instead of a negative index halting the game) */
+						if (collision.surface_index > 0x7FFF)
+						{
+							SET_FLAG(item->item.flags, _item_on_structure_bit, FALSE);
+							item->item.rested_surface_index = NONE;
+							item->item.bsp_index =
+								global_structure_bsp_index_get();
+							break;
+						}
 						SET_FLAG(item->item.flags, _item_on_structure_bit, TRUE);
 						item->item.rested_surface_index =
 							(short)collision.surface_index;

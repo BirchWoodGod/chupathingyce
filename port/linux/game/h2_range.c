@@ -57,6 +57,7 @@ The measurements are the same ones the real engine's scripts produce (tools/h2ra
 
 void platform_log(char const *format, ...);
 long h2_ai_range_variants(char const *filter);
+long h2_ai_range_squads(char const *filter);
 long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d const *position, real facing, short team,
 	short rank, boolean braindead, long *out_actor_index, char *why, size_t why_size);
 long hs_runtime_end_all_threads(void);
@@ -651,6 +652,38 @@ static boolean layout_read(char const *name)
 above the player's level) with eye-high sight of a fan of 24 degrees (bearings -12, 0, +12 of a yaw) and the
 ground along it, at 10, 20 and 40 wu out, within 4 wu of the origin's level, an eye-high line to a target standing on it clear: the best few are logged as "origin x y z
 yaw" lines (a layout's origin line takes them) */
+/* "spot X Y Z": standing places round a point (an actor's start): at 5/10/15/20/30 wu in 16 directions, level ground whose eye
+(0.62 up) sees the point's chest (0.5 up) with nothing of the structure between */
+static void range_spot(real x, real y, real z)
+{
+	static const real distances[] = { 5.0f, 10.0f, 15.0f, 20.0f, 30.0f };
+	unsigned long const flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit);
+	int d, k;
+
+	for (k = 0; k < (int)NUMBEROF(distances); k++)
+	{
+		for (d = 0; d < 16; d++)
+		{
+			real yaw = (real)d * (real)(3.14159265358979 / 8.0);
+			real_point3d p, eye, chest;
+			real_vector3d down = { 0.0f, 0.0f, -8.0f }, to;
+			struct collision_result collision;
+
+			p.x = x + distances[k] * cosf(yaw), p.y = y + distances[k] * sinf(yaw), p.z = z + 4.0f;
+			if (!collision_test_vector(flags, &p, &down, NONE, &collision) || collision.plane.n.k < 0.9f)
+				continue;
+			p = collision.point;
+			eye = p, eye.z += 0.62f;
+			chest.x = x, chest.y = y, chest.z = z + 0.5f;
+			to.i = chest.x - eye.x, to.j = chest.y - eye.y, to.k = chest.z - eye.z;
+			if (collision_test_vector(flags, &eye, &to, NONE, &collision))
+				continue;
+			platform_log("range: spot %.0f wu: %.2f %.2f %.2f yaw %.0f", (double)distances[k], (double)p.x, (double)p.y, (double)p.z,
+				(double)(yaw * 57.29578f + 180.0f));
+		}
+	}
+}
+
 static void range_scan(int radius, int step)
 {
 	real_point3d base;
@@ -2082,7 +2115,7 @@ static boolean line_start(char const *line)
 		R.log_rounds = strstr(line, "on") != NULL;
 		return FALSE;
 	}
-	if (!strcmp(word, "scan") || !strcmp(word, "sight") || !strcmp(word, "variants") || !strcmp(word, "tags"))
+	if (!strcmp(word, "scan") || !strcmp(word, "sight") || !strcmp(word, "variants") || !strcmp(word, "squads") || !strcmp(word, "spot") || !strcmp(word, "tags"))
 	{
 		h2_range_command(line);
 		return FALSE;
@@ -2587,6 +2620,15 @@ H2_ALIGN void h2_range_command(char const *text)
 		R.trigger = -1.0f;
 	if (!strcmp(word, "variants"))
 		h2_ai_range_variants(rest);
+	else if (!strcmp(word, "squads"))
+		h2_ai_range_squads(rest);
+	else if (!strcmp(word, "spot"))
+	{
+		float x, y, z;
+
+		if (sscanf(rest, "%f %f %f", &x, &y, &z) == 3)
+			range_spot(x, y, z);
+	}
 	else if (!strcmp(word, "tags"))
 	{
 		char group[8] = "", filter[100] = "";

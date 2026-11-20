@@ -467,7 +467,7 @@ H3_ALIGN static long method_texture(struct h3_cache *cache, long method_tag, cha
 	template_tag = h3_cache_reference(cache, postprocess);
 	if (!h3_cache_tag_get(cache, template_tag, &template_info) ||
 		!h3_cache_block(cache, template_info.address + 0x6C, 4, &name_count, &names) ||
-		!h3_cache_block(cache, postprocess + 0x10, 0x1C, &texture_count, &textures))
+		!h3_cache_block(cache, postprocess + 0x10, h3_level_odst() ? 0x18 : 0x1C, &texture_count, &textures))
 	{
 		return NONE;
 	}
@@ -475,7 +475,9 @@ H3_ALIGN static long method_texture(struct h3_cache *cache, long method_tag, cha
 	{
 		if (!strcmp(h3_cache_string(cache, h3_cache_read32(cache, names + 4 * i)), name))
 		{
-			unsigned char const *texture = h3_cache_at(cache, textures + 0x1C * i, 0x1C);
+			/* (ODST's postprocess texture is 0x18 bytes, MCC Halo 3's 0x1C: h3_level.c) */
+			unsigned long texture_size = h3_level_odst() ? 0x18 : 0x1C;
+			unsigned char const *texture = h3_cache_at(cache, textures + texture_size * i, texture_size);
 
 			return texture ? h3_cache_tag_from_datum(cache, read32(texture + 0xC)) : NONE;
 		}
