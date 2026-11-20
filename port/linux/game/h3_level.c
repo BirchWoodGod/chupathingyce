@@ -65,6 +65,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_cache.h"
 #include "h2_level.h"
 #include "h3_sandbox.h"
+#include "h3_frame.h"
 #include "h3_animation.h"
 #include "h2_animation.h"
 #include "h2_biped.h"
@@ -510,6 +511,7 @@ struct build
 	float *sky_dome_image;
 	float sky_dome_albedo[3];    /* (the sky dome's render method's albedo colour: what the atmosphere's extinction shows of space) */
 	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
+	float sky_exposure;          /* (h3/light-1) the exposure the sky's maps are made at: the frame pass's own for the sky's pixels; 0 the level's */
 	boolean exposure_known;
 
 	struct geometry bsp_geometry;
@@ -2991,6 +2993,39 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 
 /* ---------- private code: the atmosphere */
 
+/* one atmosphere setting (0xA4 bytes of the sky_atm_parameters' block) */
+H3_ALIGN static void atmosphere_setting_read(struct h3_cache *cache, unsigned long at, struct atmosphere *a)
+{
+	float pitch = h3_cache_readf(cache, at + 0x08) * 3.1415926535f / 180.0f;
+	float heading = h3_cache_readf(cache, at + 0x0C) * 3.1415926535f / 180.0f;
+	float intensity = h3_cache_readf(cache, at + 0x1C);
+	int k;
+
+	a->on = (h3_cache_read16(cache, at) & 1) != 0;
+	snprintf(a->name, sizeof(a->name), "%s", h3_cache_string(cache, h3_cache_read32(cache, at + 4)));
+	/* (heading from x toward y, pitch up: Last Resort's 175 and 40 are its
+	lightprobe's dominant light, measured) */
+	a->sun[0] = cosf(pitch) * cosf(heading);
+	a->sun[1] = cosf(pitch) * sinf(heading);
+	a->sun[2] = sinf(pitch);
+	for (k = 0; k < 3; k++)
+	{
+		a->sun_intensity[k] = h3_cache_readf(cache, at + 0x10 + 4 * k) * intensity;
+		a->rayleigh[k] = h3_cache_readf(cache, at + 0x44 + 4 * k);
+		a->mie[k] = h3_cache_readf(cache, at + 0x50 + 4 * k);
+		a->rayleigh_theta[k] = h3_cache_readf(cache, at + 0x5C + 4 * k);
+		a->mie_theta[k] = h3_cache_readf(cache, at + 0x68 + 4 * k);
+	}
+	a->sea_level = h3_cache_readf(cache, at + 0x20);
+	a->rayleigh_height = h3_cache_readf(cache, at + 0x24);
+	a->mie_height = h3_cache_readf(cache, at + 0x28);
+	a->g = h3_cache_readf(cache, at + 0x34);
+	a->distance_bias = h3_cache_readf(cache, at + 0x3C);
+	a->maximum_thickness = h3_cache_readf(cache, at + 0x40);
+	if (a->rayleigh_height <= 0.0f || a->mie_height <= 0.0f || getenv("HALO_H3_NO_ATMOSPHERE"))
+		a->on = FALSE;
+}
+
 /* the level's atmosphere settings (its sky_atm_parameters' block at 0x34):
 the level's the first, the sky's the first named for the sky dome
 ("skydome"), else the level's; off when the tag or its flag (enable
@@ -3014,39 +3049,90 @@ H3_ALIGN static void atmosphere_read(struct build *build)
 	for (i = 0; i < 2; i++)
 	{
 		struct atmosphere *a = i ? &build->atmosphere_sky : &build->atmosphere_level;
-		unsigned long at = settings + 0xA4 * (i && sky != NONE ? sky : 0);
-		float pitch = h3_cache_readf(cache, at + 0x08) * 3.1415926535f / 180.0f;
-		float heading = h3_cache_readf(cache, at + 0x0C) * 3.1415926535f / 180.0f;
-		float intensity = h3_cache_readf(cache, at + 0x1C);
-		int k;
 
-		a->on = (h3_cache_read16(cache, at) & 1) != 0;
-		snprintf(a->name, sizeof(a->name), "%s", h3_cache_string(cache, h3_cache_read32(cache, at + 4)));
-		/* (heading from x toward y, pitch up: Last Resort's 175 and 40 are its
-		lightprobe's dominant light, measured) */
-		a->sun[0] = cosf(pitch) * cosf(heading);
-		a->sun[1] = cosf(pitch) * sinf(heading);
-		a->sun[2] = sinf(pitch);
-		for (k = 0; k < 3; k++)
-		{
-			a->sun_intensity[k] = h3_cache_readf(cache, at + 0x10 + 4 * k) * intensity;
-			a->rayleigh[k] = h3_cache_readf(cache, at + 0x44 + 4 * k);
-			a->mie[k] = h3_cache_readf(cache, at + 0x50 + 4 * k);
-			a->rayleigh_theta[k] = h3_cache_readf(cache, at + 0x5C + 4 * k);
-			a->mie_theta[k] = h3_cache_readf(cache, at + 0x68 + 4 * k);
-		}
-		a->sea_level = h3_cache_readf(cache, at + 0x20);
-		a->rayleigh_height = h3_cache_readf(cache, at + 0x24);
-		a->mie_height = h3_cache_readf(cache, at + 0x28);
-		a->g = h3_cache_readf(cache, at + 0x34);
-		a->distance_bias = h3_cache_readf(cache, at + 0x3C);
-		a->maximum_thickness = h3_cache_readf(cache, at + 0x40);
-		if (a->rayleigh_height <= 0.0f || a->mie_height <= 0.0f || getenv("HALO_H3_NO_ATMOSPHERE"))
-			a->on = FALSE;
+		atmosphere_setting_read(cache, settings + 0xA4 * (i && sky != NONE ? sky : 0), a);
 		platform_log("h3 level: atmosphere (%s) %s: %s, sun %.2f %.2f %.2f x %.2f %.2f %.2f, rayleigh %.5f %.5f %.5f height %.0f, mie %.5f %.5f %.5f height %.1f, g %.2f",
 			i ? "sky" : "level", a->name, a->on ? "on" : "off", a->sun[0], a->sun[1], a->sun[2], a->sun_intensity[0], a->sun_intensity[1],
 			a->sun_intensity[2], a->rayleigh[0], a->rayleigh[1], a->rayleigh[2], a->rayleigh_height, a->mie[0], a->mie[1], a->mie[2],
 			a->mie_height, a->g);
+	}
+}
+
+H3_ALIGN static void frame_atmosphere_copy(struct atmosphere const *a, struct halo_h3_frame_atmosphere *o)
+{
+	int k;
+
+	o->on = a->on;
+	for (k = 0; k < 3; k++)
+	{
+		o->sun[k] = a->sun[k];
+		o->sun_intensity[k] = a->sun_intensity[k];
+		o->rayleigh[k] = a->rayleigh[k];
+		o->mie[k] = a->mie[k];
+		o->rayleigh_theta[k] = a->rayleigh_theta[k];
+		o->mie_theta[k] = a->mie_theta[k];
+	}
+	o->sea_level = a->sea_level;
+	o->rayleigh_height = a->rayleigh_height;
+	o->mie_height = a->mie_height;
+	o->g = a->g;
+	o->distance_bias = a->distance_bias;
+	o->maximum_thickness = a->maximum_thickness;
+}
+
+/* (h3/light-1) the frame pass's atmospheres: every setting of the level's
+sky_atm_parameters, and which each cluster is drawn through - the structure
+BSP's atmosphere palette (0x94: a name and the setting's index, 8 bytes
+each) by the cluster's atmosphere index (the cluster's byte 0x19; its sky
+index 0x18 and camera fx index 0x1A beside it, the kit's own tag's field
+names). A cluster with none, and a level with no palette (the multiplayer
+maps), take the first setting */
+H3_ALIGN static void frame_atmospheres_write(struct build *build, struct h3_frame_level *f)
+{
+	struct h3_cache *cache = build->cache;
+	long tag = h3_cache_find_tag(cache, 'skya', NULL), count = 0, palette_count = 0, cluster_count = 0, i, used[H3_FRAME_SETTINGS];
+	unsigned long settings = 0, palette = 0, clusters = 0;
+	struct h3_cache_tag t;
+
+	frame_atmosphere_copy(&build->atmosphere_level, &f->level);
+	frame_atmosphere_copy(&build->atmosphere_sky, &f->sky);
+	f->setting_count = 0;
+	memset(f->cluster_setting, 0xFF, sizeof(f->cluster_setting));
+	memset(used, 0, sizeof(used));
+	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || !h3_cache_block(cache, t.address + 0x34, 0xA4, &count, &settings) || count < 1)
+		return;
+	for (i = 0; i < count && i < H3_FRAME_SETTINGS; i++)
+	{
+		struct atmosphere a;
+
+		memset(&a, 0, sizeof(a));
+		atmosphere_setting_read(cache, settings + 0xA4 * i, &a);
+		frame_atmosphere_copy(&a, &f->settings[i]);
+		snprintf(f->setting_names[i], sizeof(f->setting_names[i]), "%s", a.name);
+	}
+	f->setting_count = (int)(count < H3_FRAME_SETTINGS ? count : H3_FRAME_SETTINGS);
+	if (!h3_cache_block(cache, build->sbsp + 0x94, 8, &palette_count, &palette))
+		palette_count = 0;
+	if (!h3_cache_block(cache, build->sbsp + H3_SBSP_CLUSTERS, H3_CLUSTER_SIZE, &cluster_count, &clusters))
+		cluster_count = 0;
+	for (i = 0; i < cluster_count && i < H3_FRAME_CLUSTERS; i++)
+	{
+		unsigned char const *c = h3_cache_at(cache, clusters + H3_CLUSTER_SIZE * i + 0x18, 4);
+		int index = c ? (signed char)c[1] : -1, setting = 0;
+
+		if (index >= 0 && index < palette_count)
+			setting = h3_cache_read16(cache, palette + 8 * index + 4);
+		if (setting < 0 || setting >= f->setting_count)
+			setting = 0;
+		f->cluster_setting[i] = (signed char)setting;
+		used[setting]++;
+	}
+	for (i = 0; i < f->setting_count; i++)
+	{
+		if (used[i])
+			platform_log("h3 level: atmosphere setting %ld %s: %ld clusters (sun x %.2f %.2f %.2f, mie %.5f height %.1f)", i, f->setting_names[i], used[i],
+				f->settings[i].sun_intensity[0], f->settings[i].sun_intensity[1], f->settings[i].sun_intensity[2], f->settings[i].mie[1],
+				f->settings[i].mie_height);
 	}
 }
 
@@ -3088,7 +3174,12 @@ H3_ALIGN static void atmosphere_scatter(struct atmosphere const *a, float const 
 		dp = expf(-view_height / a->mie_height) * dist;
 		dm = expf(-view_height / a->rayleigh_height) * dist;
 	}
-	hg = powf(1.0f + a->g * a->g - 2.0f * a->g * c, -1.5f);
+	/* (h3/light-1: Halo 3's constant here is its "Heyey-Greenstein constant
+	plus one", 1 + g, not the textbook's 1 + g squared - with it the far
+	haze of Guardian comes out the tag test's, 0.034 0.158 0.118 against
+	0.036 0.167 0.123 measured at 1.77 stops; with g squared it is 1.24 x
+	that. The old term with the frame pass off, the look before) */
+	hg = powf(1.0f + (h3_frame_enabled() ? a->g : a->g * a->g) - 2.0f * a->g * c, -1.5f);
 	for (k = 0; k < 3; k++)
 	{
 		float total = a->rayleigh[k] + a->mie[k];
@@ -3424,6 +3515,17 @@ H3_ALIGN static void vertex_light(float const *vertex_sh, float const *normal, f
 
 H3_ALIGN static float detail_multiplier_drawn(void);
 H3_ALIGN static float level_albedo(struct build *build);
+
+/* the exposure the sky's maps and colours are made at: the level's, or -
+with the frame pass, which shows the sky's pixels from their own exposure -
+half the camera fx's least (a sky texel holds no more than 1: the half
+leaves it a stop over white at the least exposure) */
+H3_ALIGN static float sky_exposure_of(struct build *build)
+{
+	if (build->sky_exposure > 0.0f)
+		return build->sky_exposure;
+	return build->exposure > 0.0f ? build->exposure : 1.0f;
+}
 H3_ALIGN static void bitmap_generated_write(struct build *build, struct bitmap *b);
 
 /* the light's incident direction at a surface as this engine's lightmap
@@ -3714,6 +3816,26 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 		{
 			qsort(light_stats, (size_t)stats_count, sizeof(float), float_compare);
 			exposure = exposure_auto(build, light_stats[stats_count / 2]);
+			/* (h3/light-1) with the frame pass (h3_frame.c) the exposure is the
+			frame's own, set there every frame; the bake's only places the
+			light in the texel's range - a texel holds up to 4 of light times
+			exposure (the doubling pass), in 8 bits of its square root: the
+			exposure that puts the level's brightest texels (their 99.5th
+			percentile) just under the top, so the sun-lit ones keep their
+			light when the frame is shown darker than the bake and the shade's
+			steps are the smallest they can be. HALO_H3_LIGHTMAP_SCALE still
+			fixes it */
+			if (h3_frame_enabled() && !build->exposure_set && build->exposure_known)
+			{
+				float bright = light_stats[(long)((double)stats_count * 0.995)];
+
+				exposure = env_float("HALO_H3_BAKE_HEADROOM", 3.6f) / (bright > 0.001f ? bright : 0.001f);
+				if (exposure < 0.25f)
+					exposure = 0.25f;
+				if (exposure > 64.0f)
+					exposure = 64.0f;
+				platform_log("h3 level: lighting: the bake's exposure %.2f (the brightest texels' light %.3f); the frame pass sets the frame's", exposure, bright);
+			}
 			build->exposure = exposure;
 			platform_log("h3 level: lighting: %ld lit texels, median light %.3f (p90 %.3f, p99 %.3f), albedo %.3f; exposure %.2f (stops %.2f..%.2f, target %.2f)%s%s",
 				stats_count, light_stats[stats_count / 2], light_stats[stats_count * 9 / 10], light_stats[stats_count * 99 / 100], level_albedo(build), exposure,
@@ -6429,7 +6551,7 @@ H3_ALIGN static void sky_atmosphere_color(struct build *build, float elevation, 
 	}
 	for (k = 0; k < 3; k++)
 	{
-		float v = sqrtf((float)(sum[k] / 16.0) * (build->exposure > 0.0f ? build->exposure : 1.0f));
+		float v = sqrtf((float)(sum[k] / 16.0) * sky_exposure_of(build));
 
 		c[k] = v > 1.0f ? 1.0f : v;
 	}
@@ -6592,7 +6714,7 @@ H3_ALIGN static void sky_haze_write(struct build *build)
 			for (k = 0; k < 3; k++)
 			{
 				extinction[k] = (float)(b->haze_sum[k] / b->haze_sum[6]);
-				inscatter[k] = (float)(b->haze_sum[3 + k] / b->haze_sum[6]) * (build->exposure > 0.0f ? build->exposure : 1.0f);
+				inscatter[k] = (float)(b->haze_sum[3 + k] / b->haze_sum[6]) * sky_exposure_of(build);
 			}
 		}
 		platform_log("h3 level: sky haze %s: extinction %.2f %.2f %.2f, inscatter %.2f %.2f %.2f (%.0f vertices%s)", b->path, extinction[0],
@@ -6620,7 +6742,7 @@ H3_ALIGN static void sky_haze_write(struct build *build)
 			/* (Halo 3's: (its albedo times its vertices' colour times the
 			extinction, plus the inscatter) times the exposure; an added cloud
 			takes no inscatter, its colour by its alpha; a mask's albedo white) */
-			float exposure = build->exposure > 0.0f ? build->exposure : 1.0f;
+			float exposure = sky_exposure_of(build);
 
 			for (j = 0; j < n; j++)
 			{
@@ -6969,7 +7091,7 @@ H3_ALIGN static boolean sky_dome_write(struct build *build, struct bitmap *b)
 	unsigned char *rgba = malloc(n * 4), *made = NULL;
 	float *image = build->sky_dome_image, *next = malloc(n * 4 * sizeof(float));
 	unsigned short format, mipmaps;
-	float scale = (build->exposure > 0.0f ? build->exposure : 1.0f) * env_float("HALO_H3_SKY_DOME_SCALE", 1.0f);
+	float scale = sky_exposure_of(build) * env_float("HALO_H3_SKY_DOME_SCALE", 1.0f);
 	long pass, x, y, drawn = 0;
 	boolean ok = FALSE;
 
@@ -10117,6 +10239,61 @@ H3_ALIGN static boolean level_gather(struct build *build)
 			platform_log("h3 level: camera fx %s: exposure stops %.2f..%.2f, target %.3f", h3_cache_tag_name(cache, chosen),
 				build->exposure_range[0], build->exposure_range[1], build->exposure_range[2]);
 		}
+		/* (h3/light-1) the whole camera fx for the frame pass (h3_frame.c). The
+		tag's layout from the kit's own tag (its field names): exposure 0x00
+		(flags, stops, maximum change, blend speed, minimum, maximum, the
+		auto-exposure screen brightness - log2 in the map -, delay),
+		sensitivity 0x20, anti-bloom 0x28, bloom point 0x30, inherent bloom
+		0x40, bloom intensity 0x50 (flags, value, maximum change, blend
+		speed each), the large / medium / small bloom colors 0x60 0x70 0x80
+		(flags, r g b). A value whose flags' bit 0 is set is globals\default's */
+		{
+			struct h3_frame_level *f = h3_frame_level();
+			struct h3_cache_tag own, standard;
+			boolean have_own = chosen != NONE && h3_cache_tag_get(cache, chosen, &own);
+			boolean have_standard = FALSE;
+			int c, k;
+
+			memset(f, 0, sizeof(*f));
+			for (n = 0; n < h3_cache_tag_count(cache); n++)
+			{
+				if (h3_cache_tag_get(cache, n, &standard) && standard.group_tag == 'cfxs' &&
+					!strcmp(h3_cache_tag_name(cache, n), "globals\\default"))
+				{
+					have_standard = TRUE;
+					break;
+				}
+			}
+			if (have_own && build->exposure_known)
+			{
+#define CFXS_AT(offset) ((h3_cache_read32(cache, own.address + (offset)) & 1) && have_standard ? standard.address + (offset) : own.address + (offset))
+				f->exposure_flags = (int)h3_cache_read32(cache, own.address);
+				f->exposure_stops = h3_cache_readf(cache, CFXS_AT(0x00) + 0x04);
+				f->exposure_maximum_change = h3_cache_readf(cache, CFXS_AT(0x00) + 0x08);
+				f->exposure_blend_speed = h3_cache_readf(cache, CFXS_AT(0x00) + 0x0C);
+				f->exposure_minimum = h3_cache_readf(cache, CFXS_AT(0x00) + 0x10);
+				f->exposure_maximum = h3_cache_readf(cache, CFXS_AT(0x00) + 0x14);
+				f->exposure_target = h3_cache_readf(cache, CFXS_AT(0x00) + 0x18);
+				f->exposure_delay = h3_cache_readf(cache, CFXS_AT(0x00) + 0x1C);
+				f->sensitivity = h3_cache_readf(cache, CFXS_AT(0x20) + 4);
+				f->anti_bloom = h3_cache_readf(cache, CFXS_AT(0x28) + 4);
+				f->bloom_point = h3_cache_readf(cache, CFXS_AT(0x30) + 4);
+				f->bloom_inherent = h3_cache_readf(cache, CFXS_AT(0x40) + 4);
+				f->bloom_intensity = h3_cache_readf(cache, CFXS_AT(0x50) + 4);
+				for (c = 0; c < 3; c++)
+					for (k = 0; k < 3; k++)
+						f->bloom_colors[c][k] = h3_cache_readf(cache, CFXS_AT(0x80 - 0x10 * c) + 4 + 4 * k);
+#undef CFXS_AT
+				f->valid = TRUE;
+				if (h3_frame_enabled())
+					build->sky_exposure = exp2f(f->exposure_minimum) * env_float("HALO_H3_SKY_BAKE", 0.5f);
+				platform_log("h3 level: camera fx: exposure flags %x, %.2f stops (%.2f..%.2f, change %.3f, blend %.3f, delay %.3f), sensitivity %.2f, anti-bloom %.2f; bloom point %.2f, inherent %.2f, intensity %.2f, small %.2f %.2f %.2f, medium %.2f %.2f %.2f, large %.2f %.2f %.2f",
+					f->exposure_flags, f->exposure_stops, f->exposure_minimum, f->exposure_maximum, f->exposure_maximum_change, f->exposure_blend_speed,
+					f->exposure_delay, f->sensitivity, f->anti_bloom, f->bloom_point, f->bloom_inherent, f->bloom_intensity,
+					f->bloom_colors[0][0], f->bloom_colors[0][1], f->bloom_colors[0][2], f->bloom_colors[1][0], f->bloom_colors[1][1], f->bloom_colors[1][2],
+					f->bloom_colors[2][0], f->bloom_colors[2][1], f->bloom_colors[2][2]);
+			}
+		}
 	}
 	for (i = 0; i < 5; i++)
 		build->lightprobe_ranges[i] = h3_cache_readf(cache, build->lbsp + 8 + 24 * i);
@@ -12538,6 +12715,15 @@ H3_ALIGN static boolean level_make(
 	HEAP_SAMPLE();
 	lightprobe_bake(build);
 	sky_haze_write(build);
+	/* (h3/light-1) the frame pass's: the atmospheres and the exposure the
+	light was made at */
+	{
+		struct h3_frame_level *f = h3_frame_level();
+
+		frame_atmospheres_write(build, f);
+		f->bake_exposure = build->exposure > 0.0f ? build->exposure : 1.0f;
+		f->sky_bake_exposure = sky_exposure_of(build);
+	}
 	free(build->sky_dome_image);
 	build->sky_dome_image = NULL;
 	for (i = 0; i < build->bitmap_count; i++)
@@ -13010,14 +13196,21 @@ H3_ALIGN static boolean level_make(
 					unsigned char *o = region_at(&tags, root);
 					int c;
 
-					for (c = 0; c < 3; c++)
-						writef(o + 0x58 + 4 * c, fog[c]);
-					writef(o + 0x6C, fog[3]);
-					writef(o + 0x70, fog[4]);
-					writef(o + 0x74, fog[5]);
+					/* (h3/light-1: the frame pass draws Halo 3's atmosphere a pixel,
+					h3_frame.c - then no fog of this engine's on the level, and a
+					sky with no model is the pass's inscatter) */
+					if (!h3_frame_atmosphere_enabled())
+					{
+						for (c = 0; c < 3; c++)
+							writef(o + 0x58 + 4 * c, fog[c]);
+						writef(o + 0x6C, fog[3]);
+						writef(o + 0x70, fog[4]);
+						writef(o + 0x74, fog[5]);
+					}
 					if (fog[3] >= 0.99f && atmosphere_sky_hidden(build))
 					{
 						sky_model = FALSE;
+						h3_frame_level()->sky_inscatter = TRUE;
 						platform_log("h3 level: the sky drawn as its atmosphere's haze alone (its model's colours under it): no sky model");
 					}
 				}

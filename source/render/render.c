@@ -964,8 +964,12 @@ static void render_window(
 		if (rasterizer_target == _render_target_primary)
 		{
 			extern void h2_bloom_render(void);
+			extern void h3_frame_render(void);
 
 			h2_bloom_render();
+			/* (h3/light-1) a Halo 3 level's frame pass: its atmosphere,
+			exposure, bloom and tone curve (h3_frame.c) */
+			h3_frame_render();
 		}
 #endif
 		RENDER_PHASE_BEGIN_ID(20, "interface");
