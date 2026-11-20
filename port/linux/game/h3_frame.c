@@ -195,7 +195,8 @@ void h3_frame_render(void)
 	{
 		frame_state.generation = halo_map_generation;
 		frame_state.started = TRUE;
-		frame_state.stops = bake_stops;
+		/* (the first frame's: the bake's, within the camera fx's range) */
+		frame_state.stops = bake_stops < least ? least : bake_stops > most ? most : bake_stops;
 		frame_state.last_time = frame_seconds();
 		frame_state.atmosphere_setting = -1;
 		frame_state.atmosphere_valid = FALSE;
