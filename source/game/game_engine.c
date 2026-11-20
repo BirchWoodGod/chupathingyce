@@ -7352,6 +7352,16 @@ boolean game_engine_vehicle_placement_allowed(
 
 		return h2_rules_vehicle_placement_allowed(placement);
 	}
+	/* port: a Halo 3 level (port/linux/game/h3_level.c: its scenario named
+	"h3\..."): every vehicle it places, as Halo 3's own game types do. The
+	Xbox Slayer's set is Warthogs alone, and its types are told by the kit's
+	three: Avalanche's Ghosts, Banshee, Scorpion and machine gun turrets were
+	never placed. HALO_H3_VEHICLES_BY_SET=1: the variant's set, as before */
+	if (global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h3\\", 3) && !getenv("HALO_H3_VEHICLES_BY_SET"))
+	{
+		return TRUE;
+	}
 #endif
 	side = global_variant.universal_variant.teams ? game_engine_nearest_team(&placement->position) : 0;
 	set = options->vehicle_set[side];

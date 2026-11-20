@@ -1056,6 +1056,25 @@ H2_ALIGN static struct h2w_graph *h3v_graph_make(struct build *build, struct h3_
 
 /* a Halo 3 vehicle of h2v_kinds' row kind (an H3 row) made; NULL if it
 cannot be. h3 (the caller's) keeps what the value table reads */
+/* a kind's vehi in the level made: the kind's own path, or - a level whose
+palette has only its snow one (Avalanche's warthog_snow, ghost_snow,
+mongoose_snow, scorpion_snow: the same vehicle in another variant's maps) -
+that one. Before, a snow vehicle was no kind: the kit's Halo CE stand-in
+stood there, or nothing (the Scorpion). HALO_H3_VEHICLE_SNOW=0: as before */
+static char h3v_kind_paths[24][128];
+
+H2_ALIGN static char const *h3v_kind_path(long kind)
+{
+	long slot = kind - H2V_H3_KIND_FIRST;
+	char const *base = h2v_kinds[kind].pieces[0].render_model;
+	char const *setting = getenv("HALO_H3_VEHICLE_SNOW");
+
+	if (slot < 0 || slot >= 24 || !h3w_level.on || h3w_level_names(base) || (setting && !atoi(setting)))
+		return base;
+	snprintf(h3v_kind_paths[slot], sizeof(h3v_kind_paths[slot]), "%s_snow", base);
+	return h3w_level_names(h3v_kind_paths[slot]) ? h3v_kind_paths[slot] : base;
+}
+
 H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct h3_cache *cache, long kind, struct h3v_vehicle *h3)
 {
 	struct h2v_kind const *k = &h2v_kinds[kind];
@@ -1080,10 +1099,10 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	v->h2_collision = v->h2_render_model = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	snprintf(h3->h3_name, sizeof(h3->h3_name), "%s", tag_short_name(k->pieces[0].render_model));
-	vehi = h3_cache_find_tag(cache, 'vehi', k->pieces[0].render_model);
+	vehi = h3_cache_find_tag(cache, 'vehi', h3v_kind_path(kind));
 	if (vehi == NONE || !h3_cache_tag_get(cache, vehi, &vt))
 	{
-		platform_log("h3 vehicles: %s: not in %s", k->pieces[0].render_model, h3_cache_name(cache));
+		platform_log("h3 vehicles: %s: not in %s", h3v_kind_path(kind), h3_cache_name(cache));
 		free(v);
 		return NULL;
 	}
@@ -1340,8 +1359,13 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 
 		/* (the vehicles the level places: a Halo 3 level's palette's,
 		else the Halo 2 level's netgame collections') */
+		if (getenv("HALO_H3_TURRETS") && !atoi(getenv("HALO_H3_TURRETS")) && (!strcmp(h2v_kinds[k].collection, "machinegun_turret") ||
+			!strcmp(h2v_kinds[k].collection, "plasma_cannon") || !strcmp(h2v_kinds[k].collection, "shade")))
+		{
+			continue;
+		}
 		if (!getenv("HALO_H2_ALL_VEHICLES") &&
-			(h3w_level.on ? !h3w_level_names(h2v_kinds[k].pieces[0].render_model) : !h2v_placed(build->cache, h2v_kinds[k].collection)))
+			(h3w_level.on ? !h3w_level_names(h3v_kind_path(k)) : !h2v_placed(build->cache, h2v_kinds[k].collection)))
 		{
 			continue;
 		}
@@ -1389,6 +1413,14 @@ long h3_vehicles_for(char const *h3_name)
 			continue;
 		if (!strcmp(h3_name, h2v_kinds[v->kind].pieces[0].render_model) || !strcmp(slash ? slash + 1 : h3_name, tag_short_name(h2v_kinds[v->kind].pieces[0].render_model)))
 			return v->tag;
+		/* (its snow variant's path: the same made vehicle - h3v_kind_path) */
+		{
+			size_t base = strlen(h2v_kinds[v->kind].pieces[0].render_model);
+			char const *setting = getenv("HALO_H3_VEHICLE_SNOW");
+
+			if ((!setting || atoi(setting)) && !strncmp(h3_name, h2v_kinds[v->kind].pieces[0].render_model, base) && !strcmp(h3_name + base, "_snow"))
+				return v->tag;
+		}
 	}
 	return NONE;
 }

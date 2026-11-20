@@ -40,6 +40,12 @@ struct h3_sandbox_palettes
 	long weapon_count;
 	char const *const *vehicles;
 	long vehicle_count;
+	/* (a mission's characters, h3_characters.c) the scenario's tag data's
+	address in the map (0: none - no characters made) and whether a point is
+	in the level made (its structure BSP; NULL: every point is) */
+	unsigned long scenario;
+	boolean (*in_level)(void *context, float const *point);
+	void *context;
 };
 
 /* the sandbox's bitmaps' pixels given to the level's file: their offset in it */
@@ -115,6 +121,13 @@ long h3_sandbox_weapon(
 long h3_sandbox_vehicle(
 	struct h3_sandbox const *sandbox,
 	char const *h3_path);
+
+/* (a mission's level whose BSP holds no player start) a place beside the
+first squad of the player's side in the level: position (3) and facing into
+start; FALSE if there is none */
+boolean h3_sandbox_friendly_start(
+	struct h3_sandbox const *sandbox,
+	float *start);
 
 /* whether the kit's frag and plasma grenades carry Halo 3's models and values */
 boolean h3_sandbox_grenades_made(

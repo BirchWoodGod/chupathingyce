@@ -334,6 +334,8 @@ Warthog's stand-in, the Hornet and the Chopper on the Ghost's) */
 static struct h2v_seat_name const h3v_mongoose_seats[] = { { "W-driver", "mongoose_d", NULL }, { "W-passenger", "mongoose_p", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h3v_hornet_seats[] = { { "G-driver", "hornet_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h3v_chopper_seats[] = { { "G-driver", "chopper_d", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h3v_turret_seats[] = { { "W-gunner", "turret_g", "turret g" }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h3v_shade_seats[] = { { "W-gunner", "shade_d", "shade d" }, { NULL, NULL, NULL } };
 
 /* the vehicles converted: the netgame collection's name, the kit's
 vehicle it is made from, its skeleton and Halo 2's names for it, its
@@ -564,6 +566,24 @@ static struct h2v_kind
 		"scorpion", "vehicles\\scorpion\\scorpion_mp", NULL, 0, NULL,
 		{ { "objects\\vehicles\\scorpion\\scorpion", { 0.0f, 0.0f, 0.0f } } },
 		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h2v_scorpion_seats, TRUE, NULL, TRUE,
+	},	/* (Halo 3's mounted turrets: vehicles of the turret physics type, one
+	gunner's seat, an integrated unit weapon - the machine gun turret and the
+	plasma cannon the multiplayer maps place, the Shade - on the stand-in
+	Warthog as Halo 2's mounted guns are; HALO_H3_TURRETS=0: not made) */
+	{
+		"machinegun_turret", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\weapons\\turret\\machinegun_turret\\machinegun_turret", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_turret_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"plasma_cannon", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\weapons\\turret\\plasma_cannon\\plasma_cannon", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_turret_seats, TRUE, NULL, TRUE,
+	},
+	{
+		"shade", "vehicles\\warthog\\warthog", NULL, 0, NULL,
+		{ { "objects\\vehicles\\shade\\shade", { 0.0f, 0.0f, 0.0f } } },
+		NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, h3v_shade_seats, TRUE, NULL, TRUE,
 	},
 };
 
@@ -3591,7 +3611,9 @@ plasma cannon): type 6, fixed, its gunner's seat alone */
 H2_ALIGN static boolean h2v_turret(struct h2v_vehicle const *v)
 {
 	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp") || !strcmp(v->name, "h_turret_mp") ||
-		!strcmp(v->name, "c_turret_ap") || !strcmp(v->name, "cov_guntower_turret");
+		!strcmp(v->name, "c_turret_ap") || !strcmp(v->name, "cov_guntower_turret") ||
+		/* (Halo 3's mounted turrets, h3_vehicles.c) */
+		(h2v_kinds[v->kind].h3 && (!strcmp(v->name, "machinegun_turret") || !strcmp(v->name, "plasma_cannon") || !strcmp(v->name, "shade")));
 }
 
 /* whether the vehicle has its own collision model and seat camera (its
@@ -4531,6 +4553,8 @@ static struct
 	{ "vehicle steering", ":vehicle:steering" },
 	{ "vehicle velocity", ":vehicle:velocity" },
 	{ "stand fixed aim-still", ":combat:fixed:aim_still_up" },
+	/* (Halo 3's mounted turrets' aim: "any:any:aim_still_up") */
+	{ "stand fixed aim-still", ":any:any:aim_still_up" },
 	{ "firing", ":fire_1" },
 	{ "firing", ":firing" },
 	{ "stand acc-front-back", ":combat:acc_front_back" },
@@ -4619,6 +4643,9 @@ H2_ALIGN static void h2v_graph_write_from(struct region *r, unsigned long instan
 		map[i] = NONE;
 		for (k = 0; k < (long)(sizeof(h2v_graph_names) / sizeof(h2v_graph_names[0])) && map[i] == NONE; k++)
 		{
+			/* (Halo 3's turrets' name: a Halo 3 kind's alone) */
+			if (!strcmp(h2v_graph_names[k].h2, ":any:any:aim_still_up") && !h2v_kinds[v->kind].h3)
+				continue;
 			if (!strcmp(name, h2v_graph_names[k].stand_in))
 				map[i] = h2v_graph_find(v->graph, h2v_graph_names[k].h2);
 		}
