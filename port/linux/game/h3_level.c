@@ -257,6 +257,7 @@ struct section
 struct shader
 {
 	long h3_tag;
+	short h3_water;              /* its Halo 3 water (h3_waters') + 1; 0 none */
 	long bitmap;                /* base map */
 	long detail;                /* primary detail map, or NONE */
 	long detail2;               /* secondary detail map, or NONE */
@@ -895,10 +896,15 @@ H3_ALIGN static void geometry_request(struct build *build, struct geometry *g, s
 
 		if (!mesh)
 			continue;
-		for (slot = 0; slot < 2; slot++)
+		for (slot = 0; slot < 8; slot++)
 		{
 			short vb = read16(mesh + 0x18 + 2 * slot);
 
+			/* (0 its vertices, 1 its lightmap coordinates; 6 and 7 its
+			water's: each triangle's vertices and the water vertices'
+			parameters) */
+			if (slot >= 2 && slot < 6)
+				continue;
 			if (vb >= 0 && vb < g->vertex_buffer_count && g->vertex_buffers[vb].declaration >= 0)
 				want_vertices[vb] = 1;
 		}
@@ -1023,6 +1029,13 @@ H3_ALIGN static void section_frame(struct section *s)
 	}
 
 }
+
+/* (the water's maps' coordinates' fit, below) */
+static double h3_water_fit[14];
+/* (and its vertices' lightmap coordinates, some of them: the lightmap's light on the water) */
+enum { H3_WATER_LIGHT_SAMPLES = 4096 };
+static float h3_water_light_at[H3_WATER_LIGHT_SAMPLES][2];
+static long h3_water_light_count;
 
 /* a geometry's mesh decoded (its positions and texture coordinates out of
 their compression, its strips as lists, its normals from its faces);
@@ -1164,6 +1177,47 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 			}
 		}
 		s->parts[i].count = used - start;
+	}
+	/* the level's water: each triangle corner's water values (the mesh's
+	eighth buffer: 24 bytes a corner of its index list - the scale of its
+	waves and the water's depth there, then its colour and shape maps'
+	coordinates -, zeros for a corner that is not water's; the buffer's own
+	stride says 36) - the coordinates' fit to the world's x y gathered
+	(h3_water_fit: water_shading.fx reads the maps at them) */
+	if (g == &build->bsp_geometry && ib->type == 3)
+	{
+		short wi = read16(mesh + 0x18 + 2 * 7);
+		struct vertex_buffer *w = wi >= 0 && wi < g->vertex_buffer_count ? &g->vertex_buffers[wi] : NULL;
+
+		if (w && w->data && w->declaration >= 0)
+		{
+			long records = (long)(w->size / 24), total = (long)(ib->size / 2), j;
+			unsigned short const *indices = (unsigned short const *)ib->data;
+
+			for (j = 0; j < records && j < total; j++)
+			{
+				unsigned char const *e = w->data + 24 * j;
+				double x, y, u, v;
+
+				if (!read32(e) || indices[j] >= s->vertex_count)
+					continue;
+				x = s->positions[3 * indices[j]];
+				y = s->positions[3 * indices[j] + 1];
+				u = readf(e + 12);
+				v = readf(e + 16);
+				h3_water_fit[0] += x * x; h3_water_fit[1] += x * y; h3_water_fit[2] += x;
+				h3_water_fit[3] += y * y; h3_water_fit[4] += y; h3_water_fit[5] += 1.0;
+				h3_water_fit[6] += u * x; h3_water_fit[7] += u * y; h3_water_fit[8] += u;
+				h3_water_fit[9] += v * x; h3_water_fit[10] += v * y; h3_water_fit[11] += v;
+				h3_water_fit[12] += u * u; h3_water_fit[13] += v * v;
+				if (s->lightmap_coordinates && h3_water_light_count < H3_WATER_LIGHT_SAMPLES)
+				{
+					h3_water_light_at[h3_water_light_count][0] = s->lightmap_coordinates[2 * indices[j]];
+					h3_water_light_at[h3_water_light_count][1] = s->lightmap_coordinates[2 * indices[j] + 1];
+					h3_water_light_count++;
+				}
+			}
+		}
 	}
 	s->part_count = part_count;
 	s->indices = list;
@@ -1876,9 +1930,11 @@ H3_ALIGN static long bitmap_generated(struct build *build, char const *path, sho
 	b->generated = TRUE;
 	b->page = NONE;
 	b->generated_kind = kind;
-	b->width = kind == 1 ? 64 : 4;
-	b->height = 64;
-	b->type = kind == 1 ? 2 : 0;
+	/* (kinds 3 and 4: Halo 3's water's wave slope sheet and environment cube,
+	their h3_tag the caller's) */
+	b->width = kind == 1 || kind == 4 ? 64 : kind == 3 ? 512 : 4;
+	b->height = kind == 3 ? 512 : 64;
+	b->type = kind == 1 || kind == 4 ? 2 : 0;
 	snprintf(b->path, sizeof(b->path), "%s", path);
 
 	return build->bitmap_count++;
@@ -1887,6 +1943,78 @@ H3_ALIGN static long bitmap_generated(struct build *build, char const *path, sho
 H3_ALIGN static long shader_texture(struct build *build, unsigned long postprocess, long template_tag, char const *name,
 	float scale[2]);
 H3_ALIGN static boolean bitmap_is_real(struct build *build, long tag);
+
+/* ---------- private code: Halo 3's water (h3_level_water) */
+
+enum { H3_MAXIMUM_WATERS = 8 };
+
+static struct h3_level_water h3_waters[H3_MAXIMUM_WATERS];
+static long h3_water_count;
+/* (the fit of the water vertices' colour map coordinates to their world x y:
+the sums of x x, x y, x, y y, y, 1, then u's and v's with x, y, 1, then u u
+and v v) */
+static double h3_water_fit[14];
+
+H3_ALIGN static boolean water_cube_readable(unsigned char const *image);
+H3_ALIGN static boolean bitmap_image_header(struct build *build, long tag, unsigned char image[0x30]);
+
+const struct h3_level_water *h3_level_water(long shader_tag_index)
+{
+	long i;
+
+	for (i = 0; i < h3_water_count; i++)
+	{
+		if (h3_waters[i].shader_tag == shader_tag_index)
+			return &h3_waters[i];
+	}
+	return NULL;
+}
+
+/* (the desktop's device sets it: a custom fragment program's textures past
+the device's four stages, d3d8_gl.c) */
+void (*halo_custom_fragment_extra)(int slot, int stage, int wrap) = NULL;
+
+const struct h3_level_water *h3_level_water_by_index(long index)
+{
+	return index >= 0 && index < h3_water_count && h3_waters[index].shader_tag != NONE ? &h3_waters[index] : NULL;
+}
+
+/* a bitmap's first image and its required page's bytes, read now (the
+caller's to free); NULL if they cannot be */
+H3_ALIGN static unsigned char *bitmap_bytes_now(struct build *build, long tag, unsigned char image[0x30], unsigned long *size)
+{
+	struct h3_cache *cache = build->cache;
+	struct h3_cache_tag t;
+	long count, resources_count;
+	unsigned long images, resources;
+	struct h3_resource r;
+	struct h3_page_request request;
+	char why[160];
+
+	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'bitm' ||
+		!h3_cache_block(cache, t.address + 0x60, 0x30, &count, &images) || count < 1 ||
+		!h3_cache_read(cache, images, 0x30, image) ||
+		!h3_cache_block(cache, t.address + 0x8C, 8, &resources_count, &resources) || resources_count < 1 ||
+		!h3_cache_resource_get(cache, (long)(h3_cache_read32(cache, resources) & 0xFFFF), &r))
+	{
+		return NULL;
+	}
+	memset(&request, 0, sizeof(request));
+	request.page = r.page[0];
+	request.offset = r.offset[0];
+	request.size = h3_resource_read32(&r, 0);
+	if (request.size > r.size[0])
+		request.size = r.size[0];
+	h3_resource_free(&r);
+	if (request.page == NONE || !request.size || request.size > (64UL << 20) ||
+		!h3_cache_pages_read(cache, &request, 1, why, sizeof(why), NULL) || !request.got)
+	{
+		free(request.out);
+		return NULL;
+	}
+	*size = request.size;
+	return request.out;
+}
 
 /* a terrain's composite base map: its blend map and overlay read and kept,
 its materials' textures (the overlay's detail maps, or their own base maps)
@@ -2155,6 +2283,217 @@ H3_ALIGN static long bitmap_product(struct build *build, int option, long base_t
 	return index;
 }
 
+/* a Halo 3 water shader's (shader_water) own values gathered for this
+engine's Halo 3 water pass (rasterizer_xbox_water.c, the desktop's): its
+options (the template's name: wave shape, water colour, reflection,
+refraction, bank alpha, appearance, global shape, foam), its parameters by
+name, its animated ones' periods (the postprocess's functions at 0x5C, 0x24
+each: the kind at 0 - 0 a value, 5 and 6 a transform's x and y translation -,
+the period in seconds at 0xC, the function's bytes at 0x10 - an identity
+from the value at 4 to the one at 8; the parameter each drives the last
+byte of its entry in the table at 0x50), its wave slope array as a sheet
+and its environment cube. The water's index + 1; 0 if it cannot be drawn so
+(no slope array or cube read: the level's water as before) */
+H3_ALIGN static short water_gather(struct build *build, struct shader *s, unsigned long postprocess, long template_tag)
+{
+	struct h3_cache *cache = build->cache;
+	struct h3_level_water *w;
+	struct h3_cache_tag template_info;
+	float v[4], unused[2];
+	long slope_tag, cube_tag, function_count = 0, route_count = 0, name_count = 0, i;
+	unsigned long functions = 0, routes = 0, names = 0;
+	char path[256];
+
+	if (h3_water_count >= H3_MAXIMUM_WATERS || env_float("HALO_H3_WATER", 1.0f) == 0.0f)
+		return 0;
+	w = &h3_waters[h3_water_count];
+	memset(w, 0, sizeof(*w));
+	w->shader_tag = w->foam_tag = w->shape_tag = NONE;
+	w->waveshape = template_option(build, template_tag, 0);
+	w->watercolor = template_option(build, template_tag, 1);
+	w->reflection = template_option(build, template_tag, 2);
+	w->refraction = template_option(build, template_tag, 3);
+	w->bankalpha = template_option(build, template_tag, 4);
+	w->global_shape = template_option(build, template_tag, 6);
+	w->foam = template_option(build, template_tag, 7);
+	slope_tag = shader_texture(build, postprocess, template_tag, "wave_slope_array", unused);
+	cube_tag = shader_texture(build, postprocess, template_tag, "environment_map", unused);
+	{
+		unsigned char image[0x30];
+
+		/* (the maps as this reads them: 16 slices of 128, two bytes a texel;
+		a cube of A8R8G8B8) */
+		if (slope_tag != NONE && (!bitmap_image_header(build, slope_tag, image) || read16(image + 4) != 128 || read16(image + 6) != 128 ||
+				image[8] != 16 || read16(image + 0xC) != 22))
+		{
+			slope_tag = NONE;
+		}
+		if (cube_tag != NONE && (!bitmap_image_header(build, cube_tag, image) || !water_cube_readable(image)))
+		{
+			platform_log("h3 level: water: environment map %s: %dx%d type %d format %d - not read here", h3_cache_tag_name(cache, cube_tag),
+				(int)read16(image + 4), (int)read16(image + 6), (int)read16(image + 0xA), (int)read16(image + 0xC));
+			cube_tag = NONE;
+		}
+	}
+	if (w->waveshape != 0 || slope_tag == NONE || w->reflection != 1 || cube_tag == NONE)
+	{
+		platform_log("h3 level: water: %s: not drawn as Halo 3's (wave shape %d, reflection %d, slope array %s, environment map %s)",
+			tag_short_name(h3_cache_tag_name(cache, template_tag)), w->waveshape, w->reflection, slope_tag == NONE ? "none" : "there",
+			cube_tag == NONE ? "none" : "there");
+		return 0;
+	}
+#define WATER_VALUE(name, field, fallback) field = shader_constant(build, postprocess, template_tag, name, v) ? v[0] : (fallback)
+#define WATER_XFORM(name, field) \
+	if (shader_constant(build, postprocess, template_tag, name, v)) memcpy(field, v, sizeof(v)); \
+	else field[0] = field[1] = 1.0f, field[2] = field[3] = 0.0f
+	WATER_XFORM("wave_displacement_array", w->wave_xform);
+	WATER_XFORM("wave_slope_array", w->slope_xform);
+	WATER_XFORM("foam_texture", w->foam_xform);
+	WATER_XFORM("foam_texture_detail", w->foam_detail_xform);
+	WATER_VALUE("slope_range_x", w->slope_range[0], 1.0f);
+	WATER_VALUE("slope_range_y", w->slope_range[1], 1.0f);
+	WATER_VALUE("detail_slope_scale_x", w->detail_slope_scale[0], 1.0f);
+	WATER_VALUE("detail_slope_scale_y", w->detail_slope_scale[1], 1.0f);
+	WATER_VALUE("detail_slope_scale_z", w->detail_slope_scale[2], 1.0f);
+	WATER_VALUE("detail_slope_steepness", w->detail_slope_steepness, 0.0f);
+	WATER_VALUE("wave_height", w->wave_height, 1.0f);
+	WATER_VALUE("wave_height_aux", w->wave_height_aux, 1.0f);
+	WATER_VALUE("wave_visual_damping_distance", w->wave_visual_damping_distance, 8.0f);
+	WATER_VALUE("minimal_wave_disturbance", w->minimal_wave_disturbance, 0.0f);
+	WATER_VALUE("watercolor_coefficient", w->watercolor_coefficient, 1.0f);
+	WATER_VALUE("water_murkiness", w->water_murkiness, 1.0f);
+	WATER_VALUE("fresnel_coefficient", w->fresnel_coefficient, 0.1f);
+	WATER_VALUE("reflection_coefficient", w->reflection_coefficient, 1.0f);
+	WATER_VALUE("sunspot_cut", w->sunspot_cut, 1.0f);
+	WATER_VALUE("shadow_intensity_mark", w->shadow_intensity_mark, 0.0f);
+	WATER_VALUE("refraction_texcoord_shift", w->refraction_texcoord_shift, 0.0f);
+	WATER_VALUE("refraction_extinct_distance", w->refraction_extinct_distance, 1000.0f);
+	WATER_VALUE("refraction_depth_dominant_ratio", w->refraction_depth_dominant_ratio, 1.0f);
+	WATER_VALUE("bankalpha_infuence_depth", w->bankalpha_infuence_depth, 0.0f);
+	WATER_VALUE("globalshape_infuence_depth", w->globalshape_infuence_depth, 0.0f);
+	WATER_VALUE("foam_height", w->foam_height, 0.0f);
+	WATER_VALUE("foam_pow", w->foam_pow, 1.0f);
+	if (shader_constant(build, postprocess, template_tag, "water_color_pure", v))
+		memcpy(w->water_color_pure, v, 12);
+	if (shader_constant(build, postprocess, template_tag, "water_diffuse", v))
+		memcpy(w->water_diffuse, v, 12);
+#undef WATER_VALUE
+#undef WATER_XFORM
+	/* the animated parameters */
+	if (h3_cache_tag_get(cache, template_tag, &template_info) &&
+		h3_cache_block(cache, template_info.address + 0x48, 4, &name_count, &names) &&
+		h3_cache_block(cache, postprocess + 0x5C, 0x24, &function_count, &functions) &&
+		h3_cache_block(cache, postprocess + 0x50, 4, &route_count, &routes))
+	{
+		for (i = 0; i < function_count; i++)
+		{
+			unsigned char e[0x24], d[0x20];
+			unsigned long size = 0, at = 0;
+			long kind, r, parameter = NONE;
+			float period, span, rate;
+			char const *name;
+
+			if (!h3_cache_read(cache, functions + 0x24 * i, sizeof(e), e) ||
+				!h3_cache_data(cache, functions + 0x24 * i + 0x10, &size, &at) || size < 0xC || !h3_cache_read(cache, at, 0xC, d))
+			{
+				continue;
+			}
+			for (r = 0; r < route_count && parameter == NONE; r++)
+			{
+				unsigned char route[4];
+
+				if (h3_cache_read(cache, routes + 4 * r, 4, route) && route[2] == i)
+					parameter = route[3];
+			}
+			kind = (long)read32(e);
+			period = readf(e + 0xC);
+			span = readf(d + 8) - readf(d + 4);
+			if (parameter == NONE || parameter >= name_count || d[0] != 0 || !(period > 0.0f) || span == 0.0f)
+				continue;
+			name = h3_cache_string(cache, h3_cache_read32(cache, names + 4 * parameter));
+			rate = span / period;
+			if (kind == 0 && !strcmp(name, "time_warp"))
+				w->time_warp_period = 1.0f / rate;
+			else if (kind == 0 && !strcmp(name, "time_warp_aux"))
+				w->time_warp_aux_period = 1.0f / rate;
+			else if ((kind == 5 || kind == 6) && !strcmp(name, "wave_slope_array"))
+				w->slope_scroll[kind - 5] = rate;
+			else if ((kind == 5 || kind == 6) && !strcmp(name, "foam_texture"))
+				w->foam_scroll[kind - 5] = rate;
+			else if ((kind == 5 || kind == 6) && !strcmp(name, "foam_texture_detail"))
+				w->foam_detail_scroll[kind - 5] = rate;
+			else
+				platform_log("h3 level: water: animated %s (kind %ld, %.2f s) not followed", name, kind, period);
+		}
+	}
+	/* its maps: the slope sheet and the environment cube made here, the foam
+	and shape maps as they are */
+	snprintf(path, sizeof(path), "h3\\bitmaps\\%s slope sheet", tag_short_name(h3_cache_tag_name(cache, slope_tag)));
+	i = bitmap_generated(build, path, 3);
+	if (i == NONE)
+		return 0;
+	build->bitmaps[i].h3_tag = slope_tag;
+	s->ripple = i;
+	w->slices = 16.0f;
+	snprintf(path, sizeof(path), "h3\\bitmaps\\%s water cube", tag_short_name(h3_cache_tag_name(cache, cube_tag)));
+	i = bitmap_generated(build, path, 4);
+	if (i == NONE)
+		return 0;
+	build->bitmaps[i].h3_tag = cube_tag;
+	s->reflection = i;
+	w->foam_tag = bitmap_for(build, shader_texture(build, postprocess, template_tag, "foam_texture", unused));
+	w->shape_tag = bitmap_for(build, shader_texture(build, postprocess, template_tag, "global_shape_texture", unused));
+	if (getenv("HALO_H3_WATER_DEBUG"))
+	{
+		unsigned char image[0x30];
+		unsigned long size = 0;
+		long shape = shader_texture(build, postprocess, template_tag, "global_shape_texture", unused);
+		unsigned char *bytes = bitmap_bytes_now(build, shape, image, &size);
+
+		if (bytes)
+		{
+			unsigned long sw = (unsigned short)read16(image + 4) / 2, sh = (unsigned short)read16(image + 6) / 2;
+			unsigned char *rgba = malloc(sw * sh * 4);
+
+			if (rgba && image_decode((unsigned short)read16(image + 0xC), sw, sh, bytes, size, rgba))
+			{
+				unsigned long gx, gy;
+
+				platform_log("h3 level: water: shape map %lux%lu (its second level), red x10 on a grid of 8 across, 16 down:", sw, sh);
+				for (gy = 0; gy < 16; gy++)
+				{
+					char line[128];
+					int at = 0;
+
+					for (gx = 0; gx < 8; gx++)
+					{
+						unsigned char const *c = rgba + 4 * ((gy * sh / 16 + sh / 32) * sw + gx * sw / 8 + sw / 16);
+
+						at += snprintf(line + at, sizeof(line) - at, "%d%d%d ", c[0] * 10 / 256, c[1] * 10 / 256, c[2] * 10 / 256);
+					}
+					platform_log("h3 level: water:   %s", line);
+				}
+				platform_log("h3 level: water: corners (0,0) %d %d %d, (1,0) %d %d %d, (0,1) %d %d %d, (1,1) %d %d %d", rgba[0], rgba[1], rgba[2],
+					rgba[4 * (sw - 1)], rgba[4 * (sw - 1) + 1], rgba[4 * (sw - 1) + 2], rgba[4 * (sh - 1) * sw], rgba[4 * (sh - 1) * sw + 1],
+					rgba[4 * (sh - 1) * sw + 2], rgba[4 * (sh * sw - 1)], rgba[4 * (sh * sw - 1) + 1], rgba[4 * (sh * sw - 1) + 2]);
+			}
+			free(rgba);
+			free(bytes);
+		}
+	}
+	/* (the foam's alpha is how much of it there is; the shape map's channels are its values) */
+	if (w->foam_tag != NONE)
+		build->bitmaps[w->foam_tag].needs_alpha = TRUE;
+	if (w->shape_tag != NONE)
+		build->bitmaps[w->shape_tag].needs_alpha = TRUE;
+	platform_log("h3 level: water: %s: options wave %d colour %d reflection %d refraction %d bank %d shape %d foam %d; time warp %.2f s (aux %.2f s), "
+		"slopes scroll %.3f %.3f, foam %.3f %.3f; murkiness %.2f, fresnel %.2f, reflection x%.0f (sun spot above %.3f), bank depth %.2f",
+		tag_short_name(h3_cache_tag_name(cache, template_tag)), w->waveshape, w->watercolor, w->reflection, w->refraction, w->bankalpha,
+		w->global_shape, w->foam, w->time_warp_period, w->time_warp_aux_period, w->slope_scroll[0], w->slope_scroll[1], w->foam_scroll[0],
+		w->foam_scroll[1], w->water_murkiness, w->fresnel_coefficient, w->reflection_coefficient, w->sunspot_cut, w->bankalpha_infuence_depth);
+	return (short)++h3_water_count;
+}
+
 /* a bitmap not one of Halo 3's stand-ins (default_*, color_* ...) */
 H3_ALIGN static boolean bitmap_is_real(struct build *build, long tag)
 {
@@ -2237,6 +2576,31 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	if (h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0)
 	{
 		template_tag = h3_cache_reference(cache, postprocess);
+		if (getenv("HALO_H3_SHADER_DEBUG") && strstr(h3_cache_tag_name(cache, tag), getenv("HALO_H3_SHADER_DEBUG")))
+		{
+			struct h3_cache_tag ti;
+			long nc = 0, cc = 0, tn = 0, tc = 0, q;
+			unsigned long names = 0, constants = 0, tnames = 0, textures = 0;
+
+			platform_log("h3 shader: %s template %s", h3_cache_tag_name(cache, tag), h3_cache_tag_name(cache, template_tag));
+			if (h3_cache_tag_get(cache, template_tag, &ti) && h3_cache_block(cache, ti.address + 0x48, 4, &nc, &names) &&
+				h3_cache_block(cache, postprocess + 0x1C, 0x10, &cc, &constants) &&
+				h3_cache_block(cache, ti.address + 0x6C, 4, &tn, &tnames) &&
+				h3_cache_block(cache, postprocess + 0x10, 0x1C, &tc, &textures))
+			{
+				for (q = 0; q < nc && q < cc; q++)
+					platform_log("h3 shader:   %s = %g %g %g %g", h3_cache_string(cache, h3_cache_read32(cache, names + 4 * q)),
+						h3_cache_readf(cache, constants + 0x10 * q), h3_cache_readf(cache, constants + 0x10 * q + 4),
+						h3_cache_readf(cache, constants + 0x10 * q + 8), h3_cache_readf(cache, constants + 0x10 * q + 12));
+				for (q = 0; q < tn && q < tc; q++)
+				{
+					unsigned char const *texture = h3_cache_at(cache, textures + 0x1C * q, 0x1C);
+
+					platform_log("h3 shader:   texture %s = %s", h3_cache_string(cache, h3_cache_read32(cache, tnames + 4 * q)),
+						texture ? h3_cache_tag_name(cache, h3_cache_tag_from_datum(cache, read32(texture + 0xC))) : "?");
+				}
+			}
+		}
 		blend_mode = (long)h3_cache_read32(cache, postprocess + 0x68);
 		if (t.group_tag == 'rmtr' && !getenv("HALO_H3_NO_TERRAIN"))
 		{
@@ -2318,6 +2682,25 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			if (base_tag == NONE)
 				base_tag = shader_texture(build, postprocess, template_tag, "foam_texture", base_scale);
 			s->water = TRUE;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (the desktop: Halo 3's own water pass - its colour texture the
+			base map, where it has one) */
+			{
+				long before_ripple = s->ripple, before_reflection = s->reflection;
+
+				s->h3_water = water_gather(build, s, postprocess, template_tag);
+				if (s->h3_water)
+				{
+					long colour = shader_texture(build, postprocess, template_tag, "watercolor_texture", base_scale);
+
+					if (colour != NONE)
+						base_tag = colour;
+					plain_water = FALSE;
+				}
+				else
+					s->ripple = before_ripple, s->reflection = before_reflection;
+			}
+#endif
 		}
 		else
 		{
@@ -4918,7 +5301,7 @@ ripple layers of the ripple map, the reflection cube, looking down the
 water's colour (water_color_pure, its fresnel coefficient 0.1: dim), along
 it the sky's */
 H3_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id)
+	unsigned long reflection_id, unsigned long base_id)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -4931,7 +5314,7 @@ H3_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	write16(region_at(r, root + 0x22), 0x13);
 	write16(region_at(r, root + 0x24), 7);
 	write16(region_at(r, root + 0x28), 1 << 2);
-	region_reference(r, root + 0x4C, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x4C, 'bitm', base_id);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
 	o = region_at(r, root);
@@ -6243,11 +6626,211 @@ H3_ALIGN static void bitmap_cube_write(struct build *build, struct bitmap *b)
 	free(linear);
 }
 
+/* Halo 3's water's wave slopes (wave_slope_array: 16 slices of 128, two
+signed bytes a texel holding 0 to 1 - restore_slope scales them to the
+shader's slope range) as a sheet of its slices, 4 across: A8R8G8B8, R the
+x slope and G the y, 0 to 254; its mips each cell's own (the cells are
+powers of two) */
+H3_ALIGN static void bitmap_slope_sheet_write(struct build *build, struct bitmap *b)
+{
+	enum { CELL = 128, ACROSS = 4, SIDE = CELL * ACROSS, LEVELS = 8 };
+	unsigned char image[0x30];
+	unsigned long size = 0, chain = 0, lw, at = 0, total = 0, x, y;
+	unsigned char *bytes = bitmap_bytes_now(build, b->h3_tag, image, &size);
+	unsigned char *sheet = malloc((unsigned long)SIDE * SIDE * 4), *made = NULL;
+	long slices = bytes ? image[8] : 0, levels = bytes ? 1 + image[0x14] : 0, k;
+	double sum = 0.0;
+	long least = 127, most = -128;
+
+	for (k = 0; k < levels; k++)
+		chain += (unsigned long)((CELL >> k) ? (CELL >> k) : 1) * ((CELL >> k) ? (CELL >> k) : 1) * 2;
+	for (lw = SIDE, k = 0; k < LEVELS; lw /= 2, k++)
+		total += lw * lw * 4;
+	made = malloc(total);
+	if (!bytes || !sheet || !made || read16(image + 4) != CELL || read16(image + 6) != CELL || slices != ACROSS * ACROSS ||
+		read16(image + 0xC) != 22 || size < (unsigned long)slices * chain)
+	{
+		platform_log("h3 level: water: the wave slope array %s is not 16 slices of 128 (V8U8): none made", b->path);
+		free(bytes);
+		free(sheet);
+		free(made);
+		return;
+	}
+	for (k = 0; k < slices; k++)
+	{
+		unsigned char const *slice = bytes + (unsigned long)k * chain;
+
+		for (y = 0; y < CELL; y++)
+		{
+			for (x = 0; x < CELL; x++)
+			{
+				signed char u = (signed char)slice[2 * (y * CELL + x)], v = (signed char)slice[2 * (y * CELL + x) + 1];
+				unsigned char *o = sheet + 4 * (((k / ACROSS) * CELL + y) * SIDE + (k % ACROSS) * CELL + x);
+
+				sum += u;
+				least = u < least ? u : least;
+				most = u > most ? u : most;
+				o[0] = 255;
+				o[1] = (unsigned char)((v < 0 ? 0 : v) * 2);
+				o[2] = (unsigned char)((u < 0 ? 0 : u) * 2);
+				o[3] = 255;
+			}
+		}
+	}
+	platform_log("h3 level: water: wave slopes %s: %ld slices, x slope bytes %ld..%ld mean %.1f", b->path, slices, least, most,
+		sum / ((double)slices * CELL * CELL));
+	for (lw = SIDE; at < total; lw /= 2)
+	{
+		for (y = 0; y < lw; y++)
+		{
+			for (x = 0; x < lw; x++)
+				memcpy(made + at + 4 * morton(x, y), sheet + 4 * (y * lw + x), 4);
+		}
+		at += lw * lw * 4;
+		for (y = 0; y < lw / 2; y++)
+		{
+			for (x = 0; x < lw / 2; x++)
+			{
+				int c;
+
+				for (c = 0; c < 4; c++)
+					sheet[4 * (y * (lw / 2) + x) + c] = (unsigned char)((sheet[4 * (2 * y * lw + 2 * x) + c] +
+						sheet[4 * (2 * y * lw + 2 * x + 1) + c] + sheet[4 * ((2 * y + 1) * lw + 2 * x) + c] +
+						sheet[4 * ((2 * y + 1) * lw + 2 * x + 1) + c] + 2) / 4);
+			}
+		}
+	}
+	b->format = 11;
+	b->mipmaps = LEVELS - 1;
+	b->width = b->height = SIDE;
+	b->swizzled = TRUE;
+	stream_pad(build->stream, 0x80);
+	b->file_offset = stream_offset(build->stream);
+	b->file_size = total;
+	stream_put(build->stream, made, total);
+	b->written = TRUE;
+	build->result->bitmap_bytes += total;
+	free(bytes);
+	free(sheet);
+	free(made);
+}
+
+/* whether a bitmap's first image is a cube this reads: a format decoded
+here (image_decode), a power of two a side, 16 to 256 */
+H3_ALIGN static boolean water_cube_readable(unsigned char const *image)
+{
+	unsigned long side = (unsigned short)read16(image + 4);
+
+	return read16(image + 0xA) == 2 && mip_bytes((unsigned short)read16(image + 0xC), 4, 4) != 0 &&
+		side == (unsigned short)read16(image + 6) && side >= 16 && side <= 256 && is_power_of_two(side);
+}
+
+/* a bitmap tag's first image (0x30 bytes); FALSE if there is none */
+H3_ALIGN static boolean bitmap_image_header(struct build *build, long tag, unsigned char image[0x30])
+{
+	struct h3_cache_tag t;
+	long count;
+	unsigned long images;
+
+	return tag != NONE && h3_cache_tag_get(build->cache, tag, &t) && t.group_tag == 'bitm' &&
+		h3_cache_block(build->cache, t.address + 0x60, 0x30, &count, &images) && count > 0 &&
+		h3_cache_read(build->cache, images, 0x30, image);
+}
+
+/* Halo 3's water's environment map (a cube, A8R8G8B8: its alpha the
+sun's spot, water_shading.fx's sunspot_cut) as this engine's cube: the six
+faces in D3D's order, as Halo 3 looks them up, each swizzled */
+H3_ALIGN static void bitmap_water_cube_write(struct build *build, struct bitmap *b)
+{
+	unsigned char image[0x30];
+	unsigned long size = 0, chain = 0, x, y;
+	unsigned char *bytes = bitmap_bytes_now(build, b->h3_tag, image, &size);
+	unsigned long FACE = bytes ? (unsigned short)read16(image + 4) : 0;
+	unsigned char *faces = FACE ? malloc(6UL * FACE * FACE * 4) : NULL;
+	long levels = bytes ? 1 + image[0x14] : 0, k;
+	int face;
+
+	unsigned short format = bytes ? (unsigned short)read16(image + 0xC) : 0;
+	unsigned char *rgba = FACE ? malloc(FACE * FACE * 4) : NULL;
+
+	for (k = 0; k < levels; k++)
+		chain += mip_bytes(format, FACE >> k, FACE >> k);
+	if (!bytes || !faces || !rgba || !water_cube_readable(image) || size < 6 * chain)
+	{
+		/* (checked when the water was gathered, water_cube_readable: a page
+		that cannot be read. A grey cube stands in) */
+		platform_log("h3 level: water: the environment map %s could not be read (%lu bytes of %lu)", b->path, size, 6 * chain);
+		free(bytes);
+		free(faces);
+		FACE = 4;
+		faces = malloc(6UL * FACE * FACE * 4);
+		if (!faces)
+			return;
+		memset(faces, 0x40, 6UL * FACE * FACE * 4);
+		bytes = NULL;
+	}
+	for (face = 0; bytes && face < 6; face++)
+	{
+		if (!image_decode(format, FACE, FACE, bytes + (unsigned long)face * chain, chain, rgba))
+			memset(rgba, 0x40, FACE * FACE * 4);
+		if (getenv("HALO_H3_WATER_DEBUG"))
+		{
+			unsigned long n, bins[6] = { 0, 0, 0, 0, 0, 0 }, sum[4] = { 0, 0, 0, 0 }, top[4] = { 0, 0, 0, 0 }, top_n = 0;
+
+			for (n = 0; n < FACE * FACE; n++)
+			{
+				unsigned char a = rgba[4 * n + 3];
+
+				bins[a < 2 ? 0 : a < 4 ? 1 : a < 8 ? 2 : a < 32 ? 3 : a < 128 ? 4 : 5]++;
+				sum[0] += rgba[4 * n], sum[1] += rgba[4 * n + 1], sum[2] += rgba[4 * n + 2], sum[3] += a;
+				if (n < FACE * 8)
+					top[0] += rgba[4 * n], top[1] += rgba[4 * n + 1], top[2] += rgba[4 * n + 2], top[3] += a, top_n++;
+			}
+			platform_log("h3 level: water: cube face %d: mean rgb %lu %lu %lu alpha %lu; first rows %lu %lu %lu alpha %lu; alpha <2 %lu, <4 %lu, <8 %lu, <32 %lu, <128 %lu, more %lu",
+				face, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, top[0] / top_n, top[1] / top_n, top[2] / top_n, top[3] / top_n,
+				bins[0], bins[1], bins[2], bins[3], bins[4], bins[5]);
+		}
+		for (y = 0; y < FACE; y++)
+		{
+			for (x = 0; x < FACE; x++)
+			{
+				unsigned char const *c = rgba + 4 * (y * FACE + x);
+				unsigned char *o = faces + 4UL * FACE * FACE * face + 4 * morton(x, y);
+
+				/* (B G R A) */
+				o[0] = c[2], o[1] = c[1], o[2] = c[0], o[3] = c[3];
+			}
+		}
+	}
+	free(rgba);
+	b->format = 11;
+	b->mipmaps = 0;
+	b->width = b->height = (unsigned short)FACE;
+	stream_pad(build->stream, 0x80);
+	b->file_offset = stream_offset(build->stream);
+	b->file_size = 6UL * FACE * FACE * 4;
+	stream_put(build->stream, faces, b->file_size);
+	b->written = TRUE;
+	build->result->bitmap_bytes += b->file_size;
+	free(bytes);
+	free(faces);
+}
+
 H3_ALIGN static void bitmap_generated_write(struct build *build, struct bitmap *b)
 {
 	if (b->generated_kind == 1)
 	{
 		bitmap_cube_write(build, b);
+		return;
+	}
+	if (b->generated_kind == 3)
+	{
+		bitmap_slope_sheet_write(build, b);
+		return;
+	}
+	if (b->generated_kind == 4)
+	{
+		bitmap_water_cube_write(build, b);
 		return;
 	}
 
@@ -10688,7 +11271,57 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 	long i;
 
 	if (!ng->multiplayer)
-		return;
+	{
+		/* a campaign level's weapons and equipment: scenario placements of
+		their own kind (0x270, 0x5C each, palette 0x27C; 0x258, 0x28 each,
+		palette 0x264), there when the level starts */
+		int kind;
+
+		for (kind = 0; kind < 2 && !tags->b.failed; kind++)
+		{
+			unsigned long group = kind ? 'eqip' : 'weap', size = kind ? 0x28 : 0x5C;
+			long slot[NETGAME_MAXIMUM_KEYS], slots = 0, placed = 0, done = 0;
+			unsigned long out;
+
+			for (i = 0; i < ng->key_count; i++)
+				slot[i] = NONE;
+			for (i = 0; i < ng->item_count; i++)
+			{
+				long key = ng->items[i].key;
+
+				if (ng->keys[key].group != group)
+					continue;
+				if (slot[key] == NONE)
+					slot[key] = slots++;
+				placed++;
+			}
+			if (!placed)
+				continue;
+			palette = region_block(tags, scenario_root + (kind ? 0x264 : 0x27C), slots, 48);
+			for (i = 0; i < ng->key_count && !tags->b.failed; i++)
+			{
+				if (slot[i] != NONE)
+					region_reference(tags, palette + 48 * slot[i], group, netgame_key_id(tags, ng, i, instances, sandbox_first));
+			}
+			out = region_block(tags, scenario_root + (kind ? 0x258 : 0x270), placed, size);
+			for (i = 0; i < ng->item_count && !tags->b.failed; i++)
+			{
+				unsigned char *o;
+
+				if (ng->keys[ng->items[i].key].group != group)
+					continue;
+				o = region_at(tags, out + size * done++);
+				write16(o, (short)slot[ng->items[i].key]);
+				write16(o + 2, -1);
+				write16(o + 6, -1);
+				memcpy(o + 8, ng->items[i].position, 12);
+				writef(o + 0x14, ng->items[i].yaw);
+				o[0x24] = 0xFF;
+			}
+		}
+	}
+	else
+	{
 	write16(region_at(tags, scenario_root + 0x3C), 1);
 	starts = region_block(tags, scenario_root + 0x354, ng->start_count, 52);
 	for (i = 0; i < ng->start_count && !tags->b.failed; i++)
@@ -10726,6 +11359,7 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 					region_reference(tags, starting + 0x3C + 16 * n++, 'itmc', tag_id(itmc_first + ng->itmc[ng->start_key[k]]));
 			}
 		}
+	}
 	}
 	palette = region_block(tags, scenario_root + 0x24C, ng->vehicle_kinds, 48);
 	for (i = 0; i < ng->key_count && !tags->b.failed; i++)
@@ -11031,6 +11665,9 @@ H3_ALIGN static boolean level_make(
 	tags.link = (unsigned long)tags_base;
 	build->result = result;
 	build->lightprobe.atlas = NONE;
+	h3_water_count = 0;
+	memset(h3_water_fit, 0, sizeof(h3_water_fit));
+	h3_water_light_count = 0;
 	build->cache = h3_cache_open(maps_directory, name, why, sizeof(why));
 	if (!build->cache)
 	{
@@ -11048,14 +11685,152 @@ H3_ALIGN static boolean level_make(
 			build_fail(build, "it has no structure BSP, lightmap or scenario");
 			goto done;
 		}
+		h3_cache_tag_get(build->cache, scenario, &t);
+		build->scenario = t.address;
+		/* a campaign level's structure BSP: the one the Chief's first
+		starting location is in (a cluster of its holds it; the smallest
+		such cluster's), with the lightmap BSP of its place in the map's order - the
+		map's first when none holds it, as a multiplayer level's one is.
+		HALO_H3_BSP=n: the map's nth */
+		{
+			long start_count = 0, i, n = 0, best = NONE, wanted = getenv("HALO_H3_BSP") ? atol(getenv("HALO_H3_BSP")) : NONE;
+			unsigned long starts = 0;
+			float p[3], best_volume = 0.0f;
+			boolean have = FALSE;
+
+			if (h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &starts))
+			{
+				for (i = 0; i < start_count && !have; i++)
+				{
+					unsigned char e[0x18];
+
+					if (h3_cache_read(build->cache, starts + 0x18 * i, sizeof(e), e) && read16(e + 0x16) == 0)
+					{
+						memcpy(p, e, 12);
+						have = TRUE;
+					}
+				}
+			}
+			for (i = 0; (have || wanted != NONE) && i < h3_cache_tag_count(build->cache); i++)
+			{
+				struct h3_cache_tag s;
+				unsigned char const *b;
+
+				if (!h3_cache_tag_get(build->cache, i, &s) || s.group_tag != 'sbsp')
+					continue;
+				b = h3_cache_at(build->cache, s.address + H3_SBSP_WORLD_BOUNDS, 24);
+				if (n == wanted)
+				{
+					best = n;
+					sbsp = i;
+					break;
+				}
+				if (b && wanted == NONE && p[0] >= readf(b) && p[0] <= readf(b + 4) && p[1] >= readf(b + 8) && p[1] <= readf(b + 12) &&
+					p[2] >= readf(b + 16) && p[2] <= readf(b + 20))
+				{
+					/* (its clusters' bounds: the smallest cluster that holds the
+					start, of any BSP - a BSP's world bounds hold much that is
+					another's: The Covenant's and Floodgate's first, whose
+					clusters do not reach it, the first whose bounds hold it
+					when no cluster does) */
+					long cluster_count = 0, c;
+					unsigned long clusters = 0;
+					float volume = 3.0e38f;
+
+					if (h3_cache_block(build->cache, s.address + H3_SBSP_CLUSTERS, H3_CLUSTER_SIZE, &cluster_count, &clusters))
+					{
+						for (c = 0; c < cluster_count; c++)
+						{
+							unsigned char const *q = h3_cache_at(build->cache, clusters + H3_CLUSTER_SIZE * c, 24);
+
+							if (q && p[0] >= readf(q) && p[0] <= readf(q + 4) && p[1] >= readf(q + 8) && p[1] <= readf(q + 12) &&
+								p[2] >= readf(q + 16) && p[2] <= readf(q + 20))
+							{
+								float v = (readf(q + 4) - readf(q)) * (readf(q + 12) - readf(q + 8)) * (readf(q + 20) - readf(q + 16));
+
+								if (v < volume)
+									volume = v;
+							}
+						}
+					}
+					if (best == NONE || volume < best_volume)
+					{
+						best = n;
+						best_volume = volume;
+						sbsp = i;
+					}
+				}
+				n++;
+			}
+			if (best > 0)
+			{
+				for (i = n = 0; i < h3_cache_tag_count(build->cache); i++)
+				{
+					struct h3_cache_tag s;
+
+					if (!h3_cache_tag_get(build->cache, i, &s) || s.group_tag != 'Lbsp')
+						continue;
+					if (n++ == best)
+					{
+						lbsp = i;
+						break;
+					}
+				}
+				platform_log("h3 level: structure BSP %ld (%s; lightmap %s): the player's start %.1f %.1f %.1f is in it", best,
+					h3_cache_tag_name(build->cache, sbsp), h3_cache_tag_name(build->cache, lbsp), p[0], p[1], p[2]);
+			}
+		}
 		h3_cache_tag_get(build->cache, sbsp, &t);
 		build->sbsp = t.address;
 		h3_cache_tag_get(build->cache, lbsp, &t);
 		build->lbsp = t.address;
-		h3_cache_tag_get(build->cache, scenario, &t);
-		build->scenario = t.address;
 	}
 
+	/* (HALO_H3_REF_DEBUG=text: the tags whose names hold it, and the tags that refer to each) */
+	if (getenv("HALO_H3_REF_DEBUG"))
+	{
+		struct h3_cache *cache = build->cache;
+		long n = h3_cache_tag_count(cache), i, j, k;
+
+		for (i = 0; i < n; i++)
+		{
+			struct h3_cache_tag ti;
+
+			if (!h3_cache_tag_get(cache, i, &ti) || !strstr(h3_cache_tag_name(cache, i), getenv("HALO_H3_REF_DEBUG")))
+				continue;
+			platform_log("h3 refs: %c%c%c%c %s (tag %ld)", (char)(ti.group_tag >> 24), (char)(ti.group_tag >> 16), (char)(ti.group_tag >> 8),
+				(char)ti.group_tag, h3_cache_tag_name(cache, i), i);
+			for (j = 0; j < n; j++)
+			{
+				struct h3_cache_tag tj, tk;
+				unsigned long end = 0xFFFFFFFFUL, at;
+
+				if (j == i || !h3_cache_tag_get(cache, j, &tj) || !tj.address)
+					continue;
+				for (k = 0; k < n; k++)
+				{
+					if (h3_cache_tag_get(cache, k, &tk) && tk.address > tj.address && tk.address < end)
+						end = tk.address;
+				}
+				if (end == 0xFFFFFFFFUL || end - tj.address > 0x40000)
+					end = tj.address + 0x40000;
+				for (at = tj.address; at + 16 <= end; at += 4)
+				{
+					unsigned char const *e = h3_cache_at(cache, at, 16);
+
+					if (!e)
+						break;
+					if (read32(e) == ti.group_tag && !read32(e + 4) && !read32(e + 8) && (read32(e + 12) & 0xFFFF) == (unsigned long)i &&
+						read32(e + 12) != 0xFFFFFFFFUL)
+					{
+						platform_log("h3 refs:   from %c%c%c%c %s +0x%lX", (char)(tj.group_tag >> 24), (char)(tj.group_tag >> 16),
+							(char)(tj.group_tag >> 8), (char)tj.group_tag, h3_cache_tag_name(cache, j), at - tj.address);
+						break;
+					}
+				}
+			}
+		}
+	}
 	/* the player's things */
 	kit = kit_load(build, &kit_info, &kit_file);
 	if (!kit)
@@ -11414,37 +12189,134 @@ H3_ALIGN static boolean level_make(
 
 				region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
 			}
-			/* (Halo 3's player starting locations: 0x18 each, position and facing) */
+			/* Halo 3's player starting locations (0x24C; 0x18 each: position,
+			facing, pitch, and at 0x16 the campaign player it is for - 0 the
+			Chief, the rest the cooperative players'): a campaign level's are
+			the Chief's (all of them if none says so); a multiplayer level's
+			are its spawn markers (netgame_write) */
 			h3_cache_block(build->cache, build->scenario + H3_SCNR_PLAYER_STARTS, 0x18, &start_count, &h3_starts);
 			if (start_count > 64)
 				start_count = 64;
-			starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
-			for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
 			{
-				unsigned char *o = region_at(&tags, starts + 52 * count);
+				unsigned char h[64][0x18];
+				long kept = 0, chiefs = 0;
 
-				if (start_count)
-					h3_cache_read(build->cache, h3_starts + 0x18 * count, 16, o);
-				else
-					writef(o + 8, 1.0f);
+				for (count = 0; count < start_count; count++)
+				{
+					if (h3_cache_read(build->cache, h3_starts + 0x18 * count, 0x18, h[kept]))
+					{
+						if (read16(h[kept] + 0x16) == 0)
+							chiefs++;
+						kept++;
+					}
+				}
+				if (chiefs && !getenv("HALO_H3_ALL_STARTS"))
+				{
+					long n = 0;
+
+					for (count = 0; count < kept; count++)
+					{
+						if (read16(h[count] + 0x16) == 0)
+							memmove(h[n++], h[count], 0x18);
+					}
+					kept = n;
+				}
+				start_count = kept;
+				starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
+				for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
+				{
+					unsigned char *o = region_at(&tags, starts + 52 * count);
+
+					if (start_count)
+					{
+						memcpy(o, h[count], 16);
+						if (!ng->multiplayer)
+							platform_log("h3 level: player start %ld at %.2f %.2f %.2f facing %.1f", count, readf(o), readf(o + 4),
+								readf(o + 8), readf(o + 12) * 57.29578f);
+					}
+					else
+						writef(o + 8, 1.0f);
+				}
 			}
-			profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
-			if (!tags.b.failed)
+			/* a campaign level's starting profiles: Halo 3's (0x240, 0x58
+			each, this engine's own layout through the grenades: name,
+			starting health and shield damage at 0x20, primary weapon at 0x28
+			and its rounds loaded and total at 0x38, the secondary's at 0x3C
+			and 0x4C, frag and plasma grenades at 0x50), in its order - the
+			player spawns with the first. Their weapons are the sandbox's
+			Halo 3 ones (the kit's stand-in where one is not made) */
 			{
-				unsigned char *o = region_at(&tags, profiles);
+				long profile_count = 0, done = 0;
+				unsigned long h3_profiles = 0;
 
-				memcpy(o, "h3_start", 9);
-				writef(o + 0x20, 1.0f);
-				writef(o + 0x24, 1.0f);
-				region_reference(&tags, profiles + 0x28, 'weap', ar != NONE ? read32(region_at(&tags, instances + 32 * ar + 12)) : 0xFFFFFFFFUL);
-				o = region_at(&tags, profiles);
-				write16(o + 0x38, 60);
-				write16(o + 0x3A, 240);
-				region_reference(&tags, profiles + 0x3C, 'weap', pistol != NONE ? read32(region_at(&tags, instances + 32 * pistol + 12)) : 0xFFFFFFFFUL);
-				o = region_at(&tags, profiles);
-				write16(o + 0x4C, 12);
-				write16(o + 0x4E, 48);
-				o[0x50] = 2;
+				if (!ng->multiplayer && !getenv("HALO_H3_NO_PROFILES"))
+					h3_cache_block(build->cache, build->scenario + 0x240, 0x58, &profile_count, &h3_profiles);
+				if (profile_count > 32)
+					profile_count = 32;
+				profiles = region_block(&tags, scenario_root + 0x348, profile_count > 0 ? profile_count : 1, 104);
+				for (count = 0; count < profile_count && !tags.b.failed; count++)
+				{
+					unsigned char h[0x58];
+					unsigned long weapon[2];
+					int k;
+
+					if (!h3_cache_read(build->cache, h3_profiles + 0x58 * count, sizeof(h), h))
+						break;
+					for (k = 0; k < 2; k++)
+					{
+						char const *path = h3_cache_tag_name(build->cache, h3_cache_reference(build->cache,
+							h3_profiles + 0x58 * count + (k ? 0x3C : 0x28)));
+						long made = path ? h3_sandbox_weapon(sandbox, path) : NONE;
+						long stand_in = path ? h3_stand_in(path) : NONE;
+						unsigned long field = profiles + 104 * count + (k ? 0x3C : 0x28);
+						short loaded = (short)read16(h + (k ? 0x4C : 0x38)), total = (short)read16(h + (k ? 0x4E : 0x3A));
+
+						weapon[k] = 0xFFFFFFFFUL;
+						if (made != NONE)
+							weapon[k] = tag_id(sandbox_first + made);
+						else if (stand_in != NONE && h3_stand_ins[stand_in].group == 'weap' && ng->kit[stand_in] != NONE)
+							weapon[k] = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * ng->kit[stand_in] + 12));
+						region_reference(&tags, field, 'weap', weapon[k]);
+						/* (Halo 3's rounds total counts the loaded ones too, as
+						Halo 2's does; this engine's profile's is the rest) */
+						write16(region_at(&tags, field + 0x10), weapon[k] != 0xFFFFFFFFUL ? loaded : 0);
+						write16(region_at(&tags, field + 0x12), weapon[k] != 0xFFFFFFFFUL && total > loaded ? total - loaded : 0);
+						if (count == 0)
+							platform_log("h3 level: starting profile '%.31s' weapon %d: %s (%s), %d loaded of %d", (char const *)h, k,
+								path ? path : "none", made != NONE ? "Halo 3's" : weapon[k] != 0xFFFFFFFFUL ? "the kit's STAND-IN" : "none",
+								loaded, total);
+					}
+					{
+						unsigned char *o = region_at(&tags, profiles + 104 * count);
+
+						memcpy(o, h, 31);
+						o[31] = 0;
+						/* (this engine's modifiers are added to a unit's emptied
+						vitality: full less Halo 3's damage) */
+						writef(o + 0x20, 1.0f - readf(h + 0x20));
+						writef(o + 0x24, 1.0f - readf(h + 0x24));
+						o[0x50] = h[0x50];
+						o[0x51] = h[0x51];
+					}
+					done++;
+				}
+				if (!tags.b.failed && !done)
+				{
+					unsigned char *o = region_at(&tags, profiles);
+
+					memcpy(o, "h3_start", 9);
+					writef(o + 0x20, 1.0f);
+					writef(o + 0x24, 1.0f);
+					region_reference(&tags, profiles + 0x28, 'weap', ar != NONE ? read32(region_at(&tags, instances + 32 * ar + 12)) : 0xFFFFFFFFUL);
+					o = region_at(&tags, profiles);
+					write16(o + 0x38, 60);
+					write16(o + 0x3A, 240);
+					region_reference(&tags, profiles + 0x3C, 'weap', pistol != NONE ? read32(region_at(&tags, instances + 32 * pistol + 12)) : 0xFFFFFFFFUL);
+					o = region_at(&tags, profiles);
+					write16(o + 0x4C, 12);
+					write16(o + 0x4E, 48);
+					o[0x50] = 2;
+				}
 			}
 		}
 
@@ -11678,7 +12550,74 @@ H3_ALIGN static boolean level_make(
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
 			if (s->group == 'swat')
 			{
-				water_shader_write(&tags, root, tag_id(bitmap_first + s->ripple), tag_id(bitmap_first + s->reflection));
+				water_shader_write(&tags, root, tag_id(bitmap_first + s->ripple), tag_id(bitmap_first + s->reflection),
+					s->h3_water && s->bitmap != NONE ? tag_id(bitmap_first + s->bitmap) : 0xFFFFFFFFUL);
+				/* (Halo 3's water: its tags' places, the level's exposure and
+				its maps' coordinates' fit - least squares of the water
+				vertices' own, used when it holds to a hundredth of the map) */
+				if (s->h3_water)
+				{
+					struct h3_level_water *w = &h3_waters[s->h3_water - 1];
+					double const *f = h3_water_fit;
+					double det = f[0] * (f[3] * f[5] - f[4] * f[4]) - f[1] * (f[1] * f[5] - f[4] * f[2]) + f[2] * (f[1] * f[4] - f[3] * f[2]);
+					int k;
+
+					w->shader_tag = shader_first + i;
+					w->foam_tag = w->foam_tag != NONE ? (long)tag_id(bitmap_first + w->foam_tag) : NONE;
+					w->shape_tag = w->shape_tag != NONE ? (long)tag_id(bitmap_first + w->shape_tag) : NONE;
+					/* (this engine's water's flags: Halo 3's pass, bit 9; which water, bits 12 to 14) */
+					write16(region_at(&tags, root + 0x28), (1 << 2) | (1 << 9) | ((s->h3_water - 1) << 12));
+					w->exposure = build->exposure > 0.0f ? build->exposure : 1.0f;
+					/* (the lightmap's light on the water: water_shading.fx reads
+					the lightprobe's first coefficient at each pixel, saturated;
+					here its mean over the water's vertices) */
+					{
+						double sum[3] = { 0.0, 0.0, 0.0 };
+						long n, got = 0;
+
+						for (n = 0; n < h3_water_light_count; n++)
+						{
+							float sh[4][3], intensity[3];
+
+							if (lightprobe_sample(build, h3_water_light_at[n][0], h3_water_light_at[n][1], sh, intensity))
+							{
+								for (k = 0; k < 3; k++)
+									sum[k] += sh[0][k] < 0.0f ? 0.0f : sh[0][k] > 1.0f ? 1.0f : sh[0][k];
+								got++;
+							}
+						}
+						for (k = 0; k < 3; k++)
+							w->light[k] = got ? (float)(sum[k] / got) : 1.0f;
+						platform_log("h3 level: water: the lightmap's light on it %.3f %.3f %.3f (%ld vertices); shadow mark %.2f", w->light[0],
+							w->light[1], w->light[2], got, w->shadow_intensity_mark);
+					}
+					w->base_map_fitted = FALSE;
+					if (f[5] >= 9.0 && fabs(det) > 1e-9)
+					{
+						double error = 0.0;
+
+						for (k = 0; k < 2; k++)
+						{
+							double const *r = f + 6 + 3 * k;
+							double a = (r[0] * (f[3] * f[5] - f[4] * f[4]) - f[1] * (r[1] * f[5] - f[4] * r[2]) + f[2] * (r[1] * f[4] - f[3] * r[2])) / det;
+							double b = (f[0] * (r[1] * f[5] - r[2] * f[4]) - r[0] * (f[1] * f[5] - f[4] * f[2]) + f[2] * (f[1] * r[2] - r[1] * f[2])) / det;
+							double c = (f[0] * (f[3] * r[2] - f[4] * r[1]) - f[1] * (f[1] * r[2] - f[2] * r[1]) + r[0] * (f[1] * f[4] - f[3] * f[2])) / det;
+
+							w->base_map[3 * k] = (float)a;
+							w->base_map[3 * k + 1] = (float)b;
+							w->base_map[3 * k + 2] = (float)c;
+							/* (the squared error summed: uu - a ux - b uy - c u) */
+							error += f[12 + k] - a * r[0] - b * r[1] - c * r[2];
+						}
+						error = sqrt(fabs(error) / (2.0 * f[5]));
+						w->base_map_fitted = error < 0.01;
+						platform_log("h3 level: water: its maps' coordinates u = %.5f x + %.5f y + %.4f, v = %.5f x + %.5f y + %.4f (%.0f water corners, error %.4f: %s)",
+							w->base_map[0], w->base_map[1], w->base_map[2], w->base_map[3], w->base_map[4], w->base_map[5], f[5], error,
+							w->base_map_fitted ? "used" : "not used - the colour texture's and the shape map's middle read");
+					}
+					else
+						platform_log("h3 level: water: no water corners to fit its maps' coordinates (%.0f)", f[5]);
+				}
 				continue;
 			}
 			if (s->group == 'schi')

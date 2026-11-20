@@ -68,6 +68,10 @@ struct material_template
 	signed char env_brightness, env_glancing_brightness;        /* values (V_PC, V_VC) */
 	unsigned char lightmap_type;
 	boolean blended;
+	/* (h2/render-accuracy: the base map's own scale - its vertex constant;
+	rows without it the rule in h2_material_read) */
+	boolean own_base_scale;
+	signed char scale_base;
 };
 
 /* a constant: a pixel constant (its rgb; a value its alpha) or a vertex
@@ -122,33 +126,70 @@ static boolean template_listed(
 /* (pcmap.py and scalemap.py, ~/halo-test-out/h2materials/tools: each H2EK
 shader's parameters matched with the MCC map's constants, every shader of
 Zanzibar and shared.map the H2EK has) */
+/* (h2/render-accuracy, session 20: the rows with an own base scale (the
+last two fields) read their vertex constants as MCC lays them out - in the
+order the template's LOD0 passes name them (the H2EK's shader_templates\
+opaque\* and shader_passes\*: each implementation's vs constants, first
+come first; checked against every MCC level shader of the 106 test views'
+maps) - and every map their passes draw: tex_bump_env and its clamped and
+illum twins detail, base, bump (the bump's scale was left at 1: 01b's
+grav_pad 0.5); tex_bump_alpha_test detail, bump, base (its texaccum pass
+draws the detail map, left out); tex_bump_env_illum_3_channel and its
+occlusion_combined twin, tex_bump_env_alpha_test_combined, tex_bump_plasma,
+tex_bump_alpha_test_clamped and tex_bump_env_illum_two_change_color_combined
+bump, base, detail (their lightmap pass lightmap_tex_detail* draws the
+detail map, left out: 03a's street_straight's horizontal_brushed);
+tex_bump_env_two_change_color_multiply_map_self_illum detail, base, change
+colour, multiply, bump (the Elite's jetpack's bump read at the detail's
+16x); tex_bump_illum_3_channel's lightmap pass (lightmap_tex) draws no
+detail map; and every one its base map's own scale (01b's girders 1 x 2).
+Two colour reads fixed by MCC's constants against the H2EK shaders: the
+honor guard templates' specular is pixel constant 1, glancing 2 (pike,
+elite_honor_armor: 2 was read as both), tex_bump_dprs_env_illum's
+reflection tints and brightnesses vertex constants 8-11 (the gravity
+throne: its tint was read as both tints, its glancing brightness 1).
+The PRT templates' too: prt_simple's vertex constants detail, base, bump
+(Zanzibar's grating_prt's bump 35x, read at its base's 1x), prt_scarab's,
+prt_lightmap's and prt_simple_lm_emissive's base, bump, -, detail.
+The old rows name@old: HALO_H2_TEMPLATE_READS_OLD=1, the Vita and its null
+build) */
 static struct material_template const material_templates[] =
 {
 	/* the structure's: bump, lightmap alpha test, base, detail */
 	{ "tex_bump", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_no_alpha", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_shiny", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_shiny, FALSE },
-	/* (its bump map has no scale of its own: constant 0 is 16, the detail's
-	default, on every one - read as the bump's, this engine's cut-out, in the bump
-	map, repeated 16 times: Sanctuary's vines, Waterworks' bush_vine, Desolation's,
-	Zanzibar's spindle_grate shredded into tiny pieces) */
-	{ "tex_bump_alpha_test", 0, 3, -1, -1, -1, -1, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_alpha_test_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_alpha_test_clamped_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* (its constant 0 is the detail's - 16, its default, on every one: read
+	as the bump's, this engine's cut-out, in the bump map, repeated 16 times:
+	Sanctuary's vines, Waterworks' bush_vine, Desolation's, Zanzibar's
+	spindle_grate shredded into tiny pieces. Its PC passes are
+	default_texture_zwrite_alphatest (vs constants detail, bump, base; its
+	texaccum twice the base times the detail) then old_lightmap_tangentspace:
+	the detail map 4 at constant 0, the bump 1, the base 2 - session 20) */
+	{ "tex_bump_alpha_test", 0, 3, 4, -1, -1, 1, 0, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 2 },
+	{ "tex_bump_alpha_test@old", 0, 3, -1, -1, -1, -1, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_alpha_test_single_pass@old", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_clamped_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_alpha_test_clamped_single_pass@old", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_detail_keep", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	/* blends: bump, base, detail, secondary; colours diffuse, offset,
 	specular, glancing */
 	{ "tex_bump_detail_blend", 0, 1, 2, 3, -1, 3, 0, 1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
 	{ "tex_bump_detail_keep_blend", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
 	/* environment mapped: bump, active camouflage bump, base, detail, cube */
-	{ "tex_bump_env", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_clamped", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_no_detail", 0, 2, -1, -1, 3, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env", 0, 2, 3, -1, 4, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env@old", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_clamped", 0, 2, 3, -1, 4, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_clamped@old", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_no_detail", 0, 2, -1, -1, 3, 0, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_no_detail@old", 0, 2, -1, -1, 3, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	/* (their self-illuminated twins - the same maps and constants first, the
 	glow map after: 00a's battle cruiser hull, the Covenant strip lights.
 	Read as defaults they drew flat, no bump, no metal reflection) */
-	{ "tex_bump_env_illum", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum", 0, 2, 3, -1, 4, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum@old", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	/* (h2/render-accuracy) tex_bump_env_illum_combined's constants are not
 	tex_bump_env_combined's: its PC passes are default_texture_zwrite (vs
 	constants detail_map, base_map) then lightmap_env (bump_map, base_map),
@@ -165,13 +206,19 @@ static struct material_template const material_templates[] =
 	reading, the @old row */
 	{ "tex_bump_env_illum_combined", 0, 2, 3, -1, 4, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_illum_combined@old", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_alpha_test", 0, 3, 4, -1, 5, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_dprs_env", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test", 0, 3, 4, -1, 5, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_alpha_test@old", 0, 3, 4, -1, 5, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_dprs_env", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_dprs_env@old", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
 	/* change colours: bump, camouflage bump, base, detail, change colour, cube */
-	{ "tex_bump_env_four_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_two_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_two_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(5), C_PC(6), -1, -1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_3_channel", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(10), C_PC(11), V_PC(12), V_PC(13), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_four_change_color", 0, 2, 3, -1, 5, 0, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_four_change_color@old", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color", 0, 2, 3, -1, 5, 0, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_two_change_color@old", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_two_change_color", 0, 2, 3, -1, 5, 0, 2, -1, C_PC(0), C_PC(1), C_PC(5), C_PC(6), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_two_change_color@old", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(5), C_PC(6), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel", 0, 1, 2, -1, 3, 0, 2, -1, C_PC(0), C_PC(1), C_PC(10), C_PC(11), V_PC(12), V_PC(13), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_3_channel@old", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(10), C_PC(11), V_PC(12), V_PC(13), _h2_lightmap_type_default, FALSE },
 	{ "tex_env", -1, 0, 1, -1, 2, -1, 0, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	/* (the PRT templates - Halo 2's precomputed radiance transfer objects:
 	maps bump, base, detail, the specular cube; MCC keeps no env tints or
@@ -182,10 +229,14 @@ static struct material_template const material_templates[] =
 	cube two tints (purple straight on, teal glancing), then specular,
 	glancing; prt_lightmap's three whites. Unread, they drew their base map
 	flat, the Scarab a dark blue silhouette) */
-	{ "prt_simple", 0, 1, 2, -1, 3, 1, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
-	{ "prt_scarab", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
-	{ "prt_lightmap", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
-	{ "prt_simple_lm_emissive", 0, 1, 2, -1, 4, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_simple", 0, 1, 2, -1, 3, 2, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "prt_simple@old", 0, 1, 2, -1, 3, 1, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_scarab", 0, 1, 2, -1, 3, 1, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 0 },
+	{ "prt_scarab@old", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_lightmap", 0, 1, 2, -1, 3, 1, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 0 },
+	{ "prt_lightmap@old", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_simple_lm_emissive", 0, 1, 2, -1, 4, 1, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 0 },
+	{ "prt_simple_lm_emissive@old", 0, 1, 2, -1, 4, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
 	/* (round 3: every opaque template the MCC maps use, read off their
 	constants against the H2EK's parameters over all 40 maps -
 	~/halo-test-out/h2r03a/tools/pcmap_all.py, private. The self-illuminated
@@ -194,11 +245,14 @@ static struct material_template const material_templates[] =
 	/* bump, base, detail; glow map 3 */
 	{ "tex_bump_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_illum_bloom", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_illum_3_channel", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_3_channel", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_illum_3_channel@old", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_plasma_one_channel_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_illum_detail_honor_guard", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_detail_honor_guard", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_illum_detail_honor_guard@old", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_illum_alpha_test_single_pass", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_plasma", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_plasma", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_plasma@old", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	/* change colours (the characters' skins, the Prophets): bump, base, detail, mask */
 	{ "tex_bump_one_change_color", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_two_change_color", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
@@ -209,25 +263,40 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_two_detail", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_detail_overlay", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_tiling_specular", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_alpha_test_clamped", 0, 2, -1, -1, -1, 0, -1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_clamped", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_alpha_test_clamped@old", 0, 2, -1, -1, -1, 0, -1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 	/* environment mapped */
-	{ "tex_bump_env_illum_3_channel_combined", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_fast_masked", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_dbl_spec", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_two_change_color_indexed", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_alpha_test_combined", 0, 2, -1, -1, 4, 0, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_alpha_test_indexed", 0, 2, 3, -1, 4, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel_combined", 0, 1, 2, -1, 3, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_3_channel_combined@old", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_fast_masked", 0, 1, 2, -1, 3, 0, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_fast_masked@old", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_dbl_spec", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_dbl_spec@old", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_indexed", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_two_change_color_indexed@old", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_alpha_test_combined@old", 0, 2, -1, -1, 4, 0, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_indexed", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_alpha_test_indexed@old", 0, 2, 3, -1, 4, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_two_detail", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_two_detail_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_detail_overlay", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_detail_overlay_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_two_change_color_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(2), C_PC(3), V_PC(4), V_PC(5), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_two_change_color_combined", 0, 1, -1, -1, 4, -1, -1, -1, C_PC(0), C_PC(1), C_PC(3), C_PC(4), V_PC(5), V_PC(5), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_two_change_color_multiply_map_self_illum", 0, 1, -1, -1, 5, 0, -1, -1, C_PC(0), C_PC(1), C_VC(10), C_VC(11), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_detail_overlay@old", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_detail_overlay_combined@old", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(0), C_PC(1), C_PC(2), C_PC(3), V_PC(4), V_PC(5), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_two_change_color_combined@old", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(2), C_PC(3), V_PC(4), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_two_change_color_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(0), C_PC(1), C_PC(3), C_PC(4), V_PC(5), V_PC(5), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_two_change_color_combined@old", 0, 1, -1, -1, 4, -1, -1, -1, C_PC(0), C_PC(1), C_PC(3), C_PC(4), V_PC(5), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_multiply_map_self_illum", 0, 1, 2, -1, 5, 4, 0, -1, C_PC(0), C_PC(1), C_VC(10), C_VC(11), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_two_change_color_multiply_map_self_illum@old", 0, 1, -1, -1, 5, 0, -1, -1, C_PC(0), C_PC(1), C_VC(10), C_VC(11), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_illum_four_change_color_no_lod", 0, 2, 3, -1, 6, 0, 2, -1, C_PC(0), C_PC(1), C_VC(4), C_VC(5), V_VC(6, 3), V_VC(7, 3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(1), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_detail_honor_guard@old", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, 2, -1, 3, 0, 2, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined@old", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, 0, 2, -1, C_PC(0), C_PC(1), C_VC(8), C_VC(9), V_VC(10, 3), V_VC(11, 3), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_dprs_env_illum@old", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
 	/* (round 16: the blended terrains the multiplayer maps' ground uses -
 	read off their MCC constants against the H2EK's parameters, private
 	tools/tmpl_dump.py. tex_bump_detail_blend_detail: bump, base, blend
@@ -251,7 +320,8 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_three_detail_blend", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_three_detail_blend@old", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, TRUE },
 	{ "tex_detail_blend", 3, 0, 1, 2, -1, -1, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
-	{ "tex_bump_env_clamped_combined", 0, 1, 2, -1, 3, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_clamped_combined", 0, 1, 2, -1, 3, 2, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE, TRUE, 1 },
+	{ "tex_bump_env_clamped_combined@old", 0, 1, 2, -1, 3, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
 	{ "tex_alpha_test", -1, 1, 2, -1, -1, -1, 1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 };
@@ -290,33 +360,51 @@ H2_ALIGN static boolean illum_combined_old(void)
 #endif
 }
 
+/* (the templates whose reads session 20 made the H2EK's - their passes'
+constant order, the maps their passes draw: the Vita and its null build,
+or HALO_H2_TEMPLATE_READS_OLD, keep the old rows) */
+H2_ALIGN static boolean template_reads_old(void)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return TRUE;
+#else
+	return getenv("HALO_H2_TEMPLATE_READS_OLD") != NULL;
+#endif
+}
+
+/* whether a template's old row (name@old) is read instead of its own */
+H2_ALIGN static boolean template_old_wanted(char const *name)
+{
+	if (!strcmp(name, "tex_bump_three_detail_blend"))
+		return getenv("HALO_H2_THREE_DETAIL_OLD") != NULL;
+	if (!strcmp(name, "tex_bump_env_illum_combined"))
+		return illum_combined_old();
+	return template_reads_old();
+}
+
 H2_ALIGN static struct material_template const *template_find(char const *template_name)
 {
 	char const *slash = strrchr(template_name, '\\');
 	char const *name = slash ? slash + 1 : template_name;
+	size_t length = strlen(name);
+	struct material_template const *found = NULL, *old = NULL;
 	long i;
 
 	if (!strstr(template_name, "\\opaque\\"))
 		return NULL;
 	for (i = 0; i < (long)(sizeof(material_templates) / sizeof(material_templates[0])); i++)
 	{
-		if (!strcmp(material_templates[i].name, name))
-		{
-			/* (a row's old reading kept beside it, name@old: HALO_H2_THREE_DETAIL_OLD) */
-			if (!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
-				continue;
-			if (!strcmp(name, "tex_bump_env_illum_combined") && illum_combined_old())
-				continue;
-			return &material_templates[i];
-		}
-		if (!strcmp(material_templates[i].name, "tex_bump_env_illum_combined@old") &&
-			!strcmp(name, "tex_bump_env_illum_combined") && illum_combined_old())
-			return &material_templates[i];
-		if (!strcmp(material_templates[i].name, "tex_bump_three_detail_blend@old") &&
-			!strcmp(name, "tex_bump_three_detail_blend") && getenv("HALO_H2_THREE_DETAIL_OLD"))
-			return &material_templates[i];
+		char const *row = material_templates[i].name;
+
+		if (!strcmp(row, name))
+			found = &material_templates[i];
+		else if (!strncmp(row, name, length) && !strcmp(row + length, "@old"))
+			old = &material_templates[i];
 	}
-	return NULL;
+	/* (a row's old reading kept beside it, name@old) */
+	if (old && template_old_wanted(name))
+		return old;
+	return found;
 }
 
 /* a bitmap of the shader's, NONE for none or one of the templates' own
@@ -510,7 +598,9 @@ H2_ALIGN boolean h2_material_read(
 	/* (the templates whose vertex constants are bump, base, detail - H2EK's
 	tex_bump* parameters in order: base_map then detail_map, each its own
 	scale; the alpha test ones keep another map there) */
-	if (t->scale_bump == 0 && t->scale_detail == 2 && !t->blended && !strstr(t->name, "alpha") && !strstr(t->name, "keep"))
+	if (t->own_base_scale)
+		material_scale((float const (*)[4])scales, constant_count, t->scale_base, material->base_scale);
+	else if (t->scale_bump == 0 && t->scale_detail == 2 && !t->blended && !strstr(t->name, "alpha") && !strstr(t->name, "keep"))
 		material_scale((float const (*)[4])scales, constant_count, 1, material->base_scale);
 	/* (tex_bump_env_illum_combined's: detail, base, bump - its base the second too) */
 	else if (!strcmp(t->name, "tex_bump_env_illum_combined"))

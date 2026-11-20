@@ -157,6 +157,12 @@ boolean h3_cache_block(
 	unsigned long *elements);
 /* a tag reference at address (group, then the datum at +0xC): the tag
 (NONE: none) */
+/* a tag data reference at address: its size and its bytes' address */
+boolean h3_cache_data(
+	struct h3_cache *cache,
+	unsigned long address,
+	unsigned long *size,
+	unsigned long *bytes);
 long h3_cache_reference(
 	struct h3_cache *cache,
 	unsigned long address);

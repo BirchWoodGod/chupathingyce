@@ -411,7 +411,7 @@ static struct
 {
 	const char *source, *compiled_source;
 	GLuint fragment;
-	float uniforms[16][4];
+	float uniforms[32][4];
 	int uniform_count;
 } custom_fragment;
 
@@ -1324,14 +1324,151 @@ static void custom_program_set(const char *vertex_source, const char *fragment_s
 static void custom_fragment_set(const char *source, const float *uniforms, int vec4_count)
 {
 	custom_fragment.source = source;
-	if (vec4_count > 15)
-		vec4_count = 15;
+	if (vec4_count > 31)
+		vec4_count = 31;
 	custom_fragment.uniform_count = source ? vec4_count + 1 : 0;
 	if (source && uniforms && vec4_count > 0)
 		memcpy(&custom_fragment.uniforms[1][0], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
 }
 
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
+/* (port/linux/game: Halo 3's water, the desktop's) a custom fragment
+program's textures past the device's four stages: tex4..tex9, each the
+texture bound at one of the device's stages when it was asked for
+(halo_custom_fragment_extra(slot, stage, wrap): wrap 0 repeating with its
+mips, 1 clamped, 3 with mips made here once from its first level - a cube
+this engine holds one level of) or, stage -1, a copy of the scene's depth as it stands
+(clamped, unfiltered: the device's depth, 0 near to 1 far). Slot -1: none
+again. They stay bound while a custom fragment program is set */
+#define CUSTOM_EXTRA_TEXTURES 6
+static struct
+{
+	GLenum target;
+	GLuint texture;
+	int wrap;
+} custom_extra[CUSTOM_EXTRA_TEXTURES];
+static struct
+{
+	GLuint texture, samplers[3];
+	GLsizei width, height;
+} custom_extra_state;
+
+static void custom_extra_set(int slot, int stage, int wrap)
+{
+	if (slot < 0 || slot >= CUSTOM_EXTRA_TEXTURES)
+	{
+		memset(custom_extra, 0, sizeof(custom_extra));
+		return;
+	}
+	custom_extra[slot].texture = 0;
+	if (!device.gl_ready)
+		return;
+	if (!custom_extra_state.samplers[0])
+	{
+		int i;
+
+		glGenSamplers(3, custom_extra_state.samplers);
+		for (i = 0; i < 3; i++)
+		{
+			GLenum address = i == 0 ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+
+			glSamplerParameteri(custom_extra_state.samplers[i], GL_TEXTURE_WRAP_S, address);
+			glSamplerParameteri(custom_extra_state.samplers[i], GL_TEXTURE_WRAP_T, address);
+			glSamplerParameteri(custom_extra_state.samplers[i], GL_TEXTURE_WRAP_R, address);
+			glSamplerParameteri(custom_extra_state.samplers[i], GL_TEXTURE_MAG_FILTER, i == 2 ? GL_NEAREST : GL_LINEAR);
+			glSamplerParameteri(custom_extra_state.samplers[i], GL_TEXTURE_MIN_FILTER,
+				i == 2 ? GL_NEAREST : i == 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+		}
+	}
+	if (stage < 0)
+	{
+		struct render_target_entry *color, *depth;
+		GLsizei width, height;
+
+		if (!device.render_target || !device.depth_stencil)
+			return;
+		color = render_target_get(device.render_target);
+		depth = render_target_get(device.depth_stencil);
+		if (!color || !depth)
+			return;
+		width = (GLsizei)depth->target.gl_width;
+		height = (GLsizei)depth->target.gl_height;
+		if (!custom_extra_state.texture)
+			glGenTextures(1, &custom_extra_state.texture);
+		if (custom_extra_state.width != width || custom_extra_state.height != height)
+		{
+			glBindTexture(GL_TEXTURE_2D, custom_extra_state.texture);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, width, height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+			custom_extra_state.width = width;
+			custom_extra_state.height = height;
+		}
+		glDisable(GL_SCISSOR_TEST);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(color->target.texture, depth->target.texture));
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(0, custom_extra_state.texture));
+		glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(color->target.texture, depth->target.texture));
+		glBindTexture(GL_TEXTURE_2D, custom_extra_state.texture);
+		glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+		xgpu_gl_state_invalidate();
+		custom_extra[slot].target = GL_TEXTURE_2D;
+		custom_extra[slot].texture = custom_extra_state.texture;
+		custom_extra[slot].wrap = 2;
+		return;
+	}
+	if (stage < D3DTSS_MAXSTAGES)
+	{
+		D3DBaseTexture *texture = device.textures[stage];
+		struct xgpu_render_target *target = texture && texture->Data ? xgpu_render_target_find(texture->Data) : NULL;
+		struct xgpu_texture_description description;
+
+		if (!texture || !texture->Data)
+			return;
+		if (target)
+		{
+			custom_extra[slot].target = GL_TEXTURE_2D;
+			custom_extra[slot].texture = target->texture;
+		}
+		else
+			custom_extra[slot].texture = xgpu_texture_get((const DWORD *)texture, NULL, &custom_extra[slot].target, &description);
+		custom_extra[slot].wrap = wrap == 1 ? 1 : 0;
+		if (wrap == 3 && custom_extra[slot].texture)
+		{
+			static GLuint done[32];
+			static int done_count;
+			int i;
+
+			for (i = 0; i < done_count && done[i] != custom_extra[slot].texture; i++)
+				;
+			if (i == done_count)
+			{
+				glBindTexture(custom_extra[slot].target, custom_extra[slot].texture);
+				glTexParameteri(custom_extra[slot].target, GL_TEXTURE_MAX_LEVEL, 1000);
+				glGenerateMipmap(custom_extra[slot].target);
+				done[done_count < 32 ? done_count++ : 31] = custom_extra[slot].texture;
+				xgpu_gl_state_invalidate();
+			}
+		}
+	}
+}
+
+static void custom_extra_bind(void)
+{
+	int i;
+
+	for (i = 0; i < CUSTOM_EXTRA_TEXTURES; i++)
+	{
+		if (!custom_extra[i].texture)
+			continue;
+		glActiveTexture(GL_TEXTURE0 + D3DTSS_MAXSTAGES + (GLenum)i);
+		glBindTexture(custom_extra[i].target, custom_extra[i].texture);
+		glBindSampler(D3DTSS_MAXSTAGES + (GLuint)i, custom_extra_state.samplers[custom_extra[i].wrap]);
+		gl_state.active_texture = GL_TEXTURE0 + D3DTSS_MAXSTAGES + (GLenum)i;
+	}
+}
+
+extern void (*halo_custom_fragment_extra)(int slot, int stage, int wrap);
 
 /* (the bloom pass, below) */
 static void halo_bloom_pass_install(void);
@@ -1354,6 +1491,7 @@ HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void 
 #ifndef HALO_ANDROID
 	h2_materials_custom_program = custom_program_set;
 	halo_custom_fragment_program = custom_fragment_set;
+	halo_custom_fragment_extra = custom_extra_set;
 	halo_bloom_pass_install();
 #endif
 	if (!device.created)
@@ -2418,12 +2556,16 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	entry->texture_lod_bias = glGetUniformLocation(entry->program, "texture_lod_bias");
 	entry->screen_offset = glGetUniformLocation(entry->program, "screen_offset");
 	entry->custom_uniforms = glGetUniformLocation(entry->program, "h2u");
-	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
+	for (stage = 0; stage < D3DTSS_MAXSTAGES + CUSTOM_EXTRA_TEXTURES; stage++)
 	{
 		char name[8];
+		GLint location;
 
+		/* (tex4..tex9: a custom fragment program's extra textures) */
 		snprintf(name, sizeof(name), "tex%d", stage);
-		glUniform1i(glGetUniformLocation(entry->program, name), stage);
+		location = glGetUniformLocation(entry->program, name);
+		if (location >= 0 || stage < D3DTSS_MAXSTAGES)
+			glUniform1i(location, stage);
 	}
 	last = entry;
 	return entry;
@@ -3252,6 +3394,8 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		custom_fragment.uniforms[0][3] = (float)target_pixel((float)(device.viewport.Y + device.viewport.Height), 1) - custom_fragment.uniforms[0][1];
 		glUniform4fv(entry->custom_uniforms, custom_fragment.uniform_count, &custom_fragment.uniforms[0][0]);
 	}
+	if (custom_fragment.source)
+		custom_extra_bind();
 
 	/* the state the other uniforms come from: most draws share it with the
 	draw before them, and so share its uniforms */
