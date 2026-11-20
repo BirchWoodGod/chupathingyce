@@ -1446,6 +1446,10 @@ void hud_draw_screen(
 				place of this engine's unit and weapon HUD */
 				extern int h2_hud_draw(short local_player_index, long unit_index);
 				boolean halo2_hud = h2_hud_draw(render.local_player_index, player->unit_index);
+				/* port: a Halo 3 level's own HUD, its map's chud tags
+				(port/linux/game/h3_hud.c; the desktop's, FALSE elsewhere) */
+				extern int h3_hud_draw(short local_player_index, long unit_index);
+				boolean halo3_hud = !halo2_hud && h3_hud_draw(render.local_player_index, player->unit_index);
 #ifdef HALO_LINUX
 				if (halo2_hud)
 				{
@@ -1455,11 +1459,11 @@ void hud_draw_screen(
 				}
 #endif
 
-				if (!halo2_hud)
+				if (!halo2_hud && !halo3_hud)
 					hud_render_weapon_interface(player);
 				hud_show_action_response(player_index);
 				hud_play_unit_sounds_from_render(player, hud_scripted_globals->show_hud);
-				if (!halo2_hud)
+				if (!halo2_hud && !halo3_hud)
 					hud_render_unit_interface(player);
 				hud_render_nav_points(render.local_player_index);
 				/* port: a Halo 2 level's damage is the full-screen flash of
