@@ -1334,13 +1334,14 @@ static void custom_fragment_set(const char *source, const float *uniforms, int v
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
 
 /* (port/linux/game: Halo 3's water, the desktop's) a custom fragment
-program's textures past the device's four stages: tex4..tex7, each the
+program's textures past the device's four stages: tex4..tex9, each the
 texture bound at one of the device's stages when it was asked for
 (halo_custom_fragment_extra(slot, stage, wrap): wrap 0 repeating with its
-mips, 1 clamped) or, stage -1, a copy of the scene's depth as it stands
+mips, 1 clamped, 3 with mips made here once from its first level - a cube
+this engine holds one level of) or, stage -1, a copy of the scene's depth as it stands
 (clamped, unfiltered: the device's depth, 0 near to 1 far). Slot -1: none
 again. They stay bound while a custom fragment program is set */
-#define CUSTOM_EXTRA_TEXTURES 4
+#define CUSTOM_EXTRA_TEXTURES 6
 static struct
 {
 	GLenum target;
@@ -1431,7 +1432,24 @@ static void custom_extra_set(int slot, int stage, int wrap)
 		}
 		else
 			custom_extra[slot].texture = xgpu_texture_get((const DWORD *)texture, NULL, &custom_extra[slot].target, &description);
-		custom_extra[slot].wrap = wrap ? 1 : 0;
+		custom_extra[slot].wrap = wrap == 1 ? 1 : 0;
+		if (wrap == 3 && custom_extra[slot].texture)
+		{
+			static GLuint done[32];
+			static int done_count;
+			int i;
+
+			for (i = 0; i < done_count && done[i] != custom_extra[slot].texture; i++)
+				;
+			if (i == done_count)
+			{
+				glBindTexture(custom_extra[slot].target, custom_extra[slot].texture);
+				glTexParameteri(custom_extra[slot].target, GL_TEXTURE_MAX_LEVEL, 1000);
+				glGenerateMipmap(custom_extra[slot].target);
+				done[done_count < 32 ? done_count++ : 31] = custom_extra[slot].texture;
+				xgpu_gl_state_invalidate();
+			}
+		}
 	}
 }
 
@@ -2538,12 +2556,12 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	entry->texture_lod_bias = glGetUniformLocation(entry->program, "texture_lod_bias");
 	entry->screen_offset = glGetUniformLocation(entry->program, "screen_offset");
 	entry->custom_uniforms = glGetUniformLocation(entry->program, "h2u");
-	for (stage = 0; stage < D3DTSS_MAXSTAGES + 4; stage++)
+	for (stage = 0; stage < D3DTSS_MAXSTAGES + CUSTOM_EXTRA_TEXTURES; stage++)
 	{
 		char name[8];
 		GLint location;
 
-		/* (tex4..tex7: a custom fragment program's extra textures) */
+		/* (tex4..tex9: a custom fragment program's extra textures) */
 		snprintf(name, sizeof(name), "tex%d", stage);
 		location = glGetUniformLocation(entry->program, name);
 		if (location >= 0 || stage < D3DTSS_MAXSTAGES)

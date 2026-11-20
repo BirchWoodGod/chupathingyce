@@ -2443,6 +2443,44 @@ H3_ALIGN static short water_gather(struct build *build, struct shader *s, unsign
 	s->reflection = i;
 	w->foam_tag = bitmap_for(build, shader_texture(build, postprocess, template_tag, "foam_texture", unused));
 	w->shape_tag = bitmap_for(build, shader_texture(build, postprocess, template_tag, "global_shape_texture", unused));
+	if (getenv("HALO_H3_WATER_DEBUG"))
+	{
+		unsigned char image[0x30];
+		unsigned long size = 0;
+		long shape = shader_texture(build, postprocess, template_tag, "global_shape_texture", unused);
+		unsigned char *bytes = bitmap_bytes_now(build, shape, image, &size);
+
+		if (bytes)
+		{
+			unsigned long sw = (unsigned short)read16(image + 4) / 2, sh = (unsigned short)read16(image + 6) / 2;
+			unsigned char *rgba = malloc(sw * sh * 4);
+
+			if (rgba && image_decode((unsigned short)read16(image + 0xC), sw, sh, bytes, size, rgba))
+			{
+				unsigned long gx, gy;
+
+				platform_log("h3 level: water: shape map %lux%lu (its second level), red x10 on a grid of 8 across, 16 down:", sw, sh);
+				for (gy = 0; gy < 16; gy++)
+				{
+					char line[128];
+					int at = 0;
+
+					for (gx = 0; gx < 8; gx++)
+					{
+						unsigned char const *c = rgba + 4 * ((gy * sh / 16 + sh / 32) * sw + gx * sw / 8 + sw / 16);
+
+						at += snprintf(line + at, sizeof(line) - at, "%d%d%d ", c[0] * 10 / 256, c[1] * 10 / 256, c[2] * 10 / 256);
+					}
+					platform_log("h3 level: water:   %s", line);
+				}
+				platform_log("h3 level: water: corners (0,0) %d %d %d, (1,0) %d %d %d, (0,1) %d %d %d, (1,1) %d %d %d", rgba[0], rgba[1], rgba[2],
+					rgba[4 * (sw - 1)], rgba[4 * (sw - 1) + 1], rgba[4 * (sw - 1) + 2], rgba[4 * (sh - 1) * sw], rgba[4 * (sh - 1) * sw + 1],
+					rgba[4 * (sh - 1) * sw + 2], rgba[4 * (sh * sw - 1)], rgba[4 * (sh * sw - 1) + 1], rgba[4 * (sh * sw - 1) + 2]);
+			}
+			free(rgba);
+			free(bytes);
+		}
+	}
 	/* (the foam's alpha is how much of it there is; the shape map's channels are its values) */
 	if (w->foam_tag != NONE)
 		build->bitmaps[w->foam_tag].needs_alpha = TRUE;
@@ -6570,7 +6608,7 @@ x slope and G the y, 0 to 254; its mips each cell's own (the cells are
 powers of two) */
 H3_ALIGN static void bitmap_slope_sheet_write(struct build *build, struct bitmap *b)
 {
-	enum { CELL = 128, ACROSS = 4, SIDE = CELL * ACROSS, LEVELS = 6 };
+	enum { CELL = 128, ACROSS = 4, SIDE = CELL * ACROSS, LEVELS = 8 };
 	unsigned char image[0x30];
 	unsigned long size = 0, chain = 0, lw, at = 0, total = 0, x, y;
 	unsigned char *bytes = bitmap_bytes_now(build, b->h3_tag, image, &size);
@@ -6710,6 +6748,23 @@ H3_ALIGN static void bitmap_water_cube_write(struct build *build, struct bitmap 
 	{
 		if (!image_decode(format, FACE, FACE, bytes + (unsigned long)face * chain, chain, rgba))
 			memset(rgba, 0x40, FACE * FACE * 4);
+		if (getenv("HALO_H3_WATER_DEBUG"))
+		{
+			unsigned long n, bins[6] = { 0, 0, 0, 0, 0, 0 }, sum[4] = { 0, 0, 0, 0 }, top[4] = { 0, 0, 0, 0 }, top_n = 0;
+
+			for (n = 0; n < FACE * FACE; n++)
+			{
+				unsigned char a = rgba[4 * n + 3];
+
+				bins[a < 2 ? 0 : a < 4 ? 1 : a < 8 ? 2 : a < 32 ? 3 : a < 128 ? 4 : 5]++;
+				sum[0] += rgba[4 * n], sum[1] += rgba[4 * n + 1], sum[2] += rgba[4 * n + 2], sum[3] += a;
+				if (n < FACE * 8)
+					top[0] += rgba[4 * n], top[1] += rgba[4 * n + 1], top[2] += rgba[4 * n + 2], top[3] += a, top_n++;
+			}
+			platform_log("h3 level: water: cube face %d: mean rgb %lu %lu %lu alpha %lu; first rows %lu %lu %lu alpha %lu; alpha <2 %lu, <4 %lu, <8 %lu, <32 %lu, <128 %lu, more %lu",
+				face, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, top[0] / top_n, top[1] / top_n, top[2] / top_n, top[3] / top_n,
+				bins[0], bins[1], bins[2], bins[3], bins[4], bins[5]);
+		}
 		for (y = 0; y < FACE; y++)
 		{
 			for (x = 0; x < FACE; x++)

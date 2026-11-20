@@ -897,7 +897,7 @@ the map's own values (h3_level.c water_gather) -
    through the water as far as its murkiness lets (the scene's copy, tex2,
    read at the screen's place moved by the slopes; the scene's depth, tex4,
    gives the bed's place: how much water the ray crosses);
- - the reflection: the environment cube (tex3) along the eye's reflection
+ - the reflection: the environment cube (tex8: tex3's with mips) along the eye's reflection
    off the waves, its alpha above sunspot_cut the sun's spot, times the
    reflection coefficient; mixed in by Halo 3's fresnel term;
  - the bank: the water fading to the bed over bankalpha_infuence_depth of
@@ -945,6 +945,7 @@ static char const h3_water_fragment_source[] =
 	"uniform sampler2D tex5;\n"
 	"uniform sampler2D tex6;\n"
 	"uniform sampler2D tex7;\n"
+	"uniform samplerCube tex8;\n"
 	"uniform vec4 texture_scale[4];\n"
 	"uniform vec4 fog_color;\n"
 	"uniform vec4 h2u[25];\n"
@@ -964,7 +965,7 @@ static char const h3_water_fragment_source[] =
 	"	float i1 = i0 + 1.0 >= n ? 0.0 : i0 + 1.0;\n"
 	"	vec2 px = tc * float(textureSize(tex0, 0).x) * 0.25;\n"
 	"	vec2 dx = dFdx(px), dy = dFdy(px);\n"
-	"	float lod = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1.0)), 0.0, 5.0);\n"
+	"	float lod = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1.0)), 0.0, 7.0);\n"
 	"	vec2 v = mix(cell(tc, i0, lod), cell(tc, i1, lod), s - i0);\n"
 	"	return v * h2u[8].xy - 0.5 * h2u[8].xy;\n"
 	"}\n"
@@ -1033,8 +1034,8 @@ static char const h3_water_fragment_source[] =
 	"	vec2 s1 = slopes(tc * h2u[6].xy + h2u[6].zw, h2u[7].y);\n"
 	"	vec2 s2 = slopes(tc * h2u[5].xy * h2u[9].xy + h2u[5].zw, h2u[7].x * h2u[9].z);\n"
 	"	s1 = s1 * ha + s2 * hd;\n"
-	"	vec2 slope_shading = (s0 * hs + s1) / mip + ripple_slope;\n"
-	"	vec2 slope_refraction = s0 * max(hs, h2u[8].w) + s1 + ripple_slope;\n"
+	"	vec2 slope_shading = (s0 * hs + s1) * h2u[24].w / mip + ripple_slope;\n"
+	"	vec2 slope_refraction = (s0 * max(hs, h2u[8].w) + s1) * h2u[24].w + ripple_slope;\n"
 	"	vec3 nt = normalize(vec3(slope_shading, 1.0));\n"
 	"	vec3 normal = normalize(T * nt.x + B * nt.y + N * nt.z);\n"
 	"	vec3 light = h2u[24].rgb;\n"
@@ -1072,7 +1073,7 @@ static char const h3_water_fragment_source[] =
 	"	if (h2u[20].z > 0.5) {\n"
 	"		vec3 rd = reflect(-inc, normal);\n"
 	"		rd.z = abs(rd.z);\n"
-	"		vec4 env = texture(tex3, rd);\n"
+	"		vec4 env = texture(tex8, rd);\n"
 	"		if (h2u[22].w > 1.5) env.rgb *= env.rgb;\n"
 	"		float spot = clamp(env.a - h2u[13].z, 0.0, 1.0), rest = min(env.a, h2u[13].z);\n"
 	"		vec3 sun_rate = clamp(light - h2u[13].w, 0.0, 1.0);\n"
@@ -1096,6 +1097,7 @@ static char const h3_water_fragment_source[] =
 	"	c = c * (1.0 - fogged) + fog_color.rgb * fog_color.rgb * fogged * (1.0 - bed_share);\n"
 	"	c += bed * bed_share;\n"
 	"	float debug = h2u[19].w;\n"
+	"	if (debug > 9.5) { fragment_color = vec4(shape.rgb, 1.0); return; }\n"
 	"	if (debug > 8.5) { fragment_color = vec4(fract(tc), 0.0, 1.0); return; }\n"
 	"	if (debug > 7.5) { fragment_color = vec4(vec3(fresnel), 1.0); return; }\n"
 	"	if (debug > 6.5) { fragment_color = vec4(slope_shading + 0.5, 0.5, 1.0); return; }\n"
@@ -1173,6 +1175,10 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	rasterizer_distortion_set_texture(2);
 	rasterizer_set_texture(3, 2, 0, water->reflection_map.index, group->shader_permutation_index);
 	h3_water_stage(3, FALSE, FALSE);
+	/* (the cube with mips, made by the device from its one level: Halo 3
+	reads its environment map's smaller levels where the waves spread the
+	reflection over more of it) */
+	halo_custom_fragment_extra(4, 3, 3);
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, D3DCULL_NONE);
 	SetRenderStateSmart(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
 	SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, FALSE);
@@ -1250,6 +1256,7 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	u[21][3] = h2_water_env("HALO_H3_WATER_CUBE_GAMMA", 1.0f);
 	u[22][0] = ripple[0], u[22][1] = ripple[1], u[22][2] = rippled ? ripple[2] : 0.0f;
 	u[23][0] = w->light[0], u[23][1] = w->light[1], u[23][2] = w->light[2];
+	u[23][3] = h2_water_env("HALO_H3_WATER_SLOPE_SCALE", 1.0f);
 	if (h2_water_env("HALO_H3_WATER_LIGHT", 0.0f) > 0.0f)
 		u[23][0] = u[23][1] = u[23][2] = h2_water_env("HALO_H3_WATER_LIGHT", 0.0f);
 	halo_custom_fragment_program(h3_water_fragment_source, &u[0][0], 24);
