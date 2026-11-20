@@ -380,6 +380,10 @@ struct bitmap
 	boolean product;             /* a render method's albedo made one map (bitmap_product_write): sources base, detail, detail 2; source_scales their scales over the base's; product_option its albedo option */
 	short product_option;
 	float product_tint[3];       /* (product options 100, 101: a halogram's self-illumination) its colour times its intensity */
+	boolean sky_illum;           /* (ODST) a sky layer drawn by its self-illumination alone: held, then its light times illum_gain through the sky's atmosphere at the sky's exposure (sky_haze_write) */
+	boolean sky_lit;             /* (ODST) a blended sky layer's albedo made one map: held, then lit by the sky atmosphere's sun (sky_haze_write) */
+	boolean sky_illum_added;     /* (sky_illum) an additive layer: no inscatter */
+	float illum_gain;            /* (sky_illum) what the held texels' light is times: the part of colour x intensity past 1 */
 	boolean hazed;               /* a sky material's map: held (held_rgba) until its haze is known, then written (sky_haze_write) */
 	unsigned char *held_rgba;    /* (hazed) its RGBA at its made size, drawn colours */
 	double haze_sum[7];          /* (hazed) its sky vertices' extinction, inscatter (linear), and their count */
@@ -557,6 +561,8 @@ struct build
 	double sky_extinction_sum;   /* (sky_add, h3/pc-acc) the sky setting's extinction to the sky model's vertices, rgb's mean, summed */
 	long sky_extinction_count;
 	float view_point[3];         /* (the atmosphere's) the level's middle */
+	float start_point[3];        /* (ODST) the player's first starting location: the atmosphere's view point there */
+	boolean start_known;
 	/* (the sky dome as Halo 3 draws it, static_per_vertex_color: its vertices'
 	colour times its albedo through the sky's atmosphere - times the
 	extinction, plus the inscatter -, its triangles drawn into a map
@@ -2953,6 +2959,58 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			}
 		}
 	}
+	/* (ODST) a sky layer that is its self-illumination alone. ODST's skies are
+	stacks of such layers - the fire-lit clouds and flames over Mombasa
+	Streets, the night dome, Tayari Plaza's blue slipspace clouds and horizon
+	band: render methods whose material model is "none" (the kit's
+	material_model_none: diffuse radiance 0) or whose base map is the black
+	stand-in, with self-illumination "simple" (1: map x color x intensity) or
+	"illum_detail" (5: map x detail x 4.59 x color x intensity). They have no
+	base map, so none was drawn. Drawn now as that product, by the render
+	method's blend mode, through the sky's atmosphere at the sky's exposure
+	(sky_haze_write). HALO_ODST_SKY_ILLUM=0: as before */
+	if (h3_odst && t.group_tag == 'rmsh' && strstr(h3_cache_tag_name(cache, tag), "\\sky\\") &&
+		h3_cache_block(cache, t.address + 0x28, 0x8C, &count, &postprocess) && count > 0 &&
+		(template_option(build, template_tag, 6) == 5 || template_option(build, template_tag, 6) == 1) &&
+		(template_option(build, template_tag, 4) == 4 || base_tag == NONE || !bitmap_is_real(build, base_tag)) &&
+		env_float("HALO_ODST_SKY_ILLUM", 1.0f) != 0.0f)
+	{
+		float illum_scale[2] = { 1.0f, 1.0f }, illum_detail_scale[2] = { 1.0f, 1.0f }, colour[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		float intensity[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		long illum_tag = shader_texture(build, postprocess, template_tag, "self_illum_map", illum_scale);
+		long illum_detail_tag = shader_texture(build, postprocess, template_tag, "self_illum_detail_map", illum_detail_scale);
+		int option = template_option(build, template_tag, 6) == 5 && bitmap_is_real(build, illum_detail_tag) ? 100 : 101;
+
+		if (illum_tag != NONE && bitmap_is_real(build, illum_tag))
+		{
+			long product = bitmap_product(build, option, illum_tag, illum_scale, illum_detail_tag, illum_detail_scale, NONE, NULL);
+
+			s = &build->shaders[build->shader_count];
+			if (product != NONE)
+			{
+				float gain = 1.0f;
+				int c;
+
+				shader_constant(build, postprocess, template_tag, "self_illum_color", colour);
+				shader_constant(build, postprocess, template_tag, "self_illum_intensity", intensity);
+				for (c = 0; c < 3; c++)
+					gain = fmaxf(gain, colour[c] * intensity[0]);
+				for (c = 0; c < 3; c++)
+					build->bitmaps[product].product_tint[c] = colour[c] * intensity[0] / gain;
+				build->bitmaps[product].sky_illum = TRUE;
+				build->bitmaps[product].sky_illum_added = blend_mode == 1;
+				build->bitmaps[product].illum_gain = gain;
+				s->bitmap = product;
+				base_tag = illum_tag;
+				base_scale[0] = illum_scale[0];
+				base_scale[1] = illum_scale[1];
+				detail_tag = NONE;
+				platform_log("h3 level: %s: a sky layer drawn by its self-illumination (%s%s, color %.3f %.3f %.3f x %.2f, blend %ld, template %s)", name,
+					tag_short_name(h3_cache_tag_name(cache, illum_tag)), option == 100 ? " x its detail" : "", colour[0], colour[1], colour[2],
+					intensity[0], blend_mode, tag_short_name(h3_cache_tag_name(cache, template_tag)));
+			}
+		}
+	}
 	/* (a surface of a colour alone, its bump map its only texture: a lake's
 	bed - not the invisible z_ ones) */
 	if (base_tag == NONE && t.group_tag == 'rmsh' && strncmp(name, "z_", 2) && strstr(name, "lake"))
@@ -2980,7 +3038,7 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 	/* (a blended material of more than one map: its albedo made one map,
 	this engine's transparent shader's - Guardian's canopy, Valhalla's
 	horizon clouds: their masks drawn alone were flat grey and white cards) */
-	if (base_tag != NONE && t.group_tag == 'rmsh' && !s->water && (blend_mode == 1 || blend_mode == 2 || blend_mode == 3 || blend_mode == 5))
+	if (base_tag != NONE && t.group_tag == 'rmsh' && !s->water && s->bitmap == NONE && (blend_mode == 1 || blend_mode == 2 || blend_mode == 3 || blend_mode == 5))
 	{
 		long product = bitmap_product(build, template_option(build, template_tag, 0), base_tag, base_scale, detail_tag, detail_scale,
 			detail2_tag, detail2_scale);
@@ -2990,6 +3048,12 @@ H3_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = product;
 			if (getenv("HALO_H3_DEBUG"))
 				platform_log("h3 level: %s: its albedo made one map (option %d)", name, template_option(build, template_tag, 0));
+			/* (ODST: a sky's blended albedo layer - Mombasa Streets' cloud deck -
+			was drawn unlit, at night a bright grey storm. Lit by the sky
+			atmosphere's sun color, at most 1: nothing at night.
+			HALO_ODST_CLOUD_SUN=0: as before) */
+			if (h3_odst && strstr(h3_cache_tag_name(cache, tag), "\\sky\\") && env_float("HALO_ODST_CLOUD_SUN", 1.0f) != 0.0f)
+				build->bitmaps[product].sky_lit = TRUE;
 		}
 	}
 	/* (h3/light-1) the material's tint, the base map made in it: Halo 3's
@@ -7181,7 +7245,48 @@ H3_ALIGN static void sky_haze_write(struct build *build)
 			extinction[1], extinction[2], inscatter[0], inscatter[1], inscatter[2], b->haze_sum[6],
 			b->cloud ? b->haze_coloured ? ", a cloud by its vertices' colours" : ", a cloud brightened" : "");
 		n = (unsigned long)b->made_width * b->made_height;
-		if (b->cloud && !(b->haze_coloured && b->haze_sum[6] > 0.0))
+		if (b->sky_illum)
+		{
+			/* (ODST: a self-illuminated sky layer - its light through the sky's
+			atmosphere at the sky's exposure; an added layer takes no inscatter) */
+			float exposure = sky_exposure_of(build);
+
+			for (j = 0; j < n; j++)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					float light = b->held_rgba[4 * j + k] / 255.0f;
+					float v = light * light * b->illum_gain * extinction[k] * exposure;
+
+					if (!b->sky_illum_added)
+						v += inscatter[k];
+					v = sqrtf(v);
+					b->held_rgba[4 * j + k] = (unsigned char)(v > 1.0f ? 255.0f : v * 255.0f + 0.5f);
+				}
+			}
+		}
+		else if (b->sky_lit)
+		{
+			float exposure = sky_exposure_of(build);
+
+			for (j = 0; j < n; j++)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					float light = b->held_rgba[4 * j + k] / 255.0f;
+					float sun = build->atmosphere_sky.on ? build->atmosphere_sky.sun_intensity[k] : 1.0f;
+					/* (what lights the sky's layers when the sun is out is not in any
+					tag read: a floor, HALO_ODST_SKY_AMBIENT - a STAND-IN fitted to
+					Mombasa Streets' cloud deck in ODST's own game) */
+					float floor = env_float("HALO_ODST_SKY_AMBIENT", 0.03f);
+					float v = light * light * (sun < floor ? floor : sun > 1.0f ? 1.0f : sun) * extinction[k] * exposure + inscatter[k];
+
+					v = sqrtf(v);
+					b->held_rgba[4 * j + k] = (unsigned char)(v > 1.0f ? 255.0f : v * 255.0f + 0.5f);
+				}
+			}
+		}
+		else if (b->cloud && !(b->haze_coloured && b->haze_sum[6] > 0.0))
 		{
 			/* (a cloud whose vertices have no colours: brightened, as before) */
 			float factor = env_float("HALO_H3_CLOUD_BRIGHTNESS", 2.2f);
@@ -7192,6 +7297,17 @@ H3_ALIGN static void sky_haze_write(struct build *build)
 				{
 					float v = b->white ? 235.0f : b->held_rgba[4 * j + k] * (b->additive ? b->held_rgba[4 * j + 3] / 255.0f *
 						env_float("HALO_H3_CLOUD_ADDITIVE", 0.3f) : factor);
+
+					/* (ODST: a cloud is lit by its sky's sun - none at night: Mombasa
+					Streets' cloud deck was drawn as a bright grey storm. The
+					brightening times the sky atmosphere's sun color, at most 1.
+					HALO_ODST_CLOUD_SUN=0: as before) */
+					if (h3_odst && build->atmosphere_sky.on && env_float("HALO_ODST_CLOUD_SUN", 1.0f) != 0.0f)
+					{
+						float sun = build->atmosphere_sky.sun_intensity[k];
+
+						v *= sqrtf(sun < 0.0f ? 0.0f : sun > 1.0f ? 1.0f : sun);
+					}
 
 					b->held_rgba[4 * j + k] = (unsigned char)(v > 255.0f ? 255.0f : v);
 				}
@@ -9087,6 +9203,19 @@ H3_ALIGN static boolean level_read(struct build *build)
 			build->view_point[1] = 0.5f * (readf(bounds + 8) + readf(bounds + 12));
 			build->view_point[2] = 0.5f * (readf(bounds + 16) + readf(bounds + 20));
 		}
+		/* (ODST: the haze between the eye and the sky was worked out from the
+		middle of the structure BSP's bounds - on Uplift Reserve hundreds of
+		units above the ground, over most of the haze, so the sky dome came out
+		at its plain albedo: white. From the player's first starting location
+		now. HALO_ODST_VIEW_MIDDLE=1: as before) */
+		if (h3_odst && build->start_known && !(getenv("HALO_ODST_VIEW_MIDDLE") && atoi(getenv("HALO_ODST_VIEW_MIDDLE"))))
+		{
+			platform_log("h3 level: the atmosphere's view point the player's start %.1f %.1f %.1f (the bounds' middle %.1f %.1f %.1f)",
+				build->start_point[0], build->start_point[1], build->start_point[2] + 0.6f, build->view_point[0], build->view_point[1], build->view_point[2]);
+			build->view_point[0] = build->start_point[0];
+			build->view_point[1] = build->start_point[1];
+			build->view_point[2] = build->start_point[2] + 0.6f;
+		}
 	}
 	/* the BSP's materials' shaders and the collision materials' */
 	if (!h3_cache_block(cache, build->sbsp + H3_SBSP_MATERIALS, H3_MATERIAL_SIZE, &count, &elements))
@@ -9152,6 +9281,9 @@ H3_ALIGN static boolean level_read(struct build *build)
 						}
 					}
 				}
+
+				if (sh && sh->bitmap != NONE && (build->bitmaps[sh->bitmap].sky_illum || build->bitmaps[sh->bitmap].sky_lit))
+					build->bitmaps[sh->bitmap].hazed = TRUE;
 
 				/* (the sky's clouds and sun are blended, sky_add: their alpha kept;
 				and every other blended sky material's - Guardian's canopy and fog
@@ -13134,6 +13266,11 @@ H3_ALIGN static boolean level_make(
 						have = TRUE;
 					}
 				}
+			}
+			if (have)
+			{
+				memcpy(build->start_point, p, sizeof(build->start_point));
+				build->start_known = TRUE;
 			}
 			for (i = 0; (have || wanted != NONE) && i < h3_cache_tag_count(build->cache); i++)
 			{
