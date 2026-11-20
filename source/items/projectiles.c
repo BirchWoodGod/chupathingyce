@@ -1102,6 +1102,23 @@ boolean projectile_update(
 				scale_vector3d(&new_velocity, restored_speed / final_speed, &new_velocity);
 			}
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 grenade whose fuse starts after its first bounce (the frag: arming time 1.5 s, timer 0.5 s)
+			arms from that bounce. MEASURED in the tag test, not read in the decomp (0xf8200 sets the arming at the
+			projectile's creation, as this engine does; how a thrown grenade's arming comes to run from the bounce was
+			not found): a frag detonates 1.88 s after the throw's press when thrown at the feet, 2.08 s thrown 40
+			degrees down, 2.45 s thrown level into an Elite 5 wu away - each 1.6 to 1.7 s after the bounce this engine
+			times for the same throw (0.30, 0.37, 0.80 s), of which ~0.1 s is the input's and the sampling's delay.
+			This engine's detonated 1.53 s after the press in all three (the arming, from the press).
+			HALO_H2_GRENADE_ARM_FROM_THROW=1: as before */
+			if (collision.plane.n.k > 0.3f && !TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) &&
+				definition->projectile.detonation_timer_starts == _projectile_detonation_timer_starts_after_first_bounce &&
+				projectile->projectile.arming_time_delta != 0.0f && h2_player_physics_level_fast() &&
+				!HALO_ENV_ONCE("HALO_H2_GRENADE_ARM_FROM_THROW"))
+			{
+				projectile->projectile.arming_time = 0.0f;
+			}
+#endif
 			if (collision.plane.n.k > 0.3f)
 				SET_FLAG(projectile->projectile.flags, _projectile_collided_once_bit, TRUE);
 
