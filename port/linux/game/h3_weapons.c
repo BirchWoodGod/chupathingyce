@@ -466,6 +466,15 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan *sp, sho
 	sh->rendered = TRUE;
 	sh->bitmap = base;
 	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	if (m->illum_only)
+	{
+		/* (a material of its self-illumination alone - an assault rifle's
+		display: its map, tinted, added; as h2w_digit_shader's) */
+		sh->group = 'schi';
+		sh->blend = 3;
+		snprintf(sh->path, sizeof(sh->path), "%s", path);
+		return (short)build->shader_count++;
+	}
 	sh->detail_bitmap[0] = sh->detail_bitmap[1] = NONE;
 	sh->bump_bitmap = sh->cube_bitmap = sh->illum_bitmap = sh->multipurpose_bitmap = NONE;
 	sh->illum_three_tag = sh->specular_multipurpose = sh->scope_overlay_bitmap = sh->texture_camera_white = sh->sky_bitmap2 = NONE;
@@ -508,6 +517,56 @@ H2_ALIGN static short h3w_shader(struct build *build, struct h3_spartan *sp, sho
 	sh->material.lightmap_specular_brightness = -1.0f;
 	snprintf(sh->path, sizeof(sh->path), "%s", path);
 	return (short)build->shader_count++;
+}
+
+/* a Halo 3 weapon's counter's digits (its materials 'tens' and 'ones', their
+image the numbers bitmap's by the weapon's rounds): twenty added shaders of
+the model's ten digit bitmaps, the tens' 0..9 then the ones', named as
+h2w_digit_shader names Halo 2's - h2_weapon_counter.c finds them by name and
+draws the one the rounds pick; the first's index of place (0 tens, 1 ones),
+NONE if they cannot be made */
+H2_ALIGN static short h3w_digit_shader(struct build *build, struct h3_spartan *sp, int place)
+{
+	long d;
+	int p;
+
+	if (build->h2w_digit_tried)
+		return build->h2w_digit_first == NONE ? NONE : (short)(build->h2w_digit_first + 10 * place);
+	for (d = 0; d < 10; d++)
+	{
+		if (sp->digit_bitmaps[d] == NONE)
+			return NONE;
+	}
+	build->h2w_digit_tried = TRUE;
+	build->h2w_digit_first = NONE;
+	if (build->shader_count + 20 > BUILD_SHADER_ROOM(build))
+		return NONE;
+	for (p = 0; p < 2; p++)
+	{
+		for (d = 0; d < 10; d++)
+		{
+			long b = h3w_bitmap(build, sp, sp->digit_bitmaps[d]);
+			struct shader *sh = &build->shaders[build->shader_count];
+
+			if (b == NONE)
+			{
+				build->h2w_digit_first = NONE;
+				return NONE;
+			}
+			memset(sh, 0, sizeof(*sh));
+			sh->h2_tag = NONE;
+			sh->bitmap = b;
+			sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+			sh->group = 'schi';
+			sh->blend = 3;
+			sh->rendered = TRUE;
+			snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\digits %s %ld", p ? "ones" : "tens", d);
+			if (build->h2w_digit_first == NONE)
+				build->h2w_digit_first = (short)build->shader_count;
+			build->shader_count++;
+		}
+	}
+	return (short)(build->h2w_digit_first + 10 * place);
 }
 
 /* a Halo 3 render model added to m (as h2w_model_add adds a Halo 2 one): its
@@ -749,7 +808,13 @@ H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model
 		return FALSE;
 	}
 	for (i = 0; i < sp->material_count; i++)
+	{
 		shaders[i] = skip && skip[0] && strstr(skip, sp->materials[i].name) ? NONE : h3w_shader(build, sp, (short)i);
+		/* (a counter's digits: the weapon's rounds'; none made: not drawn - a
+		still digit would lie) */
+		if (sp->materials[i].digit)
+			shaders[i] = h3w_digit_shader(build, sp, sp->materials[i].digit - 1);
+	}
 	for (p = 0; p < sp->part_count; p++)
 	{
 		struct h3_spartan_part const *part = &sp->parts[p];

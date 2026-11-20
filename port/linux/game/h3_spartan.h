@@ -137,6 +137,12 @@ struct h3_spartan_material
 	float reflection, reflection_glancing;
 	float reflection_tint[3];
 	float illum_color[3];
+	/* (a material of its self-illumination alone - an assault rifle's display:
+	no base map, a black albedo, added - its base bitmap the illumination map
+	times its colour and intensity; digit: 1 the tens' and 2 the ones' digit of
+	a weapon's counter, the model's digit_bitmaps drawn by its rounds) */
+	boolean illum_only;
+	short digit;
 };
 
 struct h3_spartan
@@ -164,6 +170,9 @@ struct h3_spartan
 	short hand_node;
 	float hand_translation[3];
 	float hand_rotation[4];
+	/* (a weapon's counter: its numbers bitmap's ten images, tinted; NONE each
+	when it has none) */
+	short digit_bitmaps[10];
 };
 
 /* the armour a model offers (h3_spartan_catalog): each region's permutations
