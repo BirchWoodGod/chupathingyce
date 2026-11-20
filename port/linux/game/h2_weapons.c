@@ -561,6 +561,9 @@ static struct
 	{ "spartan_laser", "objects\\weapons\\support_high\\spartan_laser\\spartan_laser", "weapons\\plasma pistol\\plasma pistol", FALSE, FALSE, "sl" },
 	{ "gravity_hammer", "objects\\weapons\\melee\\gravity_hammer\\gravity_hammer", "weapons\\plasma pistol\\plasma pistol", FALSE, TRUE, "hammer" },
 	{ "flamethrower", "objects\\weapons\\turret\\flamethrower\\flamethrower", "weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "ftt" },
+	/* (the silenced SMG every Halo 3 map holds and some place: the SMG's
+	type - its weap's label is "smg" -, its own model, values and graph) */
+	{ "smg_silenced", "objects\\weapons\\rifle\\smg_silenced\\smg_silenced", "weapons\\assault rifle\\assault rifle", FALSE, FALSE, "smg" },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */

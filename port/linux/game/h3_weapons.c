@@ -211,6 +211,7 @@ static struct
 	{ "energy_sword", "objects\\weapons\\melee\\energy_blade\\energy_blade" },
 	{ "gravity_hammer", "objects\\weapons\\melee\\gravity_hammer\\gravity_hammer" },
 	{ "flamethrower", "objects\\weapons\\turret\\flamethrower\\flamethrower" },
+	{ "smg_silenced", "objects\\weapons\\rifle\\smg_silenced\\smg_silenced" },
 };
 #define H3W_KIND_COUNT ((long)(sizeof(h3w_kinds) / sizeof(h3w_kinds[0])))
 
@@ -1724,6 +1725,9 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 		for (kind = 0; kind < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && strcmp(h2w_kinds[kind].collection, h3w_kinds[i].collection); kind++)
 			;
 		if (kind >= (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])))
+			continue;
+		/* (HALO_H3_SMG_SILENCED=0: the silenced SMG left out, as before) */
+		if (!strcmp(h3w_kinds[i].collection, "smg_silenced") && getenv("HALO_H3_SMG_SILENCED") && !atoi(getenv("HALO_H3_SMG_SILENCED")))
 			continue;
 		/* (only the weapons the level can hand out, as h2_weapons_gather; a
 		Halo 3 level's: its palettes' and the start's) */
