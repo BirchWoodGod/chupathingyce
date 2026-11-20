@@ -5259,6 +5259,33 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 /* (the campaign auto-run harness's fast mode, main.c) an ai value's living
 actors that are the player's enemies killed (a script's wave waited out at
 once; its allies, whom scripts wait for too, kept); how many */
+/* (the campaign harness, main.c: 04a's ledge Banshees) the vehicle a squad's starting location placed, by the
+squad's and the location's names - what (ai_vehicle_get_from_starting_location squad/location) gives a script
+for an empty vehicle; NONE: no such vehicle now */
+H2_ALIGN long h2_ai_harness_location_vehicle(char const *squad_name, char const *location_name)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	short i, q;
+
+	for (i = 0; rt.loaded && cache && i < rt.squad_count; i++)
+	{
+		struct rt_squad *s = &rt.squads[i];
+
+		if (strcmp(s->name, squad_name))
+			continue;
+		for (q = 0; q < s->location_count; q++)
+		{
+			char name[64] = "";
+
+			h2_cache_string(cache, s->location_names[q], name, sizeof(name));
+			if (!strcmp(name, location_name) && s->location_objects[q] != NONE && object_try_and_get(s->location_objects[q]) &&
+				object_get(s->location_objects[q])->definition_index == s->location_vehicles[q])
+				return s->location_objects[q];
+		}
+	}
+	return NONE;
+}
+
 H2_ALIGN short h2_ai_harness_kill_enemies(long ai_index, short player_team)
 {
 	short squads[MAXIMUM_SQUADS], squad_count = squads_of(ai_index, squads, MAXIMUM_SQUADS), i, killed = 0;
@@ -8299,6 +8326,16 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.combat.use_manual_target_point = TRUE;
 		actor->orders.combat.target_point = c->look_point;
 		actor->orders.combat.throw_grenade = FALSE;
+		/* Halo 2's command script apply (function_25a380, retail 0x25a380): shooting at a valid aim target sets the
+		actor's point target and its "engaged" byte (+0x48b), which the combat update reads to start no first-burst
+		delay (function_1fee20 0x1fee20: the delay is 0 once engaged) and to skip the burst-disable timer, the
+		locked-direction gate and both range gates (function_1fc7e0, 0x1fd1c0, 0x1fd1e7, 0x1fd2be, 0x1fd2dc). This
+		engine's own word for it is the command lists' shoot-at order's (action_obey.c). Without it a scripted
+		shot waited out the weapon's first burst delay (0.25 to 1.25 s): 08b's Johnson, told to shoot Tartarus
+		three times for 5 ticks each, fired 19 beams in 49 tries, so the shield that the player's part of the
+		fight waits for almost never dropped. HALO_H2_CS_SHOOT_DELAYED=1: the old wait */
+		if (!HALO_ENV_ONCE("HALO_H2_CS_SHOOT_DELAYED"))
+			actor->orders.combat.override_firing_restrictions = TRUE;
 		/* (aimed at the fire target, as this engine's command lists' shoot-at
 		(action_obey.c): actor_combat.c fires only while the look is on the
 		target - looking at the point it held fire as "wrong target", and
@@ -16088,6 +16125,11 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 	}
 	{
 		struct rt_squad *q = &rt.squads[carrier];
+
+		/* (a range actor is no squad's last man: the carrier squad's peak count, kept for brute.style's last_man_berserk,
+		made every lone range Brute berserk 1.3 s into its fight - the tag test's lone Brute stands and fires) */
+		if (carrier < MAXIMUM_SQUADS)
+			rt.squad_peak[carrier] = 0;
 		struct encounter_definition *e;
 		struct squad_definition *d;
 		struct actor_starting_location *l;

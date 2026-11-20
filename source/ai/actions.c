@@ -4957,6 +4957,17 @@ boolean actor_action_handle_evasion(
 			chance = 1.0f - (real)pow(1.0f - PIN(chance, 0.0f, 1.0f), 1.0f / 30.0f);
 			if (real_seed_random(get_global_random_seed_address()) < chance && actor_action_try_to_evade(actor_index))
 			{
+				if (HALO_ENV_ONCE("HALO_H2_EVADE_LOG"))
+				{
+					short t;
+					char threats[160] = "";
+
+					for (t = 0; t < NUMBER_OF_ACTOR_THREAT_TYPES; t++)
+						snprintf(threats + strlen(threats), sizeof(threats) - strlen(threats), " %d", (int)actor->situation.specific_threats[t]);
+					platform_log("h2 evade: tick %ld actor %08lx danger %.2f (instant %.2f) threshold %.2f proximity %.2f distance %.2f threats%s shooting %d",
+						(long)game_time_get(), (unsigned long)actor_index, actor->emotions.perceived_danger, actor->emotions.instantaneous_danger,
+						threshold, proximity, prop->distance, threats, (int)prop->shooting);
+				}
 				actor->emotions.perceived_danger = 0.0f;
 				actor->emotions.evasion_delay_timer = (short)(definition->defensive.evasion_delay_timer * 30.0f);
 				actor->firing_positions.moved_away_from_firing_position = TRUE;

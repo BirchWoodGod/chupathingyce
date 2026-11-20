@@ -667,7 +667,11 @@ void player_control_aim_test_command(
 		/* ("near": the player first stood 5 m short of it on the way
 		there, where the level has room - a campaign playthrough's player
 		walking up to the fight) */
-		if (!strcmp(word, "near") && nearest_distance > 6.f)
+		/* (only a player on foot: a seated unit's position is its place in the seat, relative to the vehicle - a world
+		point written there threw the rider 150 m off its Banshee, and 04a's (volume_test_objects vol_04a_game_won
+		(players)) never saw the player the harness flew there. HALO_H2_RUN_NEAR_SEATED=1: the old walk-up) */
+		if (!strcmp(word, "near") && nearest_distance > 6.f &&
+			(object_get(player->unit_index)->object.parent_object_index == NONE || HALO_ENV_ONCE("HALO_H2_RUN_NEAR_SEATED")))
 		{
 			real_point3d at;
 			struct collision_result collision;

@@ -2106,16 +2106,14 @@ static boolean weapon_trigger_can_fire_again(
 	pace only a trigger that stays down. An actor pulls once every 1 / its firing pattern's rate (0x1fc7e0): the tag
 	test's Elite, pattern rate 7.8 with a plasma rifle of 6 to 9 rounds a second, lands a bolt every 0.133 s; this
 	engine's fired on every other pull (0.267 s).
-	OPT-IN for now, HALO_H2_AI_TAP_RATE=1 (HALO_H2_AI_TAP_RATE_OLD=1 still forces the old pacing): with it on, the
-	campaign harness's 08b run no longer finishes the Tartarus fight inside its limits (Johnson fires on his timer, the
-	harness completes no cycle), which is not understood yet */
+	HALO_H2_AI_TAP_RATE_OLD=1: the old pacing. (Opt-in for one round, HALO_H2_AI_TAP_RATE=1, while the campaign
+	harness's 08b run stalled with it: the harness's own fight, main.c - it faced Tartarus blind) */
 	if (required_ticks > 0.0f && !TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) &&
 		TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit))
 	{
 		struct h2_weapon_fields const *h2_fields = h2_weapon_fields_get(weapon->definition_index);
 
-		if (h2_fields && h2_fields->paced_by_rounds_per_second && HALO_ENV_ONCE("HALO_H2_AI_TAP_RATE") &&
-			!HALO_ENV_ONCE("HALO_H2_AI_TAP_RATE_OLD"))
+		if (h2_fields && h2_fields->paced_by_rounds_per_second && !HALO_ENV_ONCE("HALO_H2_AI_TAP_RATE_OLD"))
 			required_ticks = h2_fields->fire_recovery_time * TICKS_PER_SECOND;
 	}
 #endif

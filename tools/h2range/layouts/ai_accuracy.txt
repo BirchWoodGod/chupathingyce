@@ -17,3 +17,4 @@ actor jp5 jackal plasma_pistol 5 8
 actor jp10 jackal plasma_pistol 10 18
 actor br5 brute brute_plasma_rifle 5 22
 actor bs8 brute brute_shot 8 24
+actor bc8 brute covenant_carbine 8 26
