@@ -266,6 +266,22 @@ H2_ALIGN static boolean h3c_unit_wanted(char const *path)
 		if (length >= suffix && !strcmp(path + length - suffix, made[k]))
 			return TRUE;
 	}
+	/* (ODST: the units that are a made model's with another role - the
+	jump pack Brute, the chieftain, the flak Hunter - and the ODSTs and
+	police officers, who play the Marine's graph; HALO_ODST_AI_UNITS=0: not these) */
+	if (h3c_odst() && !(getenv("HALO_ODST_AI_UNITS") && !atoi(getenv("HALO_ODST_AI_UNITS"))))
+	{
+		static char const *const odst_made[] = { "\\brute\\brute_jumppack", "\\brute\\brute_chieftain", "\\hunter\\hunter_flak", "\\odst\\odst",
+			"\\civilian_police\\civilian_police" };
+
+		for (k = 0; k < sizeof(odst_made) / sizeof(odst_made[0]); k++)
+		{
+			size_t length = strlen(path), suffix = strlen(odst_made[k]);
+
+			if (length >= suffix && !strcmp(path + length - suffix, odst_made[k]))
+				return TRUE;
+		}
+	}
 	return FALSE;
 }
 
