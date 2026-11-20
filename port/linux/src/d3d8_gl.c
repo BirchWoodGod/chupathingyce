@@ -5674,6 +5674,7 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 		"uniform vec4 a_distances[2];\n"    /* distance bias, maximum thickness */
 		"uniform int mode_level, mode_sky, mode_debug;\n"
 		"uniform vec4 exposures;\n"         /* the bake's, the frame's, the sky's bake's */
+		"uniform vec4 visr, visr_color;\n"   /* (ODST's VISR: on, radius; its outline color) */
 		"out vec4 color;\n"
 		"void scatter(int a, vec3 view, vec3 scene, out vec3 extinction, out vec3 inscatter)\n"
 		"{\n"
@@ -5727,6 +5728,22 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 		"	float made = d < 1.0 ? exposures.x : exposures.z;\n"
 		"	c = c * extinction + inscatter * made;\n"
 		"	c *= exposures.y / made;\n"
+		"	if (visr.x > 0.0 && d < 1.0)\n"
+		"	{\n"
+		"		float lx = -6.0 * view_depth, ly = -6.0 * view_depth;\n"
+		"		for (int i = -3; i <= 3; i++)\n"
+		"		{\n"
+		"			if (i == 0) continue;\n"
+		"			float dx = texelFetch(scene_depth, ivec2(gl_FragCoord.xy) + ivec2(i, 0), 0).r;\n"
+		"			float dy = texelFetch(scene_depth, ivec2(gl_FragCoord.xy) + ivec2(0, i), 0).r;\n"
+		"			lx += depth_range.x * depth_range.y / (depth_range.y - dx * (depth_range.y - depth_range.x));\n"
+		"			ly += depth_range.x * depth_range.y / (depth_range.y - dy * (depth_range.y - depth_range.x));\n"
+		"		}\n"
+		"		float gradient = clamp(length(vec2(lx, ly)) / view_depth, 0.0, 1.0);\n"
+		"		float distance = view_depth * length(ray);\n"
+		"		float fade = exp2(-pow(distance / visr.y, 8.0)) * smoothstep(0.8, 1.5, distance);\n"
+		"		c += gradient * fade * visr_color.rgb;\n"
+		"	}\n"
 		"	color = vec4(c, 1.0);\n"
 		"}\n";
 	static const char *source =
@@ -5972,6 +5989,8 @@ static void h3_frame_pass(struct halo_h3_frame_parameters const *parameters, flo
 		float exposures[4] = { parameters->bake_exposure, parameters->exposure, parameters->sky_bake_exposure, 0.0f };
 
 		glUniform4fv(glGetUniformLocation(program, "exposures"), 1, exposures);
+		glUniform4fv(glGetUniformLocation(program, "visr"), 1, parameters->visr);
+		glUniform4fv(glGetUniformLocation(program, "visr_color"), 1, parameters->visr_color);
 	}
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 

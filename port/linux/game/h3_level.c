@@ -10974,6 +10974,55 @@ H3_ALIGN static boolean level_gather(struct build *build)
 						f->bloom_colors[c][k] = h3_cache_readf(cache, CFXS_AT(0x80 - 0x10 * c) + 4 + 4 * k);
 #undef CFXS_AT
 				f->valid = TRUE;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+				/* (ODST: its VISR, from the map's vision mode tag - vmdx, the ODST
+				kit's layout: on-foot radius 0x04, five classes 0x38 apart from
+				0x50, each a default color function - its constant color B G R A
+				at the function data's 4 -, a ping color, alpha, intensity 0x2C;
+				class 3 the environment's yellow - and the level's vision mode
+				camera fx's exposure range, if it has one (Kikowani Station,
+				Data Hive). HALO_ODST_VISR=0: none) */
+				if (h3_odst)
+				{
+					long vmdx = h3_cache_find_tag(cache, 'vmdx', NULL);
+					struct h3_cache_tag v;
+
+					f->visr_valid = FALSE;
+					if (vmdx != NONE && h3_cache_tag_get(cache, vmdx, &v))
+					{
+						unsigned long at = v.address + 0x50 + 0x38 * 3;
+						unsigned long size = 0, bytes = 0;
+						unsigned char const *d = h3_cache_data(cache, at, &size, &bytes) && size >= 8 ? h3_cache_at(cache, bytes, 8) : NULL;
+						float intensity = h3_cache_readf(cache, at + 0x2C);
+						int c;
+
+						if (d)
+						{
+							for (c = 0; c < 3; c++)
+								f->visr_color[c] = d[4 + 2 - c] / 255.0f * intensity;
+							f->visr_radius = h3_cache_readf(cache, v.address + 4);
+							f->visr_valid = TRUE;
+							platform_log("h3 level: VISR (%s): the environment's outline %.2f %.2f %.2f, radius %.1f",
+								h3_cache_tag_name(cache, vmdx), f->visr_color[0], f->visr_color[1], f->visr_color[2], f->visr_radius);
+						}
+					}
+					f->visr_exposure_valid = FALSE;
+					for (n = 0; n < h3_cache_tag_count(cache); n++)
+					{
+						struct h3_cache_tag x;
+						char const *xn = h3_cache_tag_name(cache, n);
+
+						if (strstr(xn, "vision_mode") && h3_cache_tag_get(cache, n, &x) && x.group_tag == 'cfxs')
+						{
+							f->visr_minimum = h3_cache_readf(cache, x.address + 0x10);
+							f->visr_maximum = h3_cache_readf(cache, x.address + 0x14);
+							f->visr_exposure_valid = f->visr_minimum <= f->visr_maximum;
+							platform_log("h3 level: VISR camera fx %s: exposure %.2f..%.2f", xn, f->visr_minimum, f->visr_maximum);
+							break;
+						}
+					}
+				}
+#endif
 				if (h3_frame_enabled())
 					build->sky_exposure = exp2f(f->exposure_minimum) * env_float("HALO_H3_SKY_BAKE", 0.5f);
 				platform_log("h3 level: camera fx: exposure flags %x, %.2f stops (%.2f..%.2f, change %.3f, blend %.3f, delay %.3f), sensitivity %.2f, anti-bloom %.2f; bloom point %.2f, inherent %.2f, intensity %.2f, small %.2f %.2f %.2f, medium %.2f %.2f %.2f, large %.2f %.2f %.2f",

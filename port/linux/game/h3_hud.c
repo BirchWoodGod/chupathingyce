@@ -1750,6 +1750,13 @@ int h3_hud_draw(
 	boolean campaign = !game_engine_running();
 
 	h3_hud_load();
+	/* (ODST: VISR follows the player's flashlight - the PC's flashlight key,
+	as MCC binds VISR to it - h3_frame.c draws it) */
+	{
+		extern void h3_frame_visr_set(int on);
+
+		h3_frame_visr_set(h3_hud.odst && unit_index != NONE && unit_try_and_get(unit_index) && unit_get_current_flashlight_state(unit_index));
+	}
 	if (!h3_hud.loaded || unit_index == NONE || !(unit = unit_try_and_get(unit_index)))
 		return FALSE;
 	width = (float)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
