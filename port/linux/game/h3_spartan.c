@@ -1256,6 +1256,18 @@ H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image
 		}
 		t[3] = 255;
 	}
+	/* (block-compressed where the sandbox's maps are: the texture cache's room) */
+	if (sandbox_setting("HALO_H3_SPARTAN_DXT"))
+	{
+		unsigned char *encoded = NULL;
+		unsigned long encoded_size = 0;
+		unsigned short format = 0, mipmaps = 0;
+
+		if (!h3_level_image_encode(rgba, w, w, &encoded, &encoded_size, &format, &mipmaps))
+			encoded = NULL;
+		free(rgba);
+		return made_bitmap_add(spartan, name, "illumination", encoded, encoded_size, w, format, mipmaps);
+	}
 	return argb_bitmap_make(spartan, name, "illumination", rgba, w);
 }
 
@@ -2551,9 +2563,12 @@ reads it, for its fingers: fingers_held) */
 	/* the bitmaps */
 	{
 		short made_base[H3_SPARTAN_MAXIMUM_BITMAPS], made_bump[H3_SPARTAN_MAXIMUM_BITMAPS];
+		short effective_illum[H3_SPARTAN_MAXIMUM_MATERIALS];
 
 		for (i = 0; i < image_count; i++)
 			made_base[i] = made_bump[i] = NONE;
+		for (i = 0; i < H3_SPARTAN_MAXIMUM_MATERIALS; i++)
+			effective_illum[i] = NONE;
 		for (i = 0; i < spartan->material_count; i++)
 		{
 			struct h3_spartan_material *m = &spartan->materials[i];
@@ -2561,7 +2576,8 @@ reads it, for its fingers: fingers_held) */
 			struct image_wanted const *base = wanted_images[_material_base] != NONE ? &images[wanted_images[_material_base]] : NULL;
 			struct image_wanted const *cc = wanted_images[_material_change_colour] != NONE ? &images[wanted_images[_material_change_colour]] : NULL;
 			struct image_wanted const *illum = wanted_images[_material_illum] != NONE ? &images[wanted_images[_material_illum]] : NULL;
-			short image;
+			short image, illum_image = wanted_images[_material_illum];
+			boolean illum_borrowed = FALSE;
 
 			if (read_stopped(control, why, why_size))
 				goto done;
@@ -2590,6 +2606,30 @@ reads it, for its fingers: fingers_held) */
 				made_base[image] = base_bitmap_make(spartan, base, name ? name + 1 : path);
 			}
 			m->base_bitmap = made_base[image];
+			/* (a sandbox read: a material with no illumination map of its own
+			takes the one another material of the same base and change colour
+			maps has - a weapon's rubber and its lit body share one texture
+			sheet -, so the two share one multipurpose map as they did while
+			the lights' uncompressed map went unread: a 512 map each was 20 MB
+			more on Valhalla, past the texture cache. It glows nothing: its
+			colour none) */
+			if (!illum && model_read_sandbox && (cc || m->specular_strength > 0.0f))
+			{
+				long other;
+
+				for (other = 0; other < spartan->material_count && !illum; other++)
+				{
+					if (other != i && !spartan->materials[other].illum_only && material_images[other][_material_illum] != NONE &&
+						material_images[other][_material_base] == wanted_images[_material_base] &&
+						material_images[other][_material_change_colour] == wanted_images[_material_change_colour])
+					{
+						illum_image = material_images[other][_material_illum];
+						illum = &images[illum_image];
+						illum_borrowed = TRUE;
+					}
+				}
+			}
+			effective_illum[i] = illum_image;
 			if (cc || illum || m->specular_strength > 0.0f)
 			{
 				/* (one made from the same maps is the same map: a visor's and its
@@ -2600,7 +2640,7 @@ reads it, for its fingers: fingers_held) */
 				{
 					if (spartan->materials[other].multipurpose_bitmap != NONE && material_images[other][_material_base] == wanted_images[_material_base] &&
 						material_images[other][_material_change_colour] == wanted_images[_material_change_colour] &&
-						material_images[other][_material_illum] == wanted_images[_material_illum])
+						effective_illum[other] == illum_image)
 					{
 						m->multipurpose_bitmap = spartan->materials[other].multipurpose_bitmap;
 						break;
@@ -2610,7 +2650,9 @@ reads it, for its fingers: fingers_held) */
 					multipurpose_make(spartan, m->name, base, cc, illum, &m->multipurpose_bitmap);
 			}
 			m->change_colour = cc && m->multipurpose_bitmap != NONE;
-			m->illuminated = illum && m->multipurpose_bitmap != NONE;
+			m->illuminated = illum && !illum_borrowed && m->multipurpose_bitmap != NONE;
+			if (illum_borrowed)
+				m->illum_color[0] = m->illum_color[1] = m->illum_color[2] = 0.0f;
 			image = wanted_images[_material_detail];
 			if (image != NONE)
 			{
