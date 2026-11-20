@@ -1107,7 +1107,7 @@ static char const h3_water_fragment_source[] =
 	"	if (debug > 2.5) { fragment_color = vec4(vec3(clamp(water_depth, 0.0, 1.0)), 1.0); return; }\n"
 	"	if (debug > 1.5) { fragment_color = vec4(fract(P * 0.25), 1.0); return; }\n"
 	"	if (debug > 0.5) { fragment_color = vec4(normal * 0.5 + 0.5, 1.0); return; }\n"
-	"	fragment_color = vec4(sqrt(clamp(c, 0.0, 1.0)), 1.0);\n"
+	"	fragment_color = vec4(sqrt(clamp(c, 0.0, h2u[7].w)), 1.0);\n"
 	"}\n";
 
 /* this water's Halo 3 values, NULL if it is not drawn so */
@@ -1220,6 +1220,15 @@ static void h3_water_pass_draw(struct transparent_geometry_group *group, struct 
 	if (u[6][0] < 0.0f) u[6][0] += 1.0f;
 	if (u[6][1] < 0.0f) u[6][1] += 1.0f;
 	u[6][2] = w->slices;
+	/* (h3/light-1: the most light the water writes - white, or, into the
+	frame pass's float target (h3_frame.c), what the level's surfaces reach,
+	4: the sky's reflection made at the bake's exposure was cut at white and
+	drawn a flat grey once the pass showed it at the frame's) */
+	{
+		extern int h3_frame_enabled(void);
+
+		u[6][3] = h3_frame_enabled() ? 4.0f : 1.0f;
+	}
 	u[7][0] = w->slope_range[0], u[7][1] = w->slope_range[1], u[7][2] = w->detail_slope_steepness, u[7][3] = w->minimal_wave_disturbance;
 	u[8][0] = w->detail_slope_scale[0], u[8][1] = w->detail_slope_scale[1], u[8][2] = w->detail_slope_scale[2];
 	u[8][3] = w->wave_visual_damping_distance > 0.0f ? w->wave_visual_damping_distance : 8.0f;
