@@ -1063,36 +1063,41 @@ static long biped_melee_find_target(
 	boolean melee_only)
 {
 	struct biped_datum *biped = biped_get(biped_index);
-	struct data_iterator iterator;
-	struct player_datum *player;
+	struct object_iterator iterator;
+	struct object_datum *object;
 	long best_index = NONE;
 	real best_yaw = 0.0f, best_gap = 0.0f;
+	/* (Halo 2's candidates: every biped the object search finds round the player's unit - its bounding radius + 3.4 -,
+	of an enemy team: unknown_1502e0.cpp, the caller of 0x1515e0 (function_bb050, type 0), whose team test is
+	function_1df560. An actor's biped as much as a player's: the tag test's player slides 0.9 to 1.1 wu to a
+	braindead Elite 1.25 and 1.5 wu away and hits it. This engine looked at the other players' bipeds only, so in the
+	campaign a melee never slid. HALO_H2_MELEE_PLAYERS_ONLY=1: as before) */
+	boolean players_only = HALO_ENV_ONCE("HALO_H2_MELEE_PLAYERS_ONLY") != NULL;
 
-	data_iterator_new(&iterator, player_data);
-	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
-		struct unit_datum *target;
+		long candidate_index = iterator.index;
+		struct unit_datum *target = (struct unit_datum *)object;
 		real yaw, pitch, gap;
 
-		if (player->unit_index==NONE || player->unit_index==biped_index ||
-			!object_try_and_get_and_verify_type(player->unit_index, _object_mask_biped))
-		{
+		if (candidate_index==biped_index || (players_only && target->unit.player_index==NONE))
 			continue;
-		}
-		target = unit_get(player->unit_index);
 		if (TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
 			target->object.parent_object_index!=NONE ||
 			!game_team_is_enemy(biped->object.owner_team_index, target->object.owner_team_index))
 		{
 			continue;
 		}
-		biped_melee_measure(biped_index, player->unit_index, &biped->unit.aiming_vector, &yaw, &pitch, &gap);
+		if (distance_squared3d(&biped->object.position, &target->object.position) > 6.0f * 6.0f)
+			continue;
+		biped_melee_measure(biped_index, candidate_index, &biped->unit.aiming_vector, &yaw, &pitch, &gap);
 		if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
 		{
 			void platform_log(char const *format, ...);
 
 			platform_log("melee target: biped %08lx: %08lx yaw %.1f pitch %.1f gap %.3f%s", (unsigned long)biped_index,
-				(unsigned long)player->unit_index, RADIANS_TO_DEGREES(yaw), RADIANS_TO_DEGREES(pitch), gap,
+				(unsigned long)candidate_index, RADIANS_TO_DEGREES(yaw), RADIANS_TO_DEGREES(pitch), gap,
 				biped_melee_in_window(yaw, pitch, gap, melee_only) ? " in the window" : "");
 		}
 		if (!biped_melee_in_window(yaw, pitch, gap, melee_only))
@@ -1100,7 +1105,7 @@ static long biped_melee_find_target(
 		if (best_index==NONE ||
 			(gap<0.6f && best_gap<0.6f ? fabs(yaw)<fabs(best_yaw) : gap<best_gap))
 		{
-			best_index = player->unit_index;
+			best_index = candidate_index;
 			best_yaw = yaw;
 			best_gap = gap;
 		}
@@ -6304,6 +6309,16 @@ boolean biped_update(
 
 			if (test_press)
 			{
+				if (HALO_ENV_ONCE("HALO_LOG_LUNGES"))
+				{
+					void platform_log(char const *format, ...);
+					long w = unit_inventory_get_weapon(biped_index, unit_get(biped_index)->unit.current_weapon_index);
+
+					platform_log("melee test: biped %08lx tick %ld: player %08lx weapon %08lx zoom %d h2 melee %d prevents %d", (unsigned long)biped_index,
+						(long)game_time_get(), (unsigned long)biped->unit.player_index, (unsigned long)w, (int)biped->unit.current_zoom_level,
+						w != NONE ? (int)(TEST_FLAG(weapon_definition_get(weapon_get(w)->definition_index)->weapon.flags, _weapon_h2_melee_bit) != 0) : -1,
+						w != NONE ? (int)weapon_prevents_melee_attack(w) : -1);
+				}
 				biped_test_melee_unit_index = NONE;
 				SET_FLAG(biped->unit.control_flags, biped_test_melee_trigger ?
 					_unit_control_weapon_primary_trigger_bit : _unit_control_use_equipment_bit, TRUE);

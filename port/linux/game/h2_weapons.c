@@ -4546,9 +4546,10 @@ H2_ALIGN static void h2w_responses_write(struct region *r, unsigned long root, s
 		/* (the potential one: Halo 2's a chance of it, this engine's a
 		fraction skipped; none - no chance, or this engine's response 0,
 		which it takes as none - skipped always. "Only against units" bit 0
-		in both; Halo 2's "never against units" this engine has not) */
+		in both; Halo 2's "never against units", bit 1, kept for projectiles.c:
+		a needle's bounce is never taken against a unit - it sticks) */
 		write16(H2W_RESPONSE_AT(potential_response), potential);
-		write16(H2W_RESPONSE_AT(potential_flags), h->potential_flags & 1);
+		write16(H2W_RESPONSE_AT(potential_flags), h->potential_flags & 3);
 		writef(H2W_RESPONSE_AT(potential_skip_fraction), h->chance > 0.0f && potential ? (h->chance >= 1.0f ? 0.0f : 1.0f - h->chance) : 1.0f);
 		writef(H2W_RESPONSE_AT(potential_angle_lower_bound), h->angles[0]);
 		writef(H2W_RESPONSE_AT(potential_angle_upper_bound), h->angles[1]);
@@ -7159,6 +7160,10 @@ H2_ALIGN static void h2w_fields_fill(struct h2_weapon_fields *f, struct h2w_weap
 	f->recoil_rise = h2w_per_tick(w->recoil_times[0]);
 	f->recoil_fall = h2w_per_tick(w->recoil_times[1]);
 	f->recoil_function = w->recoil_function;
+	f->fire_recovery_time = w->burst_recovery > 0.0f ? w->burst_recovery : 0.0f;
+	/* (a single-shot weapon's rate was made from its recovery, h2w's "no rate, the shot's recovery its time") */
+	f->paced_by_rounds_per_second = w->rounds_per_second > 0.0f &&
+		!(w->burst_recovery > 0.0f && fabsf(w->rounds_per_second * w->burst_recovery - 1.0f) < 0.01f);
 	/* (Halo 2's heat lost a second while overheated, weap @168: the
 	plasma rifle's and the Sentinel Beam's 0.35, slower than their 0.85) */
 	f->overheated_heat_loss = w->heat[1] > 0.0f && w->heat[6] > 0.0f && w->heat[6] <= 1.0f ? w->heat[6] : 0.0f;

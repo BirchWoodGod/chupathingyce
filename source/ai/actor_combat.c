@@ -2646,7 +2646,22 @@ void actor_combat_update(
 		static int fire_log = -1;
 
 		if (fire_log < 0)
-			fire_log = getenv("HALO_AI_FIRE_LOG") != NULL;
+			fire_log = getenv("HALO_AI_FIRE_LOG") ? atoi(getenv("HALO_AI_FIRE_LOG")) > 1 ? 2 : 1 : 0;
+		/* (HALO_AI_FIRE_LOG=2: every actor's firing decision whenever it changes) */
+		if (fire_log == 2)
+		{
+			static signed char last[1024];
+			signed char *l = &last[actor_index & 1023];
+
+			if (*l != (signed char)(firing_decision + 2))
+			{
+				*l = (signed char)(firing_decision + 2);
+				platform_log("ai fire: tick %ld actor %08lx decision %d fire state %d range %.1f of %.1f los %d moving %d", (long)game_time_get(),
+					(unsigned long)actor_index, (int)firing_decision, (int)actor->control.fire_state,
+					(double)actor->control.current_fire_target_range, (double)actor->control.weapon_maximum_range,
+					(int)actor->control.current_fire_target_line_of_sight, (int)actor->control.moving);
+			}
+		}
 		if (fire_log && actor->orders.combat.shoot_at_target && actor->orders.combat.use_manual_target_point)
 			platform_log("ai fire: tick %ld actor %08lx decision %d fire state %d timer %d target type %d trigger delay %d",
 				(long)game_time_get(), (unsigned long)actor_index, (int)firing_decision, (int)actor->control.fire_state,

@@ -218,6 +218,8 @@ enum projectile_detonation_timer_starts
 enum projectile_potential_response_flags
 {
 	_projectile_potential_response_only_against_units_bit = 0,
+	/* port: Halo 2's (a made Halo 2 projectile's only: port/linux/game/h2_weapons.c) */
+	_projectile_potential_response_never_against_units_bit = 1,
 	NUMBER_OF_PROJECTILE_POTENTIAL_RESPONSE_FLAGS,
 };
 
@@ -1100,6 +1102,23 @@ boolean projectile_update(
 				scale_vector3d(&new_velocity, restored_speed / final_speed, &new_velocity);
 			}
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 grenade whose fuse starts after its first bounce (the frag: arming time 1.5 s, timer 0.5 s)
+			arms from that bounce. MEASURED in the tag test, not read in the decomp (0xf8200 sets the arming at the
+			projectile's creation, as this engine does; how a thrown grenade's arming comes to run from the bounce was
+			not found): a frag detonates 1.88 s after the throw's press when thrown at the feet, 2.08 s thrown 40
+			degrees down, 2.45 s thrown level into an Elite 5 wu away - each 1.6 to 1.7 s after the bounce this engine
+			times for the same throw (0.30, 0.37, 0.80 s), of which ~0.1 s is the input's and the sampling's delay.
+			This engine's detonated 1.53 s after the press in all three (the arming, from the press).
+			HALO_H2_GRENADE_ARM_FROM_THROW=1: as before */
+			if (collision.plane.n.k > 0.3f && !TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) &&
+				definition->projectile.detonation_timer_starts == _projectile_detonation_timer_starts_after_first_bounce &&
+				projectile->projectile.arming_time_delta != 0.0f && h2_player_physics_level_fast() &&
+				!HALO_ENV_ONCE("HALO_H2_GRENADE_ARM_FROM_THROW"))
+			{
+				projectile->projectile.arming_time = 0.0f;
+			}
+#endif
 			if (collision.plane.n.k > 0.3f)
 				SET_FLAG(projectile->projectile.flags, _projectile_collided_once_bit, TRUE);
 
@@ -1981,6 +2000,19 @@ static void projectile_collision(
 		(!TEST_FLAG(material_response->potential_flags, _projectile_potential_response_only_against_units_bit) ||
 			(collision->type == _collision_result_object &&
 				object_try_and_get_and_verify_type(collision->object_index, _object_mask_unit))) &&
+#ifdef HALO_LINUX
+		/* port: Halo 2's "never against units" (projectiles.cpp 0xfaa60, response flags bit 1: the potential response
+		is not taken when the thing hit is a biped or a vehicle). The needle's bounce carries it: a needle that hits
+		a unit always sticks. This engine took the bounce half the time on an Elite's head, so needles that had hit
+		flew on and a super-combine needed twice the hits.
+		OPT-IN for now, HALO_H2_NEEDLE_STICK=1 (HALO_H2_NEEDLE_BOUNCE_OLD=1 still forces the flag ignored): with it on,
+		the campaign harness's 04a run stalls where the mission waits for the player in a Banshee's seat and its 08b run
+		completes one Tartarus cycle instead of two - neither understood yet */
+		(!TEST_FLAG(material_response->potential_flags, _projectile_potential_response_never_against_units_bit) ||
+			!(collision->type == _collision_result_object &&
+				object_try_and_get_and_verify_type(collision->object_index, _object_mask_unit)) ||
+			!HALO_ENV_ONCE("HALO_H2_NEEDLE_STICK") || HALO_ENV_ONCE("HALO_H2_NEEDLE_BOUNCE_OLD")) &&
+#endif
 		real_random() >= material_response->potential_skip_fraction)
 	{
 		response = material_response->potential_response;

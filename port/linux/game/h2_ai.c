@@ -8085,8 +8085,17 @@ H2_ALIGN void h2_ai_actor_orders(
 	patrol pace (0.43, 0.6 wu/s) and hold their fire, for some 20 seconds, then
 	fight at about 1 wu. Marked mine, not seen: only against a player, only
 	within 10 wu, and over once the target shoots or hurts them. Grunts: first
-	hit 25.6 s, closing to 0.7 wu, its stack not seen */
-	if (actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
+	hit 25.6 s, closing to 0.7 wu, its stack not seen.
+	OFF since Nov 19 2026 (HALO_H2_AI_SURPRISE_HOLD=1 turns it back on): the tag
+	test's range (tools/h2range layout ai_accuracy: a still player 5 to 10 wu in
+	front of a lone plasma pistol or needler Grunt or a Jackal that first sees it,
+	no magic sight) has them stand where they are - their distance to the player
+	does not change in 40 s - and open fire 2.0 to 4.3 s after they are placed.
+	The trials above ran with cheat_deathless_player, which in the tag test makes
+	the player take no hit at all (an Elite "bursting" at it for 24 s: shield
+	1.0), so a first hit could not be timed there; the walking was those level
+	squads' own orders */
+	if (HALO_ENV_ONCE("HALO_H2_AI_SURPRISE_HOLD") && actor->target.target_prop_index != NONE && actor->meta.unit_index != NONE && !command_script_of_actor(actor_index) &&
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS && !HALO_ENV_ONCE("HALO_H2_AI_NO_SURPRISE"))
 	{
 		char const *name = actor->meta.definition_index != NONE ? tag_get_name(actor->meta.definition_index) : "";
@@ -16120,8 +16129,13 @@ long h2_ai_range_spawn(char const *character, char const *weapon, real_point3d c
 
 			if (actor->meta.unit_index == NONE)
 				break;
+			/* (the actor's own team too: actor_set_team sets its unit's, and the props' enemy test reads the actor's - a
+			Covenant layout actor on a human carrier squad took the player for an ally and never fired) */
 			if (team >= 0)
+			{
 				actor_set_team(after[s], team);
+				actor->meta.team_index = team;
+			}
 			if (braindead)
 				actor_braindead(after[s], TRUE);
 			if (out_actor_index)
@@ -16162,6 +16176,41 @@ long h2_ai_range_variants(char const *filter)
 }
 
 
+
+/* (test range, "squads [filter]") the level's squads: each one's team is the squad's, each starting location's place,
+facing (degrees) and actor variant (character and weapon by name) */
+long h2_ai_range_squads(char const *filter)
+{
+	short i;
+	long listed = 0;
+
+	if (!rt.loaded)
+		return 0;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		struct rt_squad *q = &rt.squads[i];
+		struct encounter_definition *e;
+		struct squad_definition *d;
+		short l;
+
+		if (q->encounter == NONE || (filter && *filter && !strstr(q->name, filter)))
+			continue;
+		e = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, q->encounter, struct encounter_definition);
+		d = TAG_BLOCK_GET_ELEMENT(&e->squads, q->squad, struct squad_definition);
+		for (l = 0; l < d->starting_locations.count && l < q->location_count; l++)
+		{
+			short v = TAG_BLOCK_GET_ELEMENT(&d->starting_locations, l, struct actor_starting_location)->actor_variant_index;
+
+			platform_log("range: squad %s %d: %.2f %.2f %.2f yaw %.0f frame %d seat %d | %s", q->name, (int)l,
+				(double)q->locations[l].x, (double)q->locations[l].y, (double)q->locations[l].z,
+				(double)(q->location_yaws[l] * 57.29578f), (int)q->location_frames[l], (int)q->location_seats[l],
+				v >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, v, struct tag_reference)->name :
+				d->actor_palette_index >= 0 ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_actor_palette, d->actor_palette_index, struct tag_reference)->name : "none");
+		}
+		listed++;
+	}
+	return listed;
+}
 
 /* an actor of the level's palette made at a place: a carrier squad's (one with a starting location, no
 orders matter - the actor is braindead or given orders after) location 0 rewritten and that location
@@ -16285,8 +16334,8 @@ void h2_ai_range_describe(long actor_index, char *out, size_t size)
 		while ((prop = prop_iterator_next(&props)) != NULL)
 		{
 			if (prop->player && used < size)
-				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu", (int)prop->state, (int)prop->visibility,
-					(int)prop->line_of_sight, (double)prop->distance);
+				used += snprintf(out + used, size - used, " player=st%d,vis%d,los%d,%.1fwu,enemy%d,ally%d,team%d/%d", (int)prop->state, (int)prop->visibility,
+					(int)prop->line_of_sight, (double)prop->distance, (int)prop->enemy, (int)prop->ally, (int)prop->team_index, (int)actor->meta.team_index);
 		}
 		if (used < size)
 			snprintf(out + used, size - used, " dormant=%d clump=%d fp=%d", (int)actor->meta.dormant, (int)clump_of_actor(actor_index),
