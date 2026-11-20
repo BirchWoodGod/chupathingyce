@@ -11688,8 +11688,8 @@ H3_ALIGN static boolean level_make(
 		h3_cache_tag_get(build->cache, scenario, &t);
 		build->scenario = t.address;
 		/* a campaign level's structure BSP: the one the Chief's first
-		starting location is in (its world bounds hold it; the smallest
-		such), with the lightmap BSP of its place in the map's order - the
+		starting location is in (a cluster of its holds it; the smallest
+		such cluster's), with the lightmap BSP of its place in the map's order - the
 		map's first when none holds it, as a multiplayer level's one is.
 		HALO_H3_BSP=n: the map's nth */
 		{
@@ -11728,8 +11728,31 @@ H3_ALIGN static boolean level_make(
 				if (b && wanted == NONE && p[0] >= readf(b) && p[0] <= readf(b + 4) && p[1] >= readf(b + 8) && p[1] <= readf(b + 12) &&
 					p[2] >= readf(b + 16) && p[2] <= readf(b + 20))
 				{
-					float volume = (readf(b + 4) - readf(b)) * (readf(b + 12) - readf(b + 8)) * (readf(b + 20) - readf(b + 16));
+					/* (its clusters' bounds: the smallest cluster that holds the
+					start, of any BSP - a BSP's world bounds hold much that is
+					another's: The Covenant's and Floodgate's first, whose
+					clusters do not reach it, the first whose bounds hold it
+					when no cluster does) */
+					long cluster_count = 0, c;
+					unsigned long clusters = 0;
+					float volume = 3.0e38f;
 
+					if (h3_cache_block(build->cache, s.address + H3_SBSP_CLUSTERS, H3_CLUSTER_SIZE, &cluster_count, &clusters))
+					{
+						for (c = 0; c < cluster_count; c++)
+						{
+							unsigned char const *q = h3_cache_at(build->cache, clusters + H3_CLUSTER_SIZE * c, 24);
+
+							if (q && p[0] >= readf(q) && p[0] <= readf(q + 4) && p[1] >= readf(q + 8) && p[1] <= readf(q + 12) &&
+								p[2] >= readf(q + 16) && p[2] <= readf(q + 20))
+							{
+								float v = (readf(q + 4) - readf(q)) * (readf(q + 12) - readf(q + 8)) * (readf(q + 20) - readf(q + 16));
+
+								if (v < volume)
+									volume = v;
+							}
+						}
+					}
 					if (best == NONE || volume < best_volume)
 					{
 						best = n;
@@ -11763,6 +11786,51 @@ H3_ALIGN static boolean level_make(
 		build->lbsp = t.address;
 	}
 
+	/* (HALO_H3_REF_DEBUG=text: the tags whose names hold it, and the tags that refer to each) */
+	if (getenv("HALO_H3_REF_DEBUG"))
+	{
+		struct h3_cache *cache = build->cache;
+		long n = h3_cache_tag_count(cache), i, j, k;
+
+		for (i = 0; i < n; i++)
+		{
+			struct h3_cache_tag ti;
+
+			if (!h3_cache_tag_get(cache, i, &ti) || !strstr(h3_cache_tag_name(cache, i), getenv("HALO_H3_REF_DEBUG")))
+				continue;
+			platform_log("h3 refs: %c%c%c%c %s (tag %ld)", (char)(ti.group_tag >> 24), (char)(ti.group_tag >> 16), (char)(ti.group_tag >> 8),
+				(char)ti.group_tag, h3_cache_tag_name(cache, i), i);
+			for (j = 0; j < n; j++)
+			{
+				struct h3_cache_tag tj, tk;
+				unsigned long end = 0xFFFFFFFFUL, at;
+
+				if (j == i || !h3_cache_tag_get(cache, j, &tj) || !tj.address)
+					continue;
+				for (k = 0; k < n; k++)
+				{
+					if (h3_cache_tag_get(cache, k, &tk) && tk.address > tj.address && tk.address < end)
+						end = tk.address;
+				}
+				if (end == 0xFFFFFFFFUL || end - tj.address > 0x40000)
+					end = tj.address + 0x40000;
+				for (at = tj.address; at + 16 <= end; at += 4)
+				{
+					unsigned char const *e = h3_cache_at(cache, at, 16);
+
+					if (!e)
+						break;
+					if (read32(e) == ti.group_tag && !read32(e + 4) && !read32(e + 8) && (read32(e + 12) & 0xFFFF) == (unsigned long)i &&
+						read32(e + 12) != 0xFFFFFFFFUL)
+					{
+						platform_log("h3 refs:   from %c%c%c%c %s +0x%lX", (char)(tj.group_tag >> 24), (char)(tj.group_tag >> 16),
+							(char)(tj.group_tag >> 8), (char)tj.group_tag, h3_cache_tag_name(cache, j), at - tj.address);
+						break;
+					}
+				}
+			}
+		}
+	}
 	/* the player's things */
 	kit = kit_load(build, &kit_info, &kit_file);
 	if (!kit)
