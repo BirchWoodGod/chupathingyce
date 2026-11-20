@@ -7214,8 +7214,11 @@ void actor_perception_update(
 					case _awareness_speed_noncombat:
 						awareness_delta = definition->perception.runtime_awareness_delta_non_combat;
 #ifdef HALO_LINUX
+						/* port: Halo 2's speed classes 1, 2, 3 read the perception entry's times at +0x24, +0x28, +0x2C in that
+						order (function_2683f0, 0x2683f0: durations[class - 1]); this engine read them 3, 2, 1.
+						HALO_H2_PERCEPTION_TIMES_OLD=1: as before */
 						if (h2_ai_perception(actor_index))
-							awareness_delta = h2_ai_perception(actor_index)[10];
+							awareness_delta = h2_ai_perception(actor_index)[HALO_ENV_ONCE("HALO_H2_PERCEPTION_TIMES_OLD") ? 10 : 8];
 #endif
 						break;
 
@@ -7231,7 +7234,7 @@ void actor_perception_update(
 						awareness_delta = definition->perception.runtime_awareness_delta_combat;
 #ifdef HALO_LINUX
 						if (h2_ai_perception(actor_index))
-							awareness_delta = h2_ai_perception(actor_index)[8];
+							awareness_delta = h2_ai_perception(actor_index)[HALO_ENV_ONCE("HALO_H2_PERCEPTION_TIMES_OLD") ? 8 : 10];
 #endif
 						break;
 
@@ -7302,6 +7305,29 @@ void actor_perception_update(
 						}
 					}
 
+#ifdef HALO_LINUX
+					/* port: a Halo 2 actor that is not in combat takes two thirds of a second to notice an enemy that
+					comes into plain view, and 1.2 s one time in three. MEASURED in the tag test, not read in the
+					decomp: (ai_combat_status) of a lone Grunt, Elite or Jackal goes from 1 to 8 at 36-48 ticks of 60
+					(29 of 44 trials) or 65-73 (15) after it is placed facing a standing player 5 or 10 wu away, whatever
+					the tick's place in the game second; an actor already awake notices a player teleported in front of
+					it after 44-106. Its character's perception times are 0 there, so it is not the awareness ramp; the
+					decomp's candidates are the perception scheduling this engine does not have (the clump's object scan
+					every 0.1 s, function_268510 0x268510; one prop sampled an actor a tick, function_262ba0 0x262ba0).
+					This engine noticed on the first tick, so its first shot came 0.6-1.2 s after first sight where
+					Halo 2's comes 1.3-2.4 s after. HALO_H2_AI_NOTICE_INSTANT=1: the first tick, as before */
+					if (HALO_ENV_ONCE("HALO_H2_NOTICE_LOG"))
+						platform_log("h2 notice: tick %ld actor %08lx prop %08lx knowledge %d perception %d speed %d delta %.3f awareness %.3f h2 %d",
+							(long)game_time_get(), (unsigned long)actor_index, (unsigned long)iterator.index, (int)knowledge_type, (int)prop->perception,
+							(int)awareness_speed, awareness_delta, prop->awareness, h2_ai_perception(actor_index) != NULL);
+					if (h2_ai_perception(actor_index) && knowledge_type <= 1 && awareness_delta > 1.0f / 20.0f &&
+						!HALO_ENV_ONCE("HALO_H2_AI_NOTICE_INSTANT"))
+					{
+						if (prop->awareness == 0.0f && real_seed_random(get_global_random_seed_address()) < 0.34f)
+							prop->awareness = -0.79f;
+						awareness_delta = 1.0f / 20.0f;
+					}
+#endif
 					prop->awareness += awareness_delta;
 					if (prop->awareness >= 1.0f)
 					{
