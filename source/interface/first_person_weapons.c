@@ -1522,7 +1522,32 @@ static boolean first_person_weapon_animation_fits(
 	return FALSE;
 }
 
+#ifdef HALO_LINUX
+/* port: Halo 3's lowered reticle (port/linux/game/field_of_view.c): the view
+looks above the aim, the weapon is held along the aim - its matrices built on
+the aim's frame, the view's own put back after */
+boolean field_of_view_h3_reticle_aim(short local_player_index, real_vector3d *forward, real_vector3d *up);
+static void first_person_weapon_build_node_matrices_on_view(short local_player_index);
+
 static void first_person_weapon_build_node_matrices(
+	short local_player_index)
+{
+	real_vector3d forward= render.camera.forward, up= render.camera.up;
+	boolean aimed= field_of_view_h3_reticle_aim(local_player_index, &render.camera.forward, &render.camera.up);
+
+	first_person_weapon_build_node_matrices_on_view(local_player_index);
+	if (aimed)
+	{
+		render.camera.forward= forward;
+		render.camera.up= up;
+	}
+	return;
+}
+
+static void first_person_weapon_build_node_matrices_on_view(
+#else
+static void first_person_weapon_build_node_matrices(
+#endif
 	short local_player_index)
 {
 	struct first_person_weapon *first_person_weapon= first_person_weapon_get(local_player_index);

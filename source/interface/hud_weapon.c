@@ -449,6 +449,22 @@ static struct hud_absolute_placement_definition const *weapon_hud_element_anchor
 
 /* ---------- globals */
 
+#ifdef HALO_LINUX
+/* port: Halo 3's lowered reticle (port/linux/game/field_of_view.c): the
+crosshairs of a view that looks above the aim drawn under the window's middle */
+short field_of_view_h3_reticle_pixels(short local_player_index, short half_height);
+void hud_draw_set_center_drop(short pixels);
+
+static void hud_weapon_crosshair_drop(
+	short local_player_index,
+	boolean on)
+{
+	hud_draw_set_center_drop(on && local_player_index != NONE ? field_of_view_h3_reticle_pixels(local_player_index,
+		(short)((render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0) / 2)) : 0);
+	return;
+}
+#endif
+
 static struct weapon_hud_globals *weapon_hud_globals = NULL;
 /* port: a crosshair's bad sequence or bitmap was reported (once) */
 static boolean crosshair_bad_bitmap_reported = FALSE;
@@ -2189,11 +2205,17 @@ void hud_render_weapon_interface(
 		hud_index = definition->weapon.interface_definition.hud_interface.index;
 		if (hud_index != NONE)
 		{
+#ifdef HALO_LINUX
+			hud_weapon_crosshair_drop(player->local_player_index, TRUE);
+#endif
 			crosshairs_draw(
 				player,
 				weapon_index,
 				hud_index,
 				&weapon_state);
+#ifdef HALO_LINUX
+			hud_weapon_crosshair_drop(player->local_player_index, FALSE);
+#endif
 			render_weapon_hud(
 				hud_index,
 				player->local_player_index,
@@ -2212,11 +2234,17 @@ void hud_render_weapon_interface(
 	{
 		struct weapon_interface_state weapon_state = { 0 };
 
+#ifdef HALO_LINUX
+		hud_weapon_crosshair_drop(player->local_player_index, TRUE);
+#endif
 		crosshairs_draw(
 			player,
 			NONE,
 			hud_globals->defaults.default_weapon_hud.index,
 			&weapon_state);
+#ifdef HALO_LINUX
+		hud_weapon_crosshair_drop(player->local_player_index, FALSE);
+#endif
 	}
 
 	render_grenade_hud(

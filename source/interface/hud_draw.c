@@ -1150,6 +1150,20 @@ boolean hud_static_element_shown_by_zoom(
 
 #endif
 
+#ifdef HALO_LINUX
+/* (port) how far under a window's middle a centre-anchored element is placed,
+in pixels: set around the crosshairs' draw of a view that looks above the aim
+(Halo 3's lowered reticle, port/linux/game/field_of_view.c), 0 otherwise */
+static short hud_draw_center_drop = 0;
+
+void hud_draw_set_center_drop(
+	short pixels)
+{
+	hud_draw_center_drop = pixels;
+	return;
+}
+#endif
+
 void hud_calculate_point(
 	short local_player_index,
 	struct hud_absolute_placement_definition const *absolute_placement,
@@ -1244,6 +1258,11 @@ void hud_calculate_point(
 			placement->offset.x * scale;
 		point.y = window_center.y - render.camera.viewport_bounds.y0 +
 			placement->offset.y * scale;
+#ifdef HALO_LINUX
+		/* (port) the crosshair of a view that looks above the aim: under the
+		middle (hud_draw_set_center_drop, Halo 3's lowered reticle) */
+		point.y += hud_draw_center_drop;
+#endif
 	}
 
 	if (bitmap_data)
