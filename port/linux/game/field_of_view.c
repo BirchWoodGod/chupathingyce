@@ -210,7 +210,17 @@ over 70 Halo 2's tag test showed), where this engine's Hor+ rule gave 86.
 HALO_H3_FOV_HOR_PLUS=1: the old view. HALO_H3_FOV_SCALE=x: the tangent
 scaled by x more (1.0126: the tag test's own excess, for matched frames) */
 boolean h3_level_direct_loaded(void);
+boolean h3_level_direct_odst(void);
 #define H3_FIRST_PERSON_SCALE 1.12f
+/* (Halo 3: ODST: its own game - the ODST kit's atlas_tag_test - draws a
+wider view than Halo 3's: 88.8 degrees across 1280x720 where Halo 3's shows
+70.7. Measured by fitting the zoom that lines this engine's frame up with the
+tag test's at the same camera (the pose read back from the tag test's
+debug_camera_save): six views of two levels agree on 0.857 +- 0.002 of an
+80 degree frame, a half tangent of 0.979. Its saved camera's own field of
+view number, 1.396263 radians (80 degrees), is not the width's.
+HALO_ODST_FOV_70=1: Halo 3's 70 degrees) */
+#define ODST_FOV_TANGENT_SCALE 1.3983f
 
 static real field_of_view_h3_scale(
 	short screen_width,
@@ -219,18 +229,24 @@ static real field_of_view_h3_scale(
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	static int mode = -1;
 	static real more = 1.0f;
+	static boolean odst_wide = TRUE;
 
 	if (mode < 0)
 	{
 		char const *old = getenv("HALO_H3_FOV_HOR_PLUS");
 		char const *scale = getenv("HALO_H3_FOV_SCALE");
+		char const *odst_70 = getenv("HALO_ODST_FOV_70");
 
 		mode = old && atoi(old) ? 0 : 1;
 		if (scale && atof(scale) > 0.1 && atof(scale) < 10.0)
 			more = (real)atof(scale);
+		odst_wide = !(odst_70 && atoi(odst_70));
 	}
 	if (mode && screen_width > 0 && screen_height > 0 && h3_level_direct_loaded())
-		return more * (4.0f / 3.0f) * (real)screen_height / (real)screen_width;
+	{
+		return more * (odst_wide && h3_level_direct_odst() ? ODST_FOV_TANGENT_SCALE : 1.0f) * (4.0f / 3.0f) *
+			(real)screen_height / (real)screen_width;
+	}
 #else
 	(void)screen_width;
 	(void)screen_height;
