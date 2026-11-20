@@ -242,6 +242,7 @@ struct section
 	float *coordinates;
 	unsigned long *packed;
 	float *lightmap_coordinates;
+	float *colours;              /* (a mesh drawn by its per-vertex colour - a sky's: its vertex buffer of declaration 14, three reals a vertex) NULL none */
 	long index_count;
 	unsigned short *indices;
 	long part_count;
@@ -328,6 +329,8 @@ struct bitmap
 	boolean hazed;               /* a sky material's map: held (held_rgba) until its haze is known, then written (sky_haze_write) */
 	unsigned char *held_rgba;    /* (hazed) its RGBA at its made size, drawn colours */
 	double haze_sum[7];          /* (hazed) its sky vertices' extinction, inscatter (linear), and their count */
+	boolean cloud;               /* (hazed, mode 5) a sky's cloud held as it is: drawn by its vertices' colours through the atmosphere if they have them (haze_coloured), else brightened as before (sky_haze_write) */
+	boolean haze_coloured;       /* (hazed) its sky vertices have colours: haze_sum's extinction is times them */
 };
 
 struct material
@@ -451,6 +454,8 @@ struct atmosphere
 	float sea_level, rayleigh_height, mie_height, distance_bias, maximum_thickness;
 };
 
+enum { SKY_DOME_SIDE = 256 };
+
 struct build
 {
 	struct h3_cache *cache;
@@ -497,6 +502,12 @@ struct build
 	double sky_extinction_sum;   /* (sky_add, h3/pc-acc) the sky setting's extinction to the sky model's vertices, rgb's mean, summed */
 	long sky_extinction_count;
 	float view_point[3];         /* (the atmosphere's) the level's middle */
+	/* (the sky dome as Halo 3 draws it, static_per_vertex_color: its vertices'
+	colour times its albedo through the sky's atmosphere - times the
+	extinction, plus the inscatter -, its triangles drawn into a map
+	SKY_DOME_SIDE a side, the zenith its middle and the horizon a circle
+	(sky_dome_coordinates): rgb and whether drawn, four reals a texel) */
+	float *sky_dome_image;
 	float sky_dome_albedo[3];    /* (the sky dome's render method's albedo colour: what the atmosphere's extinction shows of space) */
 	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
 	boolean exposure_known;
@@ -905,7 +916,7 @@ H3_ALIGN static void geometry_request(struct build *build, struct geometry *g, s
 			/* (0 its vertices, 1 its lightmap coordinates; 6 and 7 its
 			water's: each triangle's vertices and the water vertices'
 			parameters) */
-			if (slot >= 2 && slot < 6)
+			if (slot >= 2 && slot < 6 && !(vb >= 0 && vb < g->vertex_buffer_count && g->vertex_buffers[vb].declaration == 14))
 				continue;
 			if (vb >= 0 && vb < g->vertex_buffer_count && g->vertex_buffers[vb].declaration >= 0)
 				want_vertices[vb] = 1;
@@ -962,6 +973,7 @@ H3_ALIGN static void section_free(struct section *s)
 	free(s->coordinates);
 	free(s->packed);
 	free(s->lightmap_coordinates);
+	free(s->colours);
 	free(s->indices);
 	free(s->parts);
 	memset(s, 0, sizeof(*s));
@@ -1099,6 +1111,23 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 	s->coordinates = malloc(s->vertex_count * 8);
 	s->packed = calloc(s->vertex_count, 12);
 	s->lightmap_coordinates = lb ? malloc(s->vertex_count * 8) : NULL;
+	/* (its per-vertex colours: Halo 3's static_per_vertex_color meshes - the
+	vertex buffer of its slots 1..5 of declaration 14, three reals a vertex) */
+	{
+		int slot;
+
+		for (slot = 1; slot < 6 && !s->colours; slot++)
+		{
+			short cb = read16(mesh + 0x18 + 2 * slot);
+
+			if (cb >= 0 && cb < g->vertex_buffer_count && g->vertex_buffers[cb].declaration == 14 && g->vertex_buffers[cb].stride == 12 &&
+				g->vertex_buffers[cb].data && g->vertex_buffers[cb].count == vb->count && (s->colours = malloc(s->vertex_count * 12)) != NULL)
+			{
+				for (n = 0; n < s->vertex_count * 3; n++)
+					s->colours[n] = readf(g->vertex_buffers[cb].data + 4 * n);
+			}
+		}
+	}
 	s->parts = calloc(part_count + 1, sizeof(*s->parts));
 	list = malloc((ib->size / 2) * 3 * sizeof(unsigned short) + 6);
 	if (!s->positions || !s->coordinates || !s->packed || (lb && !s->lightmap_coordinates) || !s->parts || !list)
@@ -6166,6 +6195,10 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 				free(resized);
 				resized = NULL;
 			}
+			else if (b->mode == 5 && b->cloud && b->hazed)
+			{
+				/* (held as it is: sky_haze_write) */
+			}
 			else if (b->mode == 5)
 			{
 				float factor = env_float("HALO_H3_CLOUD_BRIGHTNESS", 2.2f);
@@ -6559,10 +6592,50 @@ H3_ALIGN static void sky_haze_write(struct build *build)
 				inscatter[k] = (float)(b->haze_sum[3 + k] / b->haze_sum[6]) * (build->exposure > 0.0f ? build->exposure : 1.0f);
 			}
 		}
-		platform_log("h3 level: sky haze %s: extinction %.2f %.2f %.2f, inscatter %.2f %.2f %.2f (%.0f vertices)", b->path, extinction[0],
-			extinction[1], extinction[2], inscatter[0], inscatter[1], inscatter[2], b->haze_sum[6]);
+		platform_log("h3 level: sky haze %s: extinction %.2f %.2f %.2f, inscatter %.2f %.2f %.2f (%.0f vertices%s)", b->path, extinction[0],
+			extinction[1], extinction[2], inscatter[0], inscatter[1], inscatter[2], b->haze_sum[6],
+			b->cloud ? b->haze_coloured ? ", a cloud by its vertices' colours" : ", a cloud brightened" : "");
 		n = (unsigned long)b->made_width * b->made_height;
-		for (j = 0; j < n; j++)
+		if (b->cloud && !(b->haze_coloured && b->haze_sum[6] > 0.0))
+		{
+			/* (a cloud whose vertices have no colours: brightened, as before) */
+			float factor = env_float("HALO_H3_CLOUD_BRIGHTNESS", 2.2f);
+
+			for (j = 0; j < n; j++)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					float v = b->white ? 235.0f : b->held_rgba[4 * j + k] * (b->additive ? b->held_rgba[4 * j + 3] / 255.0f *
+						env_float("HALO_H3_CLOUD_ADDITIVE", 0.3f) : factor);
+
+					b->held_rgba[4 * j + k] = (unsigned char)(v > 255.0f ? 255.0f : v);
+				}
+			}
+		}
+		else if (b->cloud)
+		{
+			/* (Halo 3's: (its albedo times its vertices' colour times the
+			extinction, plus the inscatter) times the exposure; an added cloud
+			takes no inscatter, its colour by its alpha; a mask's albedo white) */
+			float exposure = build->exposure > 0.0f ? build->exposure : 1.0f;
+
+			for (j = 0; j < n; j++)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					float light = b->white ? 1.0f : b->held_rgba[4 * j + k] / 255.0f;
+					float v = light * light * extinction[k] * exposure;
+
+					if (b->additive)
+						v *= b->held_rgba[4 * j + 3] / 255.0f;
+					else
+						v += inscatter[k];
+					v = sqrtf(v);
+					b->held_rgba[4 * j + k] = (unsigned char)(v > 1.0f ? 255.0f : v * 255.0f + 0.5f);
+				}
+			}
+		}
+		else for (j = 0; j < n; j++)
 		{
 			for (k = 0; k < 3; k++)
 			{
@@ -6885,6 +6958,107 @@ H3_ALIGN static void bitmap_water_cube_write(struct build *build, struct bitmap 
 	free(faces);
 }
 
+/* the sky dome's map (sky_dome_draw's) written: the texels no triangle drew
+taken from their drawn neighbours, each at the level's exposure, as drawn */
+H3_ALIGN static boolean sky_dome_write(struct build *build, struct bitmap *b)
+{
+	unsigned long n = (unsigned long)SKY_DOME_SIDE * SKY_DOME_SIDE, i, made_size;
+	unsigned char *rgba = malloc(n * 4), *made = NULL;
+	float *image = build->sky_dome_image, *next = malloc(n * 4 * sizeof(float));
+	unsigned short format, mipmaps;
+	float scale = (build->exposure > 0.0f ? build->exposure : 1.0f) * env_float("HALO_H3_SKY_DOME_SCALE", 1.0f);
+	long pass, x, y, drawn = 0;
+	boolean ok = FALSE;
+
+	for (i = 0; i < n && image; i++)
+		drawn += image[4 * i + 3] > 0.0f;
+	if (!rgba || !next || !image || !drawn)
+	{
+		free(rgba);
+		free(next);
+		return FALSE;
+	}
+	for (pass = 0; pass < 2 * SKY_DOME_SIDE; pass++)
+	{
+		long filled = 0;
+
+		memcpy(next, image, n * 4 * sizeof(float));
+		for (y = 0; y < SKY_DOME_SIDE; y++)
+		{
+			for (x = 0; x < SKY_DOME_SIDE; x++)
+			{
+				float const *o = image + 4 * (y * SKY_DOME_SIDE + x);
+				float sum[3] = { 0.0f, 0.0f, 0.0f };
+				int count = 0, dx, dy, k;
+
+				if (o[3] > 0.0f)
+					continue;
+				for (dy = -1; dy <= 1; dy++)
+				{
+					for (dx = -1; dx <= 1; dx++)
+					{
+						long nx = x + dx, ny = y + dy;
+						float const *q;
+
+						if (nx < 0 || ny < 0 || nx >= SKY_DOME_SIDE || ny >= SKY_DOME_SIDE)
+							continue;
+						q = image + 4 * (ny * SKY_DOME_SIDE + nx);
+						if (q[3] <= 0.0f)
+							continue;
+						for (k = 0; k < 3; k++)
+							sum[k] += q[k];
+						count++;
+					}
+				}
+				if (count)
+				{
+					float *w = next + 4 * (y * SKY_DOME_SIDE + x);
+
+					for (k = 0; k < 3; k++)
+						w[k] = sum[k] / count;
+					w[3] = 0.25f;
+					filled++;
+				}
+			}
+		}
+		memcpy(image, next, n * 4 * sizeof(float));
+		if (!filled)
+			break;
+	}
+	for (i = 0; i < n; i++)
+	{
+		int k;
+
+		for (k = 0; k < 3; k++)
+		{
+			float v = sqrtf(image[4 * i + k] * scale > 0.0f ? image[4 * i + k] * scale : 0.0f);
+
+			rgba[4 * i + k] = (unsigned char)(v > 1.0f ? 255.0f : v * 255.0f + 0.5f);
+		}
+		rgba[4 * i + 3] = 255;
+	}
+	if (image_encode(rgba, SKY_DOME_SIDE, SKY_DOME_SIDE, &made, &made_size, &format, &mipmaps))
+	{
+		b->width = b->made_width = SKY_DOME_SIDE;
+		b->height = b->made_height = SKY_DOME_SIDE;
+		b->format = format;
+		b->mipmaps = mipmaps;
+		stream_pad(build->stream, 0x80);
+		b->file_offset = stream_offset(build->stream);
+		b->file_size = made_size;
+		stream_put(build->stream, made, made_size);
+		b->written = TRUE;
+		build->result->bitmap_bytes += made_size;
+		ok = TRUE;
+		platform_log("h3 level: the sky dome drawn by its vertices' colours through the sky's atmosphere (%ld of %lu texels drawn, exposure %.2f)",
+			drawn, n, scale);
+	}
+	free(made);
+	free(rgba);
+	free(next);
+	return ok;
+}
+
 H3_ALIGN static void bitmap_generated_write(struct build *build, struct bitmap *b)
 {
 	if (b->generated_kind == 1)
@@ -6915,6 +7089,12 @@ H3_ALIGN static void bitmap_generated_write(struct build *build, struct bitmap *
 		sscanf(getenv("HALO_H3_SKY_HORIZON"), "%f %f %f", &horizon[0], &horizon[1], &horizon[2]);
 	if (!rgba)
 		return;
+	/* (Halo 3's dome, where its vertices have colours: sky_dome_draw) */
+	if (b->generated_kind == 0 && build->sky_dome_image && sky_dome_write(build, b))
+	{
+		free(rgba);
+		return;
+	}
 	for (y = 0; y < b->height; y++)
 	{
 		/* (the top 0.8 the sky, zenith to horizon - faster near the horizon -
@@ -8402,6 +8582,15 @@ H3_ALIGN static boolean level_read(struct build *build)
 						if (sh->group == 'schi' && (sh->blend & 0xFF) == 3)
 							build->bitmaps[bright].additive = TRUE;
 						sh->bitmap = bright;
+						/* (held until the sky's geometry is read: a cloud whose
+						vertices have colours is drawn by them through the sky's
+						atmosphere, Halo 3's static_per_vertex_color - sky_haze_write.
+						HALO_H3_SKY_CLOUDS=0: brightened as before) */
+						if (build->atmosphere_sky.on && env_float("HALO_H3_SKY_CLOUDS", 1.0f) != 0.0f && !getenv("HALO_H3_NO_SKY_HAZE"))
+						{
+							build->bitmaps[bright].cloud = TRUE;
+							build->bitmaps[bright].hazed = TRUE;
+						}
 					}
 				}
 			}
@@ -9070,6 +9259,119 @@ H3_ALIGN static int instance_order_compare(void const *a, void const *b)
 	return x > y ? -1 : x < y ? 1 : 0;
 }
 
+/* where a direction of the sky dome is on its map: the zenith the middle, the
+horizon a circle, 15 degrees under it the rim */
+H3_ALIGN static void sky_dome_coordinates(float const *q, float *uv)
+{
+	float flat = sqrtf(q[0] * q[0] + q[1] * q[1]), elevation = atan2f(q[2], flat + 1.0f);
+	float r = (1.5707963f - elevation) / (1.5707963f + 0.2617994f);
+
+	r = r < 0.0f ? 0.0f : r > 1.0f ? 1.0f : r;
+	uv[0] = 0.5f + 0.48f * r * (flat > 1e-3f ? q[0] / flat : 0.0f);
+	uv[1] = 0.5f + 0.48f * r * (flat > 1e-3f ? q[1] / flat : 0.0f);
+}
+
+/* the sky dome's triangles (count indices from first of the section's) drawn
+into the dome's map as Halo 3 draws them (static_per_vertex_color: the
+vertex's colour times the albedo, times the atmosphere's extinction, plus its
+inscatter, between a triangle's corners), and the vertices given the map's
+coordinates. FALSE: it has no vertex colours or the sky no atmosphere (the
+made gradient, as before), or HALO_H3_SKY_DOME=0 */
+H3_ALIGN static boolean sky_dome_draw(struct build *build, struct section *s, long first, long count)
+{
+	float *lit;
+	long t, v;
+
+	if (!s->colours || !build->atmosphere_sky.on || env_float("HALO_H3_SKY_DOME", 1.0f) == 0.0f || count < 3)
+		return FALSE;
+	if (!build->sky_dome_image)
+		build->sky_dome_image = calloc((size_t)SKY_DOME_SIDE * SKY_DOME_SIDE, 4 * sizeof(float));
+	lit = malloc((size_t)s->vertex_count * 3 * sizeof(float));
+	if (!build->sky_dome_image || !lit)
+	{
+		free(lit);
+		return FALSE;
+	}
+	for (v = 0; v < s->vertex_count; v++)
+	{
+		float extinction[3], inscatter[3];
+		int k;
+
+		atmosphere_scatter(&build->atmosphere_sky, build->view_point, s->positions + 3 * v, extinction, inscatter);
+		for (k = 0; k < 3; k++)
+			lit[3 * v + k] = s->colours[3 * v + k] * build->sky_dome_albedo[k] * extinction[k] + inscatter[k];
+		if (getenv("HALO_H3_SKY_DEBUG") && v % 61 == 0)
+		{
+			float const *q = s->positions + 3 * v;
+
+			platform_log("h3 sky dome: azimuth %.0f elevation %.1f colour %.3f %.3f %.3f extinction %.3f %.3f %.3f inscatter %.4f %.4f %.4f",
+				atan2f(q[1], q[0]) * 57.29578f, atan2f(q[2], sqrtf(q[0] * q[0] + q[1] * q[1]) + 1.0f) * 57.29578f, s->colours[3 * v],
+				s->colours[3 * v + 1], s->colours[3 * v + 2], extinction[0], extinction[1], extinction[2], inscatter[0], inscatter[1], inscatter[2]);
+		}
+	}
+	for (t = 0; t + 2 < count; t += 3)
+	{
+		long corner[3] = { s->indices[first + t], s->indices[first + t + 1], s->indices[first + t + 2] };
+		float uv[3][2], area;
+		long x0, x1, y0, y1, x, y;
+		int k;
+
+		for (k = 0; k < 3; k++)
+		{
+			sky_dome_coordinates(s->positions + 3 * corner[k], uv[k]);
+			uv[k][0] *= SKY_DOME_SIDE;
+			uv[k][1] *= SKY_DOME_SIDE;
+		}
+		area = (uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1]);
+		if (fabsf(area) < 1e-6f)
+			continue;
+		x0 = (long)floorf(fminf(uv[0][0], fminf(uv[1][0], uv[2][0])));
+		x1 = (long)ceilf(fmaxf(uv[0][0], fmaxf(uv[1][0], uv[2][0])));
+		y0 = (long)floorf(fminf(uv[0][1], fminf(uv[1][1], uv[2][1])));
+		y1 = (long)ceilf(fmaxf(uv[0][1], fmaxf(uv[1][1], uv[2][1])));
+		x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
+		x1 = x1 > SKY_DOME_SIDE - 1 ? SKY_DOME_SIDE - 1 : x1, y1 = y1 > SKY_DOME_SIDE - 1 ? SKY_DOME_SIDE - 1 : y1;
+		for (y = y0; y <= y1; y++)
+		{
+			for (x = x0; x <= x1; x++)
+			{
+				float px = x + 0.5f, py = y + 0.5f, w[3];
+				float *o = build->sky_dome_image + 4 * (y * SKY_DOME_SIDE + x);
+
+				w[0] = ((uv[1][0] - px) * (uv[2][1] - py) - (uv[2][0] - px) * (uv[1][1] - py)) / area;
+				w[1] = ((uv[2][0] - px) * (uv[0][1] - py) - (uv[0][0] - px) * (uv[2][1] - py)) / area;
+				w[2] = 1.0f - w[0] - w[1];
+				/* (a texel whose middle the triangle misses by under a texel
+				still takes it, if nothing has drawn it: no seams of nothing) */
+				if (w[0] < -0.02f || w[1] < -0.02f || w[2] < -0.02f)
+				{
+					if (o[3] > 0.0f || w[0] < -0.75f || w[1] < -0.75f || w[2] < -0.75f)
+						continue;
+					for (k = 0; k < 3; k++)
+						w[k] = w[k] < 0.0f ? 0.0f : w[k];
+					{
+						float sum = w[0] + w[1] + w[2];
+
+						for (k = 0; k < 3; k++)
+							w[k] /= sum > 0.0f ? sum : 1.0f;
+					}
+					for (k = 0; k < 3; k++)
+						o[k] = w[0] * lit[3 * corner[0] + k] + w[1] * lit[3 * corner[1] + k] + w[2] * lit[3 * corner[2] + k];
+					o[3] = 0.5f;
+					continue;
+				}
+				for (k = 0; k < 3; k++)
+					o[k] = w[0] * lit[3 * corner[0] + k] + w[1] * lit[3 * corner[1] + k] + w[2] * lit[3 * corner[2] + k];
+				o[3] = 1.0f;
+			}
+		}
+	}
+	for (t = 0; t < count; t++)
+		sky_dome_coordinates(s->positions + 3 * s->indices[first + t], s->coordinates + 2 * s->indices[first + t]);
+	free(lit);
+	return TRUE;
+}
+
 /* the sky: its model's meshes as level geometry, in cluster, scaled about
 the level's middle to inside the far clip (HALO_H3_SKY_SCALE) */
 H3_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
@@ -9152,6 +9454,8 @@ H3_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 
 				if (shader == NONE || !build->shaders[shader].dome)
 					continue;
+				if (sky_dome_draw(build, &s, s.parts[p].first, s.parts[p].count))
+					continue;
 				for (t = 0; t < s.parts[p].count; t++)
 				{
 					long v = s.indices[s.parts[p].first + t];
@@ -9211,9 +9515,12 @@ H3_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 					int k;
 
 					atmosphere_scatter(&build->atmosphere_sky, build->view_point, s.positions + 3 * v, extinction, inscatter);
+					/* (a cloud's vertices' colours: what lights it) */
+					if (hb->cloud && s.colours)
+						hb->haze_coloured = TRUE;
 					for (k = 0; k < 3; k++)
 					{
-						hb->haze_sum[k] += extinction[k];
+						hb->haze_sum[k] += extinction[k] * (hb->cloud && s.colours ? s.colours[3 * v + k] : 1.0f);
 						hb->haze_sum[3 + k] += inscatter[k];
 					}
 					hb->haze_sum[6] += 1.0;
@@ -12228,6 +12535,8 @@ H3_ALIGN static boolean level_make(
 	HEAP_SAMPLE();
 	lightprobe_bake(build);
 	sky_haze_write(build);
+	free(build->sky_dome_image);
+	build->sky_dome_image = NULL;
 	for (i = 0; i < build->bitmap_count; i++)
 	{
 		if (!build->bitmaps[i].written)
@@ -13205,6 +13514,8 @@ done:
 	bytes_free(&bsp.b);
 	geometry_close(&build->bsp_geometry);
 	geometry_close(&build->sky_geometry);
+	free(build->sky_dome_image);
+	build->sky_dome_image = NULL;
 	collision_free(&build->collision);
 	for (i = 0; i < build->definition_count && build->definition_collision; i++)
 		collision_free(&build->definition_collision[i]);
