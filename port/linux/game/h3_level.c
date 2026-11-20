@@ -13308,10 +13308,41 @@ H3_ALIGN boolean h3_level_direct_read(unsigned long offset, unsigned long size, 
 			memcpy(out + (start - offset), r->memory + (start - r->offset), end - start);
 		else
 		{
-			ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0 &&
-				fread(out + (start - offset), 1, end - start, direct.pack) == end - start;
+#if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
+			/* (the desktop: the bytes read through a buffer of this function's
+			own and copied. The destination may be pages the memory watch has
+			write-protected - a texture cache block: a write there faults and is
+			let through, but read() into them fails with EFAULT, the file's
+			stream then in error; the kit's pixels - the stand-in weapons' -
+			were left as they lay, noise. HALO_H3_KIT_READ_DIRECT=1: as before) */
+			if (!getenv("HALO_H3_KIT_READ_DIRECT"))
+			{
+				static unsigned char bounce[0x10000];
+				unsigned long done = 0;
+
+				ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0;
+				while (ok && done < end - start)
+				{
+					unsigned long n = end - start - done < sizeof(bounce) ? end - start - done : sizeof(bounce);
+
+					ok = fread(bounce, 1, n, direct.pack) == n;
+					if (ok)
+						memcpy(out + (start - offset) + done, bounce, n);
+					done += n;
+				}
+			}
+			else
+#endif
+			{
+				ok = direct.pack && fseek(direct.pack, (long)(r->pack_offset + (start - r->offset)), SEEK_SET) == 0 &&
+					fread(out + (start - offset), 1, end - start, direct.pack) == end - start;
+			}
 			if (!ok)
+			{
+				if (direct.pack)
+					clearerr(direct.pack);
 				platform_log("h3 level: the direct level's read of %lu bytes at %lu from the kit pack failed", end - start, start);
+			}
 		}
 	}
 	if (offset + size > zeroed)
