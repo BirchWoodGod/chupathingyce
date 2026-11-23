@@ -111,9 +111,11 @@ int h2d_character_firing_pattern(long character_tag, long weapon_tag, unsigned l
 int h2d_character_object(long character_tag, long definition_tag, unsigned long *address);
 int h2d_character_grenade(long character_tag, short grenade_type, unsigned long *address);
 
-/* 0x1e51a0: the actor's situation entry (+0x4C) for an actor with or without
-a target and at an alertness level */
-int h2d_character_situation(long character_tag, int has_target, short level, unsigned long *address);
+/* 0x1e51a0: the actor's perception entry (+0x4C; the H2EK's infantry, vehicle,
+infantry fight, infantry idle) for an actor in a vehicle or not (its +0x26C)
+at a combat status: the second in a vehicle, the third at status 4 or more,
+the fourth at 1 or less, each if the character has it, else the first */
+int h2d_character_situation(long character_tag, int in_vehicle, short status, unsigned long *address);
 
 #endif
 

@@ -98,7 +98,7 @@ static char const *const h2o_functions[] =
 {
 	"0xfd4c0 material response", "0xd5bc0 damage table", "0x103e60+0x103f60 barrel recovery",
 	"0x1e4990.. character block", "0x1e4b50.. character variant block", "0x1e5280 character weapon",
-	"0x1e5300 character firing pattern", "0x1e53e0 character grenade", "0x1e51a0 character situation",
+	"0x1e5300 character firing pattern", "0x1e53e0 character grenade", "0x1e51a0 character perception entry",
 };
 enum
 {
@@ -357,20 +357,49 @@ static void oracle_character(struct h2_cache *cache, long tag, long const *weapo
 		address_text(ark, a, sizeof(a)), address_text(decomp, d, sizeof(d));
 		row(_f_variant, cache, tag, variant_blocks[b].name, a, d, ark != decomp ? "block" : "", result == H2D_TRAPPED);
 	}
-	/* perception (0x4C): this port's first element; the decompilation's by situation */
+	/* perception (0x4C): which entry - this port's h2_ai_perception's choice
+	(transcribed: the second with a target, the third at combat status 4 or
+	more, the fourth at 1 or less, each if there are that many) against
+	0x1e51a0's, for an actor in a vehicle or not, with a target or not */
 	ark = h2_ai_oracle_character(cache, tag, 0x4C, 0x34, NONE, NULL, NULL);
 	{
-		static struct { int target; short level; char const *name; } const situations[] =
+		static struct { int vehicle, target; short status; char const *name; } const situations[] =
 		{
-			{ 0, 2, "no target, alertness 2" }, { 1, 2, "a target, alertness 2" }, { 0, 4, "no target, alertness 4" },
-			{ 0, 1, "no target, alertness 1" },
+			{ 0, 0, 2, "on foot, no target, status 2" }, { 0, 1, 5, "on foot, a target, status 5" },
+			{ 1, 1, 5, "in a vehicle, a target, status 5" }, { 1, 0, 2, "in a vehicle, no target, status 2" },
+			{ 0, 0, 4, "on foot, no target, status 4" }, { 0, 0, 1, "on foot, no target, status 1" },
 		};
+		long count = 0, k;
+		unsigned long elements = ark;
 
+		/* (the count of the block ark's element starts: the chain's char whose perception block, count at
+		0x4C and elements at 0x50, it is) */
+		for (k = 0; ark && k < h2_cache_tag_count(cache) && !count; k++)
+		{
+			struct h2_cache_tag c;
+
+			if (h2_cache_tag_get(cache, k, &c) && c.group_tag == 'char' && c.address &&
+				h2_cache_read32(cache, c.address + 0x50) == ark)
+			{
+				count = (long)h2_cache_read32(cache, c.address + 0x4C);
+			}
+		}
 		for (b = 0; b < (short)NUMBEROF(situations); b++)
 		{
-			result = h2d_character_situation(handle_of(cache, tag), situations[b].target, situations[b].level, &decomp);
-			address_text(ark, a, sizeof(a)), address_text(decomp, d, sizeof(d));
-			row(_f_situation, cache, tag, situations[b].name, a, d, ark != decomp ? "situation-entry" : "", result == H2D_TRAPPED);
+			short ours = 0, theirs = NONE;
+
+			if (count > 1 && situations[b].target)
+				ours = 1;
+			else if (count > 2 && situations[b].status >= 4)
+				ours = 2;
+			else if (count > 3 && situations[b].status <= 1)
+				ours = 3;
+			result = h2d_character_situation(handle_of(cache, tag), situations[b].vehicle, situations[b].status, &decomp);
+			if (decomp && elements && decomp >= elements)
+				theirs = (short)((decomp - elements) / 0x34);
+			snprintf(a, sizeof(a), "entry %d of %ld", (int)ours, count);
+			snprintf(d, sizeof(d), "entry %d", (int)theirs);
+			row(_f_situation, cache, tag, situations[b].name, a, d, ours != theirs ? "perception-entry" : "", result == H2D_TRAPPED);
 		}
 	}
 	/* grenades (0xDC): this port's first element; the decompilation's by type */

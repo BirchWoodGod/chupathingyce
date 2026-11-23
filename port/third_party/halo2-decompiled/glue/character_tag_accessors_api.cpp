@@ -82,8 +82,10 @@ extern "C" int h2d_character_grenade(long character_tag, short grenade_type, uns
 	H2D_ANSWER(character_grenade_settings_get(character_tag, grenade_type));
 }
 
-extern "C" int h2d_character_situation(long character_tag, int has_target, short level, unsigned long *address)
+/* (+0x26C, upstream's "unknown26c": the actor's vehicle - ai.cpp 0x1c89b0 compares it with a player's
+   vehicle -, any object index standing for one) */
+extern "C" int h2d_character_situation(long character_tag, int in_vehicle, short status, unsigned long *address)
 {
-	H2D_ANSWER((h2d_actor_of(character_tag)->unknown26c = has_target ? 0 : NONE,
-		actor_datum_get(0)->value086 = level, actor_get_character_situation_entry(0)));
+	H2D_ANSWER((h2d_actor_of(character_tag)->unknown26c = in_vehicle ? 0 : NONE,
+		actor_datum_get(0)->value086 = status, actor_get_character_situation_entry(0)));
 }
