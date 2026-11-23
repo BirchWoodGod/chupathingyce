@@ -99,10 +99,11 @@ static char const *const h2o_functions[] =
 	"0xfd4c0 material response", "0xd5bc0 damage table", "0x103e60+0x103f60 barrel recovery",
 	"0x1e4990.. character block", "0x1e4b50.. character variant block", "0x1e5280 character weapon",
 	"0x1e5300 character firing pattern", "0x1e53e0 character grenade", "0x1e51a0 character perception entry",
+	"0x1e53e0 squad grenades (census)",
 };
 enum
 {
-	_f_response, _f_damage, _f_barrel, _f_block, _f_variant, _f_weapon, _f_pattern, _f_grenade, _f_situation,
+	_f_response, _f_damage, _f_barrel, _f_block, _f_variant, _f_weapon, _f_pattern, _f_grenade, _f_situation, _f_census,
 	NUMBER_OF_ORACLE_FUNCTIONS
 };
 
@@ -434,6 +435,98 @@ static void oracle_character(struct h2_cache *cache, long tag, long const *weapo
 	tag_end(cache, tag, _f_block);
 }
 
+/* the scenario's squads and starting locations (h2_ai.c's layout: squads at
+0x160, 0x74 each - character 0x36, grenade type 0x40, starting locations
+0x48, 0x64 each - character 0x20, grenade type 0x2C; the character palette
+at 0x178, 8 each): which (character, grenade type) pairs the level places,
+and for each whether this port's grenade entry (its chain's first) is the one
+0x1e53e0 keys by that type (raw types: 0 none, 1 human, 2 covenant, the
+squad's enum; a starting location's -1 or 0 takes the squad's) */
+static void oracle_grenade_census(struct h2_cache *cache)
+{
+	long scenario = h2_cache_scenario_tag(cache), squad_count = 0, palette_count = 0, s, l;
+	unsigned long squads, palette;
+	struct h2_cache_tag t;
+
+	if (scenario == NONE || !h2_cache_tag_get(cache, scenario, &t) ||
+		!h2_cache_block(cache, t.address + 0x160, 0x74, &squad_count, &squads) ||
+		!h2_cache_block(cache, t.address + 0x178, 8, &palette_count, &palette))
+	{
+		return;
+	}
+	for (s = 0; s < squad_count; s++)
+	{
+		unsigned long squad = squads + 0x74 * s, locations;
+		short squad_character = (short)h2_cache_read32(cache, squad + 0x36), squad_type = (short)h2_cache_read32(cache, squad + 0x40);
+		long location_count = 0;
+
+		if (!h2_cache_block(cache, squad + 0x48, 0x64, &location_count, &locations))
+			location_count = 0;
+		for (l = 0; l < (location_count ? location_count : 1); l++)
+		{
+			short character = squad_character, type = squad_type;
+			long tag;
+			unsigned long ark, decomp = 0;
+			char key[160], a[48], d[48];
+			int result;
+
+			if (location_count)
+			{
+				short c = (short)h2_cache_read32(cache, locations + 0x64 * l + 0x20);
+				short g = (short)h2_cache_read32(cache, locations + 0x64 * l + 0x2C);
+
+				if (c >= 0)
+					character = c;
+				if (g > 0)
+					type = g;
+			}
+			if (character < 0 || character >= palette_count || (tag = h2_cache_reference(cache, palette + 8 * character)) == NONE)
+				continue;
+			/* (0: the unit's own - the character's chain's unit, its bipd's grenade type at 0x1B4, h2_biped.c -
+			as 1 + its type) */
+			if (type <= 0)
+			{
+				long at = tag, unit = NONE, depth;
+				struct h2_cache_tag c, u;
+
+				for (depth = 0; depth < 16 && at != NONE && unit == NONE && h2_cache_tag_get(cache, at, &c) && c.group_tag == 'char';
+					depth++)
+				{
+					unit = h2_cache_reference(cache, c.address + 0x0C);
+					at = h2_cache_reference(cache, c.address + 0x04);
+				}
+				if (unit != NONE && h2_cache_tag_get(cache, unit, &u) && u.group_tag == 'bipd' && u.size >= 0x1B8)
+				{
+					short unit_type = (short)h2_cache_read32(cache, u.address + 0x1B4);
+
+					if (unit_type >= 0 && unit_type < 2)
+						type = (short)(-1 - unit_type);   /* (marked: the unit's) */
+				}
+			}
+			ark = h2_ai_oracle_character(cache, tag, 0xDC, 0x3C, NONE, NULL, NULL);
+			{
+				short keyed = type > 0 ? (short)(type - 1) : type < 0 ? (short)(-1 - type) : NONE;
+
+				result = keyed != NONE ? h2d_character_grenade(handle_of(cache, tag), keyed, &decomp) : H2D_NONE;
+				snprintf(key, sizeof(key), "squad %ld location %ld grenade type %s%d", s, l, type < 0 ? "unit's " : "", (int)keyed);
+				if (type < 0)
+					type = (short)(keyed + 1);
+			}
+			snprintf(a, sizeof(a), "%s type %d", ark ? "entry" : "none", ark ? (int)(short)h2_cache_read32(cache, ark + 4) : -1);
+			snprintf(d, sizeof(d), "%s", type <= 0 ? "no grenades" : decomp ? "entry" : "none");
+			{
+				char const *differ = "";
+
+				if (type > 0 && ark != decomp)
+					differ = "squad-grenade-entry";
+				else if (type <= 0 && ark)
+					differ = "squad-without-grenades";
+				row(_f_census, cache, tag, key, a, d, differ, result == H2D_TRAPPED);
+			}
+		}
+	}
+}
+
 static void oracle_map(char const *directory, char const *name)
 {
 	char why[256];
@@ -485,6 +578,7 @@ static void oracle_map(char const *directory, char const *name)
 		case 'char': oracle_character(cache, i, weapons, weapon_count); break;
 		}
 	}
+	oracle_grenade_census(cache);
 	h2_tag_window_close();
 	h2_cache_close(cache);
 	platform_log("h2d oracle: %s: done in %lu ms (%ld compared so far, %ld differ, %ld trapped)", name,
