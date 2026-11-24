@@ -232,6 +232,10 @@ global	g_4f55dc		g_4f55dc
 global	g_4f55ec		g_4f55ec
 global	g_4f55f0		g_4f55f0
 global	g_502408		g_502408
+global	g_5044b4		g_5044b4
+global	g_5044b8		g_5044b8
+global	g_5044bc		g_5044bc
+global	g_5044c0		g_5044c0
 global	g_510819		g_510819
 global	g_510c54		g_510c54
 global	g_51e9b8		g_51e9b8
@@ -242,3 +246,4 @@ global	g_557c90		g_557c90
 global	g_55b4f0		g_55b4f0
 global	g_55e4d0		g_55e4d0
 global	g_global_f9ae07		g_global_f9ae07
+global	g_sampling_settings		g_sampling_settings

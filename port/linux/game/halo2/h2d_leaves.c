@@ -8,9 +8,10 @@ settled it (the M1 proof, kept with the lane's notes). Each is opt-in while it
 is proved: HALO_H2_DECOMP_LEAVES=1. Built only with libh2d (HALO_H2_DECOMP).
 
 As a Halo 2 level loads (halo2_mode.c) its MCC map goes into the tag window
-(h2_tag_window.c), which stays open while it is played; a map the window
-refuses (00a_introduction's and 01a_tutorial's globals are below the lowest
-address this system maps) plays with this port's own rules.
+(h2_tag_window.c), which stays open while it is played (00a_introduction's,
+01a_tutorial's and mainmenu's globals, below the lowest address this system
+maps, relocated alone: M2); a map the window refuses plays with this port's
+own rules.
 
 The rules:
 - h2_ai.c h2_ai_perception: which of a character's perception entries an actor
@@ -19,6 +20,13 @@ The rules:
   when the actor's +0x26C is set, which ai.cpp 0x1c89b0 compares with a
   player's vehicle: the actor's vehicle. This port took it when the actor had
   a target.
+- h2_animation.c codec_decode (M2): every Halo 2 graph's animation channels
+  as the decompilation's channel decoders (0x28c470..0x28d840, 0x2c4d60..)
+  decode them, over this port's decode. The oracle compared all 115.8 million
+  channel samples of every graph of the 43 MCC maps: they differ in 201, where
+  this port blended two rotation keys along the shorter arc and Halo 2's
+  decoders do not (three cinematic graphs' spinning parts). Read as the graphs
+  are made, before the window opens: the decoders need no tags.
 */
 
 #define HALO_LINUX_PLATFORM_LAYER 1
@@ -84,6 +92,17 @@ void h2d_leaves_level_unloaded(
 	{
 		platform_log("h2d leaves: perception: %ld entries chosen by 0x1e51a0, %ld of them not this port's own choice",
 			h2dl.perception_calls, h2dl.perception_differ);
+	}
+	/* (M2: the animation channel decoders, h2_animation.c - the level's
+	graphs, made as it loaded) */
+	{
+		void h2_animation_decomp_report(unsigned long *samples, unsigned long *changed);
+		unsigned long samples = 0, changed = 0;
+
+		h2_animation_decomp_report(&samples, &changed);
+		if (samples)
+			platform_log("h2d leaves: animations: %lu channel samples decoded by 0x28c470..0x28d840 so far, %lu of them not this port's own",
+				samples, changed);
 	}
 	h2dl.on = FALSE;
 	h2dl.character_count = 0;

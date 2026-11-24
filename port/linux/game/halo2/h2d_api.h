@@ -57,6 +57,16 @@ int h2d_attach(struct h2d_tag_instance const *instances, long count, unsigned lo
 	unsigned long scenario_address);
 void h2d_detach(void);
 
+/* (M2) the animation codecs' channel decoders, 0x28c470..0x28d840 and
+0x2c4d60..0x2c4de0 (glue/unknown_2c4d60_api.cpp): one channel (0 rotation, 1
+translation, 2 scale) of the index-th node its flags name in a codec block
+(codec_data: an animation's static or animated data, its first byte the
+codec), at a frame (interpolate: between it and next_frame by fraction); out
+a rotation's i j k w, a translation's i j k, a scale. H2D_NONE: a codec or
+channel with no decoder */
+int h2d_animation_channel_sample(unsigned char const *codec_data, int interpolate, long frame, long next_frame,
+	float fraction, long index, int channel, float out[4]);
+
 /* the retail address of the last trap reached (0: none) */
 unsigned long h2d_last_trap(void);
 

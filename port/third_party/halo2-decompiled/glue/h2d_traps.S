@@ -1810,6 +1810,30 @@ g_4f55f0:
 	.size g_502408, 4096
 g_502408:
 	.zero 4096
+	.globl g_5044b4
+	.type g_5044b4, @object
+	.p2align 4
+	.size g_5044b4, 4096
+g_5044b4:
+	.zero 4096
+	.globl g_5044b8
+	.type g_5044b8, @object
+	.p2align 4
+	.size g_5044b8, 4096
+g_5044b8:
+	.zero 4096
+	.globl g_5044bc
+	.type g_5044bc, @object
+	.p2align 4
+	.size g_5044bc, 4096
+g_5044bc:
+	.zero 4096
+	.globl g_5044c0
+	.type g_5044c0, @object
+	.p2align 4
+	.size g_5044c0, 4096
+g_5044c0:
+	.zero 4096
 	.globl g_510819
 	.type g_510819, @object
 	.p2align 4
@@ -1869,5 +1893,11 @@ g_55e4d0:
 	.p2align 4
 	.size g_global_f9ae07, 4096
 g_global_f9ae07:
+	.zero 4096
+	.globl g_sampling_settings
+	.type g_sampling_settings, @object
+	.p2align 4
+	.size g_sampling_settings, 4096
+g_sampling_settings:
 	.zero 4096
 	.section .note.GNU-stack,"",@progbits
