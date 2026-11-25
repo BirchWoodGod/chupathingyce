@@ -13,6 +13,18 @@ addresses say, copied from the map's decompressed tag data (h2_cache_at),
 then made read only. The tag table libh2d gets (h2d_attach) is this map's
 index as the decompilation's g_4e3b44 holds it (group, handle, address,
 size), the shared map's address for each tag it keeps there.
+
+Three maps keep one tag below the lowest address a process may map
+(vm.mmap_min_addr, 64 KB): 00a_introduction's and 01a_tutorial's globals at
+0xF000, mainmenu's at 0x7000. Such a tag is relocated alone (M2): its bytes
+copied to memory of the window's own wherever mmap puts them, and every
+pointer of its own blocks and data rewritten by the move - each a
+(count or size, address) pair, the address inside the tag and its count not
+0. Nothing outside a tag points into it (tags reach each other through
+handles), so nothing else changes. HALO_H2_TAG_WINDOW_RELOCATE=0 refuses such
+maps again (M1's rule); HALO_H2_TAG_WINDOW_RELOCATE=all relocates every
+map's globals alone, as a test of the rewrite against the oracle on maps
+whose globals stand where they say.
 */
 
 /* (plain mmap and malloc: memory of the process's own, not the game's) */
@@ -57,6 +69,9 @@ enum
 	H2TW_PAGE = 0x1000,
 	H2TW_COPY = 0x100000,
 	H2TW_MAXIMUM_TAGS = 0x10000,
+	/* the tags relocated alone (below the lowest mappable address) */
+	H2TW_MAXIMUM_MOVED = 4,
+	H2TW_MAXIMUM_MOVED_SIZE = 0x100000,
 };
 
 /* the lowest address an executable's own image takes (a 32-bit non-PIE
@@ -78,6 +93,16 @@ static struct
 	} spans[H2TW_MAXIMUM_SPANS];
 	struct h2d_tag_instance *instances;
 	long count;
+	/* the tags relocated alone: where they were, where they are */
+	struct
+	{
+		long index;
+		unsigned long address, size;
+		void *copy;
+		unsigned long copy_length;
+		long pointers;
+	} moved[H2TW_MAXIMUM_MOVED];
+	long moved_count;
 } h2tw;
 
 /* ---------- private code */
@@ -105,6 +130,15 @@ static unsigned long lowest_mappable(void)
 static void spans_unmap(void)
 {
 	short s;
+	long m;
+
+	for (m = 0; m < h2tw.moved_count; m++)
+	{
+		if (h2tw.moved[m].copy)
+			munmap(h2tw.moved[m].copy, h2tw.moved[m].copy_length);
+		h2tw.moved[m].copy = NULL;
+	}
+	h2tw.moved_count = 0;
 
 	for (s = 0; s < H2TW_MAXIMUM_SPANS; s++)
 	{
@@ -132,6 +166,61 @@ static boolean span_copy(struct h2_cache *cache, unsigned long start, unsigned l
 		memcpy((void *)at, bytes, size);
 		h2_cache_trim_past(cache, 64UL << 20);
 	}
+	return TRUE;
+}
+
+/* (HALO_H2_TAG_WINDOW_RELOCATE) 0: a tag below the lowest address refuses
+the map; 1 (default): relocated alone; 2 ("all"): the globals relocated on
+every map */
+static int relocate_setting(void)
+{
+	char const *value = getenv("HALO_H2_TAG_WINDOW_RELOCATE");
+
+	if (!value || !*value)
+		return 1;
+	if (!strcmp(value, "all"))
+		return 2;
+	return atoi(value) != 0;
+}
+
+/* a tag relocated alone: its bytes copied to memory of its own, each of its
+own pointers (a block's or a data's: a (count or size, address) pair, the
+address inside the tag, the count not 0) moved with it; FALSE if it cannot
+be read or mapped */
+static boolean moved_copy(struct h2_cache *cache, long m)
+{
+	unsigned long address = h2tw.moved[m].address, size = h2tw.moved[m].size;
+	unsigned long length = (size + H2TW_PAGE - 1) & ~(unsigned long)(H2TW_PAGE - 1);
+	void const *bytes = h2_cache_at(cache, address, size);
+	unsigned char *copy;
+	unsigned long delta, offset;
+
+	if (!bytes)
+		return FALSE;
+	copy = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (copy == MAP_FAILED)
+		return FALSE;
+	h2tw.moved[m].copy = copy;
+	h2tw.moved[m].copy_length = length;
+	memcpy(copy, bytes, size);
+	delta = (unsigned long)copy - address;
+	h2tw.moved[m].pointers = 0;
+	for (offset = 0; offset + 8 <= size; offset += 4)
+	{
+		unsigned long count, pointer;
+
+		memcpy(&count, copy + offset, 4);
+		memcpy(&pointer, copy + offset + 4, 4);
+		if (count && pointer >= address && pointer < address + size)
+		{
+			pointer += delta;
+			memcpy(copy + offset + 4, &pointer, 4);
+			h2tw.moved[m].pointers++;
+			offset += 4;    /* (the pair taken: the next is past it) */
+		}
+	}
+	mprotect(copy, length, PROT_READ);
+	h2tw.instances[h2tw.moved[m].index].address = (unsigned long)copy;
 	return TRUE;
 }
 
@@ -224,6 +313,27 @@ boolean h2_tag_window_open(
 			stats->absent++;
 			continue;
 		}
+		/* (a tag below the lowest address - a level's globals -, or with
+		HALO_H2_TAG_WINDOW_RELOCATE=all every map's globals: relocated alone) */
+		if (relocate_setting() && tag.size <= H2TW_MAXIMUM_MOVED_SIZE && tag.address + tag.size > tag.address &&
+			((tag.address < lowest && tag.address >= H2TW_PAGE) || (relocate_setting() == 2 && tag.group_tag == 'matg')))
+		{
+			if (h2tw.moved_count >= H2TW_MAXIMUM_MOVED)
+			{
+				why_set(why, why_size, "more than %lu tags are below the lowest address (one at %08lX)",
+					(unsigned long)H2TW_MAXIMUM_MOVED, tag.address);
+				goto refused;
+			}
+			h2tw.moved[h2tw.moved_count].index = i;
+			h2tw.moved[h2tw.moved_count].address = tag.address;
+			h2tw.moved[h2tw.moved_count].size = tag.size;
+			h2tw.moved[h2tw.moved_count].copy = NULL;
+			h2tw.moved_count++;
+			h2tw.instances[i].address = tag.address;
+			h2tw.instances[i].size = tag.size;
+			stats->placed++;
+			continue;
+		}
 		if (tag.address < lowest || tag.size > H2TW_MAXIMUM_SPAN || tag.address + tag.size < tag.address ||
 			tag.address + tag.size > H2TW_TOP)
 		{
@@ -306,6 +416,24 @@ boolean h2_tag_window_open(
 			stats->lowest = h2tw.spans[s].start;
 		if (h2tw.spans[s].end > stats->highest)
 			stats->highest = h2tw.spans[s].end;
+	}
+	/* the tags relocated alone */
+	{
+		long m;
+
+		for (m = 0; m < h2tw.moved_count; m++)
+		{
+			if (!moved_copy(cache, m))
+			{
+				why_set(why, why_size, "the tag at %08lX (%lu bytes) cannot be relocated", h2tw.moved[m].address,
+					h2tw.moved[m].size);
+				goto refused;
+			}
+			stats->bytes += h2tw.moved[m].copy_length;
+			platform_log("h2 tag window: %s: the tag at %08lX (%lu bytes, group %08lX) relocated alone to %08lX, %ld pointers moved",
+				h2_cache_name(cache), h2tw.moved[m].address, h2tw.moved[m].size,
+				h2tw.instances[h2tw.moved[m].index].group_tag, (unsigned long)h2tw.moved[m].copy, h2tw.moved[m].pointers);
+		}
 	}
 	globals = h2_cache_tag_find(cache, 'matg', "globals\\globals");
 	scenario = h2_cache_scenario_tag(cache);

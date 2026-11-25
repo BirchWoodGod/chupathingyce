@@ -49,6 +49,10 @@ UNITS = [
     "unknown_122870.cpp",           # 0x122cf0 cache_tag_group_compare
     "character_tag_accessors.cpp",  # 0x1e4990 ... 0x1e5450 a character's blocks
     "unknown_2729b0.cpp",           # 0x272a00 an actor's variant (the accessors' callee)
+    # M2: the animation codecs' channel decoders (0x28c470..0x28d840, 0x2c4d60..0x2c4de0)
+    "animation_channel_decoders.cpp",
+    "animation_keyframe_decoders.cpp",
+    "unknown_2c4d60.cpp",
 ]
 
 # the decompilation's flags (the native-boot build's; docs in tools/linux_build.py)

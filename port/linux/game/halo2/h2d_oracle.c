@@ -23,8 +23,12 @@ same tags and arguments, then exit (HALO_H2_DECOMP_ORACLE_STAY=1: play on).
 Each row: map, group, tag, function, key, this port's value, the
 decompilation's, and "same" or a class of difference; a tag whose every key
 agrees is one "same" row with the count. A tag of a shared map is compared
-once (the first map naming it). jmad is left for the next milestone (its
-decoders read resource data, which the window does not hold).
+once (the first map naming it).
+
+	jmad    the animation codecs' channel decoders (0x28c470..0x28d840,
+	        0x2c4d60..) against h2_animation.c's codec_decode, every channel
+	        sample (a node at a frame) of every animation of the graphs named
+	        by HALO_H2_DECOMP_ORACLE_JMAD (default the Master Chief's; "all")
 */
 
 /* (plain stdio: the table goes to a host file) */
@@ -99,11 +103,12 @@ static char const *const h2o_functions[] =
 	"0xfd4c0 material response", "0xd5bc0 damage table", "0x103e60+0x103f60 barrel recovery",
 	"0x1e4990.. character block", "0x1e4b50.. character variant block", "0x1e5280 character weapon",
 	"0x1e5300 character firing pattern", "0x1e53e0 character grenade", "0x1e51a0 character perception entry",
-	"0x1e53e0 squad grenades (census)",
+	"0x1e53e0 squad grenades (census)", "0x28c470..0x28d840 animation channel decoders",
 };
 enum
 {
 	_f_response, _f_damage, _f_barrel, _f_block, _f_variant, _f_weapon, _f_pattern, _f_grenade, _f_situation, _f_census,
+	_f_animation,
 	NUMBER_OF_ORACLE_FUNCTIONS
 };
 
@@ -441,7 +446,7 @@ static void oracle_character(struct h2_cache *cache, long tag, long const *weapo
 at 0x178, 8 each): which (character, grenade type) pairs the level places,
 and for each whether this port's grenade entry (its chain's first) is the one
 0x1e53e0 keys by that type (raw types: 0 none, 1 human, 2 covenant, the
-squad's enum; a starting location's -1 or 0 takes the squad's) */
+squad's enum; a starting location's 0 takes the squad's) */
 static void oracle_grenade_census(struct h2_cache *cache)
 {
 	long scenario = h2_cache_scenario_tag(cache), squad_count = 0, palette_count = 0, s, l;
@@ -482,35 +487,19 @@ static void oracle_grenade_census(struct h2_cache *cache)
 			}
 			if (character < 0 || character >= palette_count || (tag = h2_cache_reference(cache, palette + 8 * character)) == NONE)
 				continue;
-			/* (0: the unit's own - the character's chain's unit, its bipd's grenade type at 0x1B4, h2_biped.c -
-			as 1 + its type) */
-			if (type <= 0)
-			{
-				long at = tag, unit = NONE, depth;
-				struct h2_cache_tag c, u;
-
-				for (depth = 0; depth < 16 && at != NONE && unit == NONE && h2_cache_tag_get(cache, at, &c) && c.group_tag == 'char';
-					depth++)
-				{
-					unit = h2_cache_reference(cache, c.address + 0x0C);
-					at = h2_cache_reference(cache, c.address + 0x04);
-				}
-				if (unit != NONE && h2_cache_tag_get(cache, unit, &u) && u.group_tag == 'bipd' && u.size >= 0x1B8)
-				{
-					short unit_type = (short)h2_cache_read32(cache, u.address + 0x1B4);
-
-					if (unit_type >= 0 && unit_type < 2)
-						type = (short)(-1 - unit_type);   /* (marked: the unit's) */
-				}
-			}
+			/* (M2, settled: the squad's and a starting location's grenade type
+			is the H2EK's enum - 0 NONE, 1 Human grenade, 2 Covenant Plasma
+			(the kit's scenario definition) - and 0x1e0850, the actor's placement
+			(matched), gives the unit the location's type - 1, else the squad's
+			- 1; NONE gives no grenades, the unit's current grenade stays NONE
+			(0xc4410, matched) and 0x1e5380 keys no entry: no throws. M1 read 0
+			as the unit's bipd type, which no Halo 2 code does) */
 			ark = h2_ai_oracle_character(cache, tag, 0xDC, 0x3C, NONE, NULL, NULL);
 			{
-				short keyed = type > 0 ? (short)(type - 1) : type < 0 ? (short)(-1 - type) : NONE;
+				short keyed = type > 0 ? (short)(type - 1) : NONE;
 
 				result = keyed != NONE ? h2d_character_grenade(handle_of(cache, tag), keyed, &decomp) : H2D_NONE;
-				snprintf(key, sizeof(key), "squad %ld location %ld grenade type %s%d", s, l, type < 0 ? "unit's " : "", (int)keyed);
-				if (type < 0)
-					type = (short)(keyed + 1);
+				snprintf(key, sizeof(key), "squad %ld location %ld grenade type %d", s, l, (int)keyed);
 			}
 			snprintf(a, sizeof(a), "%s type %d", ark ? "entry" : "none", ark ? (int)(short)h2_cache_read32(cache, ark + 4) : -1);
 			snprintf(d, sizeof(d), "%s", type <= 0 ? "no grenades" : decomp ? "entry" : "none");
@@ -525,6 +514,37 @@ static void oracle_grenade_census(struct h2_cache *cache)
 			}
 		}
 	}
+}
+
+/* jmad (M2): every animation's codec blocks, this port's decoder against the
+decompilation's channel decoders (h2_animation.c's h2_animation_oracle), one
+key a channel sample of a node at a frame; the tag's row gives its counts */
+void h2_animation_oracle(struct h2_cache *cache, long tag, long out[6], float *worst, char *first, long first_size);
+static void oracle_animation(struct h2_cache *cache, long tag)
+{
+	long counts[6];
+	float worst;
+	char first[320], key[160], a[64];
+	struct h2_cache_tag t;
+	char group[5] = "?";
+
+	h2_animation_oracle(cache, tag, counts, &worst, first, sizeof(first));
+	if (!counts[0])
+		return;
+	h2o.compared += counts[2];
+	h2o.differ += counts[3];
+	h2o.same += counts[2] - counts[3];
+	h2o.by_function[_f_animation][0] += counts[2] - counts[3];
+	h2o.by_function[_f_animation][1] += counts[3];
+	if (h2_cache_tag_get(cache, tag, &t))
+		group_text(t.group_tag, group);
+	snprintf(key, sizeof(key), "%ld animations, %ld blocks, %ld samples (%ld blocks not read here, %ld channels without a decoder)",
+		counts[0], counts[1], counts[2], counts[4], counts[5]);
+	snprintf(a, sizeof(a), "largest difference %.6f", (double)worst);
+	fprintf(h2o.out, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", h2o.map, group, h2_cache_tag_name(cache, tag), h2o_functions[_f_animation],
+		key, a, counts[3] ? first : "", counts[3] ? "channel-sample" : counts[4] ? "same (port cannot read some)" : "same");
+	if (counts[4] && !counts[3])
+		fprintf(h2o.out, "%s\t%s\t%s\t%s\t%s\t\t\tnote\n", h2o.map, group, h2_cache_tag_name(cache, tag), h2o_functions[_f_animation], first);
 }
 
 static void oracle_map(char const *directory, char const *name)
@@ -566,8 +586,20 @@ static void oracle_map(char const *directory, char const *name)
 
 		if (!h2_cache_tag_get(cache, i, &t) || !t.address || !h2_tag_window_tag_address(i))
 			continue;
-		if (t.group_tag != 'proj' && t.group_tag != 'jpt!' && t.group_tag != 'weap' && t.group_tag != 'char')
+		if (t.group_tag != 'proj' && t.group_tag != 'jpt!' && t.group_tag != 'weap' && t.group_tag != 'char' &&
+			t.group_tag != 'jmad')
 			continue;
+		/* (jmad: those whose name has HALO_H2_DECOMP_ORACLE_JMAD in it - default
+		the Master Chief's graph -, "all" every one) */
+		if (t.group_tag == 'jmad')
+		{
+			char const *want = getenv("HALO_H2_DECOMP_ORACLE_JMAD");
+
+			if (!want || !want[0])
+				want = "objects\\characters\\masterchief\\masterchief";
+			if (strcmp(want, "all") && !strstr(h2_cache_tag_name(cache, i), want))
+				continue;
+		}
 		if (seen(cache, &t))
 			continue;
 		switch (t.group_tag)
@@ -576,6 +608,7 @@ static void oracle_map(char const *directory, char const *name)
 		case 'jpt!': oracle_damage(cache, i, &t); break;
 		case 'weap': oracle_barrel(cache, i, &t); break;
 		case 'char': oracle_character(cache, i, weapons, weapon_count); break;
+		case 'jmad': oracle_animation(cache, i); break;
 		}
 	}
 	oracle_grenade_census(cache);
