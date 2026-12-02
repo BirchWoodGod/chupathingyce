@@ -9,6 +9,9 @@ port/linux/src/ark_files.c, port/linux/include/ark_names.h).
   is a change to that file.
 - Every call the engine and the setup screen make into the mode is behind
   HALO_ARK, so a build without the mode is the game as it was.
+- The engine's same-line hooks (port/linux/include/ark_hooks.h: ARK(...),
+  ARK_ELSE(...)) are nothing, or the engine's own value, without HALO_ARK,
+  every build reads them, and each hook in the shared code is on one line.
 """
 import re
 import shutil
@@ -22,6 +25,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "port" / "linux" / "src"
 NAMES = ROOT / "port" / "linux" / "include" / "ark_names.h"
+HOOKS = ROOT / "port" / "linux" / "include" / "ark_hooks.h"
 TEST = ROOT / "port" / "linux" / "tests" / "ark_files_test.c"
 
 # the files outside the mode's own that call into it
@@ -154,8 +158,77 @@ def test_hooks_behind_the_define():
                 inside[-1] = False
             elif stripped.startswith("#endif") and inside:
                 inside.pop()
-            if re.search(r"\b(ark_mode_\w+|ark_files_\w+|ARK_\w+|steam_workshop_mcc_install|translate_ark)\b",
-                         line) and not stripped.startswith(("/*", "*")):
-                assert any(inside), f"{path.relative_to(ROOT)}:{number} names the mode outside HALO_ARK"
+            named = re.search(r"\b(ark_mode_\w+|ark_files_\w+|ARK_\w+|steam_workshop_mcc_install|translate_ark)\b",
+                              line)
+            if named and not stripped.startswith(("/*", "*")):
+                # (or inside a same-line ARK(...) / ARK_ELSE(...) hook)
+                hook = re.search(r"\bARK(_ELSE)?\(", line)
+                assert any(inside) or (hook and hook.start() < named.start()), \
+                    f"{path.relative_to(ROOT)}:{number} names the mode outside HALO_ARK"
             depth = len(inside)
         assert depth == 0, f"{path.relative_to(ROOT)}: unbalanced #if"
+
+
+def hook_macros():
+    """the macros ark_hooks.h defines with the mode and without it"""
+    text = HOOKS.read_text()
+    with_mode, without = text.split("#ifdef HALO_ARK", 1)[1].split("#else", 1)
+    without = without.split("#endif", 1)[0]
+
+    def defines(block):
+        return {name: (parameters, value.strip())
+                for name, parameters, value in re.findall(r"^#define (\w+)\(([^)]*)\)[ \t]*(.*)$", block, re.M)}
+    return defines(with_mode), defines(without)
+
+
+def test_hook_macros_have_their_twins():
+    """Each hook macro has a twin without the mode: nothing, or (ARK_ELSE)
+    its last argument, the engine's own value."""
+    with_mode, without = hook_macros()
+    assert {"ARK", "ARK_ELSE"} <= set(with_mode)
+    assert set(with_mode) == set(without)
+    for name, (parameters, value) in without.items():
+        assert value in ("", parameters.split(",")[-1].strip()), f"{name} without the mode is {value!r}"
+
+
+def test_hooks_read_by_every_build():
+    """halo_port_limits.h, which every build's prefix header reads (the
+    consoles' too), reads the hooks."""
+    limits = (ROOT / "port" / "linux" / "include" / "halo_port_limits.h").read_text()
+    assert '#include "ark_hooks.h"' in limits
+
+
+@pytest.mark.parametrize("mode", [False, True])
+def test_hooks_expand(tmp_path, mode):
+    """With the mode a hook is its code; without it, nothing and no line."""
+    cc = compiler()
+    if not cc:
+        pytest.skip("no C compiler")
+    source = tmp_path / "hooks.c"
+    source.write_text('#include "ark_hooks.h"\n'
+                      "int a(void) { int x = 1; ARK(x = 2;) return x; }\n"
+                      "int b(void) { return ARK_ELSE(7, 3); }\n"
+                      "int line = __LINE__;\n")
+    flags = ["-DHALO_ARK"] if mode else []
+    out = subprocess.run([cc, "-E", "-P", *flags, f"-I{HOOKS.parent}", str(source)],
+                         capture_output=True, text=True, check=True).stdout
+    assert ("x = 2;" in out) == mode
+    assert ("return (7);" in out) if mode else ("return 3;" in out)
+    assert "int line = 4;" in out
+
+
+def test_hooks_on_one_line():
+    """Each ARK(...) or ARK_ELSE(...) in the shared code closes on its own
+    line, so the units keep their line numbers without the mode."""
+    hook = re.compile(r"\bARK(_ELSE)?\(")
+    for path in [*ROOT.joinpath("source").rglob("*.[ch]"), *ROOT.joinpath("port").rglob("*.[ch]")]:
+        if path == HOOKS or path.parent == ROOT / "port" / "linux" / "game" / "ark":
+            continue
+        for number, line in enumerate(path.read_text(encoding="latin-1").splitlines(), 1):
+            for found in hook.finditer(line):
+                depth = 0
+                for character in line[found.end() - 1:]:
+                    depth += {"(": 1, ")": -1}.get(character, 0)
+                    if depth == 0:
+                        break
+                assert depth == 0, f"{path.relative_to(ROOT)}:{number}: a hook continued on the next line"
