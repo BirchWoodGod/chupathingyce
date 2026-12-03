@@ -54,6 +54,13 @@ bitmap of the map: `<frame map="ui\shell\...\profile_options" index="1"/>`. (Or
 its bitmap from the top left, one unit to a texel, cut to the widget's size.
 A map's frame with a `width` and `height` is drawn scaled to that size
 instead, from `x` and `y` in the widget (0 if not given).
+A frame with `ce` and `ce_index` is Halo PC's picture of that bitmap of its
+ui.map (`<frame ce="ui\shell\...\profile_options" ce_index="5" .../>`),
+drawn as it is, when the player has Custom Edition's ui.map and bitmaps.map
+(in `maps_ce`) or MCC's (its `halo1\maps`, or a copy in
+`maps_mcc/_shared/singleplayer`); without them, its `png` or `map` frame is
+drawn instead. Desktop builds only: the consoles draw the `png` or `map`
+frame.
 A list's item shows frame 1 while it has the focus and frame 0 otherwise, if
 the bitmap has exactly two frames; the game's functions choose others.
 

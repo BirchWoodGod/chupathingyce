@@ -171,7 +171,7 @@ MENUS = Path(__file__).resolve().parent.parent / "port/assets/menus"
 MENU_ATTRIBUTES = {
     "menus": {"root"},
     "bitmap": {"name", "width", "height", "frames", "platform"},
-    "frame": {"png", "map", "index", "width", "height", "x", "y", "platform"},
+    "frame": {"png", "map", "index", "width", "height", "x", "y", "ce", "ce_index", "platform"},
     "strings": {"name", "platform"},
     "string": {"text", "platform"},
     "widget": {"name", "type", "controller", "flags", "bitmap", "text", "strings", "values", "setting", "font",
@@ -195,8 +195,8 @@ def c_strings(path: Path, start: str, end: str) -> list:
 
 
 # menu_files.c's attributes read as whole numbers (its tables' { name, NULL, &long })
-MENU_INTEGER_ATTRIBUTES = {"auto_close", "auto_close_fade", "height", "index", "left", "string_index", "text_x",
-                           "text_y", "top", "width", "x", "y"}
+MENU_INTEGER_ATTRIBUTES = {"auto_close", "auto_close_fade", "ce_index", "height", "index", "left", "string_index",
+                           "text_x", "text_y", "top", "width", "x", "y"}
 
 
 def test_menus_are_well_formed():
@@ -245,6 +245,10 @@ def test_menus_are_well_formed():
                 bitmaps[element.get("name")] = element
                 for frame in element.iter("frame"):
                     assert (frame.get("png") is None) != (frame.get("map") is None), where
+                    # (Halo PC's picture, with the png or map frame drawn without it)
+                    assert (frame.get("ce") is None) == (frame.get("ce_index") is None), where
+                    if frame.get("ce"):
+                        assert "\\" in frame.get("ce") and int(frame.get("ce_index")) >= 0, where
                     if frame.get("map"):
                         assert "\\" in frame.get("map") and int(frame.get("index")) >= 0, where
                         continue

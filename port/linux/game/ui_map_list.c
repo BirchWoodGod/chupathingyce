@@ -246,6 +246,13 @@ enum
 	read at, and its map list's entry for an unknown level */
 	CE_CACHE_VERSION = 609,
 	CE_TAGS_ADDRESS = 0x40440000,
+	/* MCC's (halo1\maps\ui.map, the same pictures as Halo PC's), whose tags
+	are read at the address their index gives (mcc_cache_format.c) */
+	MCC_UI_CACHE_VERSION = 13,
+	/* the most of the menu files' frames of Halo PC's pictures
+	(ui_map_list_halo_pc_picture) */
+	MAXIMUM_HALO_PC_FRAMES = 8,
+	HALO_PC_FRAME_NAME_SIZE = 128,
 	CE_UNKNOWN_LEVEL = 19,
 	MAXIMUM_CE_STRINGS = 24,
 	MAXIMUM_CE_PICTURES = 24,
@@ -349,9 +356,11 @@ static struct
 	struct ce_ui_lists *lists;
 } ce_ui;
 
-/* Halo PC's ui.map's tags, while they are read (ce_ui_read) */
+/* Halo PC's ui.map's tags, while they are read (ce_tags_load), and the
+address they are read at */
 static byte *ce_tags;
 static unsigned long ce_tags_size;
+static unsigned long ce_tags_address;
 
 /* the bitmaps.map the map list's pictures are read from: its resources
 (each its path's offset, its size and its offset in the file, three words)
@@ -364,6 +373,35 @@ struct ce_bitmaps_table
 	unsigned long paths_size;
 	unsigned long file_size;
 };
+
+/* where a ui.map's pictures' pixels are read from: the ui.map, or the
+bitmaps.map beside it (its path, opened and read the first time a picture
+needs it: ce_picture_make) */
+struct ce_picture_source
+{
+	HANDLE ui_file;
+	char bitmaps_path[512];
+	HANDLE bitmaps_file;
+	boolean bitmaps_failed;
+	struct ce_bitmaps_table bitmaps_table;
+	/* (for the log: what the pictures are for, and what stands in) */
+	char const *purpose;
+	char const *instead;
+};
+
+/* the menu files' frames of Halo PC's pictures (<frame ce=...>), each read
+once: its bitmap, made as the map list's pictures are, or none */
+static struct
+{
+	long count;
+	struct halo_pc_frame
+	{
+		char tag[HALO_PC_FRAME_NAME_SIZE];
+		long index;
+		boolean found;
+		struct bitmap_data bitmap;
+	} frames[MAXIMUM_HALO_PC_FRAMES];
+} halo_pc_frames;
 #endif
 
 /* ---------- private code */
@@ -426,12 +464,12 @@ static void *ce_tags_pointer(
 	unsigned long address,
 	unsigned long size)
 {
-	if (address < CE_TAGS_ADDRESS || address - CE_TAGS_ADDRESS > ce_tags_size ||
-		size > ce_tags_size - (address - CE_TAGS_ADDRESS))
+	if (address < ce_tags_address || address - ce_tags_address > ce_tags_size ||
+		size > ce_tags_size - (address - ce_tags_address))
 	{
 		return NULL;
 	}
-	return ce_tags + (address - CE_TAGS_ADDRESS);
+	return ce_tags + (address - ce_tags_address);
 }
 
 /* the data of the tag of a group and name (size bytes of it in the tags), or NULL */
@@ -440,7 +478,7 @@ static byte *ce_tag_find(
 	char const *name,
 	unsigned long size)
 {
-	unsigned long *header = ce_tags_pointer(CE_TAGS_ADDRESS, 0x10);
+	unsigned long *header = ce_tags_pointer(ce_tags_address, 0x10);
 	unsigned long *instances;
 	unsigned long index;
 
@@ -534,23 +572,27 @@ static long ce_bitmaps_resource(
 	return NONE;
 }
 
-/* where a picture's pixels (the picture'th bitmap of
-ui\shell\bitmaps\mp_map_grafix, which Halo PC's ui.map says are size bytes at
-offset) are in this bitmaps.map: FALSE when they aren't. Custom Edition's
-keeps a tag's bitmaps' pixels in one resource, <tag>__pixels, at the
-offsets its ui.map gives. Halo PC retail's (and MCC's, the same pictures)
-keeps each bitmap's in its own, <tag>_<index>, elsewhere in the file: read
-at Custom Edition's offsets, they were other bitmaps' bytes, a black box
-with a strip of noise */
+/* where a picture's pixels (the picture'th bitmap of a tag, such as
+ui\shell\bitmaps\mp_map_grafix, which Halo PC's ui.map says are size bytes
+at offset) are in this bitmaps.map: FALSE when they aren't. Custom
+Edition's keeps a tag's bitmaps' pixels in one resource, <tag>__pixels, at
+the offsets its ui.map gives. Halo PC retail's (and MCC's, the same
+pictures) keeps each bitmap's in its own, <tag>_<index>, elsewhere in the
+file: read at Custom Edition's offsets, they were other bitmaps' bytes, a
+black box with a strip of noise */
 static boolean ce_picture_pixels(
 	struct ce_bitmaps_table const *table,
+	char const *tag,
 	long picture,
 	unsigned long offset,
 	unsigned long size,
 	unsigned long *found)
 {
-	char path[64];
-	long resource = ce_bitmaps_resource(table, "ui\\shell\\bitmaps\\mp_map_grafix__pixels");
+	char path[HALO_PC_FRAME_NAME_SIZE + 16];
+	long resource;
+
+	snprintf(path, sizeof(path), "%s__pixels", tag);
+	resource = ce_bitmaps_resource(table, path);
 
 	if (resource != NONE)
 	{
@@ -562,7 +604,7 @@ static boolean ce_picture_pixels(
 			return TRUE;
 		}
 	}
-	snprintf(path, sizeof(path), "ui\\shell\\bitmaps\\mp_map_grafix_%ld", picture);
+	snprintf(path, sizeof(path), "%s_%ld", tag, picture);
 	resource = ce_bitmaps_resource(table, path);
 	if (resource != NONE && table->resources[resource * 3 + 1] == size)
 	{
@@ -613,124 +655,231 @@ static void ce_bitmaps_table_free(
 	memset(table, 0, sizeof(*table));
 }
 
-/* the map list's pictures: each made a bitmap of its own, its pixels and its
-Direct3D texture in contiguous memory, as the texture cache would make it */
+static void ce_picture_source_close(
+	struct ce_picture_source *source)
+{
+	ce_bitmaps_table_free(&source->bitmaps_table);
+	if (source->bitmaps_file != INVALID_HANDLE_VALUE)
+		CloseHandle(source->bitmaps_file);
+	source->bitmaps_file = INVALID_HANDLE_VALUE;
+}
+
+/* the index'th picture of a bitmap group tag of the ui.map whose tags are
+loaded (element: its bitmap's 0x30 bytes in them) made a bitmap of its own,
+its pixels and its Direct3D texture in contiguous memory, as the texture
+cache would make it: FALSE when it can't be (the bitmap zero) */
+static boolean ce_picture_make(
+	struct ce_picture_source *source,
+	char const *tag,
+	long index,
+	byte const *element,
+	struct bitmap_data *bitmap)
+{
+	unsigned short flags = *(unsigned short const *)(element + 0xe);
+	unsigned long pixels_offset = *(unsigned long const *)(element + 0x18);
+	unsigned long pixels_size = *(unsigned long const *)(element + 0x1c);
+	unsigned long allocated_size;
+	HANDLE file = source->ui_file;
+	D3DBaseTexture *texture;
+	void *pixels;
+
+	memset(bitmap, 0, sizeof(*bitmap));
+	bitmap->signature = *(unsigned long const *)element;
+	bitmap->width = *(short const *)(element + 0x4);
+	bitmap->height = *(short const *)(element + 0x6);
+	bitmap->depth = *(short const *)(element + 0x8);
+	bitmap->type = *(short const *)(element + 0xa);
+	bitmap->format = *(short const *)(element + 0xc);
+	/* (Halo PC's own flags dropped: not cached, its pixels here) */
+	bitmap->flags = flags & 0x3f;
+	bitmap->mipmap_count = *(short const *)(element + 0x14);
+	bitmap->pixels_size = pixels_size;
+	bitmap->tag_index = NONE;
+	bitmap->cache_block_index = NONE;
+	/* (a 2D bitmap the game draws, of a format with a Direct3D one:
+	bitmap_format_to_d3d_format asserts there is) */
+	if (bitmap->type != CE_BITMAP_TYPE_2D || bitmap->width <= 0 || bitmap->height <= 0 ||
+		pixels_size == 0 || pixels_size > 0x100000 || !bitmap_verify(bitmap, FALSE) ||
+		bitmap->format == 4 || bitmap->format == 5 || bitmap->format == 7 || bitmap->format == 12 ||
+		bitmap->format == 13 || (bitmap->flags & 0x10))
+	{
+		memset(bitmap, 0, sizeof(*bitmap));
+		return FALSE;
+	}
+	/* (as much as the renderer reads of its size and format, as the
+	texture cache gives it: the pixels the file has, the rest zero) */
+	allocated_size = MAX(pixels_size, (unsigned long)rasterizer_xbox_bitmap_get_pixel_data_size(bitmap));
+	if (allocated_size > 0x400000)
+	{
+		memset(bitmap, 0, sizeof(*bitmap));
+		return FALSE;
+	}
+	if (flags & CE_BITMAP_EXTERNAL_FLAG)
+	{
+		if (source->bitmaps_failed)
+		{
+			memset(bitmap, 0, sizeof(*bitmap));
+			return FALSE;
+		}
+		if (source->bitmaps_file == INVALID_HANDLE_VALUE)
+		{
+			source->bitmaps_file = CreateFileA(source->bitmaps_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+				OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+			if (source->bitmaps_file == INVALID_HANDLE_VALUE)
+			{
+				source->bitmaps_failed = TRUE;
+				memset(bitmap, 0, sizeof(*bitmap));
+				return FALSE;
+			}
+			if (!ce_bitmaps_table_read(source->bitmaps_file, &source->bitmaps_table))
+			{
+				error(_error_silent, "%s: %s is not a bitmaps.map: %s", source->purpose, source->bitmaps_path,
+					source->instead);
+				source->bitmaps_failed = TRUE;
+				memset(bitmap, 0, sizeof(*bitmap));
+				return FALSE;
+			}
+		}
+		/* (only the picture's own pixels: what stands in for one that
+		isn't there) */
+		if (!ce_picture_pixels(&source->bitmaps_table, tag, index, pixels_offset, pixels_size, &pixels_offset))
+		{
+			error(_error_silent, "%s: Halo PC's picture %ld of %s is not in %s: %s", source->purpose, index, tag,
+				source->bitmaps_path, source->instead);
+			memset(bitmap, 0, sizeof(*bitmap));
+			return FALSE;
+		}
+		file = source->bitmaps_file;
+	}
+	pixels = XPhysicalAlloc(allocated_size, -1, 0, PAGE_READWRITE);
+	texture = XPhysicalAlloc(sizeof(D3DBaseTexture), -1, 0, PAGE_READWRITE);
+	if (pixels)
+		memset(pixels, 0, allocated_size);
+	if (!pixels || !texture || !file_read(file, pixels_offset, pixels, pixels_size))
+	{
+		if (pixels)
+			XPhysicalFree(pixels);
+		if (texture)
+			XPhysicalFree(texture);
+		memset(bitmap, 0, sizeof(*bitmap));
+		return FALSE;
+	}
+	memset(texture, 0, sizeof(*texture));
+	/* (texture_cache_initialize_hardware_format's, laid out as Halo PC
+	lays out its pixels) */
+	texture->Common = D3DCOMMON_TYPE_TEXTURE | 1 | D3DCOMMON_PORT_PC_LAYOUT;
+	texture->Format =
+		(floor_log2(bitmap->height) << D3DFORMAT_VSIZE_SHIFT) |
+		(floor_log2(bitmap->width) << D3DFORMAT_USIZE_SHIFT) |
+		(bitmap_format_to_d3d_format(bitmap->format, bitmap->flags) << D3DFORMAT_FORMAT_SHIFT) |
+		(2 << D3DFORMAT_DIMENSION_SHIFT) |
+		((rasterizer_xbox_bitmap_get_max_mipmap_count(bitmap) + 1) << D3DFORMAT_MIPMAP_SHIFT) |
+		D3DFORMAT_BORDERSOURCE_COLOR |
+		D3DFORMAT_DMACHANNEL_A;
+	IDirect3DBaseTexture8_Register(texture, pixels);
+	bitmap->base_address = xbox_address(pixels);
+	bitmap->hardware_format = xbox_address(texture);
+	return TRUE;
+}
+
+/* the bitmaps of a bitmap group tag of the ui.map whose tags are loaded
+(their 0x30 bytes each in them), and how many: at most maximum; NULL with
+none */
+static byte *ce_bitmap_elements(
+	char const *tag,
+	long maximum,
+	long *count)
+{
+	byte *group = ce_tag_find('bitm', tag, 0x6c);
+	/* (its bitmaps block) */
+	unsigned long *block = group ? (unsigned long *)(group + 0x60) : NULL;
+
+	*count = 0;
+	if (!block)
+		return NULL;
+	*count = MIN((long)MIN(block[0], 0x10000UL), maximum);
+	return *count ? ce_tags_pointer(block[1], (unsigned long)*count * 0x30) : NULL;
+}
+
+/* the map list's pictures: each made a bitmap of its own (ce_picture_make) */
 static void ce_pictures_read(
 	HANDLE ui_file)
 {
-	byte *group = ce_tag_find('bitm', "ui\\shell\\bitmaps\\mp_map_grafix", 0x6c);
-	HANDLE bitmaps_file = INVALID_HANDLE_VALUE;
-	struct ce_bitmaps_table bitmaps_table = { 0 };
-	char bitmaps_path[512] = "";
-	unsigned long *block;
+	char const *tag = "ui\\shell\\bitmaps\\mp_map_grafix";
+	struct ce_picture_source source;
 	byte *elements;
 	long count, index;
 
-	if (!group)
-		return;
-	/* (its bitmaps block) */
-	block = (unsigned long *)(group + 0x60);
-	count = MIN((long)block[0], MAXIMUM_CE_PICTURES);
-	elements = ce_tags_pointer(block[1], count * 0x30);
+	elements = ce_bitmap_elements(tag, MAXIMUM_CE_PICTURES, &count);
 	if (!elements)
 		return;
+	memset(&source, 0, sizeof(source));
+	source.ui_file = ui_file;
+	source.bitmaps_file = INVALID_HANDLE_VALUE;
+	source.purpose = "the menus' map list";
+	source.instead = "the Xbox's map pictures stand in";
+	map_family_resource("bitmaps", source.bitmaps_path, sizeof(source.bitmaps_path));
+	/* (the Xbox's picture stands in for one that can't be made, and for
+	the rest after it) */
 	for (index = 0; index < count; index++)
 	{
-		byte *element = elements + index * 0x30;
-		struct bitmap_data *bitmap = &ce_ui.lists->pictures[index];
-		unsigned short flags = *(unsigned short *)(element + 0xe);
-		unsigned long pixels_offset = *(unsigned long *)(element + 0x18);
-		unsigned long pixels_size = *(unsigned long *)(element + 0x1c);
-		unsigned long allocated_size;
-		HANDLE file = ui_file;
-		D3DBaseTexture *texture;
-		void *pixels;
-
-		memset(bitmap, 0, sizeof(*bitmap));
-		bitmap->signature = *(unsigned long *)element;
-		bitmap->width = *(short *)(element + 0x4);
-		bitmap->height = *(short *)(element + 0x6);
-		bitmap->depth = *(short *)(element + 0x8);
-		bitmap->type = *(short *)(element + 0xa);
-		bitmap->format = *(short *)(element + 0xc);
-		/* (Halo PC's own flags dropped: not cached, its pixels here) */
-		bitmap->flags = flags & 0x3f;
-		bitmap->mipmap_count = *(short *)(element + 0x14);
-		bitmap->pixels_size = pixels_size;
-		bitmap->tag_index = NONE;
-		bitmap->cache_block_index = NONE;
-		/* (a 2D bitmap the game draws, of a format with a Direct3D one:
-		bitmap_format_to_d3d_format asserts there is) */
-		if (bitmap->type != CE_BITMAP_TYPE_2D || bitmap->width <= 0 || bitmap->height <= 0 ||
-			pixels_size == 0 || pixels_size > 0x100000 || !bitmap_verify(bitmap, FALSE) ||
-			bitmap->format == 4 || bitmap->format == 5 || bitmap->format == 7 || bitmap->format == 12 ||
-			bitmap->format == 13 || (bitmap->flags & 0x10))
-		{
+		if (!ce_picture_make(&source, tag, index, elements + index * 0x30, &ce_ui.lists->pictures[index]))
 			break;
-		}
-		/* (as much as the renderer reads of its size and format, as the
-		texture cache gives it: the pixels the file has, the rest zero) */
-		allocated_size = MAX(pixels_size, (unsigned long)rasterizer_xbox_bitmap_get_pixel_data_size(bitmap));
-		if (allocated_size > 0x400000)
-			break;
-		if (flags & CE_BITMAP_EXTERNAL_FLAG)
-		{
-			if (bitmaps_file == INVALID_HANDLE_VALUE)
-			{
-				map_family_resource("bitmaps", bitmaps_path, sizeof(bitmaps_path));
-				bitmaps_file = CreateFileA(bitmaps_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-					FILE_ATTRIBUTE_NORMAL, NULL);
-				if (bitmaps_file == INVALID_HANDLE_VALUE)
-					break;
-				if (!ce_bitmaps_table_read(bitmaps_file, &bitmaps_table))
-				{
-					error(_error_silent, "the menus' map list: %s is not a bitmaps.map: the Xbox's map pictures "
-						"stand in for Halo PC's", bitmaps_path);
-					break;
-				}
-			}
-			/* (only the picture's own pixels: the Xbox's picture stands in
-			for one that isn't there, and for the rest after it) */
-			if (!ce_picture_pixels(&bitmaps_table, index, pixels_offset, pixels_size, &pixels_offset))
-			{
-				error(_error_silent, "the menus' map list: Halo PC's map picture %ld is not in %s: the Xbox's map "
-					"pictures stand in", index, bitmaps_path);
-				break;
-			}
-			file = bitmaps_file;
-		}
-		pixels = XPhysicalAlloc(allocated_size, -1, 0, PAGE_READWRITE);
-		texture = XPhysicalAlloc(sizeof(D3DBaseTexture), -1, 0, PAGE_READWRITE);
-		if (pixels)
-			memset(pixels, 0, allocated_size);
-		if (!pixels || !texture || !file_read(file, pixels_offset, pixels, pixels_size))
-		{
-			if (pixels)
-				XPhysicalFree(pixels);
-			if (texture)
-				XPhysicalFree(texture);
-			break;
-		}
-		memset(texture, 0, sizeof(*texture));
-		/* (texture_cache_initialize_hardware_format's, laid out as Halo PC
-		lays out its pixels) */
-		texture->Common = D3DCOMMON_TYPE_TEXTURE | 1 | D3DCOMMON_PORT_PC_LAYOUT;
-		texture->Format =
-			(floor_log2(bitmap->height) << D3DFORMAT_VSIZE_SHIFT) |
-			(floor_log2(bitmap->width) << D3DFORMAT_USIZE_SHIFT) |
-			(bitmap_format_to_d3d_format(bitmap->format, bitmap->flags) << D3DFORMAT_FORMAT_SHIFT) |
-			(2 << D3DFORMAT_DIMENSION_SHIFT) |
-			((rasterizer_xbox_bitmap_get_max_mipmap_count(bitmap) + 1) << D3DFORMAT_MIPMAP_SHIFT) |
-			D3DFORMAT_BORDERSOURCE_COLOR |
-			D3DFORMAT_DMACHANNEL_A;
-		IDirect3DBaseTexture8_Register(texture, pixels);
-		bitmap->base_address = xbox_address(pixels);
-		bitmap->hardware_format = xbox_address(texture);
 		ce_ui.picture_count = index + 1;
 	}
-	ce_bitmaps_table_free(&bitmaps_table);
-	if (bitmaps_file != INVALID_HANDLE_VALUE)
-		CloseHandle(bitmaps_file);
+	ce_picture_source_close(&source);
+}
+
+/* a ui.map's tags (Halo PC's, CE_CACHE_VERSION, or MCC's,
+MCC_UI_CACHE_VERSION) read into ce_tags: its file, open, or
+INVALID_HANDLE_VALUE (nothing read) */
+static HANDLE ce_tags_load(
+	char const *path,
+	unsigned long version)
+{
+	unsigned long header[6];
+	HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		NULL);
+
+	if (file == INVALID_HANDLE_VALUE)
+		return INVALID_HANDLE_VALUE;
+	/* ('head', its version, its size, ..., its tags' offset and size) */
+	if (file_read(file, 0, header, sizeof(header)) && header[0] == 'head' && header[1] == version &&
+		header[5] >= 0x28 && header[5] <= 0x4000000)
+	{
+		ce_tags = malloc(header[5]);
+		ce_tags_size = header[5];
+		ce_tags_address = CE_TAGS_ADDRESS;
+		if (ce_tags && file_read(file, header[4], ce_tags, header[5]))
+		{
+			/* (MCC's: where its index says, 0x28 into them, after 'tags') */
+			if (version == MCC_UI_CACHE_VERSION)
+			{
+				unsigned long index_address = *(unsigned long *)ce_tags;
+
+				ce_tags_address = index_address - 0x28;
+				if (index_address < 0x28 || memcmp(ce_tags + 0x24, "sgat", 4))
+					ce_tags_address = 0;
+			}
+			if (ce_tags_address)
+				return file;
+		}
+		if (ce_tags)
+			free(ce_tags);
+		ce_tags = NULL;
+		ce_tags_size = 0;
+	}
+	CloseHandle(file);
+	return INVALID_HANDLE_VALUE;
+}
+
+static void ce_tags_unload(
+	HANDLE file)
+{
+	free(ce_tags);
+	ce_tags = NULL;
+	ce_tags_size = 0;
+	CloseHandle(file);
 }
 
 /* what Halo PC's ui.map (maps_ce\ui.map) has of its map list, read the first
@@ -739,37 +888,62 @@ static void ce_ui_read(
 	void)
 {
 	char path[512];
-	unsigned long header[6];
 	HANDLE file;
 
 	if (ce_ui.read)
 		return;
 	ce_ui.read = TRUE;
 	map_family_resource("ui", path, sizeof(path));
-	file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	file = ce_tags_load(path, CE_CACHE_VERSION);
 	if (file == INVALID_HANDLE_VALUE)
 		return;
-	/* ('head', its version, its size, ..., its tags' offset and size) */
-	if (file_read(file, 0, header, sizeof(header)) && header[0] == 'head' && header[1] == CE_CACHE_VERSION &&
-		header[5] >= 0x10 && header[5] <= 0x4000000)
+	ce_ui.lists = calloc(1, sizeof(*ce_ui.lists));
+	if (ce_ui.lists)
 	{
-		ce_tags = malloc(header[5]);
-		ce_tags_size = header[5];
-		ce_ui.lists = ce_tags ? calloc(1, sizeof(*ce_ui.lists)) : NULL;
-		if (ce_ui.lists && file_read(file, header[4], ce_tags, header[5]))
-		{
-			ce_ui.name_count = ce_string_list_read("ui\\shell\\main_menu\\mp_map_list", ce_ui.lists->names[0],
-				DISPLAY_NAME_LENGTH, MAXIMUM_CE_STRINGS);
-			ce_ui.description_count = ce_string_list_read(
-				"ui\\shell\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data", ce_ui.lists->descriptions[0],
-				DESCRIPTION_LENGTH, MAXIMUM_CE_STRINGS);
-			ce_pictures_read(file);
-		}
-		free(ce_tags);
-		ce_tags = NULL;
-		ce_tags_size = 0;
+		ce_ui.name_count = ce_string_list_read("ui\\shell\\main_menu\\mp_map_list", ce_ui.lists->names[0],
+			DISPLAY_NAME_LENGTH, MAXIMUM_CE_STRINGS);
+		ce_ui.description_count = ce_string_list_read(
+			"ui\\shell\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data", ce_ui.lists->descriptions[0],
+			DESCRIPTION_LENGTH, MAXIMUM_CE_STRINGS);
+		ce_pictures_read(file);
 	}
-	CloseHandle(file);
+	ce_tags_unload(file);
+}
+
+/* Halo PC's picture of a bitmap group tag of its ui.map (index: its number
+in it), made a bitmap of its own (ce_picture_make), from the ui.map of
+version at ui_path, its pixels there or in the bitmaps.map at bitmaps_path:
+FALSE when it can't be */
+static boolean halo_pc_picture_read(
+	char const *ui_path,
+	unsigned long version,
+	char const *bitmaps_path,
+	char const *tag,
+	long index,
+	struct bitmap_data *bitmap)
+{
+	HANDLE file = ce_tags_load(ui_path, version);
+	struct ce_picture_source source;
+	byte *elements;
+	long count;
+	boolean made = FALSE;
+
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	elements = ce_bitmap_elements(tag, index + 1, &count);
+	if (elements && index < count)
+	{
+		memset(&source, 0, sizeof(source));
+		source.ui_file = file;
+		source.bitmaps_file = INVALID_HANDLE_VALUE;
+		source.purpose = "the settings' pictures";
+		source.instead = "the menu file's own frame stands in";
+		snprintf(source.bitmaps_path, sizeof(source.bitmaps_path), "%s", bitmaps_path);
+		made = ce_picture_make(&source, tag, index, elements + index * 0x30, bitmap);
+		ce_picture_source_close(&source);
+	}
+	ce_tags_unload(file);
+	return made;
 }
 #endif
 
@@ -2227,6 +2401,58 @@ struct bitmap_data *ui_map_list_family_picture(
 #else
 	(void)family;
 	(void)file;
+	return NULL;
+#endif
+}
+
+/* Halo PC's picture of a bitmap group tag of its ui.map (index: its number
+in it), for the menu files' frames (<frame ce=...>, menu_tags.c): from
+Custom Edition's ui.map and bitmaps.map (maps_ce, map_family_resource),
+else MCC's (halo1\maps, the singleplayer set's: MCC's install found as its
+maps are, or a copy in the data root's maps_mcc\_shared\singleplayer,
+steam_workshop.c). Each is read once a run; NULL when neither has it, or
+it can't be made */
+struct bitmap_data const *ui_map_list_halo_pc_picture(
+	char const *tag,
+	long index)
+{
+#ifdef HALO_CUSTOM_EDITION
+	static char const mcc_folder[] = "d:\\maps_mcc\\_shared\\singleplayer\\";
+	struct halo_pc_frame *frame;
+	char ui_path[512], bitmaps_path[512];
+	long frame_index;
+
+	if (!tag || index < 0 || strlen(tag) >= HALO_PC_FRAME_NAME_SIZE)
+		return NULL;
+	for (frame_index = 0; frame_index < halo_pc_frames.count; frame_index++)
+	{
+		frame = &halo_pc_frames.frames[frame_index];
+		if (frame->index == index && !strcmp(frame->tag, tag))
+			return frame->found ? &frame->bitmap : NULL;
+	}
+	if (halo_pc_frames.count >= MAXIMUM_HALO_PC_FRAMES)
+		return NULL;
+	frame = &halo_pc_frames.frames[halo_pc_frames.count++];
+	strcpy(frame->tag, tag);
+	frame->index = index;
+	if (map_family_resource("ui", ui_path, sizeof(ui_path)))
+	{
+		map_family_resource("bitmaps", bitmaps_path, sizeof(bitmaps_path));
+		frame->found = halo_pc_picture_read(ui_path, CE_CACHE_VERSION, bitmaps_path, tag, index, &frame->bitmap);
+	}
+	if (!frame->found)
+	{
+		snprintf(ui_path, sizeof(ui_path), "%sui.map", mcc_folder);
+		snprintf(bitmaps_path, sizeof(bitmaps_path), "%sbitmaps.map", mcc_folder);
+		frame->found = halo_pc_picture_read(ui_path, MCC_UI_CACHE_VERSION, bitmaps_path, tag, index,
+			&frame->bitmap);
+	}
+	error(_error_silent, "the settings' pictures: Halo PC's picture %ld of %s %s", index, tag,
+		frame->found ? "made" : "not read from Halo PC's or MCC's ui.map: the menu file's own frame stands in");
+	return frame->found ? &frame->bitmap : NULL;
+#else
+	(void)tag;
+	(void)index;
 	return NULL;
 #endif
 }

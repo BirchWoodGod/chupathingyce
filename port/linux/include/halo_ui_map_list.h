@@ -128,6 +128,10 @@ HALO_CUSTOM_EDITION) */
 void ui_map_list_family_name(short family, char const *file, wchar_t *name, long size);
 struct bitmap_data *ui_map_list_family_picture(short family, char const *file);
 boolean ui_map_list_family_present(short family, char const *file);
+/* Halo PC's picture of a bitmap group tag of its ui.map, by its number in
+it, from Custom Edition's ui.map or MCC's (the menu files' <frame ce=...>):
+NULL without them, or on a build without Halo PC's (HALO_CUSTOM_EDITION) */
+struct bitmap_data const *ui_map_list_halo_pc_picture(char const *tag, long index);
 
 /* the same by a game's map's name (<file>, <file>@ce, <file>@<pack>: a map
 pack's needs its pack's name), and its tag and what the tag stands for (a

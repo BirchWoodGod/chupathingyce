@@ -30,7 +30,10 @@ Edition map's widgets name it (ui_widget_event_handler_functions.c) */
 /* a frame: a PNG drawn at width by height, or the map's bitmap's frame
 (map: its bitmap group tag, index: the bitmap's number in it), drawn as the
 map has it or, with a width and height, scaled to that size, x and y into
-the widget */
+the widget; with a ce, Halo PC's picture of that bitmap group tag of its
+ui.map (ce_index: its number), drawn as it is, when the player has Halo PC's
+or MCC's ui.map (ui_map_list_halo_pc_picture), and the png or map frame
+otherwise */
 struct halo_menu_frame
 {
 	char const *png;
@@ -38,6 +41,8 @@ struct halo_menu_frame
 	long index;
 	long width, height;
 	long x, y;
+	char const *ce;
+	long ce_index;
 };
 
 struct halo_menu_bitmap

@@ -921,7 +921,7 @@ int steam_workshop_resource_path(const char *request, const char *data_root, cha
 	char (*paths)[STEAM_WORKSHOP_PATH_SIZE];
 	const char *installed;
 	unsigned index;
-	int count, library, result = 0;
+	int count, library, result = 0, ui_resource;
 
 	if (!discovery_enabled() || strlen(request) >= sizeof(relative) ||
 		strlen(data_root) >= STEAM_WORKSHOP_PATH_SIZE)
@@ -933,10 +933,15 @@ int steam_workshop_resource_path(const char *request, const char *data_root, cha
 	}
 	relative[index] = 0;
 	separator = strrchr(relative, '/');
-	if (!separator || (strcmp(separator + 1, "bitmaps.map") && strcmp(separator + 1, "sounds.map")))
+	/* (and MCC's ui.map, for the settings' pictures: Halo PC's, in the
+	singleplayer set only, ui_map_list_halo_pc_picture) */
+	ui_resource = separator && !strcmp(separator + 1, "ui.map");
+	if (!separator || (strcmp(separator + 1, "bitmaps.map") && strcmp(separator + 1, "sounds.map") && !ui_resource))
 		return 0;
 	strcpy(resource, separator + 1);
 	*separator = 0;
+	if (ui_resource && strcmp(relative, "_shared/singleplayer"))
+		return 0;
 	if (digits(relative))
 	{
 		/* A manually installed package, or any beside-level resource entry,
@@ -978,8 +983,9 @@ int steam_workshop_resource_path(const char *request, const char *data_root, cha
 		}
 	}
 	free(paths);
-	/* (an item that needs MCC's own shared files, and they aren't here) */
-	if (!result)
+	/* (an item that needs MCC's own shared files, and they aren't here; not
+	the menus' pictures, which a player without MCC goes without) */
+	if (!result && !ui_resource)
 		shared_missing = 1;
 	return result;
 }

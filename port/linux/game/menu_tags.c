@@ -33,6 +33,9 @@ made from ui.map's copy in the cache instead, as the main menu's build found
 it (ui_frame_make), so that the settings' pictures show in a game as they do
 from the main menu; also where the map has a picture of that name, as an MCC
 or Custom Edition map has (MCC's or Halo PC's own, a keyboard and a mouse).
+There, too, a frame of Halo PC's pictures (<frame ce=...>) is the one read
+from Custom Edition's or MCC's ui.map (ui_map_list_halo_pc_picture), on the
+main menu and in a game alike, and the frame's map frame or PNG without it.
 */
 
 #include "cseries.h"
@@ -47,6 +50,7 @@ or Custom Edition map has (MCC's or Halo PC's own, a keyboard and a mouse).
 #include "halo_menus.h"
 #include "halo_keyboard.h"
 #include "halo_map_packs.h"
+#include "halo_ui_map_list.h"
 #ifdef HALO_GAME_BROWSER
 #include "../src/ui_overlay.h"
 #include "hud_buttons.h" /* port: hud_buttons_view_origin */
@@ -87,6 +91,9 @@ void cache_files_set_tag_instances(void *instances, long count);
 in the cache, ui_frame_make) */
 #if !defined(HALO_CONSOLE) && !defined(HALO_XBOX_CONSOLE)
 #define UI_FRAMES_FROM_CACHE
+/* (and Halo PC's pictures, <frame ce=...>, from Custom Edition's or MCC's
+ui.map: ui_map_list_halo_pc_picture) */
+#define HALO_PC_FRAMES
 #endif
 
 /* the game's (port) */
@@ -1151,6 +1158,22 @@ static void *bitmap_build(struct halo_menu_bitmap const *source, long tag_index)
 		on-screen keyboard, a mouse where it is the player colors)) */
 		boolean map_frame = data->map != NULL;
 
+#ifdef HALO_PC_FRAMES
+		/* (Halo PC's picture, from Custom Edition's or MCC's ui.map, its
+		texture theirs (kept for the run, not this menu's): drawn as it is,
+		from the top left, as Halo PC draws it; without it, the frame's map
+		frame or PNG below) */
+		if (data->ce)
+		{
+			struct bitmap_data const *picture = ui_map_list_halo_pc_picture(data->ce, data->ce_index);
+
+			if (picture)
+			{
+				memcpy(bitmap, picture, sizeof(*bitmap));
+				continue;
+			}
+		}
+#endif
 		if (data->map && build.game_map)
 		{
 #ifdef UI_FRAMES_FROM_CACHE
