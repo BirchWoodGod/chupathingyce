@@ -280,10 +280,21 @@ static void forge_marker_spawn_color(
 	struct forge_spawn const *spawn,
 	struct forge_marker *marker)
 {
-	/* (a volume's: its type's, forge_volumes.inc) */
-	if (forge_spawn_is_volume(spawn))
+	/* (a volume's: its type's, forge_volumes.inc; a blocker's) */
+	if (forge_spawn_is_box(spawn))
 	{
 		forge_volume_color(spawn, marker);
+		return;
+	}
+	/* (Skirmish's: a control point white, a base and its rally point their
+	side's - the player's blue, the enemy's red, as Skirmish's HUD) */
+	if (forge_spawn_is_skirmish(spawn))
+	{
+		boolean enemy = spawn->channel != 0;
+
+		marker->red = spawn->kind == _forge_spawn_skirmish_point ? 0.95f : enemy ? 1.f : 0.3f;
+		marker->green = spawn->kind == _forge_spawn_skirmish_point ? 0.95f : enemy ? 0.25f : 0.65f;
+		marker->blue = spawn->kind == _forge_spawn_skirmish_point ? 0.95f : enemy ? 0.2f : 1.f;
 		return;
 	}
 	/* (an AI route's point or patrol area: its route's color) */
@@ -529,7 +540,8 @@ static void forge_markers_render(
 		/* (an initial spawn's, a teleporter sender's: a second ring and a
 		filled center) */
 		marker.initial = spawn->kind == _forge_spawn_initial || spawn->kind == _forge_spawn_teleporter_sender ||
-			spawn->kind == _forge_spawn_flag || spawn->kind == _forge_spawn_oddball;
+			spawn->kind == _forge_spawn_flag || spawn->kind == _forge_spawn_oddball || spawn->kind == _forge_spawn_skirmish_base ||
+			spawn->kind == _forge_spawn_skirmish_point;
 		forge_marker_of_spawn(spawn, &marker.position, &marker.forward);
 		to_marker.i = marker.position.x - render.camera.position.x;
 		to_marker.j = marker.position.y - render.camera.position.y;
@@ -538,7 +550,7 @@ static void forge_markers_render(
 		marker.lit = spawn->id == under || spawn->id == forge_globals.held_marker_id;
 		/* (a volume: its wireframe, whenever any of it is in view; its
 		marker at its floor's middle, where the crosshair takes it) */
-		if (forge_spawn_is_volume(spawn))
+		if (forge_spawn_is_box(spawn))
 		{
 			real radius = forge_volume_bounding_radius(spawn);
 

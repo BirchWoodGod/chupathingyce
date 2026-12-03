@@ -98,6 +98,10 @@ enum
 	/* (the map's effects and decals, placed as markers: forge_effects.inc) */
 	_forge_category_effects,
 	_forge_category_decals,
+	/* (Skirmish's layout of the map: CONTROL POINT, ARMY BASE, RALLY POINT,
+	BLOCKER, markers saved in the map's Skirmish layout file, not in a
+	layout's: forge_skirmish.inc) */
+	_forge_category_skirmish,
 	NUMBER_OF_FORGE_CATEGORIES
 };
 
@@ -141,6 +145,15 @@ enum
 	/* (an effect or a decal of the map's: forge_effects.inc) */
 	_forge_spawn_effect,
 	_forge_spawn_decal,
+	/* (Skirmish's layout: forge_skirmish.inc) a control point, its letter in
+	channel (0 A) and its radius's choice in option; an army's base and its
+	rally point, its side in channel (0 the player's, 1 the enemy's); a
+	blocker, a box the squads and players don't go through (a volume's
+	shape and size) */
+	_forge_spawn_skirmish_point,
+	_forge_spawn_skirmish_base,
+	_forge_spawn_skirmish_rally,
+	_forge_spawn_skirmish_blocker,
 	NUMBER_OF_FORGE_MARKER_KINDS,
 	FORGE_LAST_OBJECTIVE_KIND = _forge_spawn_race
 };
@@ -149,6 +162,7 @@ enum
 #define FORGE_OBJECTIVE_KINDS 4
 #define FORGE_AI_ROUTE_KINDS 2
 #define FORGE_VOLUME_KINDS 3
+#define FORGE_SKIRMISH_LAYOUT_KINDS 4
 /* (forge_netgame.inc) a teleporter's channels (forge_files.h's) */
 #define FORGE_TELEPORTER_CHANNELS 16
 
@@ -493,6 +507,8 @@ enum
 	/* (forge_ai.inc) the layout's dead AI characters cleared (first 0), or
 	all of them (first 1) */
 	_forge_menu_ask_clear_ai,
+	/* (forge_skirmish.inc) the map's Skirmish layout saved */
+	_forge_menu_ask_skirmish_save,
 	NUMBER_OF_FORGE_MENU_ASKS
 };
 
@@ -697,8 +713,9 @@ enum
 	NUMBER_OF_FORGE_SKIRMISH_BUTTONS,
 };
 
-/* CONTROL POINTS' most (the map's hills, else spots between the bases) */
-#define FORGE_SKIRMISH_MAXIMUM_POINTS 3
+/* CONTROL POINTS' most (the map's Skirmish layout's, else the table's or
+spots between the bases) */
+#define FORGE_SKIRMISH_MAXIMUM_POINTS 5
 
 /* the commander screen's layout (the menus' 640x480 units, a wide screen's
 margins reaching below 0 and past 640): the squads' cards down the left, the
@@ -881,5 +898,42 @@ void forge_skirmish_command_pointer(
 	struct halo_ui_pointer const *pointer);
 void forge_skirmish_view_get(
 	struct forge_skirmish_view *view);
+
+/* ---- the Skirmish layout tools (Forge's SKIRMISH LAYOUT markers) */
+
+/* the map's Skirmish layout as the LAYOUTS tab says it ("3 points, 2
+bases, 0 rally points, 1 blocker") */
+void forge_skirmish_layout_text(
+	char *text,
+	int size);
+
+/* what the monitor's HUD shows of the Skirmish layout: each marker's
+badge on the screen (the menus' units), and the readout of the point held
+or aimed at */
+#define FORGE_SKIRMISH_LAYOUT_SHOWN 48
+#define FORGE_SKIRMISH_LAYOUT_LINES 6
+struct forge_skirmish_layout_mark
+{
+	float x, y;
+	/* _forge_spawn_skirmish_* */
+	short kind;
+	/* a point's letter (0 A), a base's or rally point's side */
+	short channel;
+	boolean held;
+};
+struct forge_skirmish_layout_view
+{
+	short mark_count;
+	struct forge_skirmish_layout_mark marks[FORGE_SKIRMISH_LAYOUT_SHOWN];
+	/* the readout: its lines, each one's tone (0 plain, 1 good, 2 a
+	warning) */
+	short line_count;
+	char lines[FORGE_SKIRMISH_LAYOUT_LINES][96];
+	short tones[FORGE_SKIRMISH_LAYOUT_LINES];
+};
+
+/* (forge.c's forge_draw, the monitor's HUD) the badges and the readout */
+void forge_menu_skirmish_layout(
+	struct forge_skirmish_layout_view const *view);
 
 #endif

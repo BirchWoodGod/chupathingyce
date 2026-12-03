@@ -380,13 +380,13 @@ enum
 static char const *const forge_category_names[NUMBER_OF_FORGE_CATEGORIES] =
 {
 	"VEHICLES", "WEAPONS", "EQUIPMENT", "SCENERY", "AI", "CAMPAIGN VEHICLES", "CAMPAIGN OBJECTS", "TELEPORTERS",
-	"OBJECTIVES", "SPAWNING", "AI ROUTES", "VOLUMES", "EFFECTS", "DECALS",
+	"OBJECTIVES", "SPAWNING", "AI ROUTES", "VOLUMES", "EFFECTS", "DECALS", "SKIRMISH LAYOUT",
 };
 /* (the log's and the console's) */
 static char const *const forge_category_log_names[NUMBER_OF_FORGE_CATEGORIES] =
 {
 	"vehicles", "weapons", "equipment", "scenery", "ai", "campaign_vehicles", "campaign_objects", "teleporters",
-	"objectives", "spawning", "ai_routes", "volumes", "effects", "decals",
+	"objectives", "spawning", "ai_routes", "volumes", "effects", "decals", "skirmish",
 };
 /* (forge_spawns.inc) the markers' categories' items (SPAWNING's,
 TELEPORTERS', OBJECTIVES'), its kinds' names */
@@ -394,23 +394,28 @@ static char const *const forge_spawn_kind_names[NUMBER_OF_FORGE_MARKER_KINDS] =
 {
 	"Respawn Point", "Initial Spawn", "Teleporter Sender", "Teleporter Receiver",
 	"CTF Flag", "Hill Point", "Oddball Spawn", "Race Checkpoint", "AI Go Here", "Patrol Area", "Kill Volume", "Damage Volume",
-	"Gravity Volume", "Effect", "Decal",
+	"Gravity Volume", "Effect", "Decal", "Control Point", "Army Base", "Rally Point", "Blocker",
 };
 static char const *const forge_spawn_kind_log_names[NUMBER_OF_FORGE_MARKER_KINDS] =
 {
 	"respawn point", "initial spawn", "teleporter sender", "teleporter receiver",
 	"ctf flag", "hill point", "oddball spawn", "race checkpoint", "ai route point", "patrol area", "kill volume", "damage volume",
-	"gravity volume", "effect", "decal",
+	"gravity volume", "effect", "decal", "skirmish control point", "skirmish base", "skirmish rally point", "skirmish blocker",
 };
 /* (the console's "forge marker <word>") */
 static char const *const forge_spawn_kind_words[NUMBER_OF_FORGE_MARKER_KINDS] =
 {
 	"respawn", "initial", "sender", "receiver", "flag", "hill", "oddball", "race", "route", "area", "kill", "damage", "gravity",
-	"effect", "decal",
+	"effect", "decal", "point", "base", "rally", "blocker",
 };
 /* (forge_ai_move.inc) a patrol area's radius by its size (world units), a
 route stop's wait (seconds), and their words */
 static real const forge_ai_area_radii[FORGE_FILE_AI_AREA_SIZES] = { 3.f, 5.f, 8.f, 12.f, 20.f };
+/* (forge_skirmish.inc) a Skirmish control point's RADIUS's choices (world
+units), a new one's */
+#define SKIRMISH_LAYOUT_RADII 6
+#define SKIRMISH_LAYOUT_DEFAULT_RADIUS 2
+static real const skirmish_layout_radii[SKIRMISH_LAYOUT_RADII] = { 4.f, 5.f, 6.f, 8.f, 10.f, 12.f };
 static short const forge_ai_stop_seconds[NUMBER_OF_FORGE_FILE_ROUTE_STOPS] = { 0, 5, 15, 5 };
 static char const *const forge_ai_behavior_names[NUMBER_OF_FORGE_FILE_AI_BEHAVIORS] = { "HOLD", "PATROL", "PURSUE" };
 static char const *const forge_ai_behavior_log_names[NUMBER_OF_FORGE_FILE_AI_BEHAVIORS] = { "hold", "patrol", "pursue" };
@@ -429,7 +434,8 @@ static short forge_marker_category_first(
 		category == _forge_category_teleporters ? _forge_spawn_teleporter_sender :
 		category == _forge_category_objectives ? _forge_spawn_flag :
 		category == _forge_category_ai_routes ? _forge_spawn_ai_route :
-		category == _forge_category_volumes ? _forge_spawn_volume_kill : NONE;
+		category == _forge_category_volumes ? _forge_spawn_volume_kill :
+		category == _forge_category_skirmish ? _forge_spawn_skirmish_point : NONE;
 }
 
 static short forge_marker_category_count(
@@ -439,7 +445,8 @@ static short forge_marker_category_count(
 		category == _forge_category_teleporters ? FORGE_TELEPORTER_KINDS :
 		category == _forge_category_objectives ? FORGE_OBJECTIVE_KINDS :
 		category == _forge_category_ai_routes ? FORGE_AI_ROUTE_KINDS :
-		category == _forge_category_volumes ? FORGE_VOLUME_KINDS : 0;
+		category == _forge_category_volumes ? FORGE_VOLUME_KINDS :
+		category == _forge_category_skirmish ? FORGE_SKIRMISH_LAYOUT_KINDS : 0;
 }
 
 /* the maps Forge edits: the Xbox's multiplayer maps, then the campaign
@@ -963,6 +970,11 @@ static void forge_spawn_delete(long id);
 static void forge_spawn_log(char const *what, struct forge_spawn const *spawn);
 /* ---- the volumes (forge_volumes.inc) */
 static boolean forge_spawn_is_volume(struct forge_spawn const *spawn);
+/* (a Skirmish layout's marker, a blocker; a volume or a blocker: a box's
+shape, size and wireframe) */
+static boolean forge_spawn_is_skirmish(struct forge_spawn const *spawn);
+static boolean forge_spawn_is_blocker(struct forge_spawn const *spawn);
+static boolean forge_spawn_is_box(struct forge_spawn const *spawn);
 static short forge_volumes_count(void);
 static void forge_volume_defaults(struct forge_spawn *spawn);
 static void forge_volume_from_record(struct forge_spawn *spawn, struct forge_file_record const *record);
@@ -1067,6 +1079,13 @@ static boolean forge_skirmish_camera_input(short local_player_index, real second
 static void forge_skirmish_render_world(void);
 static void forge_skirmish_map_loaded(void);
 static boolean forge_skirmish_command(char const *text);
+static void forge_skirmish_editor_update(void);
+static void forge_skirmish_layout_draw(void);
+static boolean forge_skirmish_layout_save(boolean quiet);
+static short forge_skirmish_layout_count(short kind);
+static void forge_skirmish_marker_property(struct forge_spawn *spawn, short property, short step);
+static void forge_skirmish_property_text(struct forge_properties const *properties, short row, char *label, int label_size,
+	char *value, int value_size);
 static boolean forge_campaign_map_loaded(void);
 static short forge_campaign_spawn_location(long player_index, struct player_starting_location *location);
 static void forge_category_choose(short category, short item_index);
@@ -3975,6 +3994,10 @@ static boolean forge_variant_save(
 			platform_log("forge: layout \"%s\" saved as %s/%s, %d records", title, forge_variant_layout.map_name, saved,
 				forge_variant_layout.record_count);
 			done = TRUE;
+			/* (the map's Skirmish layout with it, when the session has one: its
+			own file, forge_skirmish.inc) */
+			if (forge_skirmish_layout_count(NONE) > 0 && forge_skirmish_layout_save(TRUE))
+				snprintf(status, sizeof(status), "Saved \"%s\" and the Skirmish layout.", title);
 		}
 		else
 		{
@@ -5288,6 +5311,9 @@ void forge_update(
 			forge_new_round_start();
 		}
 	}
+	/* (the Skirmish layout tools' grid and readout, the tests' timed
+	commands: forge_skirmish.inc) */
+	forge_skirmish_editor_update();
 	player_index = local_player_get_player_index(forge_globals.local_player_index);
 	if (player_index == NONE || game_connection() != _game_connection_local)
 	{
@@ -5665,6 +5691,9 @@ void forge_draw(
 	if (forge_menu_game_open())
 		return;
 	forge_draw_prompts();
+	/* (the Skirmish layout's badges and the readout of the point held:
+	forge_skirmish.inc) */
+	forge_skirmish_layout_draw();
 	/* (game.forge_hold_to_delete) the delete held: its fill over the crosshair */
 	if (forge_globals.delete_hold_fraction > 0.f &&
 		(forge_globals.hud_label[0] || forge_globals.held_marker_id || object_try_and_get(forge_globals.held_object_index)))

@@ -604,6 +604,88 @@ int forge_store_exists(
 	return forge_store_file_path(map_name, file_name, NULL, path, sizeof(path)) && forge_store_file_exists(path);
 }
 
+/* a text file's path in a map's folder: its name [a-z0-9_] ending ".txt" */
+static int forge_store_text_path(
+	char const *map_name,
+	char const *file_name,
+	int make,
+	char *path,
+	int size)
+{
+	char folder[FORGE_STORE_PATH_SIZE];
+	int length = file_name ? (int)strlen(file_name) : 0;
+	int index;
+
+	if (length < 5 || length > FORGE_FILE_STEM_MAXIMUM_LENGTH || strcmp(file_name + length - 4, ".txt"))
+		return 0;
+	for (index = 0; index < length - 4; index++)
+	{
+		char c = file_name[index];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+			return 0;
+	}
+	if (!forge_store_folder(map_name, make, folder, sizeof(folder)))
+		return 0;
+	return snprintf(path, (size_t)size, "%s/%s", folder, file_name) < size;
+}
+
+int forge_store_text_read(
+	char const *map_name,
+	char const *file_name,
+	char *text,
+	int capacity)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	int count;
+
+	if (!text || capacity < 2 || !forge_store_text_path(map_name, file_name, 0, path, sizeof(path)))
+		return -1;
+	count = forge_store_read(path, (unsigned char *)text, capacity - 1 < FORGE_STORE_TEXT_MAXIMUM ? capacity - 1 :
+		FORGE_STORE_TEXT_MAXIMUM);
+	if (count < 0)
+		return -1;
+	text[count] = 0;
+	return count;
+}
+
+int forge_store_text_write(
+	char const *map_name,
+	char const *file_name,
+	char const *text)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	char temporary[FORGE_STORE_PATH_SIZE + 8];
+	int size;
+
+	if (!forge_store_text_path(map_name, file_name, 1, path, sizeof(path)))
+		return 0;
+	if (!text)
+	{
+		remove(path);
+		return !forge_store_file_exists(path);
+	}
+	size = (int)strlen(text);
+	if (size > FORGE_STORE_TEXT_MAXIMUM ||
+		snprintf(temporary, sizeof(temporary), "%s%s", path, FORGE_STORE_TEMPORARY_EXTENSION) >= (int)sizeof(temporary) ||
+		!forge_store_write(temporary, (unsigned char const *)text, size))
+	{
+		return 0;
+	}
+	if (rename(temporary, path) != 0)
+	{
+		/* (a system whose rename doesn't replace a file: the old one first) */
+		remove(path);
+		if (rename(temporary, path) != 0)
+		{
+			remove(temporary);
+			return 0;
+		}
+	}
+	platform_log("forge store: %s/%s written, %d bytes", map_name, file_name, size);
+	return 1;
+}
+
 void forge_store_date_now(
 	char *date,
 	int size)

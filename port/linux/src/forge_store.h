@@ -108,6 +108,22 @@ int forge_store_exists(
 	char const *map_name,
 	char const *file_name);
 
+/* a map's text file beside its layouts (the Skirmish layout, skirmish.txt:
+forge_skirmish.inc): its name [a-z0-9_] and ".txt", at most
+FORGE_STORE_TEXT_MAXIMUM bytes. Read: zero-ended in text (capacity at least
+2), the bytes read, or -1 for none. Written whole (a temporary file renamed
+over it), or deleted when text is NULL: 1, or 0 */
+#define FORGE_STORE_TEXT_MAXIMUM 16384
+int forge_store_text_read(
+	char const *map_name,
+	char const *file_name,
+	char *text,
+	int capacity);
+int forge_store_text_write(
+	char const *map_name,
+	char const *file_name,
+	char const *text);
+
 /* the date now, "YYYY-MM-DD HH:MM" */
 void forge_store_date_now(
 	char *date,

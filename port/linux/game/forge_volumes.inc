@@ -53,6 +53,27 @@ static boolean forge_spawn_is_volume(
 	return spawn && spawn->kind >= _forge_spawn_volume_kill && spawn->kind <= _forge_spawn_volume_gravity;
 }
 
+/* (Skirmish's layout: forge_skirmish.inc) a marker of it; a blocker, a box
+as a volume's that squads and players are kept out of */
+static boolean forge_spawn_is_skirmish(
+	struct forge_spawn const *spawn)
+{
+	return spawn && spawn->kind >= _forge_spawn_skirmish_point && spawn->kind <= _forge_spawn_skirmish_blocker;
+}
+
+static boolean forge_spawn_is_blocker(
+	struct forge_spawn const *spawn)
+{
+	return spawn && spawn->kind == _forge_spawn_skirmish_blocker;
+}
+
+/* a volume or a blocker: a shape, a size, a wireframe */
+static boolean forge_spawn_is_box(
+	struct forge_spawn const *spawn)
+{
+	return forge_spawn_is_volume(spawn) || forge_spawn_is_blocker(spawn);
+}
+
 static short forge_volumes_count(
 	void)
 {
@@ -446,6 +467,14 @@ static void forge_volume_color(
 	};
 	short type = (short)PIN(spawn->kind - _forge_spawn_volume_kill, 0, NUMBER_OF_FORGE_FILE_VOLUME_TYPES - 1);
 
+	/* (a Skirmish blocker's: pale yellow) */
+	if (forge_spawn_is_blocker(spawn))
+	{
+		marker->red = 1.f;
+		marker->green = 0.92f;
+		marker->blue = 0.55f;
+		return;
+	}
 	marker->red = colors[type][0];
 	marker->green = colors[type][1];
 	marker->blue = colors[type][2];
@@ -547,6 +576,79 @@ static void forge_volume_draw(
 	rasterizer_dynamic_vertices_delete(buffer);
 }
 
+/* (a Skirmish blocker, game_tick's) a biped or vehicle whose middle is in
+the box, its body's width round it (a biped's 0.4, a vehicle's up to 1.5),
+moved back out through the nearest side and its speed into the box taken
+away: a wall nobody walks or drives through, no collision of the engine's
+(shots and grenades fly through it). The same each tick from the layout
+alone */
+static void forge_blocker_push(
+	struct forge_spawn const *spawn,
+	long object_index,
+	struct object_datum *object)
+{
+	real_vector3d forward = spawn->home.forward;
+	real_point3d center = object->object.bounding_sphere_center;
+	real margin = object->object.type == _object_type_biped ? 0.4f : MIN(object->object.bounding_sphere_radius * 0.6f, 1.5f);
+	real half_width = spawn->volume_size[0] * FORGE_FILE_VOLUME_SIZE_UNIT + margin;
+	real half_length = spawn->volume_size[1] * FORGE_FILE_VOLUME_SIZE_UNIT + margin;
+	real height = spawn->volume_size[2] * FORGE_FILE_VOLUME_SIZE_UNIT;
+	real_vector3d offset;
+	real along, across, out_along, out_across;
+	real_point3d position;
+	real_vector3d *velocity = &object->object.translational_velocity;
+
+	forward.k = 0.f;
+	if (normalize3d(&forward) < 0.0001f)
+		forward = *global_forward3d;
+	offset.i = center.x - spawn->home.position.x;
+	offset.j = center.y - spawn->home.position.y;
+	offset.k = center.z - spawn->home.position.z;
+	if (offset.k < -1.f || offset.k > height + 0.5f)
+		return;
+	along = offset.i * forward.i + offset.j * forward.j;
+	across = offset.j * forward.i - offset.i * forward.j;
+	if (along <= -half_length || along >= half_length || across <= -half_width || across >= half_width)
+		return;
+	/* (out through the nearest side: along the box or across it) */
+	out_along = (along >= 0.f ? half_length : -half_length) - along;
+	out_across = (across >= 0.f ? half_width : -half_width) - across;
+	object_get_origin(object_index, &position);
+	if ((real)fabs(out_along) < (real)fabs(out_across))
+	{
+		real into = velocity->i * forward.i + velocity->j * forward.j;
+
+		position.x += forward.i * (out_along + (out_along > 0.f ? 0.02f : -0.02f));
+		position.y += forward.j * (out_along + (out_along > 0.f ? 0.02f : -0.02f));
+		if (into * out_along < 0.f)
+		{
+			velocity->i -= forward.i * into;
+			velocity->j -= forward.j * into;
+		}
+	}
+	else
+	{
+		/* (across: left of forward, -j, i) */
+		real into = -velocity->i * forward.j + velocity->j * forward.i;
+
+		position.x += -forward.j * (out_across + (out_across > 0.f ? 0.02f : -0.02f));
+		position.y += forward.i * (out_across + (out_across > 0.f ? 0.02f : -0.02f));
+		if (into * out_across < 0.f)
+		{
+			velocity->i -= -forward.j * into;
+			velocity->j -= forward.i * into;
+		}
+	}
+	object_set_position(object_index, &position, NULL, NULL);
+	/* (said when it was well inside: put there, not walked into the side) */
+	if (MIN((real)fabs(out_along), (real)fabs(out_across)) > 0.5f)
+	{
+		platform_log("forge: the blocker #%ld put %s out of it, %.1f to %.2f %.2f %.2f", spawn->id,
+			forge_tag_leaf(object->definition_index), MIN((real)fabs(out_along), (real)fabs(out_across)), position.x, position.y,
+			position.z);
+	}
+}
+
 /* ---------- public code */
 
 /* (game.c's game_tick, after the scripts, before the objects move) each
@@ -567,7 +669,7 @@ void forge_volumes_tick(
 	if (!forge_globals.game_active || forge_globals.round_resetting)
 		return;
 	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)
-		volumes += forge_spawn_is_volume(&forge_globals.spawns[index]) ? 1 : 0;
+		volumes += forge_spawn_is_box(&forge_globals.spawns[index]) ? 1 : 0;
 	if (!volumes)
 		return;
 	object_iterator_new(&iterator, _object_mask_biped | _object_mask_vehicle | _object_mask_weapon | _object_mask_equipment, 0);
@@ -586,13 +688,27 @@ void forge_volumes_tick(
 		{
 			struct forge_spawn const *spawn = &forge_globals.spawns[index];
 
+			/* (a Skirmish blocker: a biped or vehicle in it, nobody's rider,
+			put back out of it) */
+			if (forge_spawn_is_blocker(spawn))
+			{
+				if (spawn->id != forge_globals.held_marker_id && (biped || object->object.type == _object_type_vehicle) &&
+					object->object.parent_object_index == NONE)
+				{
+					forge_blocker_push(spawn, object_index, object);
+				}
+				continue;
+			}
+
 			/* (the one held acts only once it is put down: a volume just
 			taken from the OBJECT BROWSER has its home where it appeared, under
 			the monitor, and killed whoever stood there while it was carried
 			off) */
 			if (!forge_spawn_is_volume(spawn) || spawn->id == forge_globals.held_marker_id ||
 				!forge_volume_contains(spawn, &object->object.bounding_sphere_center))
+			{
 				continue;
+			}
 			if (spawn->kind == _forge_spawn_volume_gravity)
 			{
 				/* (the lowest of the volumes it is in; a vehicle or an item

@@ -187,6 +187,8 @@ enum
 {
 	_layouts_save = 0,
 	_layouts_save_new,
+	/* (the map's Skirmish layout: its own file, forge_skirmish.inc) */
+	_layouts_save_skirmish,
 	NUMBER_OF_LAYOUTS_ACTIONS
 };
 
@@ -903,6 +905,12 @@ static void game_layouts_choose(short row, unsigned int button)
 		sound(SOUND_FORWARD);
 		return;
 	}
+	if (button == GUIDE_INPUT_A && row == _layouts_save_skirmish)
+	{
+		forge_menu_ask(_forge_menu_ask_skirmish_save, 0, 0, NULL);
+		sound(SOUND_FORWARD);
+		return;
+	}
 	if (button == GUIDE_INPUT_A && row == _layouts_save_new)
 	{
 		char title[FORGE_FILE_TITLE_SIZE];
@@ -1615,6 +1623,8 @@ static void render_layouts(void)
 			side_row(y, row == chosen, "SAVE", NULL, FALSE, _target_list, row);
 		else if (row == _layouts_save_new)
 			side_row(y, row == chosen, "SAVE AS NEW", NULL, FALSE, _target_list, row);
+		else if (row == _layouts_save_skirmish)
+			side_row(y, row == chosen, "SAVE SKIRMISH LAYOUT", NULL, FALSE, _target_list, row);
 		else
 		{
 			struct forge_store_entry const *entry = map_entry(map_index, (short)(row - NUMBER_OF_LAYOUTS_ACTIONS));
@@ -1628,7 +1638,12 @@ static void render_layouts(void)
 		}
 		y += SIDE_ROW_HEIGHT + SIDE_ROW_GAP;
 	}
-	if (chosen < NUMBER_OF_LAYOUTS_ACTIONS)
+	if (chosen == _layouts_save_skirmish)
+	{
+		forge_skirmish_layout_text(line, sizeof(line));
+		side_box("Skirmish layout", line, side_status(), NULL);
+	}
+	else if (chosen < NUMBER_OF_LAYOUTS_ACTIONS)
 	{
 		if (chosen == _layouts_save)
 			snprintf(title, sizeof(title), "%s", forge_menu.view.save_title);
@@ -2473,6 +2488,59 @@ void forge_menu_skirmish_strip(
 	prompts[1].key = HALO_FORGE_KEY_MONITOR;
 	prompts[1].word = view->possessing ? "+ RS: LEAVE THE BODY, COMMANDER" : "+ RS: COMMANDER";
 	forge_menu_draw_prompts(prompts, 2);
+}
+
+/* (forge.c's forge_draw, the monitor's HUD) the Skirmish layout's markers'
+badges where they are on the screen - a control point's letter as Skirmish
+shows it, a base's and a rally point's side -, and the readout of the
+point held or aimed at, with the keys */
+void forge_menu_skirmish_layout(
+	struct forge_skirmish_layout_view const *view)
+{
+	short index;
+
+	if (!ui_overlay_available() || forge_menu.screen != _screen_none)
+		return;
+	ui_style_theme(ui_style_theme_named(config_string("display.theme")));
+	ui_overlay_layer(0);
+	for (index = 0; index < view->mark_count; index++)
+	{
+		struct forge_skirmish_layout_mark const *mark = &view->marks[index];
+
+		if (mark->kind == _forge_spawn_skirmish_point)
+		{
+			struct forge_skirmish_view_point point;
+
+			csmemset(&point, 0, sizeof(point));
+			point.contested = mark->held;
+			skirmish_point_badge(&point, mark->channel, mark->x - 9, mark->y - 9, 18);
+		}
+		else
+		{
+			char const *word = mark->kind == _forge_spawn_skirmish_base ? (mark->channel ? "ENEMY BASE" : "PLAYER BASE") :
+				mark->kind == _forge_spawn_skirmish_rally ? (mark->channel ? "ENEMY RALLY" : "PLAYER RALLY") : "BLOCKER";
+			unsigned int fill = mark->kind == _forge_spawn_skirmish_blocker ? 0x8A7A3090 : mark->channel ? 0xFF6A5590 : 0x6FB8FF90;
+			float width = (float)strlen(word) * 5.5f + 10.0f;
+
+			ui_overlay_rect(mark->x - width * 0.5f, mark->y - 7, width, 14, 3, fill);
+			ui_overlay_outline(mark->x - width * 0.5f, mark->y - 7, width, 14, 3, mark->held ? 2.0f : 1.0f,
+				mark->held ? 0xFFE07AFF : 0xFFFFFFC0);
+			ui_overlay_text(UI_FONT_MENU, 9.0f, mark->x, mark->y - 5.5f, UI_ALIGN_CENTER, 0xFFFFFFFF, word);
+		}
+	}
+	if (view->line_count > 0)
+	{
+		float x = 412, y = 70, width = 262, height = 14.0f + 15.0f * (float)view->line_count;
+
+		ui_style_glass(x, y, width, height, 8, ui_style_color(UI_COLOR_PANE), ui_style_color(UI_COLOR_ROW_EDGE));
+		for (index = 0; index < view->line_count; index++)
+		{
+			int kind = index == 0 ? UI_TEXT_NAME : view->tones[index] == 2 ? UI_TEXT_WARNING :
+				view->tones[index] == 1 ? UI_TEXT_STATUS : UI_TEXT_LINE;
+
+			ui_style_text(kind, x + 10, y + 7 + 15.0f * (float)index, UI_ALIGN_LEFT, view->lines[index]);
+		}
+	}
 }
 
 void forge_menu_render(

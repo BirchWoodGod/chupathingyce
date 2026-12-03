@@ -145,6 +145,9 @@ static void forge_menu_asks_run(
 		case _forge_menu_ask_clear_ai:
 			forge_ai_clear(first != 0);
 			break;
+		case _forge_menu_ask_skirmish_save:
+			forge_skirmish_layout_save(FALSE);
+			break;
 		}
 	}
 	forge_menu_ask_count = 0;
@@ -274,6 +277,12 @@ boolean forge_property_text(
 		boolean objective = properties.spawn_kind >= _forge_spawn_flag && properties.spawn_kind <= FORGE_LAST_OBJECTIVE_KIND;
 		boolean ai_marker = properties.spawn_kind == _forge_spawn_ai_route || properties.spawn_kind == _forge_spawn_ai_area;
 
+		/* (a Skirmish layout's marker's rows: forge_skirmish.inc) */
+		if (properties.spawn_kind >= _forge_spawn_skirmish_point && properties.spawn_kind <= _forge_spawn_skirmish_blocker)
+		{
+			forge_skirmish_property_text(&properties, row, label, label_size, value, value_size);
+			return TRUE;
+		}
 		/* (a volume's rows: forge_volumes.inc) */
 		if (properties.volume)
 		{

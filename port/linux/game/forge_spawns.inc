@@ -144,6 +144,11 @@ static void forge_spawn_name(
 	kind = (forge_spawn_kind_names[spawn->kind % NUMBER_OF_FORGE_MARKER_KINDS]);
 	if (forge_spawn_is_effect(spawn) && spawn->effect_tag_index != NONE)
 		forge_effect_name(spawn, name, size);
+	/* (Skirmish's: a point's letter, a base's or rally point's side) */
+	else if (spawn->kind == _forge_spawn_skirmish_point)
+		snprintf(name, (size_t)size, "%s %c", kind, (char)('A' + PIN(spawn->channel, 0, FORGE_SKIRMISH_MAXIMUM_POINTS - 1)));
+	else if (spawn->kind == _forge_spawn_skirmish_base || spawn->kind == _forge_spawn_skirmish_rally)
+		snprintf(name, (size_t)size, "%s, %s", kind, spawn->channel ? "Enemy" : "Player");
 	else if (forge_spawn_is_volume(spawn) || forge_spawn_is_effect(spawn))
 		snprintf(name, (size_t)size, "%s", kind);
 	else if (forge_spawn_is_teleporter(spawn))
@@ -172,6 +177,18 @@ static void forge_spawn_log(
 	char const *what,
 	struct forge_spawn const *spawn)
 {
+	if (forge_spawn_is_skirmish(spawn))
+	{
+		char name[FORGE_NAME_SIZE];
+
+		forge_spawn_name(spawn, name, sizeof(name));
+		platform_log("forge: %s the %s #%ld (%s; radius choice %d; box %.2f %.2f %.2f) at %.2f %.2f %.2f facing %.2f %.2f", what,
+			forge_spawn_kind_log_names[spawn->kind % NUMBER_OF_FORGE_MARKER_KINDS], spawn->id, name, spawn->option,
+			spawn->volume_size[0] * FORGE_FILE_VOLUME_SIZE_UNIT, spawn->volume_size[1] * FORGE_FILE_VOLUME_SIZE_UNIT,
+			spawn->volume_size[2] * FORGE_FILE_VOLUME_SIZE_UNIT, spawn->home.position.x, spawn->home.position.y,
+			spawn->home.position.z, spawn->home.forward.i, spawn->home.forward.j);
+		return;
+	}
 	if (forge_spawn_is_volume(spawn))
 	{
 		forge_volume_log(what, spawn);
@@ -242,6 +259,21 @@ static boolean forge_marker_kind_room(
 			forge_notice(("Volumes full: %d. Delete one to place another."), FORGE_FILE_MAXIMUM_VOLUMES);
 		return FALSE;
 	}
+	/* (Skirmish's: its points, a base and a rally point a side, its
+	blockers) */
+	if ((kind == _forge_spawn_skirmish_point && forge_spawns_of_kind(kind) >= FORGE_SKIRMISH_MAXIMUM_POINTS) ||
+		((kind == _forge_spawn_skirmish_base || kind == _forge_spawn_skirmish_rally) && forge_spawns_of_kind(kind) >= 2) ||
+		(kind == _forge_spawn_skirmish_blocker && forge_spawns_of_kind(kind) >= FORGE_FILE_MAXIMUM_VOLUMES))
+	{
+		if (notice)
+		{
+			forge_notice(kind == _forge_spawn_skirmish_point ? "Control points full: %d. Delete one to place another." :
+				kind == _forge_spawn_skirmish_blocker ? "Blockers full: %d. Delete one to place another." :
+				"One a side (%d): move or delete the one placed.", kind == _forge_spawn_skirmish_point ?
+				FORGE_SKIRMISH_MAXIMUM_POINTS : kind == _forge_spawn_skirmish_blocker ? FORGE_FILE_MAXIMUM_VOLUMES : 2);
+		}
+		return FALSE;
+	}
 	if (kind == _forge_spawn_ai_route && forge_spawns_of_kind(_forge_spawn_ai_route) >= FORGE_FILE_MAXIMUM_ROUTE_POINTS)
 	{
 		if (notice)
@@ -305,6 +337,26 @@ static short forge_marker_new_index(
 		return 0;
 	case _forge_spawn_race:
 		return (short)MIN(forge_objectives_count(_forge_spawn_race, NONE), FORGE_FILE_MAXIMUM_RACE_CHECKPOINTS - 1);
+	case _forge_spawn_skirmish_point:
+	case _forge_spawn_skirmish_base:
+	case _forge_spawn_skirmish_rally:
+	{
+		/* (a point: the first letter free; a base or rally point: the first
+		side without one) */
+		short most = (short)(kind == _forge_spawn_skirmish_point ? FORGE_SKIRMISH_MAXIMUM_POINTS : 2);
+
+		for (index = 0; index < most - 1; index++)
+		{
+			short other;
+
+			for (other = 0; other < forge_globals.spawn_count && (forge_globals.spawns[other].kind != kind ||
+				forge_globals.spawns[other].channel != index); other++)
+				;
+			if (other >= forge_globals.spawn_count)
+				break;
+		}
+		return index;
+	}
 	case _forge_spawn_ai_route:
 	case _forge_spawn_ai_area:
 		/* (the last route's: a route's points placed one after another) */
@@ -335,6 +387,7 @@ static struct forge_spawn *forge_spawn_add(
 	boolean ai_marker = kind == _forge_spawn_ai_route || kind == _forge_spawn_ai_area;
 	boolean volume = kind >= _forge_spawn_volume_kill && kind <= _forge_spawn_volume_gravity;
 	boolean effect = kind == _forge_spawn_effect || kind == _forge_spawn_decal;
+	boolean skirmish = kind >= _forge_spawn_skirmish_point && kind <= _forge_spawn_skirmish_blocker;
 
 	if (forge_globals.spawn_count < 0 || forge_globals.spawn_count >= FORGE_SPAWN_TABLE ||
 		forge_spawn_points() >= FORGE_MAXIMUM_SPAWNS)
@@ -355,8 +408,9 @@ static struct forge_spawn *forge_spawn_add(
 	spawn->kind = (short)(kind >= 0 && kind < NUMBER_OF_FORGE_MARKER_KINDS ? kind : _forge_spawn_respawn);
 	/* (a teleporter, a game type object: no team nor game type, its channel
 	or index) */
-	spawn->team = (signed char)(!teleporter && !objective && !ai_marker && (team == 0 || team == 1) ? team : NONE);
-	spawn->game_types = (unsigned short)(teleporter || objective || ai_marker || volume || effect ? 0 : game_types & FORGE_FILE_SPAWN_GAME_TYPES_MASK);
+	spawn->team = (signed char)(!teleporter && !objective && !ai_marker && !skirmish && (team == 0 || team == 1) ? team : NONE);
+	spawn->game_types = (unsigned short)(teleporter || objective || ai_marker || volume || effect || skirmish ? 0 :
+		game_types & FORGE_FILE_SPAWN_GAME_TYPES_MASK);
 	if (effect)
 		forge_effect_set(spawn, NONE, 0);
 	spawn->channel = (short)(teleporter ? PIN(channel, 0, FORGE_TELEPORTER_CHANNELS - 1) : objective ? channel :
@@ -364,8 +418,18 @@ static struct forge_spawn *forge_spawn_add(
 	/* (an AI marker's stop or size: a patrol area's middle one, 8 world
 	units) */
 	spawn->option = (short)(kind == _forge_spawn_ai_area ? 2 : 0);
+	/* (Skirmish's: a point's letter and radius, a side) */
+	if (kind == _forge_spawn_skirmish_point)
+	{
+		spawn->channel = (short)PIN(channel, 0, FORGE_SKIRMISH_MAXIMUM_POINTS - 1);
+		spawn->option = SKIRMISH_LAYOUT_DEFAULT_RADIUS;
+	}
+	else if (kind == _forge_spawn_skirmish_base || kind == _forge_spawn_skirmish_rally)
+	{
+		spawn->channel = (short)PIN(channel, 0, 1);
+	}
 	spawn->home = *home;
-	if (volume)
+	if (volume || kind == _forge_spawn_skirmish_blocker)
 		forge_volume_defaults(spawn);
 	/* (upright, facing along the ground) */
 	spawn->home.forward.k = 0.f;
@@ -579,6 +643,9 @@ static short forge_spawns_capture(
 		float angles[3];
 		short axis;
 
+		/* (Skirmish's: the map's Skirmish layout file's, never a layout's) */
+		if (forge_spawn_is_skirmish(spawn))
+			continue;
 		if (spawn->kind == _forge_spawn_teleporter_sender &&
 			!forge_teleporters_count(_forge_spawn_teleporter_receiver, spawn->channel))
 		{
@@ -703,6 +770,13 @@ static void forge_spawn_property_apply(
 	short step,
 	boolean held)
 {
+	/* (Skirmish's: forge_skirmish.inc) */
+	if (forge_spawn_is_skirmish(spawn) && property != _forge_property_yaw && property != _forge_property_reset_rotation)
+	{
+		forge_skirmish_marker_property(spawn, property, step);
+		forge_spawn_log("properties of", spawn);
+		return;
+	}
 	/* (a volume's: its own rows, its yaw as a marker's) */
 	if (forge_spawn_is_volume(spawn) && property != _forge_property_yaw)
 	{
@@ -859,7 +933,7 @@ static void forge_spawn_properties_get(
 
 	forge_spawn_name(spawn, properties->name, sizeof(properties->name));
 	properties->spawn = TRUE;
-	if (forge_spawn_is_volume(spawn))
+	if (forge_spawn_is_box(spawn))
 		forge_volume_properties_get(spawn, properties);
 	if (forge_spawn_is_effect(spawn))
 	{
