@@ -3605,7 +3605,10 @@ were mostly its transparent corner, and alpha-tested leaves vanished at a
 distance). A BC7 one's header has Direct3D 10's part after it (DXGI's
 BC7_UNORM, 98), which the four-character code DX10 says is there. The levels
 follow the header, zero, as many bytes as bimg reads for them (it asserts
-past the end of a header alone); the pixels are set after */
+past the end of a header alone); the pixels are set after. BLIT_DST keeps
+it updatable on Direct3D 11: bgfx makes a texture made with data IMMUTABLE
+there otherwise, and the runtime drops the updates (every map bitmap read
+black) */
 static bgfx_texture_handle_t bg_texture_levels_create(const struct xgpu_texture_description *description, int dxt,
 	unsigned long levels)
 {
@@ -3663,8 +3666,8 @@ static bgfx_texture_handle_t bg_texture_levels_create(const struct xgpu_texture_
 	/* (a texture, with levels; a whole cube map, or a volume) */
 	header[27] = 0x1000 | 0x400000 | 0x8;
 	header[28] = description->cube_map ? 0x200 | 0xfc00 : volume ? 0x200000 : 0;
-	return bgfx_create_texture(memory, BGFX_TEXTURE_NONE | (description->cube_map || volume ? 0 : BGFX_SAMPLER_NONE), 0,
-		NULL);
+	return bgfx_create_texture(memory, BGFX_TEXTURE_BLIT_DST | (description->cube_map || volume ? 0 : BGFX_SAMPLER_NONE),
+		0, NULL);
 }
 
 static void bg_texture_upload(struct bg_texture *entry, const unsigned char *base, const D3DCOLOR *palette)
