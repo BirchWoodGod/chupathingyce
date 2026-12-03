@@ -6143,6 +6143,10 @@ static void debug_steps(void)
 		return;
 	guide.debug_step_time = now;
 	guide.debug_step++;
+	/* ("wait": a step with no press, for what comes later, such as the party
+	leader's game) */
+	if (!strncmp(steps, "wait", 4) && (steps[4] == ';' || !steps[4]))
+		return;
 	for (index = 0; index < (short)NUMBEROF(words); index++)
 	{
 		size_t length = strlen(words[index]);
