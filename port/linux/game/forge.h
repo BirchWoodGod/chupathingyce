@@ -695,9 +695,10 @@ void forge_map_item_spawn_made(
 
 /* ---------- prototypes/FORGE_SKIRMISH.INC */
 
-/* Skirmish (forge_skirmish.inc): two AI armies on a multiplayer map, the
-player's squads ordered from the commander view (the Forge menu's commander
-screen, forge_menu.c, takes the input while it is up) */
+/* Skirmish (forge_skirmish.inc): two AI armies on a multiplayer map (or a
+mission with a Skirmish layout), the player's squads ordered from the
+commander view (the Forge menu's commander screen, forge_menu.c, takes the
+input while it is up) */
 enum
 {
 	FORGE_SKIRMISH_VIEW_SQUADS = 16,
@@ -895,7 +896,11 @@ char const *forge_skirmish_difficulty_name(
 	short difficulty);
 char const *forge_skirmish_reinforcements_name(
 	short reinforcements);
-/* a Skirmish game of a multiplayer map asked for; FALSE with why */
+/* whether Skirmish plays on a map: a multiplayer map, or a campaign
+mission with a Skirmish layout (built in, or saved with both bases) */
+boolean forge_skirmish_map_playable(
+	short map_index);
+/* a Skirmish game of a map asked for; FALSE with why */
 boolean forge_skirmish_start(
 	short map_index,
 	struct forge_skirmish_setup const *setup,

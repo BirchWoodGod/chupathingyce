@@ -532,6 +532,9 @@ static boolean step_row(short *row, short count, short step)
 
 /* ---- the lobby */
 
+static void lobby_maps_read(void);
+static void lobby_tab_go(short tab);
+
 static short lobby_map(void)
 {
 	short row = forge_menu.map_row;
@@ -656,11 +659,8 @@ static void lobby_handle(unsigned int pressed)
 
 	if (pressed & (GUIDE_INPUT_LEFT_BUMPER | GUIDE_INPUT_RIGHT_BUMPER))
 	{
-		forge_menu.tab = (short)((forge_menu.tab + ((pressed & GUIDE_INPUT_LEFT_BUMPER) ? NUMBER_OF_LOBBY_TABS - 1 : 1)) %
-			NUMBER_OF_LOBBY_TABS);
-		forge_menu.pane_row = 0;
-		forge_menu.pane_first = 0;
-		disarm();
+		lobby_tab_go((short)((forge_menu.tab + ((pressed & GUIDE_INPUT_LEFT_BUMPER) ? NUMBER_OF_LOBBY_TABS - 1 : 1)) %
+			NUMBER_OF_LOBBY_TABS));
 		sound(SOUND_CURSOR);
 		return;
 	}
@@ -1976,17 +1976,37 @@ static void render_background(void)
 	}
 }
 
-/* the lobby's maps: Forge's installed */
+/* the lobby's maps: Forge's installed (SKIRMISH's: those Skirmish plays,
+the multiplayer maps and the missions with a Skirmish layout); the map
+chosen kept chosen when it is still there */
 static void lobby_maps_read(void)
 {
-	short map_index;
+	short map_index, was = lobby_map();
 
 	forge_menu.map_count = 0;
 	for (map_index = 0; map_index < forge_map_count() && forge_menu.map_count < MAXIMUM_MAPS; map_index++)
 	{
-		if (cache_files_map_installed(forge_map_path(map_index)))
-			forge_menu.maps[forge_menu.map_count++] = map_index;
+		if (!cache_files_map_installed(forge_map_path(map_index)) ||
+			(forge_menu.tab == _lobby_tab_skirmish && !forge_skirmish_map_playable(map_index)))
+		{
+			continue;
+		}
+		if (map_index == was)
+			forge_menu.map_row = forge_menu.map_count;
+		forge_menu.maps[forge_menu.map_count++] = map_index;
 	}
+	forge_menu.map_row = (short)PIN(forge_menu.map_row, 0, MAX(forge_menu.map_count - 1, 0));
+}
+
+/* a lobby tab chosen (its maps read again) */
+static void lobby_tab_go(short tab)
+{
+	forge_menu.tab = tab;
+	forge_menu.pane_row = 0;
+	forge_menu.pane_first = 0;
+	lobby_maps_read();
+	entries_read(NONE);
+	disarm();
 }
 
 /* a keyboard key's cap as the prompts show it: the mouse's buttons short */
@@ -2027,11 +2047,11 @@ void forge_menu_open_lobby(
 {
 	if (!forge_enabled() || !ui_overlay_available() || guide_active())
 		return;
+	forge_menu.tab = _lobby_tab_forge;
 	lobby_maps_read();
 	entries_read(NONE);
 	/* (the Skirmish tab's maps' layouts and pictures read again) */
 	forge_skirmish_lobby_refresh();
-	forge_menu.tab = _lobby_tab_forge;
 	forge_menu.map_row = (short)PIN(forge_menu.map_row, 0, MAX(forge_menu.map_count - 1, 0));
 	/* (SKIRMISH's setup, the first time: marines against the Covenant) */
 	if (!forge_menu.skirmish.squads)
@@ -2053,7 +2073,7 @@ void forge_menu_open_skirmish(
 {
 	forge_menu_open_lobby();
 	if (forge_menu.screen == _screen_lobby)
-		forge_menu.tab = _lobby_tab_skirmish;
+		lobby_tab_go(_lobby_tab_skirmish);
 }
 
 void forge_menu_lobby_choose(
@@ -2213,11 +2233,7 @@ void forge_menu_pointer(
 			if (forge_menu.screen == _screen_game)
 				game_tab_go(forge_menu.targets[index].index);
 			else
-			{
-				forge_menu.tab = forge_menu.targets[index].index;
-				forge_menu.pane_row = 0;
-				disarm();
-			}
+				lobby_tab_go(forge_menu.targets[index].index);
 			sound(SOUND_CURSOR);
 			break;
 		case _target_list:
