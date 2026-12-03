@@ -220,6 +220,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "halo_port_features.h"
 #include "ai_nav.h" /* port: port/linux/game/ai_nav.c */
 #include "halo_keyboard.h"
+#include "halo_ui_pointer.h"
+#include "../src/guide_input.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -1053,6 +1055,17 @@ static void forge_ai_move_from_record(struct forge_placed *placed, struct forge_
 static void forge_ai_move_properties_get(struct forge_placed const *placed, struct forge_properties *properties);
 static boolean forge_ai_move_property_apply(struct forge_placed *placed, short property, short step);
 static void forge_ai_move_log(void);
+/* ---- Skirmish (forge_skirmish.inc) */
+struct forge_ai_mover;
+struct forge_camera_input;
+static boolean forge_skirmish_active(void);
+static boolean forge_skirmish_goal(struct forge_ai_mover *mover);
+static void forge_skirmish_moving(struct forge_ai_mover *mover);
+static void forge_skirmish_update(void);
+static boolean forge_skirmish_camera_input(short local_player_index, real seconds, struct forge_camera_input *input);
+static void forge_skirmish_render_world(void);
+static void forge_skirmish_map_loaded(void);
+static boolean forge_skirmish_command(char const *text);
 static boolean forge_campaign_map_loaded(void);
 static short forge_campaign_spawn_location(long player_index, struct player_starting_location *location);
 static void forge_category_choose(short category, short item_index);
@@ -4765,6 +4778,8 @@ void forge_map_loaded(
 	/* (its teleporters and flags the engine's netgame flags as its game
 	starts: forge_netgame.inc; any other game's the map's own) */
 	forge_netgame_changed();
+	/* (a Skirmish game's, when it was asked for: forge_skirmish.inc) */
+	forge_skirmish_map_loaded();
 	if (!forge_globals.game_active)
 	{
 		forge_globals.game_requested = FALSE;
@@ -4815,6 +4830,8 @@ the cameras each frame, and took the motion the monitor's camera
 boolean forge_monitor_takes_mouse(
 	short local_player_index)
 {
+	if (forge_skirmish_commander() && local_player_index == forge_globals.local_player_index)
+		return TRUE;
 	return forge_globals.active && local_player_index == forge_globals.local_player_index;
 }
 
@@ -5042,6 +5059,9 @@ boolean forge_camera_input(
 	real speed;
 	boolean turning_object;
 
+	/* (a Skirmish game's commander view: forge_skirmish.inc) */
+	if (forge_skirmish_camera_input(local_player_index, seconds, input))
+		return TRUE;
 	if (!forge_globals.active || local_player_index != forge_globals.local_player_index)
 		return FALSE;
 	csmemset(input, 0, sizeof(*input));
@@ -5242,6 +5262,8 @@ void forge_update(
 			forge_ai_life_update();
 			forge_ai_hold();
 			forge_ai_move_update();
+			/* (a Skirmish game's armies and orders: forge_skirmish.inc) */
+			forge_skirmish_update();
 		}
 		return;
 	}
@@ -5853,6 +5875,9 @@ boolean forge_command(
 		platform_log("forge: %d layouts listed", count);
 		return TRUE;
 	}
+	/* (Skirmish: forge_skirmish.inc) */
+	if (!strcmp(word, "skirmish"))
+		return forge_skirmish_command(rest);
 	if (!strcmp(word, "list"))
 	{
 		short index;
@@ -6395,3 +6420,4 @@ with this file's) */
 #include "forge_effects.inc"
 #include "forge_menu_link.inc"
 #include "forge_map_objects.inc"
+#include "forge_skirmish.inc"

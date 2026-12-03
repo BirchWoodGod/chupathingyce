@@ -133,6 +133,8 @@ enum
 	_screen_none = 0,
 	_screen_lobby,
 	_screen_game,
+	/* (a Skirmish game's commander view: forge_skirmish.inc) */
+	_screen_command,
 };
 
 enum
@@ -427,7 +429,8 @@ static void close_screen(void)
 {
 	if (forge_menu.screen == _screen_none)
 		return;
-	platform_log("forge: the %s closed", forge_menu.screen == _screen_lobby ? "lobby" : "Forge menu");
+	platform_log("forge: the %s closed", forge_menu.screen == _screen_lobby ? "lobby" :
+		forge_menu.screen == _screen_command ? "commander screen" : "Forge menu");
 	forge_menu.screen = _screen_none;
 	capture(FALSE);
 }
@@ -1861,6 +1864,11 @@ void forge_menu_update(
 		close_screen();
 		return;
 	}
+	if (forge_menu.screen == _screen_command && !forge_skirmish_commander())
+	{
+		close_screen();
+		return;
+	}
 	if (forge_menu.screen == _screen_game)
 	{
 		forge_menu_view_get(&forge_menu.view);
@@ -1891,6 +1899,12 @@ void forge_menu_process(
 {
 	if (forge_menu.screen == _screen_none)
 		return;
+	/* (the commander screen: what is held, each frame, forge_skirmish.inc's) */
+	if (forge_menu.screen == _screen_command)
+	{
+		forge_skirmish_command_keys(platform_guide_held());
+		return;
+	}
 	handle(presses());
 }
 
@@ -1901,6 +1915,11 @@ void forge_menu_pointer(
 
 	if (forge_menu.screen == _screen_none)
 		return;
+	if (forge_menu.screen == _screen_command)
+	{
+		forge_skirmish_command_pointer(pointer);
+		return;
+	}
 	if (pointer->right_clicks)
 	{
 		handle(GUIDE_INPUT_B);
@@ -2001,6 +2020,100 @@ void forge_menu_pointer(
 	}
 }
 
+/* ---- the commander screen (a Skirmish game's: forge_skirmish.inc) */
+
+void forge_menu_command_open(
+	void)
+{
+	if (!ui_overlay_available() || guide_active() || forge_menu.screen != _screen_none || !forge_skirmish_commander())
+		return;
+	opened(_screen_command);
+	capture(TRUE);
+	platform_log("forge: the commander screen opened");
+}
+
+void forge_menu_command_close(
+	void)
+{
+	if (forge_menu.screen == _screen_command)
+		close_screen();
+}
+
+/* the commander's HUD: the armies' counts across the top, the squads down
+the left (the selected lit, each with its members alive and its order), the
+notice, the prompts, a drag's box and the pointer */
+static void render_command(void)
+{
+	struct forge_skirmish_view view;
+	struct ui_style_prompt prompts[6];
+	float starts[6], ends[6];
+	char line[96];
+	short index, count = 0;
+	float y;
+
+	forge_skirmish_view_get(&view);
+	/* (the top: the title and both armies) */
+	ui_style_glass(-40, 8, 720, 34, 8, ui_style_color(UI_COLOR_PANE), ui_style_color(UI_COLOR_ROW_EDGE));
+	ui_overlay_text_glow(UI_FONT_TITLE, 12.0f, 4, 16, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_TITLE),
+		ui_style_color(UI_COLOR_TITLE), "SKIRMISH");
+	snprintf(line, sizeof(line), "YOUR ARMY %d", (int)view.alive[0]);
+	ui_overlay_text(UI_FONT_MENU, 11.0f, 330, 18, UI_ALIGN_RIGHT, 0x6FB8FFFF, line);
+	ui_overlay_text(UI_FONT_MENU, 11.0f, 340, 18, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_STATUS), "VS");
+	snprintf(line, sizeof(line), "ENEMY %d", (int)view.alive[1]);
+	ui_overlay_text(UI_FONT_MENU, 11.0f, 364, 18, UI_ALIGN_LEFT, 0xFF6A55FF, line);
+	ui_overlay_text(UI_FONT_MENU, 10.0f, 636, 19, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "COMMANDER VIEW");
+	/* (the squads: the player's) */
+	y = 54.0f;
+	for (index = 0; index < view.squad_count; index++)
+	{
+		struct forge_skirmish_view_squad const *squad = &view.squads[index];
+
+		if (squad->enemy)
+			continue;
+		ui_style_row(-30, y, 170, 30, squad->selected);
+		snprintf(line, sizeof(line), "%d  %s", (int)index + 1, squad->name);
+		ui_style_text(UI_TEXT_NAME, -22, y + 3, UI_ALIGN_LEFT, line);
+		snprintf(line, sizeof(line), "%d/%d  %s", (int)squad->alive, (int)squad->total, squad->order);
+		ui_style_text(UI_TEXT_STATUS, -22, y + 16, UI_ALIGN_LEFT, line);
+		/* (its strength, a bar) */
+		ui_overlay_rect(110, y + 21, 24, 3, 1, 0x00000080);
+		if (squad->total > 0)
+			ui_overlay_rect(110, y + 21, 24.0f * (float)squad->alive / (float)squad->total, 3, 1,
+				squad->alive * 2 >= squad->total ? 0x5FD07AFF : 0xE8A33DFF);
+		y += 34.0f;
+	}
+	if (view.notice[0])
+		ui_style_text(UI_TEXT_LINE, 320, 400, UI_ALIGN_CENTER, view.notice);
+	/* (a drag: the box) */
+	if (view.dragging && view.pointer_valid)
+	{
+		float x0 = (float)MIN(view.drag_x0, view.pointer_x), y0 = (float)MIN(view.drag_y0, view.pointer_y);
+		float width = (float)ABS(view.pointer_x - view.drag_x0), height = (float)ABS(view.pointer_y - view.drag_y0);
+
+		ui_overlay_rect(x0, y0, width, height, 0, 0x5FD07A30);
+		ui_overlay_outline(x0, y0, width, height, 0, 1.0f, 0x5FD07AFF);
+	}
+	/* (the pointer: a cross, red over an enemy) */
+	if (view.pointer_valid)
+	{
+		unsigned int color = view.hover_enemy ? 0xFF5A45FF : 0xE8F2FFFF;
+		float x = (float)view.pointer_x, y0 = (float)view.pointer_y;
+
+		ui_overlay_rect(x - 7, y0 - 0.5f, 5, 1.5f, 0, color);
+		ui_overlay_rect(x + 2, y0 - 0.5f, 5, 1.5f, 0, color);
+		ui_overlay_rect(x - 0.5f, y0 - 7, 1.5f, 5, 0, color);
+		ui_overlay_rect(x - 0.5f, y0 + 2, 1.5f, 5, 0, color);
+	}
+	/* (the prompts) */
+	prompt_add(prompts, &count, UI_BUTTON_A, "ENTER", "ALL SQUADS");
+	prompt_add(prompts, &count, UI_BUTTON_Y, "TAB", "NEXT SQUAD");
+	prompt_add(prompts, &count, UI_BUTTON_B, "ESC", "NONE");
+	prompt_add(prompts, &count, UI_BUTTON_X, "M", "FIRST PERSON");
+	ui_style_prompts(636, 452, 15.0f, prompts, count, starts, ends);
+	ui_overlay_text(UI_FONT_MENU, 9.0f, 636, 436, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS),
+		"CLICK/DRAG SELECT  -  RIGHT CLICK ATTACK  -  WASD PAN  -  Q/E TURN  -  WHEEL ZOOM");
+}
+
 void forge_menu_render(
 	void)
 {
@@ -2017,6 +2130,10 @@ void forge_menu_render(
 		render_background();
 		ui_style_panel(PANEL_X, PANEL_Y, PANEL_WIDTH, PANEL_HEIGHT, 1.0f);
 		render_lobby();
+	}
+	else if (forge_menu.screen == _screen_command)
+	{
+		render_command();
 	}
 	else
 	{
@@ -2112,5 +2229,7 @@ void forge_menu_pointer(struct halo_ui_pointer const *pointer) { (void)pointer; 
 void forge_menu_render(void) { }
 void forge_menu_draw_prompts(struct forge_hud_prompt const *prompts, short count) { (void)prompts; (void)count; }
 void forge_menu_draw_hold(float fraction) { (void)fraction; }
+void forge_menu_command_open(void) { }
+void forge_menu_command_close(void) { }
 
 #endif

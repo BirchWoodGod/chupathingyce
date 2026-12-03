@@ -83,4 +83,12 @@ along, 0 to 1, as a fill over the crosshair */
 void forge_menu_draw_hold(
 	float fraction);
 
+/* the commander screen of a Skirmish game (forge_skirmish.inc): no panel, the
+commander's HUD; it takes the first player's input and the menus' pointer
+while it is up */
+void forge_menu_command_open(
+	void);
+void forge_menu_command_close(
+	void);
+
 #endif

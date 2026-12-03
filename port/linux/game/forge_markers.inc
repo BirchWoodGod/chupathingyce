@@ -714,4 +714,6 @@ void forge_render_world(
 	if (!forge_globals.game_active)
 		return;
 	forge_markers_render();
+	/* (a Skirmish game's rings: forge_skirmish.inc) */
+	forge_skirmish_render_world();
 }

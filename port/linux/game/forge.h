@@ -676,4 +676,58 @@ void forge_map_item_spawn_made(
 	long equipment_index,
 	long object_index);
 
+
+/* ---------- prototypes/FORGE_SKIRMISH.INC */
+
+/* Skirmish (forge_skirmish.inc): two AI armies on a multiplayer map, the
+player's squads ordered from the commander view (the Forge menu's commander
+screen, forge_menu.c, takes the input while it is up) */
+enum
+{
+	FORGE_SKIRMISH_VIEW_SQUADS = 16,
+};
+
+struct forge_skirmish_view_squad
+{
+	char name[16];
+	char order[16];
+	boolean enemy;
+	boolean selected;
+	short alive;
+	short total;
+};
+
+/* what the commander screen draws, read each frame */
+struct forge_skirmish_view
+{
+	boolean commander;
+	boolean placed;
+	short squad_count;
+	struct forge_skirmish_view_squad squads[FORGE_SKIRMISH_VIEW_SQUADS];
+	/* the characters alive: the player's, the enemy's */
+	short alive[2];
+	/* the menus' pointer (the menus' units), a drag's start, and whether it
+	is on an enemy (an attack's pointer) */
+	boolean pointer_valid;
+	short pointer_x, pointer_y;
+	boolean dragging;
+	short drag_x0, drag_y0;
+	boolean hover_enemy;
+	char notice[96];
+};
+
+struct halo_ui_pointer;
+
+/* whether the commander view is up (its screen's) */
+boolean forge_skirmish_commander(
+	void);
+/* (the commander screen, each frame) the first player's keys and buttons
+held (guide_input.h's GUIDE_INPUT_*), and the menus' pointer */
+void forge_skirmish_command_keys(
+	unsigned int held);
+void forge_skirmish_command_pointer(
+	struct halo_ui_pointer const *pointer);
+void forge_skirmish_view_get(
+	struct forge_skirmish_view *view);
+
 #endif

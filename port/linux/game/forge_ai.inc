@@ -353,7 +353,7 @@ static void forge_ai_apply(
 		In a layout played, as the campaign's: asleep out of the players'
 		sight) */
 		if (actor->meta.encounterless)
-			actor->meta.force_active = !forge_globals.playing;
+			actor->meta.force_active = !forge_globals.playing || forge_skirmish_active();
 	}
 	ai_update_team_status();
 }

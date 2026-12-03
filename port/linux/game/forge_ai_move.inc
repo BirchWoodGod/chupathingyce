@@ -413,6 +413,9 @@ static void forge_ai_goal_choose(
 	real leash = FORGE_AI_PATROL_LEASH;
 
 	mover->goal_tick = now;
+	/* (a Skirmish character's: its squad's order's, forge_skirmish.inc) */
+	if (forge_skirmish_goal(mover))
+		return;
 	/* (an enemy: PURSUE hunts anywhere; a patrol only near its route or area) */
 	if (mover->settings.behavior == FORGE_FILE_AI_PATROL)
 	{
@@ -774,6 +777,8 @@ void forge_ai_move_actor_control(
 				position.z);
 		}
 		mover->moves++;
+		/* (a Skirmish squad's march: at a run, forge_skirmish.inc) */
+		forge_skirmish_moving(mover);
 		if (!actor_move_to_point(actor_index, &waypoint, waypoint_surface, NONE))
 		{
 			/* (no path found to it: the log says so, once a goal) */
