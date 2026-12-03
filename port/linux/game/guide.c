@@ -691,8 +691,12 @@ static struct
 	boolean code_entry;
 	char code[SOCIAL_PARTY_CODE_SIZE];
 	short code_cursor;
-	/* the leader's game last told to the party (its invite's code) */
+	/* the leader's game last told to the party (its invite's code), and
+	when (told again every PARTY_GO_RENEW: the site forgets a go after two
+	minutes, party.py's GO_LIFETIME, and a member who joins the party or
+	leaves the game later still finds it) */
 	char go_sent[160];
+	unsigned long go_sent_time;
 	/* following the leader: the offer up, since when, its link and line;
 	the last go acted on. Or a party's link opened (follow_party: its code),
 	asked about the same way with no countdown */
@@ -2744,11 +2748,15 @@ static boolean party_join_shown(void)
 	return TRUE;
 }
 
-/* (a member's) whether the leader's game is a Forge game: its listed name,
-which a hosted Forge game's is ("Forge", forge_network.inc) */
+/* (a member's) whether the leader's game is a Forge game: the game type
+the leader's copy told with the go (an unlisted game's, as a party's
+usually is), the list's game type, or its listed name ("Forge",
+forge_network.inc) */
 static boolean party_go_is_forge(void)
 {
-	return guide.party.go.game.listed && !strncmp(guide.party.go.game.name, "Forge", 5);
+	return !strcmp(guide.party.go.gametype, "Forge") ||
+		(guide.party.go.game.listed && (!strcmp(guide.party.go.game.gametype, "Forge") ||
+		!strncmp(guide.party.go.game.name, "Forge", 5)));
 }
 
 /* the party's own buttons, in the order they show */
@@ -3292,6 +3300,9 @@ static void party_update(void)
 	voice_game_set_party(tagged ? tag : NULL);
 }
 
+/* (the leader's go told again: within the site's two minutes) */
+#define PARTY_GO_RENEW 60000
+
 /* about once a second: the leader's game told to the party (with BRING PARTY
 TO MY GAME), a member's copy following it */
 static void party_where(void)
@@ -3309,11 +3320,15 @@ static void party_where(void)
 		if (!in_network_game || !invite[0])
 			guide.go_sent[0] = 0;
 		else if ((config_boolean("delta.bring_party") || forge_network_hosting()) && social_presence_invite_valid(invite) &&
-			strcmp(invite, guide.go_sent))
+			(strcmp(invite, guide.go_sent) || system_milliseconds() - guide.go_sent_time > PARTY_GO_RENEW))
 		{
+			boolean again = !strcmp(invite, guide.go_sent);
+
 			social_copy_text(guide.go_sent, sizeof(guide.go_sent), invite);
-			browser_party_go(invite);
-			platform_log("DELTA: the party is told where its leader went");
+			guide.go_sent_time = system_milliseconds();
+			browser_party_go(invite, forge_network_hosting() ? "Forge" : "");
+			if (!again)
+				platform_log("DELTA: the party is told where its leader went");
 		}
 		return;
 	}

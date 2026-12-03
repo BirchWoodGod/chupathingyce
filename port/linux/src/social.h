@@ -210,6 +210,9 @@ struct social_game
 	int teams;
 	int players;
 	int maximum_players;
+	/* the game type's name as the host listed it ("Forge", "Grifball"),
+	"" from a site without it */
+	char gametype[SOCIAL_GAME_TEXT_SIZE];
 };
 
 struct social_friend
@@ -294,6 +297,9 @@ struct social_party_go
 	char join[SOCIAL_PARTY_LINK_SIZE];
 	char reason[16];
 	char error[96];
+	/* the leader's game type as the leader's copy told it with the go
+	("Forge"), for a game the list doesn't have; "" from a site without it */
+	char gametype[SOCIAL_GAME_TEXT_SIZE];
 };
 
 struct social_party

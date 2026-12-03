@@ -2715,15 +2715,21 @@ boolean browser_screen_open_map_offer(
 
 /* a game joined by its invite link from outside the screen (DELTA's party
 following its leader, guide.c): the screen opens over the menus and joins
-it as a pasted link does, saying who it follows. FALSE for text with no
-invite, or with no menus up */
+it as a pasted link does, saying who it follows. The player said to go
+already (the party's JOIN row, or following the leader), so a game under way
+is joined without the lobby's preview asking again (JOIN THE GAME): a
+party member joining a running Forge game waited on that preview forever
+when nobody pressed it. FALSE for text with no invite, or with no menus up */
 boolean browser_screen_join_link_listed(char const *link, char const *name, boolean open);
 
 boolean browser_screen_join_link(
 	char const *link,
 	char const *name)
 {
-	return browser_screen_join_link_listed(link, name, FALSE);
+	if (!browser_screen_join_link_listed(link, name, FALSE))
+		return FALSE;
+	browser_screen.connecting_previewed = TRUE;
+	return TRUE;
 }
 
 /* browser_screen_join_link, open TRUE for a public game's invite (a

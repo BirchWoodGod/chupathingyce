@@ -1127,6 +1127,7 @@ static boolean forge_network_ask(unsigned char op, long id, unsigned long argume
 static void forge_network_ask_place(long tag_index, struct forge_transform const *transform, boolean marker);
 static boolean forge_network_host_start(short map_index, real delay);
 static void forge_network_log(void);
+static boolean forge_network_leave(void);
 /* ---- the sky and fog (forge_environment.inc) */
 static void forge_environment_clear(void);
 static void forge_environment_from_layout(struct forge_file_layout const *layout);
@@ -6031,6 +6032,10 @@ game; "net" logs its state - forge_network.inc) */
 		forge_network_log();
 		return TRUE;
 	}
+	/* ("leave": a network Forge game's client leaves it, as the pause
+	menu's QUIT does, for the party's leave-and-rejoin test) */
+	if (!strcmp(word, "leave"))
+		return forge_network_leave();
 	if (!strcmp(word, "layouts"))
 	{
 		static struct forge_store_entry entries[FORGE_STORE_MAXIMUM_LISTED];

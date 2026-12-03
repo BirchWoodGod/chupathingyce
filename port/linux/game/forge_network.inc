@@ -1362,11 +1362,16 @@ static void forge_network_client_update(
 		char map_short[FORGE_FILE_MAP_NAME_SIZE];
 		char const *scenario_name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 
-		/* (a Forge map's game only: never the menus' map while the host's loads) */
+		/* (a Forge map's game only: never the menus' map while the host's
+		loads. The snapshot is kept for once it has loaded: the host's
+		resends of the same revision are not taken again, so a game with no
+		edit yet, whose first snapshot came during the load, was never
+		joined as a Forge game until the layout changed) */
 		if (!scenario_name || forge_map_of_level(scenario_name) == NONE ||
 			!forge_map_short_name(scenario_name, map_short, sizeof(map_short)) ||
 			forge_network.ready_size < FORGE_NETWORK_BLOB_HEADER + FORGE_FILE_HEADER_SIZE)
 		{
+			forge_network.ready_pending = TRUE;
 			return;
 		}
 		forge_network.client = TRUE;
@@ -1549,6 +1554,18 @@ void forge_network_frame(
 	}
 	if (forge_network.host_stage)
 		forge_network_host_steps(main_menu_loaded, seconds);
+	/* (out of a network game: the host's pieces heard forgotten, so a copy
+	that left and joins again takes the same revision again; else its
+	pieces read as had and the game rejoined was never a Forge game) */
+	if (game_connection() != _game_connection_network_client && forge_network.incoming_total)
+	{
+		forge_network.incoming_revision = 0;
+		forge_network.incoming_total = 0;
+		forge_network.incoming_pieces = 0;
+		csmemset(forge_network.incoming_have, 0, sizeof(forge_network.incoming_have));
+		forge_network.ready_pending = FALSE;
+		forge_network.applied_revision = 0;
+	}
 	/* (the hosting over once its game is gone: back in the menus, a local game) */
 	if (forge_network.hosting && !forge_network.host_stage && game_connection() != _game_connection_network_server &&
 		!global_network_game_server_get())
@@ -1590,15 +1607,33 @@ static void forge_network_log(
 		forge_network.hold_count, forge_network.applied_revision, forge_network.snapshots_applied);
 }
 
+/* (guide.c) this copy hosts a network Forge game, its lobby before the
+start too: the party's go, told as the lobby comes up, says "Forge" */
 boolean forge_network_hosting(
 	void)
 {
-	return forge_network_is_host() && forge_globals.game_active;
+	return forge_network_is_host();
+}
+
+/* (forge.c's "forge leave") this copy, a network Forge game's client,
+leaves it as the pause menu's QUIT does (its first local player quits) */
+static boolean forge_network_leave(
+	void)
+{
+	if (!forge_network_is_client() || !global_network_game_client_get())
+	{
+		platform_log("forge network: leave: not a network Forge game's client");
+		return FALSE;
+	}
+	platform_log("forge network: leaving the host's Forge game");
+	network_game_client_local_player_quit(0);
+	return TRUE;
 }
 
 #else /* HALO_GAME_BROWSER */
 
 boolean forge_network_hosting(void) { return FALSE; }
+static boolean forge_network_leave(void) { return FALSE; }
 
 /* (a build without Delta Peer: Forge is local only) */
 static boolean forge_network_connection_allowed(void) { return game_connection() == _game_connection_local; }
