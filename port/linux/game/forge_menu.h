@@ -88,6 +88,9 @@ commander's HUD; it takes the first player's input and the menus' pointer
 while it is up */
 void forge_menu_command_open(
 	void);
+/* the Forge lobby opened on SKIRMISH ("forge skirmish lobby", in the menus) */
+void forge_menu_open_skirmish(
+	void);
 void forge_menu_command_close(
 	void);
 

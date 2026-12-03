@@ -767,6 +767,44 @@ along the left and the quick orders' prompt (forge_menu.c) */
 void forge_menu_skirmish_strip(
 	struct forge_skirmish_view const *view);
 
+/* a Skirmish game's setup (the Forge lobby's SKIRMISH tab, or "forge
+skirmish start"): the armies' factions, the squads a side, the enemy
+commander's difficulty */
+enum
+{
+	FORGE_SKIRMISH_FACTION_MARINES = 0,
+	FORGE_SKIRMISH_FACTION_COVENANT,
+	FORGE_SKIRMISH_FACTION_FLOOD,
+	FORGE_SKIRMISH_FACTION_SENTINELS,
+	NUMBER_OF_FORGE_SKIRMISH_FACTIONS,
+	FORGE_SKIRMISH_EASY = 0,
+	FORGE_SKIRMISH_NORMAL,
+	FORGE_SKIRMISH_HEROIC,
+	FORGE_SKIRMISH_LEGENDARY,
+	NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES,
+	FORGE_SKIRMISH_MAXIMUM_SQUADS_A_SIDE = 8,
+};
+
+struct forge_skirmish_setup
+{
+	short ally;
+	short enemy;
+	short squads;
+	short difficulty;
+};
+
+/* the words of a faction and a difficulty ("MARINES", "NORMAL") */
+char const *forge_skirmish_faction_name(
+	short faction);
+char const *forge_skirmish_difficulty_name(
+	short difficulty);
+/* a Skirmish game of a multiplayer map asked for; FALSE with why */
+boolean forge_skirmish_start(
+	short map_index,
+	struct forge_skirmish_setup const *setup,
+	char *why,
+	int why_size);
+
 struct halo_ui_pointer;
 
 /* whether the commander view is up (its screen's) */

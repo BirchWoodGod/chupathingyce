@@ -141,6 +141,8 @@ enum
 {
 	_lobby_tab_forge = 0,
 	_lobby_tab_play,
+	/* (a Skirmish game of the map: forge_skirmish.inc) */
+	_lobby_tab_skirmish,
 	NUMBER_OF_LOBBY_TABS
 };
 
@@ -197,7 +199,18 @@ enum
 	_target_prompt,
 };
 
-static char const *const lobby_tab_names[NUMBER_OF_LOBBY_TABS] = { "FORGE", "PLAY" };
+static char const *const lobby_tab_names[NUMBER_OF_LOBBY_TABS] = { "FORGE", "PLAY", "SKIRMISH" };
+
+/* SKIRMISH's rows: the setup (left and right change it), then START */
+enum
+{
+	_skirmish_row_ally = 0,
+	_skirmish_row_enemy,
+	_skirmish_row_squads,
+	_skirmish_row_difficulty,
+	_skirmish_row_start,
+	NUMBER_OF_SKIRMISH_ROWS
+};
 static char const *const game_tab_names[NUMBER_OF_GAME_TABS] = { "OBJECTS", "PROPERTIES", "LAYOUTS", "SKY AND FOG", "OPTIONS" };
 
 /* the game types a layout is played as (forge_play_start's words) */
@@ -283,6 +296,8 @@ static struct
 	short entry_count;
 	short game_type;
 	short map_row;
+	/* SKIRMISH's setup */
+	struct forge_skirmish_setup skirmish;
 	/* the game's: the session as it is, the layouts listed as of which
 	status line, OPTIONS' CONTROLS shown */
 	struct forge_menu_view view;
@@ -297,6 +312,30 @@ static struct
 	} targets[MAXIMUM_TARGETS];
 	short target_count;
 } forge_menu = { _screen_none };
+
+/* (SKIRMISH) a row's value stepped by step (left -1, right +1), wrapping */
+static void skirmish_step(short row, short step)
+{
+	struct forge_skirmish_setup *setup = &forge_menu.skirmish;
+
+	switch (row)
+	{
+	case _skirmish_row_ally:
+		setup->ally = (short)((setup->ally + step + NUMBER_OF_FORGE_SKIRMISH_FACTIONS) % NUMBER_OF_FORGE_SKIRMISH_FACTIONS);
+		break;
+	case _skirmish_row_enemy:
+		setup->enemy = (short)((setup->enemy + step + NUMBER_OF_FORGE_SKIRMISH_FACTIONS) % NUMBER_OF_FORGE_SKIRMISH_FACTIONS);
+		break;
+	case _skirmish_row_squads:
+		setup->squads = (short)((setup->squads - 1 + step + FORGE_SKIRMISH_MAXIMUM_SQUADS_A_SIDE) %
+			FORGE_SKIRMISH_MAXIMUM_SQUADS_A_SIDE + 1);
+		break;
+	case _skirmish_row_difficulty:
+		setup->difficulty = (short)((setup->difficulty + step + NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES) %
+			NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES);
+		break;
+	}
+}
 
 /* ---------- private code */
 
@@ -488,6 +527,8 @@ static short lobby_pane_rows(void)
 {
 	short map_index = lobby_map();
 
+	if (forge_menu.tab == _lobby_tab_skirmish)
+		return map_index == NONE ? 0 : NUMBER_OF_SKIRMISH_ROWS;
 	return map_index == NONE ? 0 : (short)(1 + map_entry_count(map_index));
 }
 
@@ -501,6 +542,27 @@ static void lobby_start(void)
 
 	if (map_index == NONE)
 		return;
+	/* (SKIRMISH: A steps a setting's row, and START starts it) */
+	if (forge_menu.tab == _lobby_tab_skirmish)
+	{
+		if (row != _skirmish_row_start)
+		{
+			skirmish_step(row, 1);
+			sound(SOUND_CURSOR);
+			return;
+		}
+		why[0] = 0;
+		platform_log("forge: the lobby's SKIRMISH: %s", forge_map_short(map_index));
+		if (!forge_skirmish_start(map_index, &forge_menu.skirmish, why, sizeof(why)))
+		{
+			sound(SOUND_ERROR);
+			message_set(TRUE, why[0] ? why : "That can't be started.");
+			return;
+		}
+		sound(SOUND_FORWARD);
+		close_screen();
+		return;
+	}
 	if (forge_menu.tab == _lobby_tab_play && row == 0)
 	{
 		forge_menu.game_type = (short)((forge_menu.game_type + 1) % (short)NUMBEROF(game_types));
@@ -628,6 +690,14 @@ static void lobby_handle(unsigned int pressed)
 		sound(SOUND_CURSOR);
 		return;
 	}
+	/* (SKIRMISH's settings: left and right their values) */
+	if (forge_menu.tab == _lobby_tab_skirmish && forge_menu.pane_row < _skirmish_row_start &&
+		(pressed & (GUIDE_INPUT_LEFT | GUIDE_INPUT_RIGHT)))
+	{
+		skirmish_step(forge_menu.pane_row, (short)((pressed & GUIDE_INPUT_LEFT) ? -1 : 1));
+		sound(SOUND_CURSOR);
+		return;
+	}
 	if (pressed & GUIDE_INPUT_LEFT)
 	{
 		forge_menu.pane = FALSE;
@@ -637,7 +707,7 @@ static void lobby_handle(unsigned int pressed)
 	}
 	if (pressed & GUIDE_INPUT_A)
 		lobby_start();
-	else if (pressed & GUIDE_INPUT_Y)
+	else if ((pressed & GUIDE_INPUT_Y) && forge_menu.tab != _lobby_tab_skirmish)
 		lobby_delete();
 }
 
@@ -1034,7 +1104,8 @@ static void pane_option(float x, float y, float width, boolean on, char const *l
 
 static void render_header(char const *name, char const *status)
 {
-	ui_style_card(CONTENT_LEFT, CONTENT_RIGHT, HEADER_Y, NULL, NULL, 0, "FORGE");
+	ui_style_card(CONTENT_LEFT, CONTENT_RIGHT, HEADER_Y, NULL, NULL, 0,
+		forge_menu.screen == _screen_lobby && forge_menu.tab == _lobby_tab_skirmish ? "SKIRMISH" : "FORGE");
 	/* (the card's name and status line, without a player's emblem) */
 	if (name && name[0])
 		ui_overlay_text(UI_FONT_MENU, 15.0f, CONTENT_LEFT, HEADER_Y + 1, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_NAME), name);
@@ -1155,7 +1226,33 @@ static void render_lobby(void)
 		{
 			boolean on = forge_menu.pane && row == forge_menu.pane_row;
 
-			if (row == 0 && forge_menu.tab == _lobby_tab_play)
+			if (forge_menu.tab == _lobby_tab_skirmish)
+			{
+				static char const *const labels[NUMBER_OF_SKIRMISH_ROWS] =
+				{
+					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "",
+				};
+				char value[32];
+
+				if (row == _skirmish_row_start)
+				{
+					pane_option(x, y, width, on, "START SKIRMISH", NULL, row);
+				}
+				else
+				{
+					if (row == _skirmish_row_ally)
+						snprintf(value, sizeof(value), "%s", forge_skirmish_faction_name(forge_menu.skirmish.ally));
+					else if (row == _skirmish_row_enemy)
+						snprintf(value, sizeof(value), "%s", forge_skirmish_faction_name(forge_menu.skirmish.enemy));
+					else if (row == _skirmish_row_squads)
+						snprintf(value, sizeof(value), "%d", (int)forge_menu.skirmish.squads);
+					else
+						snprintf(value, sizeof(value), "%s", forge_skirmish_difficulty_name(forge_menu.skirmish.difficulty));
+					ui_style_setting(x, y, width, OPTION_HEIGHT, 0.9f, labels[row], NULL, value, on);
+					target_add(x, y, x + width, y + OPTION_HEIGHT, _target_pane, row);
+				}
+			}
+			else if (row == 0 && forge_menu.tab == _lobby_tab_play)
 			{
 				ui_style_setting(x, y, width, OPTION_HEIGHT, 0.9f, "GAME TYPE", NULL, game_types[forge_menu.game_type].name,
 					on);
@@ -1193,15 +1290,23 @@ static void render_lobby(void)
 		{
 			ui_style_text(UI_TEXT_LABEL, x, y + 4, UI_ALIGN_LEFT, "No layouts yet");
 		}
+		else if (forge_menu.tab == _lobby_tab_skirmish)
+		{
+			ui_style_text(UI_TEXT_LABEL, x, y + 6, UI_ALIGN_LEFT, "Two armies of AI squads. Play as the Spartan;");
+			ui_style_text(UI_TEXT_LABEL, x, y + 20, UI_ALIGN_LEFT, "M or Back + RS: the commander view, to order them.");
+		}
 	}
 	render_message(CONTENT_LEFT, BODY_BOTTOM - 12);
 	if (forge_menu.pane)
 	{
-		if (forge_menu.tab == _lobby_tab_play && forge_menu.pane_row == 0)
+		if (forge_menu.tab == _lobby_tab_skirmish)
+			prompt_add(prompts, &prompt_count, UI_BUTTON_A, "ENTER",
+				forge_menu.pane_row == _skirmish_row_start ? "START" : "CHANGE");
+		else if (forge_menu.tab == _lobby_tab_play && forge_menu.pane_row == 0)
 			prompt_add(prompts, &prompt_count, UI_BUTTON_A, "ENTER", "CHANGE");
 		else
 			prompt_add(prompts, &prompt_count, UI_BUTTON_A, "ENTER", forge_menu.tab == _lobby_tab_play ? "PLAY" : "FORGE");
-		if (forge_menu.pane_row > 0)
+		if (forge_menu.pane_row > 0 && forge_menu.tab != _lobby_tab_skirmish)
 			prompt_add(prompts, &prompt_count, UI_BUTTON_Y, "TAB", armed(forge_menu.pane_row, GUIDE_INPUT_Y) ?
 				"CONFIRM" : "DELETE");
 		prompt_add(prompts, &prompt_count, UI_BUTTON_B, "ESC", "BACK");
@@ -1803,8 +1908,24 @@ void forge_menu_open_lobby(
 	entries_read(NONE);
 	forge_menu.tab = _lobby_tab_forge;
 	forge_menu.map_row = (short)PIN(forge_menu.map_row, 0, MAX(forge_menu.map_count - 1, 0));
+	/* (SKIRMISH's setup, the first time: marines against the Covenant) */
+	if (!forge_menu.skirmish.squads)
+	{
+		forge_menu.skirmish.ally = FORGE_SKIRMISH_FACTION_MARINES;
+		forge_menu.skirmish.enemy = FORGE_SKIRMISH_FACTION_COVENANT;
+		forge_menu.skirmish.squads = 3;
+		forge_menu.skirmish.difficulty = FORGE_SKIRMISH_NORMAL;
+	}
 	opened(_screen_lobby);
 	platform_log("forge: the lobby opened (%d maps, %d layouts)", forge_menu.map_count, forge_menu.entry_count);
+}
+
+void forge_menu_open_skirmish(
+	void)
+{
+	forge_menu_open_lobby();
+	if (forge_menu.screen == _screen_lobby)
+		forge_menu.tab = _lobby_tab_skirmish;
 }
 
 void forge_menu_game_open_now(
@@ -2321,6 +2442,7 @@ void forge_menu_draw_hold(
 #else
 
 void forge_menu_open_lobby(void) { }
+void forge_menu_open_skirmish(void) { }
 void forge_menu_game_open_now(void) { }
 boolean forge_menu_game_open(void) { return FALSE; }
 void forge_menu_game_close(void) { }
