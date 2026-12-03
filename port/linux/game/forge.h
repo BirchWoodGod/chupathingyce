@@ -685,6 +685,45 @@ screen, forge_menu.c, takes the input while it is up) */
 enum
 {
 	FORGE_SKIRMISH_VIEW_SQUADS = 16,
+	FORGE_SKIRMISH_VIEW_UNITS = 96,
+	/* the commander's order buttons (forge_menu.c draws them, a click on one
+	is forge_skirmish.inc's) */
+	FORGE_SKIRMISH_BUTTON_ATTACK = 0,
+	FORGE_SKIRMISH_BUTTON_MOVE,
+	FORGE_SKIRMISH_BUTTON_HOLD,
+	FORGE_SKIRMISH_BUTTON_FOLLOW,
+	NUMBER_OF_FORGE_SKIRMISH_BUTTONS,
+};
+
+/* the commander screen's layout (the menus' 640x480 units, a wide screen's
+margins reaching below 0 and past 640): the squads' cards down the left, the
+minimap at the bottom left, the order buttons along the bottom */
+#define FORGE_SKIRMISH_CARD_X -30.0f
+#define FORGE_SKIRMISH_CARD_Y 54.0f
+#define FORGE_SKIRMISH_CARD_WIDTH 170.0f
+#define FORGE_SKIRMISH_CARD_HEIGHT 30.0f
+#define FORGE_SKIRMISH_CARD_STEP 34.0f
+#define FORGE_SKIRMISH_MINIMAP_X -30.0f
+#define FORGE_SKIRMISH_MINIMAP_Y 300.0f
+#define FORGE_SKIRMISH_MINIMAP_SIZE 140.0f
+#define FORGE_SKIRMISH_BUTTON_X 150.0f
+#define FORGE_SKIRMISH_BUTTON_Y 404.0f
+#define FORGE_SKIRMISH_BUTTON_WIDTH 74.0f
+#define FORGE_SKIRMISH_BUTTON_HEIGHT 22.0f
+#define FORGE_SKIRMISH_BUTTON_STEP 80.0f
+
+/* a unit on the screen (the menus' units) and on the minimap (0 to 1, the
+map's ground turned so the camera looks up it) */
+struct forge_skirmish_view_unit
+{
+	float x, y;
+	boolean on_screen;
+	float map_x, map_y;
+	/* its body's health and its shield's, 0 to 1 (shield -1: none) */
+	float health;
+	float shield;
+	boolean enemy;
+	boolean selected;
 };
 
 struct forge_skirmish_view_squad
@@ -714,7 +753,19 @@ struct forge_skirmish_view
 	short drag_x0, drag_y0;
 	boolean hover_enemy;
 	char notice[96];
+	/* the units, the bases and the camera's spot on the minimap */
+	short unit_count;
+	struct forge_skirmish_view_unit units[FORGE_SKIRMISH_VIEW_UNITS];
+	float base_x[2], base_y[2];
+	float focus_x, focus_y;
+	/* what a right click orders (FORGE_SKIRMISH_BUTTON_ATTACK or _MOVE) */
+	short right_order;
 };
+
+/* (forge.c's forge_draw, the Spartan's view of a Skirmish game) the squads
+along the left and the quick orders' prompt (forge_menu.c) */
+void forge_menu_skirmish_strip(
+	struct forge_skirmish_view const *view);
 
 struct halo_ui_pointer;
 

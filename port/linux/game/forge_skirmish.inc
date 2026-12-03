@@ -143,6 +143,16 @@ struct skirmish_shown
 	real x, y;
 };
 
+/* a press of the pointer's on the HUD (a card, the minimap, a button): what
+it does is done before the next tick */
+enum
+{
+	_skirmish_hud_none = 0,
+	_skirmish_hud_card,
+	_skirmish_hud_minimap,
+	_skirmish_hud_button,
+};
+
 /* ---------- globals */
 
 static struct
@@ -196,6 +206,15 @@ static struct
 	unsigned long notice_until;
 	/* the log's: orders given */
 	long orders_given;
+	/* what a right click orders (ATTACK or MOVE: the order buttons) */
+	short right_order;
+	/* a press on the HUD and where it is done */
+	short hud_press;
+	short hud_pending;
+	short hud_x, hud_y;
+	/* (first person) the quick order's key, and when it was last pressed */
+	boolean quick_was_down;
+	long quick_tick;
 	/* (the tests') console commands run this many ticks after the armies
 	are placed, in turn */
 	short after_count;
@@ -1021,10 +1040,12 @@ static void forge_skirmish_order_at(
 	{
 		if (!forge_skirmish.squads[index].selected)
 			continue;
-		forge_skirmish_order(index, _skirmish_order_attack, &point);
+		forge_skirmish_order(index, forge_skirmish.right_order == FORGE_SKIRMISH_BUTTON_MOVE ? _skirmish_order_move :
+			_skirmish_order_attack, &point);
 		count++;
 	}
-	forge_skirmish_notice("%d squad%s: attack", (int)count, count == 1 ? "" : "s");
+	forge_skirmish_notice("%d squad%s: %s", (int)count, count == 1 ? "" : "s",
+		forge_skirmish.right_order == FORGE_SKIRMISH_BUTTON_MOVE ? "move" : "attack");
 }
 
 /* the commander's camera moved by what is held, the wheel and the
@@ -1094,6 +1115,226 @@ static void forge_skirmish_camera_move(
 		forge_skirmish.focus.z += (ground.z - forge_skirmish.focus.z) * PIN(seconds * 6.f, 0.f, 1.f);
 }
 
+/* the minimap's square: the map's ground round its middle, turned so the
+camera looks up it. A world point's place on it (0 to 1 across and down),
+and back */
+static boolean forge_skirmish_minimap_frame(
+	real_point2d *center,
+	real *half)
+{
+	struct structure_bsp *bsp = global_structure_bsp_get();
+
+	if (!bsp)
+		return FALSE;
+	center->x = (bsp->world_bounds.x0 + bsp->world_bounds.x1) * 0.5f;
+	center->y = (bsp->world_bounds.y0 + bsp->world_bounds.y1) * 0.5f;
+	*half = MAX(bsp->world_bounds.x1 - bsp->world_bounds.x0, bsp->world_bounds.y1 - bsp->world_bounds.y0) * 0.5f;
+	return *half > 0.f;
+}
+
+static boolean forge_skirmish_to_minimap(
+	real_point3d const *point,
+	float *x,
+	float *y)
+{
+	real_point2d center;
+	real half, dx, dy, across, ahead;
+
+	if (!forge_skirmish_minimap_frame(&center, &half))
+		return FALSE;
+	dx = point->x - center.x;
+	dy = point->y - center.y;
+	across = dx * sine(forge_skirmish.yaw) - dy * cosine(forge_skirmish.yaw);
+	ahead = dx * cosine(forge_skirmish.yaw) + dy * sine(forge_skirmish.yaw);
+	*x = (float)(0.5f + across / (2.f * half));
+	*y = (float)(0.5f - ahead / (2.f * half));
+	return TRUE;
+}
+
+static boolean forge_skirmish_from_minimap(
+	float x,
+	float y,
+	real_point3d *point)
+{
+	real_point2d center;
+	real half, across, ahead;
+
+	if (!forge_skirmish_minimap_frame(&center, &half))
+		return FALSE;
+	across = ((real)x - 0.5f) * 2.f * half;
+	ahead = (0.5f - (real)y) * 2.f * half;
+	point->x = center.x + across * sine(forge_skirmish.yaw) + ahead * cosine(forge_skirmish.yaw);
+	point->y = center.y - across * cosine(forge_skirmish.yaw) + ahead * sine(forge_skirmish.yaw);
+	point->z = forge_skirmish.focus.z;
+	return TRUE;
+}
+
+/* what is on the HUD at a point of the screen: its kind, and which (a card's
+squad, a button) */
+static short forge_skirmish_hud_at(
+	short x,
+	short y,
+	short *which)
+{
+	short index, card = 0;
+
+	*which = NONE;
+	for (index = 0; index < forge_skirmish.squad_count; index++)
+	{
+		real top = FORGE_SKIRMISH_CARD_Y + FORGE_SKIRMISH_CARD_STEP * (real)card;
+
+		if (forge_skirmish.squads[index].side != _skirmish_side_player)
+			continue;
+		if (x >= FORGE_SKIRMISH_CARD_X && x < FORGE_SKIRMISH_CARD_X + FORGE_SKIRMISH_CARD_WIDTH && y >= top &&
+			y < top + FORGE_SKIRMISH_CARD_HEIGHT)
+		{
+			*which = index;
+			return _skirmish_hud_card;
+		}
+		card++;
+	}
+	if (x >= FORGE_SKIRMISH_MINIMAP_X && x < FORGE_SKIRMISH_MINIMAP_X + FORGE_SKIRMISH_MINIMAP_SIZE &&
+		y >= FORGE_SKIRMISH_MINIMAP_Y && y < FORGE_SKIRMISH_MINIMAP_Y + FORGE_SKIRMISH_MINIMAP_SIZE)
+	{
+		return _skirmish_hud_minimap;
+	}
+	for (index = 0; index < NUMBER_OF_FORGE_SKIRMISH_BUTTONS; index++)
+	{
+		real left = FORGE_SKIRMISH_BUTTON_X + FORGE_SKIRMISH_BUTTON_STEP * (real)index;
+
+		if (x >= left && x < left + FORGE_SKIRMISH_BUTTON_WIDTH && y >= FORGE_SKIRMISH_BUTTON_Y &&
+			y < FORGE_SKIRMISH_BUTTON_Y + FORGE_SKIRMISH_BUTTON_HEIGHT)
+		{
+			*which = index;
+			return _skirmish_hud_button;
+		}
+	}
+	return _skirmish_hud_none;
+}
+
+/* the squads an order goes to: those selected, else every one of the
+player's */
+static short forge_skirmish_order_selected(
+	short order,
+	real_point3d const *point)
+{
+	short index, count = 0, selected = forge_skirmish_selected_count();
+
+	for (index = 0; index < forge_skirmish.squad_count; index++)
+	{
+		struct skirmish_squad const *squad = &forge_skirmish.squads[index];
+
+		if (squad->side != _skirmish_side_player || (selected && !squad->selected) || !forge_skirmish_squad_alive(squad))
+			continue;
+		forge_skirmish_order(index, order, point);
+		count++;
+	}
+	return count;
+}
+
+/* (asked by a click on the HUD) a card selects its squad (the camera goes to
+it on a second click), the minimap moves the camera, a button gives its
+order or sets the right click's */
+static void forge_skirmish_hud_click(
+	short x,
+	short y)
+{
+	short which;
+	short kind = forge_skirmish_hud_at(x, y, &which);
+
+	switch (kind)
+	{
+	case _skirmish_hud_card:
+	{
+		real_point3d center;
+
+		if (forge_skirmish.squads[which].selected && forge_skirmish_selected_count() == 1 &&
+			forge_skirmish_squad_center(&forge_skirmish.squads[which], &center))
+		{
+			forge_skirmish.focus.x = center.x;
+			forge_skirmish.focus.y = center.y;
+		}
+		forge_skirmish_select_squad(which, FALSE);
+		break;
+	}
+	case _skirmish_hud_minimap:
+	{
+		real_point3d point;
+
+		if (forge_skirmish_from_minimap(((float)x - FORGE_SKIRMISH_MINIMAP_X) / FORGE_SKIRMISH_MINIMAP_SIZE,
+			((float)y - FORGE_SKIRMISH_MINIMAP_Y) / FORGE_SKIRMISH_MINIMAP_SIZE, &point))
+		{
+			forge_skirmish.focus.x = point.x;
+			forge_skirmish.focus.y = point.y;
+		}
+		break;
+	}
+	case _skirmish_hud_button:
+		switch (which)
+		{
+		case FORGE_SKIRMISH_BUTTON_ATTACK:
+		case FORGE_SKIRMISH_BUTTON_MOVE:
+			forge_skirmish.right_order = which;
+			forge_skirmish_notice("Right click: %s", which == FORGE_SKIRMISH_BUTTON_MOVE ? "move" : "attack");
+			break;
+		case FORGE_SKIRMISH_BUTTON_HOLD:
+			{
+			short count = forge_skirmish_order_selected(_skirmish_order_hold, NULL);
+
+			forge_skirmish_notice("%d squad%s: hold", (int)count, count == 1 ? "" : "s");
+		}
+			break;
+		case FORGE_SKIRMISH_BUTTON_FOLLOW:
+			{
+			short count = forge_skirmish_order_selected(_skirmish_order_follow, NULL);
+
+			forge_skirmish_notice("%d squad%s: follow the Spartan", (int)count, count == 1 ? "" : "s");
+		}
+			break;
+		}
+		break;
+	}
+}
+
+/* (first person) the quick order: the squads selected (else all) sent to
+ATTACK where the crosshair is; pressed twice quickly, they FOLLOW the
+Spartan */
+static void forge_skirmish_quick_order(
+	void)
+{
+	long now = game_time_get();
+	real_point3d position, point;
+	real_vector3d forward;
+	struct collision_result collision;
+
+	if (now - forge_skirmish.quick_tick < TICKS_PER_SECOND / 2)
+	{
+		forge_skirmish.quick_tick = 0;
+		{
+			short count = forge_skirmish_order_selected(_skirmish_order_follow, NULL);
+
+			forge_skirmish_notice("%d squad%s: follow me", (int)count, count == 1 ? "" : "s");
+		}
+		return;
+	}
+	forge_skirmish.quick_tick = now;
+	if (!forge_camera_get(&position, &forward))
+		return;
+	scale_vector3d(&forward, 300.f, &forward);
+	if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &position,
+		&forward, NONE, &collision))
+	{
+		forge_skirmish_notice("No ground there");
+		return;
+	}
+	point = collision.point;
+	{
+		short count = forge_skirmish_order_selected(_skirmish_order_attack, &point);
+
+		forge_skirmish_notice("%d squad%s: attack there", (int)count, count == 1 ? "" : "s");
+	}
+}
+
 /* ---------- forge.c's */
 
 /* (forge_update, a layout played) the Skirmish game's update before the tick */
@@ -1152,6 +1393,23 @@ static void forge_skirmish_update(
 			forge_skirmish.order_pending = FALSE;
 			forge_skirmish_order_at(forge_skirmish.order_x, forge_skirmish.order_y);
 		}
+		if (forge_skirmish.hud_pending)
+		{
+			forge_skirmish.hud_pending = FALSE;
+			forge_skirmish_hud_click(forge_skirmish.hud_x, forge_skirmish.hud_y);
+		}
+		forge_skirmish.quick_was_down = TRUE;
+	}
+	else
+	{
+		/* (the quick order's key: the keyboard's controls.forge_nudge, or the
+		d-pad's left) */
+		boolean quick_down = (halo_forge_keys() & (1UL << HALO_FORGE_KEY_NUDGE)) != 0 ||
+			pad.down[_gamepad_binary_button_dpad_left];
+
+		if (quick_down && !forge_skirmish.quick_was_down && !game_time_get_paused())
+			forge_skirmish_quick_order();
+		forge_skirmish.quick_was_down = quick_down;
 	}
 	if (!game_time_get_paused())
 		forge_skirmish_enemy_think();
@@ -1567,11 +1825,41 @@ void forge_skirmish_command_pointer(
 	forge_skirmish.wheel = (signed char)PIN(forge_skirmish.wheel + pointer->wheel_steps, -8, 8);
 	if (pointer->left_down && !forge_skirmish.left_was_down)
 	{
-		forge_skirmish.dragging = TRUE;
+		short which;
+
+		forge_skirmish.hud_press = forge_skirmish_hud_at(pointer->x, pointer->y, &which);
+		forge_skirmish.dragging = forge_skirmish.hud_press == _skirmish_hud_none;
 		forge_skirmish.drag_x0 = pointer->x;
 		forge_skirmish.drag_y0 = pointer->y;
 	}
-	if (!pointer->left_down && (forge_skirmish.left_was_down || pointer->left_clicks))
+	if (!pointer->left_down && (forge_skirmish.left_was_down || pointer->left_clicks) && forge_skirmish.hud_press)
+	{
+		forge_skirmish.hud_pending = TRUE;
+		forge_skirmish.hud_x = forge_skirmish.left_was_down ? forge_skirmish.drag_x0 : pointer->click_x;
+		forge_skirmish.hud_y = forge_skirmish.left_was_down ? forge_skirmish.drag_y0 : pointer->click_y;
+		forge_skirmish.hud_press = _skirmish_hud_none;
+		forge_skirmish.dragging = FALSE;
+	}
+	else if (!pointer->left_down && !forge_skirmish.left_was_down && pointer->left_clicks)
+	{
+		short which;
+
+		/* (a click too quick for a press to be seen: the HUD's, or the world's) */
+		if (forge_skirmish_hud_at(pointer->click_x, pointer->click_y, &which) != _skirmish_hud_none)
+		{
+			forge_skirmish.hud_pending = TRUE;
+			forge_skirmish.hud_x = pointer->click_x;
+			forge_skirmish.hud_y = pointer->click_y;
+		}
+		else
+		{
+			forge_skirmish.select_pending = TRUE;
+			forge_skirmish.select_x0 = forge_skirmish.select_x1 = pointer->click_x;
+			forge_skirmish.select_y0 = forge_skirmish.select_y1 = pointer->click_y;
+			forge_skirmish.select_add = FALSE;
+		}
+	}
+	else if (!pointer->left_down && forge_skirmish.left_was_down)
 	{
 		forge_skirmish.select_pending = TRUE;
 		forge_skirmish.select_x0 = forge_skirmish.dragging ? forge_skirmish.drag_x0 : pointer->click_x;
@@ -1629,4 +1917,62 @@ void forge_skirmish_view_get(
 	}
 	if (forge_skirmish.notice[0] && system_milliseconds() < forge_skirmish.notice_until)
 		snprintf(view->notice, sizeof(view->notice), "%s", forge_skirmish.notice);
+	view->right_order = forge_skirmish.right_order;
+	/* (the units: on the screen where they were drawn, on the minimap where
+	they stand) */
+	for (index = 0; index < forge_skirmish.squad_count; index++)
+	{
+		struct skirmish_squad const *squad = &forge_skirmish.squads[index];
+		short member;
+
+		for (member = 0; member < squad->member_count && view->unit_count < FORGE_SKIRMISH_VIEW_UNITS; member++)
+		{
+			long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+			struct forge_skirmish_view_unit *unit;
+			struct object_datum *object;
+			real_point3d origin;
+			short shown;
+
+			if (unit_index == NONE)
+				continue;
+			object = object_get(unit_index);
+			unit = &view->units[view->unit_count++];
+			unit->enemy = squad->side == _skirmish_side_enemy;
+			unit->selected = squad->selected;
+			unit->health = (float)PIN(object->object.body_vitality, 0.f, 1.f);
+			unit->shield = object->object.maximum_shield_vitality > 0.f ? (float)PIN(object->object.shield_vitality, 0.f, 1.f) : -1.f;
+			object_get_origin(unit_index, &origin);
+			forge_skirmish_to_minimap(&origin, &unit->map_x, &unit->map_y);
+			for (shown = 0; shown < forge_skirmish.shown_count; shown++)
+			{
+				if (forge_skirmish.shown[shown].object_index == unit_index)
+				{
+					unit->on_screen = TRUE;
+					unit->x = (float)forge_skirmish.shown[shown].x;
+					unit->y = (float)forge_skirmish.shown[shown].y;
+					break;
+				}
+			}
+		}
+	}
+	for (index = 0; index < NUMBER_OF_SKIRMISH_SIDES; index++)
+		forge_skirmish_to_minimap(&forge_skirmish.bases[index], &view->base_x[index], &view->base_y[index]);
+	forge_skirmish_to_minimap(&forge_skirmish.focus, &view->focus_x, &view->focus_y);
+}
+
+/* (forge_draw) the Spartan's view of a Skirmish game: the squads along the
+left and the quick order's prompt; TRUE when it is drawn */
+static boolean forge_skirmish_draw_first_person(
+	void)
+{
+	struct forge_skirmish_view view;
+
+	if (!forge_skirmish.active || !forge_skirmish.placed || forge_skirmish.commander || game_time_get_paused() ||
+		ui_widgets_take_input())
+	{
+		return FALSE;
+	}
+	forge_skirmish_view_get(&view);
+	forge_menu_skirmish_strip(&view);
+	return TRUE;
 }
