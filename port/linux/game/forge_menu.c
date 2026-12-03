@@ -208,6 +208,7 @@ enum
 	_skirmish_row_enemy,
 	_skirmish_row_squads,
 	_skirmish_row_difficulty,
+	_skirmish_row_reinforcements,
 	_skirmish_row_start,
 	NUMBER_OF_SKIRMISH_ROWS
 };
@@ -333,6 +334,10 @@ static void skirmish_step(short row, short step)
 	case _skirmish_row_difficulty:
 		setup->difficulty = (short)((setup->difficulty + step + NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES) %
 			NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES);
+		break;
+	case _skirmish_row_reinforcements:
+		setup->reinforcements = (short)((setup->reinforcements + step + FORGE_SKIRMISH_REINFORCEMENT_CHOICES) %
+			FORGE_SKIRMISH_REINFORCEMENT_CHOICES);
 		break;
 	}
 }
@@ -1230,7 +1235,7 @@ static void render_lobby(void)
 			{
 				static char const *const labels[NUMBER_OF_SKIRMISH_ROWS] =
 				{
-					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "",
+					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "",
 				};
 				char value[32];
 
@@ -1246,8 +1251,10 @@ static void render_lobby(void)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_faction_name(forge_menu.skirmish.enemy));
 					else if (row == _skirmish_row_squads)
 						snprintf(value, sizeof(value), "%d", (int)forge_menu.skirmish.squads);
-					else
+					else if (row == _skirmish_row_difficulty)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_difficulty_name(forge_menu.skirmish.difficulty));
+					else
+						snprintf(value, sizeof(value), "%s", forge_skirmish_reinforcements_name(forge_menu.skirmish.reinforcements));
 					ui_style_setting(x, y, width, OPTION_HEIGHT, 0.9f, labels[row], NULL, value, on);
 					target_add(x, y, x + width, y + OPTION_HEIGHT, _target_pane, row);
 				}
@@ -1915,6 +1922,7 @@ void forge_menu_open_lobby(
 		forge_menu.skirmish.enemy = FORGE_SKIRMISH_FACTION_COVENANT;
 		forge_menu.skirmish.squads = 3;
 		forge_menu.skirmish.difficulty = FORGE_SKIRMISH_NORMAL;
+		forge_menu.skirmish.reinforcements = 1;
 	}
 	opened(_screen_lobby);
 	platform_log("forge: the lobby opened (%d maps, %d layouts)", forge_menu.map_count, forge_menu.entry_count);
@@ -2180,6 +2188,18 @@ static void skirmish_card(struct forge_skirmish_view_squad const *squad, short n
 	}
 }
 
+/* the game's end: VICTORY or DEFEAT across the middle */
+static void skirmish_result(struct forge_skirmish_view const *view)
+{
+	if (!view->result)
+		return;
+	ui_style_glass(120, 180, 400, 70, 10, ui_style_color(UI_COLOR_PANE), ui_style_color(UI_COLOR_ROW_EDGE));
+	ui_overlay_text_glow(UI_FONT_TITLE, 26.0f, 320, 190, UI_ALIGN_CENTER, view->result == 1 ? 0x6FB8FFFF : 0xFF6A55FF,
+		view->result == 1 ? 0x6FB8FFFF : 0xFF6A55FF, view->result == 1 ? "VICTORY" : "DEFEAT");
+	ui_style_text(UI_TEXT_LABEL, 320, 228, UI_ALIGN_CENTER, view->result == 1 ? "The enemy army is destroyed" :
+		"Your army is destroyed");
+}
+
 /* the minimap: the map's ground turned so the camera looks up it, the
 bases, every unit (the player's blue, green when selected, the enemy's
 red), and the camera's spot */
@@ -2253,7 +2273,17 @@ static void render_command(void)
 	ui_overlay_text(UI_FONT_MENU, 11.0f, 340, 18, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_STATUS), "VS");
 	snprintf(line, sizeof(line), "ENEMY %d", (int)view.alive[1]);
 	ui_overlay_text(UI_FONT_MENU, 11.0f, 364, 18, UI_ALIGN_LEFT, 0xFF6A55FF, line);
-	ui_overlay_text(UI_FONT_MENU, 10.0f, 636, 19, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "COMMANDER VIEW");
+	if (view.tickets[0] || view.tickets[1])
+	{
+		snprintf(line, sizeof(line), "+%d", (int)view.tickets[0]);
+		ui_overlay_text(UI_FONT_MENU, 9.0f, 330, 31, UI_ALIGN_RIGHT, 0x6FB8FFC0, line);
+		snprintf(line, sizeof(line), "+%d", (int)view.tickets[1]);
+		ui_overlay_text(UI_FONT_MENU, 9.0f, 364, 31, UI_ALIGN_LEFT, 0xFF6A55C0, line);
+		snprintf(line, sizeof(line), "REINFORCEMENTS IN %d", (int)view.wave_seconds);
+		ui_overlay_text(UI_FONT_MENU, 9.0f, 636, 31, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), line);
+	}
+	ui_overlay_text(UI_FONT_MENU, 10.0f, 636, 17, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "COMMANDER VIEW");
+	skirmish_result(&view);
 	/* (the player's squads) */
 	for (index = 0; index < view.squad_count; index++)
 	{
@@ -2328,6 +2358,7 @@ void forge_menu_skirmish_strip(
 	}
 	if (view->notice[0])
 		ui_style_text(UI_TEXT_LINE, 320, 330, UI_ALIGN_CENTER, view->notice);
+	skirmish_result(view);
 	prompts[0].button = UI_BUTTON_DPAD_LEFT;
 	prompts[0].key = HALO_FORGE_KEY_NUDGE;
 	prompts[0].word = "SQUADS: ATTACK THERE (TWICE: FOLLOW)";

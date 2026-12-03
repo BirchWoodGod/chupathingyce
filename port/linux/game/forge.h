@@ -760,6 +760,11 @@ struct forge_skirmish_view
 	float focus_x, focus_y;
 	/* what a right click orders (FORGE_SKIRMISH_BUTTON_ATTACK or _MOVE) */
 	short right_order;
+	/* each side's reinforcements left (NONE: none were given), the seconds
+	to the next wave, and the game's end: 0 on, 1 won, 2 lost */
+	short tickets[2];
+	short wave_seconds;
+	short result;
 };
 
 /* (forge.c's forge_draw, the Spartan's view of a Skirmish game) the squads
@@ -791,13 +796,21 @@ struct forge_skirmish_setup
 	short enemy;
 	short squads;
 	short difficulty;
+	/* the characters each side may bring back (FORGE_SKIRMISH_TICKETS_*'s
+	index), in waves at its base */
+	short reinforcements;
 };
+
+/* REINFORCEMENTS' choices: none, or this many a side */
+#define FORGE_SKIRMISH_REINFORCEMENT_CHOICES 4
 
 /* the words of a faction and a difficulty ("MARINES", "NORMAL") */
 char const *forge_skirmish_faction_name(
 	short faction);
 char const *forge_skirmish_difficulty_name(
 	short difficulty);
+char const *forge_skirmish_reinforcements_name(
+	short reinforcements);
 /* a Skirmish game of a multiplayer map asked for; FALSE with why */
 boolean forge_skirmish_start(
 	short map_index,

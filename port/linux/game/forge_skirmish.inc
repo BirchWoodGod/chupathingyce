@@ -138,6 +138,12 @@ static struct
 		"Floodcombat Human Assault Rifle" }, FORGE_AI_TEAM_FLOOD },
 	{ "SENTINELS", { "Sentinel Major", "Sentinel", "Sentinel", "Sentinel" }, FORGE_AI_TEAM_SENTINEL },
 };
+/* REINFORCEMENTS: the characters a side brings back, in a wave every
+SKIRMISH_WAVE_SECONDS at its base, its squads filled up again */
+static short const skirmish_tickets[FORGE_SKIRMISH_REINFORCEMENT_CHOICES] = { 0, 24, 48, 96 };
+static char const *const skirmish_tickets_names[FORGE_SKIRMISH_REINFORCEMENT_CHOICES] = { "NONE", "24 A SIDE", "48 A SIDE",
+	"96 A SIDE" };
+#define SKIRMISH_WAVE_SECONDS 30
 static char const *const skirmish_difficulty_names[NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES] =
 {
 	"EASY", "NORMAL", "HEROIC", "LEGENDARY",
@@ -156,6 +162,10 @@ struct skirmish_squad
 	real_point3d order_point;
 	long order_tick;
 	boolean selected;
+	/* where it was placed, and its faction's roster (reinforcements come
+there, of it) */
+	real_point3d home;
+	short faction;
 	/* the way to its order's point on the squads' map, found as the order
 	was given (from where the squad stood): its waypoints */
 	short route_count;
@@ -194,6 +204,11 @@ static struct
 	struct skirmish_squad squads[SKIRMISH_MAXIMUM_SQUADS];
 	real_point3d bases[NUMBER_OF_SKIRMISH_SIDES];
 	long enemy_think_tick;
+	/* reinforcements left a side, the next wave's tick; the end: 0 on, 1
+	the player's side won, 2 lost */
+	short tickets[NUMBER_OF_SKIRMISH_SIDES];
+	long wave_tick;
+	short result;
 	long place_tried_tick;
 	/* the commander view */
 	boolean commander;
@@ -1146,12 +1161,92 @@ static boolean forge_skirmish_place_armies(
 			squad->order = _skirmish_order_hold;
 			squad->order_point = *spot;
 			squad->order_tick = game_time_get();
+			squad->home = *spot;
+			squad->faction = (short)PIN(side == _skirmish_side_player ? forge_skirmish.setup.ally : forge_skirmish.setup.enemy, 0,
+				NUMBER_OF_FORGE_SKIRMISH_FACTIONS - 1);
 			forge_skirmish.squad_count++;
 			platform_log("skirmish: %s squad %s: %d at %.1f %.1f %.1f", skirmish_side_names[side], squad->name,
 				(int)squad->member_count, spot->x, spot->y, spot->z);
 		}
 	}
 	return forge_skirmish.squad_count > 0;
+}
+
+/* a wave of reinforcements: each squad's dead filled again at its home,
+while its side has reinforcements left; they go where its order says */
+static void forge_skirmish_wave(
+	void)
+{
+	short squad_index, brought[NUMBER_OF_SKIRMISH_SIDES] = { 0, 0 };
+	real facing;
+
+	for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+	{
+		struct skirmish_squad *squad = &forge_skirmish.squads[squad_index];
+		real_point3d const *other = &forge_skirmish.bases[!squad->side];
+		short member, filled = 0;
+
+		facing = arctangent(other->y - squad->home.y, other->x - squad->home.x);
+		for (member = 0; member < squad->member_count && forge_skirmish.tickets[squad->side] > 0; member++)
+		{
+			real_point3d at, ground;
+			long id;
+
+			if (forge_skirmish_member_unit(squad->member_ids[member]) != NONE)
+				continue;
+			forge_skirmish_formation_point(squad, member, &squad->home, &at);
+			if (forge_skirmish_ground(at.x, at.y, squad->home.z - 10.f, &ground) && (real)fabs(ground.z - squad->home.z) < 1.5f)
+				at = ground;
+			else
+				at = squad->home;
+			id = forge_skirmish_place_member(skirmish_factions[squad->faction].roster[member % SKIRMISH_ROSTER_SIZE], &at,
+				facing, squad->side);
+			if (id == NONE)
+				continue;
+			squad->member_ids[member] = id;
+			forge_skirmish.tickets[squad->side]--;
+			brought[squad->side]++;
+			filled++;
+		}
+		/* (the way to its order again, from home: the new members' way) */
+		if (filled && (squad->order == _skirmish_order_move || squad->order == _skirmish_order_attack) &&
+			distance3d(&squad->home, &squad->order_point) > SKIRMISH_LEG)
+		{
+			forge_skirmish_route(squad, &squad->home);
+		}
+	}
+	if (brought[0] || brought[1])
+	{
+		platform_log("skirmish: reinforcements: %d for the player (%d left), %d for the enemy (%d left)", (int)brought[0],
+			(int)forge_skirmish.tickets[0], (int)brought[1], (int)forge_skirmish.tickets[1]);
+		if (brought[0])
+			forge_skirmish_notice("Reinforcements: %d", (int)brought[0]);
+	}
+}
+
+/* the end: a side with nobody alive and no reinforcements left has lost */
+static void forge_skirmish_result_update(
+	void)
+{
+	short alive[NUMBER_OF_SKIRMISH_SIDES] = { 0, 0 };
+	short squad_index;
+
+	if (forge_skirmish.result)
+		return;
+	for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+		alive[forge_skirmish.squads[squad_index].side] += forge_skirmish_squad_alive(&forge_skirmish.squads[squad_index]);
+	if (!alive[_skirmish_side_enemy] && !forge_skirmish.tickets[_skirmish_side_enemy])
+		forge_skirmish.result = 1;
+	else if (!alive[_skirmish_side_player] && !forge_skirmish.tickets[_skirmish_side_player])
+		forge_skirmish.result = 2;
+	if (forge_skirmish.result)
+	{
+		platform_log("skirmish: the game is over: %s after %ld s (%d of the player's alive, %d of the enemy's)",
+			forge_skirmish.result == 1 ? "won" : "lost", (game_time_get() - forge_skirmish.start_tick) / TICKS_PER_SECOND,
+			(int)alive[0], (int)alive[1]);
+		forge_skirmish_notice("%s", forge_skirmish.result == 1 ? "Victory: the enemy army is destroyed" :
+			"Defeat: your army is destroyed");
+	}
 }
 
 /* the enemy commander: every few seconds, a squad of its holding sent to
@@ -1860,6 +1955,10 @@ static void forge_skirmish_update(
 			return;
 		forge_skirmish.placed = TRUE;
 		forge_skirmish.start_tick = now;
+		forge_skirmish.result = 0;
+		forge_skirmish.wave_tick = now + SKIRMISH_WAVE_SECONDS * TICKS_PER_SECOND;
+		forge_skirmish.tickets[0] = forge_skirmish.tickets[1] =
+			skirmish_tickets[PIN(forge_skirmish.setup.reinforcements, 0, FORGE_SKIRMISH_REINFORCEMENT_CHOICES - 1)];
 		forge_skirmish_grid_build();
 		forge_skirmish.enemy_think_tick = 0;
 		if (!forge_skirmish_place_armies())
@@ -1941,8 +2040,16 @@ static void forge_skirmish_update(
 			forge_skirmish_quick_order();
 		forge_skirmish.quick_was_down = quick_down;
 	}
-	if (!game_time_get_paused())
+	if (!game_time_get_paused() && !forge_skirmish.result)
+	{
 		forge_skirmish_enemy_think();
+		if (now >= forge_skirmish.wave_tick)
+		{
+			forge_skirmish.wave_tick = now + SKIRMISH_WAVE_SECONDS * TICKS_PER_SECOND;
+			forge_skirmish_wave();
+		}
+		forge_skirmish_result_update();
+	}
 	/* (the tests' commands, each in its time) */
 	while (forge_skirmish.after_next < forge_skirmish.after_count &&
 		now - forge_skirmish.start_tick >= forge_skirmish.after[forge_skirmish.after_next].tick)
@@ -2141,6 +2248,7 @@ static boolean forge_skirmish_command(
 		setup.difficulty = FORGE_SKIRMISH_NORMAL;
 		setup.ally = FORGE_SKIRMISH_FACTION_MARINES;
 		setup.enemy = FORGE_SKIRMISH_FACTION_COVENANT;
+		setup.reinforcements = 1;
 		if (forge_word(&at, word2, sizeof(word2)))
 			setup.squads = (short)atoi(word2);
 		if (forge_word(&at, word2, sizeof(word2)))
@@ -2159,6 +2267,13 @@ static boolean forge_skirmish_command(
 		{
 			for (setup.enemy = 0; setup.enemy < NUMBER_OF_FORGE_SKIRMISH_FACTIONS &&
 				_stricmp(word2, skirmish_factions[setup.enemy].name); setup.enemy++)
+				;
+		}
+		/* (reinforcements: 0, 24, 48 or 96 a side) */
+		if (forge_word(&at, word2, sizeof(word2)))
+		{
+			for (setup.reinforcements = FORGE_SKIRMISH_REINFORCEMENT_CHOICES - 1;
+				setup.reinforcements > 0 && atoi(word2) < skirmish_tickets[setup.reinforcements]; setup.reinforcements--)
 				;
 		}
 		if (!forge_skirmish_start(map_index, &setup, why, sizeof(why)))
@@ -2348,6 +2463,12 @@ char const *forge_skirmish_difficulty_name(
 	return difficulty >= 0 && difficulty < NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES ? skirmish_difficulty_names[difficulty] : "";
 }
 
+char const *forge_skirmish_reinforcements_name(
+	short reinforcements)
+{
+	return reinforcements >= 0 && reinforcements < FORGE_SKIRMISH_REINFORCEMENT_CHOICES ? skirmish_tickets_names[reinforcements] : "";
+}
+
 boolean forge_skirmish_start(
 	short map_index,
 	struct forge_skirmish_setup const *setup,
@@ -2362,7 +2483,8 @@ boolean forge_skirmish_start(
 		snprintf(why, (size_t)why_size, "%s", "Skirmish is played on the multiplayer maps.");
 		return FALSE;
 	}
-	if (setup->ally < 0 || setup->ally >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->enemy < 0 ||
+	if (setup->reinforcements < 0 || setup->reinforcements >= FORGE_SKIRMISH_REINFORCEMENT_CHOICES ||
+		setup->ally < 0 || setup->ally >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->enemy < 0 ||
 		setup->enemy >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->difficulty < 0 ||
 		setup->difficulty >= NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES)
 	{
@@ -2520,6 +2642,11 @@ void forge_skirmish_view_get(
 	if (forge_skirmish.notice[0] && system_milliseconds() < forge_skirmish.notice_until)
 		snprintf(view->notice, sizeof(view->notice), "%s", forge_skirmish.notice);
 	view->right_order = forge_skirmish.right_order;
+	view->tickets[0] = forge_skirmish.tickets[0];
+	view->tickets[1] = forge_skirmish.tickets[1];
+	view->wave_seconds = forge_skirmish.result ? 0 :
+		(short)MAX(0, (forge_skirmish.wave_tick - game_time_get()) / TICKS_PER_SECOND);
+	view->result = forge_skirmish.result;
 	/* (the units: on the screen where they were drawn, on the minimap where
 	they stand) */
 	for (index = 0; index < forge_skirmish.squad_count; index++)
