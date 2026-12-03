@@ -1362,7 +1362,9 @@ static void forge_network_client_update(
 		char map_short[FORGE_FILE_MAP_NAME_SIZE];
 		char const *scenario_name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
 
-		if (!scenario_name || !forge_map_short_name(scenario_name, map_short, sizeof(map_short)) ||
+		/* (a Forge map's game only: never the menus' map while the host's loads) */
+		if (!scenario_name || forge_map_of_level(scenario_name) == NONE ||
+			!forge_map_short_name(scenario_name, map_short, sizeof(map_short)) ||
 			forge_network.ready_size < FORGE_NETWORK_BLOB_HEADER + FORGE_FILE_HEADER_SIZE)
 		{
 			return;
@@ -1436,8 +1438,16 @@ static void forge_network_host_steps(
 			}
 			return;
 		}
-		/* (the game listed as "Forge": a party member's PARTY says JOIN FORGE) */
+		/* (the game listed as "Forge": a party member's PARTY says JOIN FORGE;
+		hosted on the internet too when internet play is on, as the menus'
+		ONLINE GAMES host does, so a party can follow its leader) */
 		network_game_server_port_set_settings(L"Forge", 0);
+		{
+			extern void p2p_set_hosting_allowed(int allowed);
+			extern int config_boolean(char const *name);
+
+			p2p_set_hosting_allowed(config_boolean("network.online") ? 1 : 0);
+		}
 		main_set_multiplayer_map_name(forge_network.host_map);
 		player_ui_fast_setup_network_server();
 		if (!global_network_game_server_get())
