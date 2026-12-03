@@ -144,9 +144,7 @@ layout file's lines (see forge_skirmish_layout_load) */
 	side's home. The blockers close the doors of the north beach's \
 	Forerunner building, the hill's, the caves by the shore and the pier \
 	south of the landing (found with "forge skirmish layout grid": the \
-	floors under a roof beside the open ground), and the last one the \
-	rock west of the enemy's base, which the engine's path search doesn't \
-	climb (the squads go round it on the beach) */ \
+	floors under a roof beside the open ground) */ \
 	{ "b30", \
 		"bounds -100 -110 130 100 0.0 0.9\n" \
 		"base player -62.0 22.0 1.0 -20.0\n" \
@@ -168,8 +166,7 @@ layout file's lines (see forge_skirmish_layout_load) */
 		"blocker 27.0 17.5 16.5 0.0 6.50 3.00 6.00\n" \
 		"blocker 25.5 8.5 18.5 0.0 3.50 3.00 6.00\n" \
 		"blocker -17.5 16.0 13.0 0.0 3.00 3.00 6.00\n" \
-		"blocker -21.0 21.0 12.0 0.0 3.00 3.00 6.00\n" \
-		"blocker 52.0 48.0 2.0 0.0 4.00 4.00 6.00\n" },
+		"blocker -21.0 21.0 12.0 0.0 3.00 3.00 6.00\n" },
 /* a side's near point: this share of the shortest way from its home */
 #define SKIRMISH_POINT_FORWARD 0.3f
 /* a point's ring drawn in this many pieces, each end on the ground */
@@ -1116,8 +1113,14 @@ static real_point3d const *forge_skirmish_route_next(
 	}
 	if (nearest == NONE)
 		return NULL;
-	if (nearest + 1 < squad->route_count)
+	/* (the one after it, unless that is out of a leg's reach: the nearest
+	first, as a member starting off the way does - b30's enemy home, whose
+	straight leg toward the next ran onto a rock) */
+	if (nearest + 1 < squad->route_count &&
+		forge_ai_distance2d(from, &squad->route[nearest + 1]) <= SKIRMISH_LEG * 1.5f)
+	{
 		nearest++;
+	}
 	return &squad->route[nearest];
 }
 
