@@ -704,7 +704,7 @@ int forge_store_text_write(
 /* ---- the map pictures */
 
 /* the largest picture file read */
-#define FORGE_STORE_TOPDOWN_MAXIMUM_SIZE (8 * 1024 * 1024)
+#define FORGE_STORE_TOPDOWN_MAXIMUM_SIZE (48 * 1024 * 1024)
 
 /* <cache>/topdown/<map><extension>, the folders made when make is set */
 static int forge_store_topdown_path(
@@ -821,7 +821,7 @@ unsigned char *forge_store_topdown_read(
 	count = forge_store_read(path, bytes, FORGE_STORE_TOPDOWN_MAXIMUM_SIZE);
 	rgba = count > 0 ? stbi_load_from_memory(bytes, count, width, height, &channels, 4) : NULL;
 	free(bytes);
-	if (rgba && (*width <= 0 || *height <= 0 || *width > 4096 || *height > 4096))
+	if (rgba && (*width <= 0 || *height <= 0 || *width > 8192 || *height > 8192))
 	{
 		stbi_image_free(rgba);
 		rgba = NULL;

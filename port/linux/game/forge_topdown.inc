@@ -49,36 +49,67 @@ void capture_pixels_free(unsigned char *rgba);
 
 /* ---------- constants */
 
-#define TOPDOWN_VERSION 1
-/* the saved picture's side, in pixels */
+#define TOPDOWN_VERSION 2
+/* the saved picture's side, in pixels (forge skirmish topdown ... <pixels>
+for more: drawn in tiles) */
 #define TOPDOWN_PIXELS 1024
+#define TOPDOWN_MOST_PIXELS 4096
+/* a tile's most pixels a side (a frame's height has about this many) */
+#define TOPDOWN_TILE_PIXELS 1024
 /* the camera's height over the ground */
 #define TOPDOWN_HEIGHT 600.f
+/* (a huge map's - b30's island and sea - higher: this many half sides) */
+#define TOPDOWN_HEIGHT_HALVES 2.2f
+/* frames a frame is waited for before the picture is given up */
+#define TOPDOWN_MOST_SETTLE_FRAMES 120
 /* the picture's square round the minimap's: the minimap turns, so its
 corners reach this much further */
 #define TOPDOWN_MARGIN 1.42f
 /* frames the camera is left to settle (the level's detail, the fog gone) */
 #define TOPDOWN_SETTLE_FRAMES 5
+/* frames the camera is left after the near plane moved (the background) */
+#define TOPDOWN_BACKGROUND_FRAMES 3
+/* frames a campaign map's next bsp is given to load */
+#define TOPDOWN_BSP_FRAMES 30
 /* the read back given this long */
 #define TOPDOWN_WAIT_MILLISECONDS 4000
-/* a picture's tries (the field of view set again if the first missed) */
-#define TOPDOWN_MOST_TRIES 3
+/* a tile's tries (the field of view and the camera set again) */
+#define TOPDOWN_MOST_TRIES 5
 /* a game's own picture made this long after its start (the map's
 detail in) */
 #define TOPDOWN_AUTOMATIC_DELAY_TICKS (TICKS_PER_SECOND / 2)
 /* the turned picture (the minimap's and the overlay's), pixels a side */
 #define TOPDOWN_TURNED_PIXELS 512
-
-/* frames the camera stands on the ground first (the level's part it is in
-is the one whose visibility is drawn from above) */
+/* frames the camera stands inside the level first (the cluster it is in
+then sees every other while the picture is made) */
 #define TOPDOWN_ANCHOR_FRAMES 3
+/* (the cutaway) the columns looked down, a side; the floors' most; a
+floor's cut this far over it; layers this far apart are two floors; a map
+is roofed when this share of its columns have a floor under another */
+#define TOPDOWN_COLUMNS 96
+#define TOPDOWN_MOST_FLOORS 4
+#define TOPDOWN_CUT 1.0f
+#define TOPDOWN_LAYER_GAP 0.8f
+#define TOPDOWN_ROOFED_SHARE 0.4f
+/* a roof is this near over a floor (a sky's ceiling is far higher; a big
+hall's, Damnation's or Hang 'Em High's, as high as this) */
+#define TOPDOWN_ROOF_REACH 25.f
+/* the most skies whose indoor fog is left out */
+#define TOPDOWN_MOST_SKIES 16
+/* everything not of the map: one dark colour, on every map */
+#define TOPDOWN_BACKGROUND_RED 14
+#define TOPDOWN_BACKGROUND_GREEN 16
+#define TOPDOWN_BACKGROUND_BLUE 20
 
 enum
 {
 	_topdown_idle = 0,
+	_topdown_bsp_wait,
 	_topdown_anchor,
 	_topdown_settle,
 	_topdown_wait,
+	_topdown_background_settle,
+	_topdown_background_wait,
 };
 
 /* ---------- globals */
@@ -90,44 +121,88 @@ static struct
 	short tries;
 	unsigned long asked_at;
 	char map[FORGE_FILE_MAP_NAME_SIZE];
-	/* what the frame is to show: the square's middle and half side, the
-	ground's height */
+	/* the files' name: the map's, and _bsp<N> on a map of several bsps */
+	char stem[FORGE_FILE_MAP_NAME_SIZE];
+	/* what the picture shows: the square's middle and half side (the
+	minimap's), the ground's height */
 	real_point2d center;
 	real half;
 	real ground;
 	real field_of_view;
-	/* the camera's offset from the middle (the square put at the frame's
-	right, clear of the multiplayer HUD's messages at its left), and the
-	ground spot it stands on first */
+	/* the tile drawn now (of tiles a side), its square, and the camera's
+	offset from its middle (the square put at the frame's right, clear of
+	the multiplayer HUD's messages at its left) */
+	short tiles;
+	short tile;
+	short side_pixels;
+	real_point2d tile_center;
+	real tile_half;
 	real_point2d offset;
+	/* the cutaway: the floors (lowest first), the one drawn now, the one
+	the plain picture is; roofed: drawn cut over a floor */
+	boolean roofed;
+	short floor_count;
+	real floors[TOPDOWN_MOST_FLOORS];
+	short floor;
+	short main_floor;
+	/* the spot inside the level the camera stands on first, and that
+	spot's cluster's visibility set (all set while the picture is made, put
+	back after) */
 	real_point3d anchor;
+	unsigned long *pvs;
+	unsigned long pvs_saved[MAXIMUM_CLUSTERS_PER_STRUCTURE / LONG_BITS];
+	long pvs_bytes;
 	boolean pvs_was;
+	real near_was, far_was;
+	/* the scenario's first sky's indoor fog (indoors, where no sky is seen):
+	none while the picture is made, put back after */
+	short indoor_count;
+	struct sky *indoor_skies[TOPDOWN_MOST_SKIES];
+	struct sky_atmospheric_fog indoor_fog_was[TOPDOWN_MOST_SKIES];
+	/* the anchor's cluster's fog plane (none while drawing) */
+	struct structure_cluster *fog_cluster;
+	short fog_reference_was;
 	/* where the camera was (put back after) */
 	boolean flying;
 	real_point3d camera_position;
 	real_vector3d camera_forward;
 	/* where the ground's points fell on the frame read (0 to 1 of it): the
-	middle, and a step east and a step north */
+	tile's middle, and a step east and a step north */
 	real_point2d at_center, at_east, at_north;
 	real step;
+	/* the frame of the map, kept while its background is drawn; the
+	picture made, tile by tile */
+	unsigned char *frame;
+	long frame_width, frame_height;
+	unsigned char *out;
+	/* a campaign map's bsps, each in turn: the next, how many */
+	boolean every_bsp;
+	short bsp_next;
+	short bsp_count;
 	/* the last frame's camera (forge_render_world's, as it draws) */
 	boolean seen;
+	long seen_cluster;
+	short seen_rendered;
+	short seen_surfaces;
 	struct render_camera seen_camera;
 	struct render_frustum seen_frustum;
-	/* (forge skirmish topdown all) every multiplayer map's in turn: the
-	next map's index */
+	/* (forge skirmish topdown all) every map's in turn: the next map's
+	index, how many pictures made, their side */
 	boolean all;
 	short all_next;
 	short all_made;
+	short all_pixels;
 	/* this game's own picture tried (made once a game, when it had none) */
 	boolean automatic_done;
-	/* the picture shown (the minimap's, the overlay's): its map's, read
-	once; and the turned one made from it */
-	char shown_map[FORGE_FILE_MAP_NAME_SIZE];
+	/* the picture shown (the minimap's, the overlay's): its file's name,
+	read once; and the turned one made from it */
+	char shown_map[FORGE_FILE_MAP_NAME_SIZE + 8];
 	boolean shown_read;
 	unsigned char *pixels;
 	int width, height;
 	real x0, y0, side;
+	short shown_floor_count;
+	real shown_floors[TOPDOWN_MOST_FLOORS];
 	unsigned char turned[TOPDOWN_TURNED_PIXELS * TOPDOWN_TURNED_PIXELS * 4];
 	boolean turned_valid;
 	real turned_yaw, turned_cx, turned_cy, turned_half;
@@ -154,6 +229,9 @@ static void forge_topdown_render_seen(
 {
 	forge_topdown.seen_camera = render.camera;
 	forge_topdown.seen_frustum = render.frustum;
+	forge_topdown.seen_cluster = render.cluster_index;
+	forge_topdown.seen_rendered = render.rendered_cluster_count;
+	forge_topdown.seen_surfaces = render.environment_surface_count;
 	forge_topdown.seen = TRUE;
 }
 
@@ -163,6 +241,22 @@ static boolean forge_topdown_waited(
 	void)
 {
 	return !forge_topdown_busy() && forge_topdown.automatic_done;
+}
+
+/* the files' name of a map's bsp: the map's, with _bsp<N> when it has
+several */
+static void forge_topdown_stem(
+	char const *map,
+	short bsp_index,
+	char *stem,
+	int size)
+{
+	struct scenario *scenario = global_scenario_get();
+
+	if (scenario && scenario->structure_bsp_references.count > 1 && bsp_index >= 0)
+		snprintf(stem, (size_t)size, "%s_bsp%d", map, (int)bsp_index);
+	else
+		snprintf(stem, (size_t)size, "%s", map);
 }
 
 /* the map's ground's square (the minimap's), its ground's height; FALSE for
@@ -193,13 +287,233 @@ static boolean forge_topdown_frame(
 	return *half > 1.f;
 }
 
-/* the camera over the middle, looking straight down, north up */
+/* the level's floors, looked down at in columns over the square: every
+surface facing up a biped walks on, one under another. Roofed when enough
+columns' top floors have structure a little over them: the floors then
+gathered by height (the plain picture's the top one's cut); the anchor a spot just over a floor near the middle */
+static void forge_topdown_floors(
+	void)
+{
+	static float layers[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS][6];
+	static unsigned char layer_counts[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS];
+	struct structure_bsp *bsp = global_structure_bsp_get();
+	real half = forge_topdown.half * TOPDOWN_MARGIN;
+	long column, with_hits = 0, layered = 0;
+	real best_anchor = REAL_MAX, main_anchor_z;
+	/* (the floors' heights: a histogram of quarter units) */
+	static long bins[2048];
+	real bins_z0;
+	long total = 0;
+	short index;
+
+	forge_topdown.roofed = FALSE;
+	forge_topdown.floor_count = 1;
+	forge_topdown.floors[0] = forge_topdown.ground;
+	forge_topdown.main_floor = 0;
+	forge_topdown.anchor.x = forge_topdown.center.x;
+	forge_topdown.anchor.y = forge_topdown.center.y;
+	forge_topdown.anchor.z = forge_topdown.ground + 0.5f;
+	if (!bsp)
+		return;
+	bins_z0 = bsp->world_bounds.z0;
+	csmemset(bins, 0, sizeof(bins));
+	for (column = 0; column < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS; column++)
+	{
+		real_point3d from;
+		real_vector3d down;
+		struct collision_result collision;
+		short count = 0;
+
+		from.x = forge_topdown.center.x - half + 2.f * half * ((real)(column % TOPDOWN_COLUMNS) + 0.5f) / (real)TOPDOWN_COLUMNS;
+		from.y = forge_topdown.center.y - half + 2.f * half * ((real)(column / TOPDOWN_COLUMNS) + 0.5f) / (real)TOPDOWN_COLUMNS;
+		from.z = bsp->world_bounds.z1 - 0.01f;
+		while (count < 6 && from.z > bsp->world_bounds.z0)
+		{
+			down.i = down.j = 0.f;
+			down.k = bsp->world_bounds.z0 - from.z;
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&from, &down, NONE, &collision))
+			{
+				break;
+			}
+			if (collision.plane.n.k > 0.7f && (!count || layers[column][count - 1] - collision.point.z > TOPDOWN_LAYER_GAP))
+				layers[column][count++] = (float)collision.point.z;
+			from.z = collision.point.z - 0.02f;
+		}
+		layer_counts[column] = (unsigned char)count;
+		with_hits += count > 0;
+		/* (a roof: the structure a little over the top floor; the level's
+		outside is solid to collision, so a roof is found from under it) */
+		if (count)
+		{
+			real_point3d floor_point;
+			real_vector3d up;
+
+			floor_point.x = from.x;
+			floor_point.y = from.y;
+			floor_point.z = layers[column][0] + 0.3f;
+			up.i = up.j = 0.f;
+			up.k = TOPDOWN_ROOF_REACH;
+			layered += collision_test_vector(FLAG(_collision_test_structure_bit), &floor_point, &up, NONE, &collision);
+		}
+	}
+	if (!with_hits)
+		return;
+	forge_topdown.roofed = (real)layered >= TOPDOWN_ROOFED_SHARE * (real)with_hits;
+	if (!forge_topdown.roofed)
+	{
+		platform_log("topdown: %s: open (%ld of %ld columns under a roof): drawn whole", forge_topdown.stem, layered, with_hits);
+		return;
+	}
+	for (column = 0; column < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS; column++)
+	{
+		short layer;
+
+		for (layer = 0; layer < layer_counts[column]; layer++)
+		{
+			long bin = (long)((layers[column][layer] - bins_z0) * 4.f);
+
+			if (bin >= 0 && bin < (long)NUMBEROF(bins))
+			{
+				bins[bin]++;
+				total++;
+			}
+		}
+	}
+	/* (the floors: the fullest heights, each with what is near it taken
+	out, while they hold enough) */
+	forge_topdown.floor_count = 0;
+	while (forge_topdown.floor_count < TOPDOWN_MOST_FLOORS)
+	{
+		long best = 0, bin, weight = 0;
+		double sum = 0.0;
+
+		for (bin = 1; bin < (long)NUMBEROF(bins); bin++)
+		{
+			if (bins[bin] > bins[best])
+				best = bin;
+		}
+		for (bin = MAX(0, best - 2); bin <= MIN((long)NUMBEROF(bins) - 1, best + 2); bin++)
+		{
+			weight += bins[bin];
+			sum += (double)bins[bin] * ((double)bin + 0.5);
+		}
+		if (!total || (real)weight < 0.08f * (real)total)
+			break;
+		forge_topdown.floors[forge_topdown.floor_count++] = bins_z0 + (real)(sum / (double)weight) / 4.f;
+		for (bin = MAX(0, best - 6); bin <= MIN((long)NUMBEROF(bins) - 1, best + 6); bin++)
+			bins[bin] = 0;
+	}
+	if (!forge_topdown.floor_count)
+	{
+		forge_topdown.floor_count = 1;
+		forge_topdown.floors[0] = forge_topdown.ground;
+	}
+	/* (lowest first; the plain picture the fullest, the first found) */
+	{
+		real main_z = forge_topdown.floors[0];
+		short a, b;
+
+		for (a = 0; a < forge_topdown.floor_count; a++)
+		{
+			for (b = (short)(a + 1); b < forge_topdown.floor_count; b++)
+			{
+				if (forge_topdown.floors[b] < forge_topdown.floors[a])
+				{
+					real swap = forge_topdown.floors[a];
+
+					forge_topdown.floors[a] = forge_topdown.floors[b];
+					forge_topdown.floors[b] = swap;
+				}
+			}
+		}
+		/* (the plain picture: cut over the top floor, every floor's plan
+		seen from above; the anchor on the fullest) */
+		for (index = 0; index < forge_topdown.floor_count; index++)
+		{
+			if (forge_topdown.floors[index] == main_z)
+				forge_topdown.anchor.z = main_z;
+		}
+		forge_topdown.main_floor = (short)(forge_topdown.floor_count - 1);
+	}
+	/* (the anchor: on the fullest floor, nearest the middle) */
+	main_anchor_z = forge_topdown.anchor.z;
+	for (column = 0; column < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS; column++)
+	{
+		short layer;
+
+		for (layer = 0; layer < layer_counts[column]; layer++)
+		{
+			real x = forge_topdown.center.x - half + 2.f * half * ((real)(column % TOPDOWN_COLUMNS) + 0.5f) / (real)TOPDOWN_COLUMNS;
+			real y = forge_topdown.center.y - half + 2.f * half * ((real)(column / TOPDOWN_COLUMNS) + 0.5f) / (real)TOPDOWN_COLUMNS;
+			real distance = (x - forge_topdown.center.x) * (x - forge_topdown.center.x) +
+				(y - forge_topdown.center.y) * (y - forge_topdown.center.y);
+
+			if ((real)fabs(layers[column][layer] - main_anchor_z) < 0.5f && distance < best_anchor)
+			{
+				best_anchor = distance;
+				forge_topdown.anchor.x = x;
+				forge_topdown.anchor.y = y;
+				forge_topdown.anchor.z = layers[column][layer] + 0.5f;
+			}
+		}
+	}
+	platform_log("topdown: %s: roofed (%ld of %ld columns under a roof): %d floors, the plain picture's at %.2f",
+		forge_topdown.stem, layered, with_hits, (int)forge_topdown.floor_count, forge_topdown.floors[forge_topdown.main_floor]);
+}
+
+/* the camera's height over the ground: higher for a huge map, so that the
+field of view stays narrow */
+static real forge_topdown_height(
+	void)
+{
+	return MAX(TOPDOWN_HEIGHT, forge_topdown.half * TOPDOWN_MARGIN * TOPDOWN_HEIGHT_HALVES);
+}
+
+/* the camera's place over the tile drawn now */
+static void forge_topdown_camera_position(
+	real_point3d *position)
+{
+	position->x = forge_topdown.tile_center.x + forge_topdown.offset.x;
+	position->y = forge_topdown.tile_center.y + forge_topdown.offset.y;
+	position->z = forge_topdown.ground + forge_topdown_height();
+}
+
+/* the near and far planes: a roofed map's cut just over the floor drawn
+(all over it left out); the background's past everything */
+static void forge_topdown_planes_set(
+	void)
+{
+	struct structure_bsp *bsp = global_structure_bsp_get();
+	real camera_z = forge_topdown.ground + forge_topdown_height();
+
+	rasterizer_globals.near_clip_distance = forge_topdown.near_was;
+	/* (the anchor's view as ever; from above, far enough for the ground) */
+	rasterizer_globals.far_clip_distance = forge_topdown.state == _topdown_anchor ? forge_topdown.far_was :
+		MAX(forge_topdown.far_was, forge_topdown_height() * 2.f);
+	if (forge_topdown.state == _topdown_background_settle || forge_topdown.state == _topdown_background_wait)
+	{
+		real below = bsp ? camera_z - bsp->world_bounds.z0 + 50.f : forge_topdown_height() * 3.f;
+
+		rasterizer_globals.near_clip_distance = below;
+		rasterizer_globals.far_clip_distance = MAX(forge_topdown.far_was, below * 2.f);
+	}
+	else if (forge_topdown.roofed && forge_topdown.state != _topdown_anchor)
+	{
+		rasterizer_globals.near_clip_distance = camera_z - (forge_topdown.floors[forge_topdown.floor] + TOPDOWN_CUT);
+		rasterizer_globals.far_clip_distance = MAX(forge_topdown.far_was, forge_topdown_height() * 3.f);
+	}
+}
+
+/* the camera over the tile, looking straight down, north up (first
+standing at the anchor) */
 static void forge_topdown_camera_set(
 	void)
 {
 	real_point3d position;
 	real_vector3d forward, up;
 
+	forge_topdown_planes_set();
 	if (forge_topdown.state == _topdown_anchor)
 	{
 		position = forge_topdown.anchor;
@@ -212,9 +526,7 @@ static void forge_topdown_camera_set(
 		scripted_camera_set_camera_point_absolute(&position, &forward, &up, 1.2f, 0);
 		return;
 	}
-	position.x = forge_topdown.center.x + forge_topdown.offset.x;
-	position.y = forge_topdown.center.y + forge_topdown.offset.y;
-	position.z = forge_topdown.ground + TOPDOWN_HEIGHT;
+	forge_topdown_camera_position(&position);
 	forward.i = 0.f;
 	forward.j = 0.f;
 	forward.k = -1.f;
@@ -224,43 +536,6 @@ static void forge_topdown_camera_set(
 	scripted_camera_set_camera_point_absolute(&position, &forward, &up, forge_topdown.field_of_view, 0);
 }
 
-/* the open ground's cell nearest the middle, a little over it */
-static void forge_topdown_anchor_find(
-	void)
-{
-	long cell, best = NONE;
-	real best_distance = REAL_MAX;
-
-	forge_topdown.anchor.x = forge_topdown.center.x;
-	forge_topdown.anchor.y = forge_topdown.center.y;
-	forge_topdown.anchor.z = forge_topdown.ground + 2.f;
-	for (cell = 0; forge_skirmish_grid.built && cell < SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE; cell++)
-	{
-		long x = cell % SKIRMISH_GRID_SIDE, y = cell / SKIRMISH_GRID_SIDE;
-		real dx, dy;
-
-		if (x >= forge_skirmish_grid.width || y >= forge_skirmish_grid.height ||
-			forge_skirmish_grid.heights[cell] == SKIRMISH_GRID_NONE ||
-			forge_skirmish_grid.piece_sizes[forge_skirmish_grid.piece[cell]] < SKIRMISH_GRID_SMALL_PIECE)
-		{
-			continue;
-		}
-		dx = forge_skirmish_grid.x0 + ((real)x + 0.5f) * forge_skirmish_grid.cell - forge_topdown.center.x;
-		dy = forge_skirmish_grid.y0 + ((real)y + 0.5f) * forge_skirmish_grid.cell - forge_topdown.center.y;
-		if (dx * dx + dy * dy < best_distance)
-		{
-			best_distance = dx * dx + dy * dy;
-			best = cell;
-		}
-	}
-	if (best != NONE)
-	{
-		forge_topdown.anchor.x = forge_skirmish_grid.x0 + ((real)(best % SKIRMISH_GRID_SIDE) + 0.5f) * forge_skirmish_grid.cell;
-		forge_topdown.anchor.y = forge_skirmish_grid.y0 + ((real)(best / SKIRMISH_GRID_SIDE) + 0.5f) * forge_skirmish_grid.cell;
-		forge_topdown.anchor.z = forge_skirmish_grid.heights[best] + 1.5f;
-	}
-}
-
 /* the fog drawn as it is now, at once */
 static void forge_topdown_fog_restart(
 	void)
@@ -268,8 +543,8 @@ static void forge_topdown_fog_restart(
 	forge_environment_fog_restart();
 }
 
-/* a ground point's place on the last frame drawn (0 to 1 across and down
-its view); FALSE when off it */
+/* a point's place on the last frame drawn (0 to 1 across and down its
+view), at the height the picture is set straight at; FALSE when off it */
 static boolean forge_topdown_on_frame(
 	real x,
 	real y,
@@ -283,7 +558,7 @@ static boolean forge_topdown_on_frame(
 
 	point.x = x;
 	point.y = y;
-	point.z = forge_topdown.ground;
+	point.z = forge_topdown.roofed ? forge_topdown.floors[forge_topdown.floor] : forge_topdown.ground;
 	if (width <= 0.f || height <= 0.f || !render_camera_world_to_screen(camera, &forge_topdown.seen_frustum, &point, &screen))
 		return FALSE;
 	at->x = (screen.x - (real)camera->viewport_bounds.x0) / width;
@@ -298,10 +573,77 @@ static real forge_topdown_square_half(
 	return forge_topdown.half * TOPDOWN_MARGIN;
 }
 
-/* the camera put back where it was, the fog and the HUD as they were */
+/* the anchor's cluster's visibility set put back */
+static void forge_topdown_pvs_restore(
+	void)
+{
+	if (forge_topdown.fog_cluster)
+		forge_topdown.fog_cluster->fog_reference = forge_topdown.fog_reference_was;
+	forge_topdown.fog_cluster = NULL;
+	if (forge_topdown.pvs)
+		csmemcpy(forge_topdown.pvs, forge_topdown.pvs_saved, (size_t)forge_topdown.pvs_bytes);
+	forge_topdown.pvs = NULL;
+}
+
+/* the scenario's skies' indoor fog (drawn where no sky is seen) left out
+while the picture is made (the outdoor fog is forge_outdoor_fog's), or put
+back */
+static void forge_topdown_indoor_fog(
+	boolean off)
+{
+	struct scenario *scenario = global_scenario_get();
+	short index;
+
+	if (off && !forge_topdown.indoor_count && scenario)
+	{
+		for (index = 0; index < (short)scenario->sky_references.count && index < TOPDOWN_MOST_SKIES; index++)
+		{
+			struct tag_reference const *reference = TAG_BLOCK_GET_ELEMENT(&scenario->sky_references, index, struct tag_reference);
+			struct sky *sky = reference->index != NONE ? sky_definition_get(reference->index) : NULL;
+
+			forge_topdown.indoor_skies[index] = sky;
+			if (sky)
+			{
+				/* (pushed far past the camera rather than none: a fog of no
+				density makes the game draw nothing, "something is wrong with
+				the fog") */
+				forge_topdown.indoor_fog_was[index] = sky->indoor_fog;
+				sky->indoor_fog.maximum_density = MIN(sky->indoor_fog.maximum_density, 0.99f);
+				sky->indoor_fog.start_distance = 20000.f;
+				sky->indoor_fog.opaque_distance = 40000.f;
+			}
+			forge_topdown.indoor_count = (short)(index + 1);
+		}
+	}
+	else if (!off)
+	{
+		for (index = 0; index < forge_topdown.indoor_count; index++)
+		{
+			if (forge_topdown.indoor_skies[index])
+			{
+				forge_topdown.indoor_skies[index]->indoor_fog = forge_topdown.indoor_fog_was[index];
+			}
+		}
+		forge_topdown.indoor_count = 0;
+	}
+	forge_topdown_fog_restart();
+}
+
+/* the camera put back where it was, the fog, the planes and the HUD as
+they were */
 static void forge_topdown_finish(
 	char const *why)
 {
+	forge_topdown_indoor_fog(FALSE);
+	forge_topdown_pvs_restore();
+	rasterizer_globals.near_clip_distance = forge_topdown.near_was;
+	rasterizer_globals.far_clip_distance = forge_topdown.far_was;
+	if (forge_topdown.frame)
+		free(forge_topdown.frame);
+	forge_topdown.frame = NULL;
+	if (forge_topdown.out)
+		free(forge_topdown.out);
+	forge_topdown.out = NULL;
 	director_script_camera(FALSE);
 	if (forge_topdown.flying)
 		director_forge_camera(forge_globals.local_player_index, TRUE, &forge_topdown.camera_position, &forge_topdown.camera_forward);
@@ -310,15 +652,70 @@ static void forge_topdown_finish(
 	forge_topdown.state = _topdown_idle;
 	forge_topdown_fog_restart();
 	if (why)
-		platform_log("topdown: %s: %s", forge_topdown.map, why);
+		platform_log("topdown: %s: %s", forge_topdown.stem, why);
 }
 
-/* the picture started for the map loaded; FALSE when it can't be */
-static boolean forge_topdown_start(
+/* the tile drawn now: its square, the camera's field of view for it */
+static void forge_topdown_tile_start(
 	void)
 {
+	short tiles = forge_topdown.tiles;
+	real half = forge_topdown_square_half();
+	short column = (short)(forge_topdown.tile % tiles), row = (short)(forge_topdown.tile / tiles);
+
+	forge_topdown.tile_half = half / (real)tiles;
+	forge_topdown.tile_center.x = forge_topdown.center.x - half + forge_topdown.tile_half * (real)(2 * column + 1);
+	forge_topdown.tile_center.y = forge_topdown.center.y + half - forge_topdown.tile_half * (real)(2 * row + 1);
+	if (forge_topdown.field_of_view <= 0.f)
+		forge_topdown.field_of_view = 2.f * (real)atan(forge_topdown.tile_half * 1.04f / forge_topdown_height());
+	forge_topdown.tries = 0;
+	forge_topdown.frames = 0;
+	forge_topdown.seen = FALSE;
+	forge_topdown.state = _topdown_settle;
+}
+
+/* the bsp loaded made ready: its square, floors, anchor; the camera to its
+anchor */
+static boolean forge_topdown_bsp_start(
+	void)
+{
+	forge_skirmish_grid.built = FALSE;
+	forge_topdown_stem(forge_topdown.map, global_structure_bsp_index_get(), forge_topdown.stem, sizeof(forge_topdown.stem));
+	if (!forge_topdown_frame(&forge_topdown.center, &forge_topdown.half, &forge_topdown.ground))
+	{
+		platform_log("topdown: %s: no ground found", forge_topdown.stem);
+		return FALSE;
+	}
+	forge_topdown_floors();
+	if (forge_topdown.out)
+		free(forge_topdown.out);
+	forge_topdown.out = malloc((size_t)forge_topdown.side_pixels * (size_t)forge_topdown.side_pixels * 4);
+	if (!forge_topdown.out)
+		return FALSE;
+	forge_topdown.floor = 0;
+	forge_topdown.field_of_view = 0.f;
+	forge_topdown.offset.x = forge_topdown.offset.y = 0.f;
+	forge_topdown.frames = 0;
+	forge_topdown.seen = FALSE;
+	forge_topdown_pvs_restore();
+	structures_use_pvs_for_vs = forge_topdown.pvs_was;
+	forge_topdown_indoor_fog(TRUE);
+	forge_topdown.state = _topdown_anchor;
+	forge_topdown_camera_set();
+	platform_log("topdown: %s: over %.1f %.1f (ground %.1f), %.0f world units a side, %d pixels in %d tiles a side%s", forge_topdown.stem,
+		forge_topdown.center.x, forge_topdown.center.y, forge_topdown.ground, forge_topdown_square_half() * 2.f,
+		(int)forge_topdown.side_pixels, (int)forge_topdown.tiles, forge_topdown.roofed ? ", cut away over each floor" : "");
+	return TRUE;
+}
+
+/* the picture started for the map loaded (every bsp of a campaign map's,
+when every_bsp); FALSE when it can't be */
+static boolean forge_topdown_start(
+	boolean every_bsp,
+	short pixels)
+{
 	char const *map = forge_skirmish_layout_map();
-	real square;
+	struct scenario *scenario = global_scenario_get();
 
 #ifndef HALO_CAPTURE
 	platform_log("topdown: this build has no frame read back");
@@ -329,43 +726,44 @@ static boolean forge_topdown_start(
 	{
 		return FALSE;
 	}
-	if (!forge_topdown_frame(&forge_topdown.center, &forge_topdown.half, &forge_topdown.ground))
-	{
-		platform_log("topdown: %s: no ground found", map);
-		return FALSE;
-	}
 	snprintf(forge_topdown.map, sizeof(forge_topdown.map), "%s", map);
+	forge_topdown.side_pixels = (short)PIN(pixels > 0 ? pixels : TOPDOWN_PIXELS, 256, TOPDOWN_MOST_PIXELS);
+	forge_topdown.tiles = (short)((forge_topdown.side_pixels + TOPDOWN_TILE_PIXELS - 1) / TOPDOWN_TILE_PIXELS);
+	forge_topdown.bsp_count = scenario ? (short)scenario->structure_bsp_references.count : 1;
+	forge_topdown.every_bsp = every_bsp && forge_topdown.bsp_count > 1;
+	forge_topdown.bsp_next = 0;
 	/* (where the camera is, put back after: the monitor's and the
 	commander's fly) */
 	forge_topdown.flying = (forge_globals.active || forge_skirmish_commander()) &&
 		forge_camera_get(&forge_topdown.camera_position, &forge_topdown.camera_forward);
-	/* (the field of view that shows the square from the height: the
-	vertical's tangent; checked on the frame and set again) */
-	square = forge_topdown_square_half() * 1.04f;
-	forge_topdown.field_of_view = 2.f * (real)atan(square / TOPDOWN_HEIGHT);
-	forge_topdown.tries = 0;
-	forge_topdown.frames = 0;
-	forge_topdown.seen = FALSE;
-	forge_topdown.offset.x = forge_topdown.offset.y = 0.f;
-	/* (first on the open ground nearest the middle: from high above, out of
-	the level, the game draws what that spot sees - by the level's visibility
-	sets alone, not its portals, which a camera outside it has none of) */
-	forge_topdown_anchor_find();
+	forge_topdown.near_was = rasterizer_globals.near_clip_distance;
+	forge_topdown.far_was = rasterizer_globals.far_clip_distance;
 	forge_topdown.pvs_was = structures_use_pvs_for_vs;
-	structures_use_pvs_for_vs = TRUE;
-	forge_topdown.state = _topdown_anchor;
+	forge_topdown.pvs = NULL;
 	director_script_camera(TRUE);
-	forge_topdown_camera_set();
 	scripted_show_hud(FALSE);
 	forge_topdown_fog_restart();
-	platform_log("topdown: %s: over %.1f %.1f (ground %.1f), %.0f world units a side, field of view %.2f degrees", map,
-		forge_topdown.center.x, forge_topdown.center.y, forge_topdown.ground, square * 2.f,
-		forge_topdown.field_of_view * 180.f / 3.14159265f);
+	snprintf(forge_topdown.stem, sizeof(forge_topdown.stem), "%s", map);
+	if (forge_topdown.every_bsp)
+	{
+		/* (the first bsp loaded, then each in turn) */
+		forge_topdown.state = _topdown_bsp_wait;
+		forge_topdown.frames = 0;
+		if (global_structure_bsp_index_get() != 0)
+			scenario_switch_structure_bsp(0);
+		forge_topdown.bsp_next = 1;
+		return TRUE;
+	}
+	if (!forge_topdown_bsp_start())
+	{
+		forge_topdown_finish("not made");
+		return FALSE;
+	}
 	return TRUE;
 }
 
-/* a pixel of the frame, by its place (bilinear) */
-static void forge_topdown_sample(
+/* a pixel of the frame, by its place (bilinear); FALSE off it */
+static boolean forge_topdown_sample(
 	unsigned char const *rgba,
 	long width,
 	long height,
@@ -380,8 +778,11 @@ static void forge_topdown_sample(
 
 	if (x0 < 0 || y0 < 0 || x0 + 1 >= width || y0 + 1 >= height)
 	{
-		out[0] = out[1] = out[2] = out[3] = 0;
-		return;
+		out[0] = TOPDOWN_BACKGROUND_RED;
+		out[1] = TOPDOWN_BACKGROUND_GREEN;
+		out[2] = TOPDOWN_BACKGROUND_BLUE;
+		out[3] = 255;
+		return FALSE;
 	}
 	for (channel = 0; channel < 3; channel++)
 	{
@@ -392,11 +793,13 @@ static void forge_topdown_sample(
 		out[channel] = (unsigned char)PIN(top + (bottom - top) * fy + 0.5f, 0.f, 255.f);
 	}
 	out[3] = 255;
+	return TRUE;
 }
 
-/* the text beside the picture: its square, then the layout played kept */
+/* the text beside the picture: its square, its floors, then the layout
+played kept */
 static void forge_topdown_text_write(
-	char const *map,
+	char const *stem,
 	real x0,
 	real y0,
 	real side,
@@ -406,11 +809,18 @@ static void forge_topdown_text_write(
 	static char old[FORGE_STORE_TEXT_MAXIMUM + 1];
 	int used;
 	char const *next = old;
+	short index;
 
-	used = snprintf(text, sizeof(text), "topdown %d\nmap %s\nsquare %.3f %.3f %.3f\nground %.3f\n", TOPDOWN_VERSION, map, x0, y0,
-		side, ground);
+	used = snprintf(text, sizeof(text), "topdown %d\nmap %s\nsquare %.3f %.3f %.3f\nground %.3f\npixels %d\n", TOPDOWN_VERSION,
+		forge_topdown.map, x0, y0, side, ground, (int)forge_topdown.side_pixels);
+	if (forge_topdown.roofed)
+	{
+		used += snprintf(text + used, sizeof(text) - (size_t)used, "main %d\n", (int)forge_topdown.main_floor);
+		for (index = 0; index < forge_topdown.floor_count; index++)
+			used += snprintf(text + used, sizeof(text) - (size_t)used, "floor %d %.3f\n", (int)index, forge_topdown.floors[index]);
+	}
 	/* (the layout's lines kept) */
-	if (forge_store_topdown_text_read(map, old, sizeof(old)) > 0)
+	if (forge_store_topdown_text_read(stem, old, sizeof(old)) > 0)
 	{
 		while (*next && used < (int)sizeof(text) - 1)
 		{
@@ -422,52 +832,177 @@ static void forge_topdown_text_write(
 			next += length + (end ? 1 : 0);
 		}
 	}
-	forge_store_topdown_text_write(map, text);
+	forge_store_topdown_text_write(stem, text);
 }
 
-/* the frame read back: the square cut out, set straight, saved */
-static boolean forge_topdown_save(
-	unsigned char const *rgba,
-	long width,
-	long height)
+/* the frame's place of a point: from the three points' places */
+static void forge_topdown_frame_place(
+	real x,
+	real y,
+	real *u,
+	real *v)
 {
-	unsigned char *picture;
-	real half = forge_topdown_square_half();
-	real x0 = forge_topdown.center.x - half, y0 = forge_topdown.center.y - half, side = half * 2.f;
-	/* (the frame's place of a ground point: from the three points' places) */
 	real ex = (forge_topdown.at_east.x - forge_topdown.at_center.x) / forge_topdown.step;
 	real ey = (forge_topdown.at_east.y - forge_topdown.at_center.y) / forge_topdown.step;
 	real nx = (forge_topdown.at_north.x - forge_topdown.at_center.x) / forge_topdown.step;
 	real ny = (forge_topdown.at_north.y - forge_topdown.at_center.y) / forge_topdown.step;
+	real dx = x - forge_topdown.tile_center.x, dy = y - forge_topdown.tile_center.y;
+
+	*u = forge_topdown.at_center.x + ex * dx + nx * dy;
+	*v = forge_topdown.at_center.y + ey * dx + ny * dy;
+}
+
+/* the tile's part of the picture from the frame of the map and that of
+its background: what is the same in both is background, in its one colour */
+static void forge_topdown_tile_put(
+	unsigned char const *background,
+	long width,
+	long height)
+{
+	real half = forge_topdown_square_half(), side = half * 2.f;
+	real x0 = forge_topdown.center.x - half, y0 = forge_topdown.center.y - half;
+	short tiles = forge_topdown.tiles, tile_pixels = (short)(forge_topdown.side_pixels / tiles);
+	long first_column = (long)(forge_topdown.tile % tiles) * tile_pixels, first_row = (long)(forge_topdown.tile / tiles) * tile_pixels;
+	long last_column = forge_topdown.tile % tiles == tiles - 1 ? forge_topdown.side_pixels : first_column + tile_pixels;
+	long last_row = forge_topdown.tile / tiles == tiles - 1 ? forge_topdown.side_pixels : first_row + tile_pixels;
 	long row, column;
-	boolean saved;
 
-	picture = malloc((size_t)TOPDOWN_PIXELS * TOPDOWN_PIXELS * 4);
-	if (!picture)
-		return FALSE;
-	for (row = 0; row < TOPDOWN_PIXELS; row++)
+	for (row = first_row; row < last_row; row++)
 	{
-		real dy = (y0 + side * (1.f - ((real)row + 0.5f) / (real)TOPDOWN_PIXELS)) - forge_topdown.center.y;
+		real y = y0 + side * (1.f - ((real)row + 0.5f) / (real)forge_topdown.side_pixels);
 
-		for (column = 0; column < TOPDOWN_PIXELS; column++)
+		for (column = first_column; column < last_column; column++)
 		{
-			real dx = (x0 + side * ((real)column + 0.5f) / (real)TOPDOWN_PIXELS) - forge_topdown.center.x;
+			real x = x0 + side * ((real)column + 0.5f) / (real)forge_topdown.side_pixels;
+			unsigned char *out = forge_topdown.out + (row * forge_topdown.side_pixels + column) * 4;
+			unsigned char behind[4];
+			real u, v;
 
-			forge_topdown_sample(rgba, width, height, forge_topdown.at_center.x + ex * dx + nx * dy,
-				forge_topdown.at_center.y + ey * dx + ny * dy, picture + (row * TOPDOWN_PIXELS + column) * 4);
+			forge_topdown_frame_place(x, y, &u, &v);
+			if (forge_topdown_sample(forge_topdown.frame, forge_topdown.frame_width, forge_topdown.frame_height, u, v, out) &&
+				(!background || (forge_topdown_sample(background, width, height, u, v, behind) &&
+				ABS((int)out[0] - (int)behind[0]) + ABS((int)out[1] - (int)behind[1]) + ABS((int)out[2] - (int)behind[2]) <= 24)))
+			{
+				if (background)
+				{
+					out[0] = TOPDOWN_BACKGROUND_RED;
+					out[1] = TOPDOWN_BACKGROUND_GREEN;
+					out[2] = TOPDOWN_BACKGROUND_BLUE;
+				}
+			}
 		}
 	}
-	saved = forge_store_topdown_write(forge_topdown.map, picture, TOPDOWN_PIXELS, TOPDOWN_PIXELS);
-	free(picture);
-	if (saved)
+}
+
+/* a floor's picture saved (the plain one's too, when it is the main floor
+or the map has one) */
+static boolean forge_topdown_save(
+	void)
+{
+	real half = forge_topdown_square_half();
+	real x0 = forge_topdown.center.x - half, y0 = forge_topdown.center.y - half, side = half * 2.f;
+	char name[FORGE_FILE_MAP_NAME_SIZE + 8];
+	boolean saved = TRUE;
+
+	/* (a picture with nothing of the map in it isn't kept: a10's bsps, drawn
+black from above - not understood yet, 2026-12-03) */
 	{
-		forge_topdown_text_write(forge_topdown.map, x0, y0, side, forge_topdown.ground);
-		/* (shown again from the file) */
-		forge_topdown.shown_map[0] = 0;
-		platform_log("topdown: %s: saved, %.1f %.1f to %.1f %.1f (%.3f world units a pixel; frame %ldx%ld)", forge_topdown.map, x0,
-			y0, x0 + side, y0 + side, side / (real)TOPDOWN_PIXELS, width, height);
+		long pixel, count = (long)forge_topdown.side_pixels * forge_topdown.side_pixels, map_pixels = 0;
+
+		for (pixel = 0; pixel < count; pixel++)
+		{
+			unsigned char const *p = forge_topdown.out + pixel * 4;
+
+			map_pixels += p[0] + p[1] + p[2] > TOPDOWN_BACKGROUND_RED + TOPDOWN_BACKGROUND_GREEN + TOPDOWN_BACKGROUND_BLUE + 24;
+		}
+		if (map_pixels < count / 200)
+		{
+			platform_log("topdown: %s: floor %d: nothing of the map drawn: not saved", forge_topdown.stem, (int)forge_topdown.floor);
+			return FALSE;
+		}
 	}
+	if (forge_topdown.roofed && forge_topdown.floor_count > 1)
+	{
+		snprintf(name, sizeof(name), "%s_floor%d", forge_topdown.stem, (int)forge_topdown.floor);
+		saved = forge_store_topdown_write(name, forge_topdown.out, forge_topdown.side_pixels, forge_topdown.side_pixels);
+		if (saved)
+			forge_topdown_text_write(name, x0, y0, side, forge_topdown.floors[forge_topdown.floor]);
+	}
+	if (forge_topdown.floor == forge_topdown.main_floor)
+	{
+		saved = forge_store_topdown_write(forge_topdown.stem, forge_topdown.out, forge_topdown.side_pixels, forge_topdown.side_pixels) && saved;
+		if (saved)
+			forge_topdown_text_write(forge_topdown.stem, x0, y0, side, forge_topdown.roofed ?
+				forge_topdown.floors[forge_topdown.main_floor] : forge_topdown.ground);
+	}
+	/* (shown again from the file) */
+	forge_topdown.shown_map[0] = 0;
+	platform_log("topdown: %s: floor %d of %d %s, %.1f %.1f to %.1f %.1f (%.3f world units a pixel)", forge_topdown.stem,
+		(int)forge_topdown.floor, (int)forge_topdown.floor_count, saved ? "saved" : "not saved", x0, y0, x0 + side, y0 + side,
+		side / (real)forge_topdown.side_pixels);
 	return saved;
+}
+
+/* the frame asked for (none left over) */
+static void forge_topdown_ask_frame(
+	void)
+{
+#ifdef HALO_CAPTURE
+	unsigned char *stale;
+	long width, height;
+
+	if (capture_pixels_take(&stale, &width, &height))
+		capture_pixels_free(stale);
+	capture_request_pixels();
+#endif
+	forge_topdown.asked_at = system_milliseconds();
+}
+
+/* the frame read back, copied to the game's memory; FALSE not yet */
+static boolean forge_topdown_take_frame(
+	unsigned char **copy,
+	long *width,
+	long *height)
+{
+#ifdef HALO_CAPTURE
+	unsigned char *rgba;
+
+	if (capture_pixels_take(&rgba, width, height))
+	{
+		*copy = malloc((size_t)*width * (size_t)*height * 4);
+		if (*copy)
+			csmemcpy(*copy, rgba, (size_t)*width * (size_t)*height * 4);
+		capture_pixels_free(rgba);
+		return *copy != NULL;
+	}
+#endif
+	return FALSE;
+}
+
+/* after a floor's picture: the next floor's, the next bsp's, or done */
+static void forge_topdown_next(
+	void)
+{
+	if (++forge_topdown.floor < (forge_topdown.roofed ? forge_topdown.floor_count : 1))
+	{
+		forge_topdown.tile = 0;
+		forge_topdown_tile_start();
+		return;
+	}
+	if (forge_topdown.all)
+		forge_topdown.all_made++;
+	forge_topdown_pvs_restore();
+	if (forge_topdown.every_bsp && forge_topdown.bsp_next < forge_topdown.bsp_count)
+	{
+		platform_log("topdown: %s: bsp %d next", forge_topdown.map, (int)forge_topdown.bsp_next);
+		forge_topdown_indoor_fog(FALSE);
+		structures_use_pvs_for_vs = forge_topdown.pvs_was;
+		scenario_switch_structure_bsp(forge_topdown.bsp_next++);
+		forge_topdown.frames = 0;
+		forge_topdown.state = _topdown_bsp_wait;
+		return;
+	}
+	forge_topdown_finish("made");
 }
 
 /* (forge_update, each frame) the picture's steps */
@@ -488,46 +1023,96 @@ static void forge_topdown_update(
 			(forge_globals.active || forge_skirmish.active) && !forge_menu_game_open())
 		{
 			char const *map = forge_skirmish_layout_map();
+			char stem[FORGE_FILE_MAP_NAME_SIZE];
 
 			forge_topdown.automatic_done = TRUE;
-			if (forge_topdown.all || (map[0] && !forge_store_topdown_exists(map)))
-				forge_topdown_start();
+			forge_topdown_stem(map, global_structure_bsp_index_get(), stem, sizeof(stem));
+			if (forge_topdown.all)
+				forge_topdown_start(TRUE, forge_topdown.all_pixels);
+			else if (map[0] && !forge_store_topdown_exists(stem))
+				forge_topdown_start(FALSE, TOPDOWN_PIXELS);
 		}
+		break;
+	case _topdown_bsp_wait:
+		/* (a campaign map's next bsp loading) */
+		if (++forge_topdown.frames < TOPDOWN_BSP_FRAMES)
+			break;
+		if (!forge_topdown_bsp_start())
+			forge_topdown_next();
 		break;
 	case _topdown_anchor:
 		forge_topdown_camera_set();
+		if (forge_topdown.frames > TOPDOWN_MOST_SETTLE_FRAMES)
+		{
+			forge_topdown_finish("the frame was never drawn");
+			break;
+		}
 		if (++forge_topdown.frames < TOPDOWN_ANCHOR_FRAMES || !forge_topdown.seen)
 			break;
-		forge_topdown.frames = 0;
-		forge_topdown.seen = FALSE;
-		forge_topdown.state = _topdown_settle;
+		/* (the cluster it stands in sees every other while the picture is
+		made: its visibility set all set, put back after) */
+		{
+			struct structure_bsp *bsp = global_structure_bsp_get();
+
+			/* (only a set the map has: not the engine's empty one) */
+			if (bsp && forge_topdown.seen_cluster >= 0 && forge_topdown.seen_cluster < bsp->clusters.count &&
+				bsp->clusters.count <= MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+				(forge_topdown.seen_cluster + 1) * (long)BIT_VECTOR_SIZE_IN_BYTES(bsp->clusters.count) <= bsp->cluster_data.size)
+			{
+				unsigned long *pvs = structure_bsp_get_cluster_pvs(bsp, (short)forge_topdown.seen_cluster);
+
+				if (pvs)
+				{
+					/* (the visibility sets alone, from here: with a cluster
+					the camera is in, never none, which has no set) */
+					structures_use_pvs_for_vs = TRUE;
+					/* (and no fog plane: its fog fills the frame from up here) */
+					forge_topdown.fog_cluster = TAG_BLOCK_GET_ELEMENT(&bsp->clusters, (short)forge_topdown.seen_cluster,
+						struct structure_cluster);
+					forge_topdown.fog_reference_was = forge_topdown.fog_cluster->fog_reference;
+					forge_topdown.fog_cluster->fog_reference = NONE;
+					forge_topdown.pvs_bytes = (long)BIT_VECTOR_SIZE_IN_BYTES(bsp->clusters.count);
+					forge_topdown.pvs_bytes = MIN(forge_topdown.pvs_bytes, (long)sizeof(forge_topdown.pvs_saved));
+					csmemcpy(forge_topdown.pvs_saved, pvs, (size_t)forge_topdown.pvs_bytes);
+					csmemset(pvs, 0xFF, (size_t)forge_topdown.pvs_bytes);
+					forge_topdown.pvs = pvs;
+				}
+			}
+			if (!forge_topdown.pvs)
+				platform_log("topdown: %s: the anchor is in no cluster: only what it sees is drawn", forge_topdown.stem);
+		}
+		forge_topdown.tile = 0;
+		forge_topdown_tile_start();
 		forge_topdown_camera_set();
 		break;
 	case _topdown_settle:
 		forge_topdown_camera_set();
+		if (forge_topdown.frames > TOPDOWN_MOST_SETTLE_FRAMES)
+		{
+			forge_topdown_finish("the frame was never drawn");
+			break;
+		}
 		if (++forge_topdown.frames < TOPDOWN_SETTLE_FRAMES || !forge_topdown.seen)
 			break;
-		/* (where the ground fell on the last frame) */
-		forge_topdown.step = forge_topdown.half * 0.5f;
-		if (!forge_topdown_on_frame(forge_topdown.center.x, forge_topdown.center.y, &forge_topdown.at_center) ||
-			!forge_topdown_on_frame(forge_topdown.center.x + forge_topdown.step, forge_topdown.center.y, &forge_topdown.at_east) ||
-			!forge_topdown_on_frame(forge_topdown.center.x, forge_topdown.center.y + forge_topdown.step, &forge_topdown.at_north))
+		/* (where the tile fell on the last frame) */
+		forge_topdown.step = forge_topdown.tile_half * 0.5f;
+		if (!forge_topdown_on_frame(forge_topdown.tile_center.x, forge_topdown.tile_center.y, &forge_topdown.at_center) ||
+			!forge_topdown_on_frame(forge_topdown.tile_center.x + forge_topdown.step, forge_topdown.tile_center.y,
+				&forge_topdown.at_east) ||
+			!forge_topdown_on_frame(forge_topdown.tile_center.x, forge_topdown.tile_center.y + forge_topdown.step,
+				&forge_topdown.at_north))
 		{
-			platform_log("topdown: the frame's camera at %.1f %.1f %.1f looking %.2f %.2f %.2f, field of view %.3f, near %.2f far %.1f",
-				forge_topdown.seen_camera.position.x, forge_topdown.seen_camera.position.y, forge_topdown.seen_camera.position.z,
-				forge_topdown.seen_camera.forward.i, forge_topdown.seen_camera.forward.j, forge_topdown.seen_camera.forward.k,
-				forge_topdown.seen_camera.vertical_field_of_view, forge_topdown.seen_camera.z_near, forge_topdown.seen_camera.z_far);
 			forge_topdown_finish("the ground isn't on the frame");
 			break;
 		}
-		/* (the square's top and bottom on it: the field of view set again
-		when they aren't, or when it shows far more; then the square moved to
+		/* (the tile's top and bottom on it: the field of view set again
+		when they aren't, or when it shows far more; then the tile moved to
 		the frame's right) */
 		{
 			real per_unit_down = (real)fabs(forge_topdown.at_north.y - forge_topdown.at_center.y) / forge_topdown.step;
 			real per_unit_across = (real)fabs(forge_topdown.at_east.x - forge_topdown.at_center.x) / forge_topdown.step;
-			real reach = per_unit_down * forge_topdown_square_half();
-			real across = per_unit_across * forge_topdown_square_half();
+			real reach = per_unit_down * forge_topdown.tile_half;
+			real across = per_unit_across * forge_topdown.tile_half;
 			real target = MAX(0.5f, 1.f - across - 0.01f);
 
 			if ((reach > 0.495f || reach < 0.42f) && ++forge_topdown.tries < TOPDOWN_MOST_TRIES)
@@ -538,12 +1123,10 @@ static void forge_topdown_update(
 				forge_topdown.field_of_view = PIN(forge_topdown.field_of_view, 0.01f, 1.5f);
 				forge_topdown.frames = 0;
 				forge_topdown.seen = FALSE;
-				platform_log("topdown: %s: the square reached %.2f of the frame: field of view %.2f degrees", forge_topdown.map,
-					reach * 2.f, forge_topdown.field_of_view * 180.f / 3.14159265f);
 				break;
 			}
-			if ((real)fabs(forge_topdown.at_center.x - target) > 0.004f && per_unit_across > 0.f &&
-				++forge_topdown.tries < TOPDOWN_MOST_TRIES + 2)
+			if (((real)fabs(forge_topdown.at_center.x - target) > 0.004f || (real)fabs(forge_topdown.at_center.y - 0.5f) > 0.004f) &&
+				per_unit_across > 0.f && ++forge_topdown.tries < TOPDOWN_MOST_TRIES)
 			{
 				/* (the camera east moves the ground west on the frame) */
 				real ex = (forge_topdown.at_east.x - forge_topdown.at_center.x) / forge_topdown.step;
@@ -563,39 +1146,66 @@ static void forge_topdown_update(
 				break;
 			}
 		}
-#ifdef HALO_CAPTURE
+		if (!forge_topdown.tile)
 		{
-			unsigned char *stale;
-			long width, height;
-
-			/* (none left over) */
-			if (capture_pixels_take(&stale, &width, &height))
-				capture_pixels_free(stale);
-			capture_request_pixels();
+			platform_log("topdown: %s: the frame's camera: near %.1f far %.1f, cluster %ld (%d drawn of %ld, %d surfaces), planar fog %d (%.1f)", forge_topdown.stem,
+				forge_topdown.seen_camera.z_near, forge_topdown.seen_camera.z_far, forge_topdown.seen_cluster,
+				(int)forge_topdown.seen_rendered, global_structure_bsp_get() ? global_structure_bsp_get()->clusters.count : 0L,
+				(int)forge_topdown.seen_surfaces, (int)render.fog.planar_mode, render.fog.planar_maximum_distance);
 		}
-#endif
-		forge_topdown.asked_at = system_milliseconds();
+		forge_topdown_ask_frame();
 		forge_topdown.state = _topdown_wait;
 		break;
 	case _topdown_wait:
 		forge_topdown_camera_set();
-#ifdef HALO_CAPTURE
+		if (forge_topdown.frame)
+			free(forge_topdown.frame);
+		forge_topdown.frame = NULL;
+		if (forge_topdown_take_frame(&forge_topdown.frame, &forge_topdown.frame_width, &forge_topdown.frame_height))
 		{
-			unsigned char *rgba;
+			/* (then the same frame with nothing of the map in it: the
+			background, to tell from the map) */
+			forge_topdown.state = _topdown_background_settle;
+			forge_topdown.frames = 0;
+			forge_topdown_camera_set();
+			break;
+		}
+		if (system_milliseconds() - forge_topdown.asked_at > TOPDOWN_WAIT_MILLISECONDS)
+			forge_topdown_finish("the frame wasn't read back");
+		break;
+	case _topdown_background_settle:
+		forge_topdown_camera_set();
+		if (++forge_topdown.frames < TOPDOWN_BACKGROUND_FRAMES)
+			break;
+		forge_topdown_ask_frame();
+		forge_topdown.state = _topdown_background_wait;
+		break;
+	case _topdown_background_wait:
+		forge_topdown_camera_set();
+		{
+			unsigned char *background = NULL;
 			long width, height;
 
-			if (capture_pixels_take(&rgba, &width, &height))
+			if (forge_topdown_take_frame(&background, &width, &height))
 			{
-				boolean saved = forge_topdown_save(rgba, width, height);
-
-				capture_pixels_free(rgba);
-				forge_topdown_finish(saved ? "made" : "not saved");
-				if (forge_topdown.all)
-					forge_topdown.all_made += saved;
+				forge_topdown_tile_put(width == forge_topdown.frame_width && height == forge_topdown.frame_height ? background : NULL,
+					width, height);
+				if (background)
+					free(background);
+				if (forge_topdown.frame)
+					free(forge_topdown.frame);
+				forge_topdown.frame = NULL;
+				if (++forge_topdown.tile < forge_topdown.tiles * forge_topdown.tiles)
+				{
+					forge_topdown_tile_start();
+					forge_topdown_camera_set();
+					break;
+				}
+				forge_topdown_save();
+				forge_topdown_next();
 				break;
 			}
 		}
-#endif
 		if (system_milliseconds() - forge_topdown.asked_at > TOPDOWN_WAIT_MILLISECONDS)
 			forge_topdown_finish("the frame wasn't read back");
 		break;
@@ -605,12 +1215,10 @@ static void forge_topdown_update(
 	{
 		char why[160];
 
-		while (forge_topdown.all_next < forge_map_count() && forge_maps[forge_topdown.all_next].campaign)
-			forge_topdown.all_next++;
 		if (forge_topdown.all_next >= forge_map_count())
 		{
 			forge_topdown.all = FALSE;
-			platform_log("topdown: every multiplayer map's done (%d made)", (int)forge_topdown.all_made);
+			platform_log("topdown: every map's done (%d bsps made)", (int)forge_topdown.all_made);
 			forge_skirmish_notice("Map pictures made: %d", (int)forge_topdown.all_made);
 			return;
 		}
@@ -620,40 +1228,49 @@ static void forge_topdown_update(
 	}
 }
 
-/* "forge skirmish topdown [all]" */
+/* "forge skirmish topdown [all] [pixels]" */
 static boolean forge_topdown_command(
 	char const *rest)
 {
-	char why[160];
+	char why[160], word[16];
+	char const *at = rest;
+	boolean all = FALSE;
+	short pixels = TOPDOWN_PIXELS;
 
-	if (!strcmp(rest, "all"))
+	short first = 0;
+
+	while (forge_word(&at, word, sizeof(word)))
+	{
+		if (!strcmp(word, "all"))
+			all = TRUE;
+		else if (all && forge_map_of_word(word) != NONE)
+			first = forge_map_of_word(word);
+		else if (atoi(word) >= 256)
+			pixels = (short)MIN(atoi(word), TOPDOWN_MOST_PIXELS);
+		else
+		{
+			console_warning("forge skirmish topdown [all [first map]] [pixels]");
+			return FALSE;
+		}
+	}
+	if (all)
 	{
 		forge_topdown.all = TRUE;
-		forge_topdown.all_next = 0;
+		forge_topdown.all_next = first;
 		forge_topdown.all_made = 0;
-		while (forge_topdown.all_next < forge_map_count() && forge_maps[forge_topdown.all_next].campaign)
-			forge_topdown.all_next++;
-		if (forge_topdown.all_next >= forge_map_count())
+		forge_topdown.all_pixels = pixels;
+		if (!forge_map_count())
 		{
 			forge_topdown.all = FALSE;
-			console_warning("no multiplayer maps");
+			console_warning("no maps");
 			return FALSE;
 		}
-		platform_log("topdown: every multiplayer map's picture, from %s", forge_map_short(forge_topdown.all_next));
+		platform_log("topdown: every map's picture (%d pixels), from %s", (int)pixels, forge_map_short(first));
 		if (!forge_game_start(forge_topdown.all_next++, NULL, why, sizeof(why)))
-		{
-			forge_topdown.all = FALSE;
-			console_warning(why);
-			return FALSE;
-		}
+			platform_log("topdown: %s", why);
 		return TRUE;
 	}
-	if (rest[0])
-	{
-		console_warning("forge skirmish topdown [all]");
-		return FALSE;
-	}
-	if (!forge_topdown_start())
+	if (!forge_topdown_start(TRUE, pixels))
 	{
 		console_warning("topdown: only in a Forge or Skirmish game, once it has started");
 		return FALSE;
@@ -721,6 +1338,69 @@ static boolean forge_topdown_shown(
 	return forge_topdown.pixels != NULL;
 }
 
+/* the game's picture's file: the map's (its bsp's), on a roofed map with
+floors the floor nearest the commander's camera (the Spartan's in first
+person) */
+static char const *forge_topdown_game_picture(
+	void)
+{
+	static char stem[FORGE_FILE_MAP_NAME_SIZE], floors_of[FORGE_FILE_MAP_NAME_SIZE], name[FORGE_FILE_MAP_NAME_SIZE + 8];
+	static short floor_count;
+	static real floors[TOPDOWN_MOST_FLOORS];
+	char const *map = forge_skirmish_layout_map();
+	real z = forge_skirmish.focus.z, best = REAL_MAX;
+	short index, nearest = 0;
+
+	if (!map[0])
+		return "";
+	forge_topdown_stem(map, global_structure_bsp_index_get(), stem, sizeof(stem));
+	if (strcmp(floors_of, stem))
+	{
+		static char text[FORGE_STORE_TEXT_MAXIMUM + 1];
+		char const *line;
+
+		snprintf(floors_of, sizeof(floors_of), "%s", stem);
+		floor_count = 0;
+		if (forge_store_topdown_text_read(stem, text, sizeof(text)) >= 0)
+		{
+			for (line = text; line && *line && floor_count < TOPDOWN_MOST_FLOORS; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+			{
+				int floor_index;
+				float floor_z;
+
+				if (sscanf(line, "floor %d %f", &floor_index, &floor_z) == 2 && floor_index == floor_count)
+					floors[floor_count++] = floor_z;
+			}
+		}
+	}
+	if (floor_count < 2)
+		return stem;
+	if (!forge_skirmish_commander())
+	{
+		long unit_index = forge_skirmish_player_unit();
+		real_point3d origin;
+
+		if (unit_index != NONE && object_try_and_get(unit_index))
+		{
+			object_get_origin(unit_index, &origin);
+			z = origin.z;
+		}
+	}
+	for (index = 0; index < floor_count; index++)
+	{
+		/* (a floor counts from a little under it: standing on it) */
+		real distance = (real)fabs(z - floors[index] - 0.3f);
+
+		if (distance < best)
+		{
+			best = distance;
+			nearest = index;
+		}
+	}
+	snprintf(name, sizeof(name), "%s_floor%d", stem, (int)nearest);
+	return name;
+}
+
 /* the picture turned as the minimap is (forge_skirmish_from_minimap): its
 pixels, side and serial; NULL for none */
 static unsigned char const *forge_topdown_turned(
@@ -731,7 +1411,7 @@ static unsigned char const *forge_topdown_turned(
 	real half;
 	int row, column;
 
-	if (!forge_topdown_shown(forge_skirmish_layout_map()) || !forge_skirmish_minimap_frame(&center, &half))
+	if (!forge_topdown_shown(forge_topdown_game_picture()) || !forge_skirmish_minimap_frame(&center, &half))
 		return NULL;
 	if (!forge_topdown.turned_valid || (real)fabs(forge_topdown.turned_yaw - forge_skirmish.yaw) > 0.003f ||
 		forge_topdown.turned_cx != center.x || forge_topdown.turned_cy != center.y || forge_topdown.turned_half != half)
