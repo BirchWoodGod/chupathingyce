@@ -697,6 +697,9 @@ enum
 	NUMBER_OF_FORGE_SKIRMISH_BUTTONS,
 };
 
+/* CONTROL POINTS' most (the map's hills, else spots between the bases) */
+#define FORGE_SKIRMISH_MAXIMUM_POINTS 3
+
 /* the commander screen's layout (the menus' 640x480 units, a wide screen's
 margins reaching below 0 and past 640): the squads' cards down the left, the
 minimap at the bottom left, the order buttons along the bottom */
@@ -713,6 +716,19 @@ minimap at the bottom left, the order buttons along the bottom */
 #define FORGE_SKIRMISH_BUTTON_WIDTH 74.0f
 #define FORGE_SKIRMISH_BUTTON_HEIGHT 22.0f
 #define FORGE_SKIRMISH_BUTTON_STEP 80.0f
+
+/* a control point on the screen and the minimap, its holder (0 none, 1 the
+player, 2 the enemy), its hold (-1 the enemy's to 1 the player's), and
+whether both sides stand in it */
+struct forge_skirmish_view_point
+{
+	float x, y;
+	boolean on_screen;
+	float map_x, map_y;
+	short owner;
+	float control;
+	boolean contested;
+};
 
 /* a unit on the screen (the menus' units) and on the minimap (0 to 1, the
 map's ground turned so the camera looks up it) */
@@ -771,6 +787,10 @@ struct forge_skirmish_view
 	short result;
 	/* the player drives one of his characters (first person) */
 	boolean possessing;
+	/* the control points (A, B, C), and how many each side holds */
+	short point_count;
+	struct forge_skirmish_view_point points[FORGE_SKIRMISH_MAXIMUM_POINTS];
+	short points_held[2];
 };
 
 /* (forge.c's forge_draw, the Spartan's view of a Skirmish game) the squads
@@ -808,6 +828,9 @@ struct forge_skirmish_setup
 	/* squads a side that ride a vehicle (0 to FORGE_SKIRMISH_MAXIMUM_VEHICLES):
 	the faction's vehicle placed by them, which they board and drive */
 	short vehicles;
+	/* control points (0 to FORGE_SKIRMISH_MAXIMUM_POINTS): held, each gives
+	its side reinforcements */
+	short points;
 };
 
 #define FORGE_SKIRMISH_MAXIMUM_VEHICLES 3

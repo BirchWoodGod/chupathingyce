@@ -210,6 +210,7 @@ enum
 	_skirmish_row_difficulty,
 	_skirmish_row_reinforcements,
 	_skirmish_row_vehicles,
+	_skirmish_row_points,
 	_skirmish_row_start,
 	NUMBER_OF_SKIRMISH_ROWS
 };
@@ -339,6 +340,9 @@ static void skirmish_step(short row, short step)
 	case _skirmish_row_vehicles:
 		setup->vehicles = (short)((setup->vehicles + step + FORGE_SKIRMISH_MAXIMUM_VEHICLES + 1) %
 			(FORGE_SKIRMISH_MAXIMUM_VEHICLES + 1));
+		break;
+	case _skirmish_row_points:
+		setup->points = (short)((setup->points + step + FORGE_SKIRMISH_MAXIMUM_POINTS + 1) % (FORGE_SKIRMISH_MAXIMUM_POINTS + 1));
 		break;
 	case _skirmish_row_reinforcements:
 		setup->reinforcements = (short)((setup->reinforcements + step + FORGE_SKIRMISH_REINFORCEMENT_CHOICES) %
@@ -1240,7 +1244,8 @@ static void render_lobby(void)
 			{
 				static char const *const labels[NUMBER_OF_SKIRMISH_ROWS] =
 				{
-					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "VEHICLES", "",
+					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "VEHICLES", "CONTROL POINTS",
+					"",
 				};
 				char value[32];
 
@@ -1260,6 +1265,10 @@ static void render_lobby(void)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_difficulty_name(forge_menu.skirmish.difficulty));
 					else if (row == _skirmish_row_reinforcements)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_reinforcements_name(forge_menu.skirmish.reinforcements));
+					else if (row == _skirmish_row_points && forge_menu.skirmish.points)
+						snprintf(value, sizeof(value), "%d", (int)forge_menu.skirmish.points);
+					else if (row == _skirmish_row_points)
+						snprintf(value, sizeof(value), "%s", "NONE");
 					else if (forge_menu.skirmish.vehicles)
 						snprintf(value, sizeof(value), "%d A SIDE", (int)forge_menu.skirmish.vehicles);
 					else
@@ -1933,6 +1942,7 @@ void forge_menu_open_lobby(
 		forge_menu.skirmish.difficulty = FORGE_SKIRMISH_NORMAL;
 		forge_menu.skirmish.reinforcements = 1;
 		forge_menu.skirmish.vehicles = 1;
+		forge_menu.skirmish.points = FORGE_SKIRMISH_MAXIMUM_POINTS;
 	}
 	opened(_screen_lobby);
 	platform_log("forge: the lobby opened (%d maps, %d layouts)", forge_menu.map_count, forge_menu.entry_count);
@@ -2199,6 +2209,27 @@ static void skirmish_card(struct forge_skirmish_view_squad const *squad, short n
 	}
 }
 
+/* a control point's badge: its letter in a box of its holder's color (none:
+grey), a bar under it as far as the hold has come, its edge lit while both
+sides stand in it */
+static void skirmish_point_badge(struct forge_skirmish_view_point const *point, short index, float x, float y, float size)
+{
+	static unsigned int const fills[3] = { 0x8A93A060, 0x6FB8FF90, 0xFF6A5590 };
+	static unsigned int const edges[3] = { 0xC8D0DAFF, 0x6FB8FFFF, 0xFF6A55FF };
+	char letter[2] = { (char)('A' + index), 0 };
+	float hold = point->control < 0.0f ? -point->control : point->control;
+
+	ui_overlay_rect(x, y, size, size, 3, fills[PIN(point->owner, 0, 2)]);
+	ui_overlay_outline(x, y, size, size, 3, point->contested ? 2.0f : 1.0f, point->contested ? 0xFFE07AFF :
+		edges[PIN(point->owner, 0, 2)]);
+	ui_overlay_text(UI_FONT_MENU, size * 0.7f, x + size * 0.5f, y + size * 0.1f, UI_ALIGN_CENTER, 0xFFFFFFFF, letter);
+	if (hold > 0.0f && hold < 1.0f)
+	{
+		ui_overlay_rect(x, y + size + 1.5f, size, 2, 0, 0x00000090);
+		ui_overlay_rect(x, y + size + 1.5f, size * hold, 2, 0, point->control > 0.0f ? 0x6FB8FFFF : 0xFF6A55FF);
+	}
+}
+
 /* the game's end: VICTORY or DEFEAT across the middle */
 static void skirmish_result(struct forge_skirmish_view const *view)
 {
@@ -2228,6 +2259,14 @@ static void skirmish_minimap(struct forge_skirmish_view const *view)
 			continue;
 		ui_overlay_rect(bx - 5, by - 5, 10, 10, 2, index ? 0xFF6A5560 : 0x6FB8FF60);
 		ui_overlay_outline(bx - 5, by - 5, 10, 10, 2, 1.0f, index ? 0xFF6A55FF : 0x6FB8FFFF);
+	}
+	for (index = 0; index < view->point_count; index++)
+	{
+		float px = x + view->points[index].map_x * size, py = y + view->points[index].map_y * size;
+
+		if (px < x + 5 || px > x + size - 5 || py < y + 5 || py > y + size - 5)
+			continue;
+		skirmish_point_badge(&view->points[index], index, px - 5, py - 5, 10);
 	}
 	for (index = 0; index < view->unit_count; index++)
 	{
@@ -2276,10 +2315,22 @@ static void render_command(void)
 		if (unit->shield >= 0.0f)
 			ui_overlay_rect(x, y + 2.5f, 14 * unit->shield, 1.5f, 0, 0x7FD4FFFF);
 	}
+	/* (the control points where they are) */
+	for (index = 0; index < view.point_count; index++)
+	{
+		if (view.points[index].on_screen)
+			skirmish_point_badge(&view.points[index], index, view.points[index].x - 8, view.points[index].y - 8, 16);
+	}
 	/* (the top: the title and both armies) */
 	ui_style_glass(-40, 8, 720, 34, 8, ui_style_color(UI_COLOR_PANE), ui_style_color(UI_COLOR_ROW_EDGE));
 	ui_overlay_text_glow(UI_FONT_TITLE, 12.0f, 4, 16, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_TITLE),
 		ui_style_color(UI_COLOR_TITLE), "SKIRMISH");
+	if (view.point_count)
+	{
+		ui_overlay_text(UI_FONT_MENU, 9.0f, 186, 19, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "POINTS");
+		for (index = 0; index < view.point_count; index++)
+			skirmish_point_badge(&view.points[index], index, 192 + 20.0f * (float)index, 15, 15);
+	}
 	snprintf(line, sizeof(line), "YOUR ARMY %d", (int)view.alive[0]);
 	ui_overlay_text(UI_FONT_MENU, 11.0f, 330, 18, UI_ALIGN_RIGHT, 0x6FB8FFFF, line);
 	ui_overlay_text(UI_FONT_MENU, 11.0f, 340, 18, UI_ALIGN_LEFT, ui_style_color(UI_COLOR_STATUS), "VS");
@@ -2368,6 +2419,8 @@ void forge_menu_skirmish_strip(
 		skirmish_card(&view->squads[index], (short)(index + 1), -60, 120 + 32.0f * (float)card, 120, view->squads[index].selected);
 		card++;
 	}
+	for (index = 0; index < view->point_count; index++)
+		skirmish_point_badge(&view->points[index], index, -60 + 18.0f * (float)index, 122 + 32.0f * (float)card, 14);
 	if (view->notice[0])
 		ui_style_text(UI_TEXT_LINE, 320, 330, UI_ALIGN_CENTER, view->notice);
 	skirmish_result(view);
