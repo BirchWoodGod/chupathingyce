@@ -2254,7 +2254,8 @@ the left (the selected lit), the minimap, the order buttons, each unit's
 health over it, the notice, the prompts, a drag's box and the pointer */
 static void render_command(void)
 {
-	static char const *const buttons[NUMBER_OF_FORGE_SKIRMISH_BUTTONS] = { "ATTACK", "MOVE", "HOLD", "FOLLOW ME" };
+	static char const *const buttons[NUMBER_OF_FORGE_SKIRMISH_BUTTONS] = { "ATTACK", "MOVE", "HOLD", "FOLLOW ME",
+		"TAKE OVER" };
 	struct forge_skirmish_view view;
 	struct ui_style_prompt prompts[6];
 	float starts[6], ends[6];
@@ -2375,7 +2376,7 @@ void forge_menu_skirmish_strip(
 	prompts[0].word = "SQUADS: ATTACK THERE (TWICE: FOLLOW)";
 	prompts[1].button = UI_BUTTON_BACK;
 	prompts[1].key = HALO_FORGE_KEY_MONITOR;
-	prompts[1].word = "+ RS: COMMANDER";
+	prompts[1].word = view->possessing ? "+ RS: LEAVE THE BODY, COMMANDER" : "+ RS: COMMANDER";
 	forge_menu_draw_prompts(prompts, 2);
 }
 

@@ -692,6 +692,8 @@ enum
 	FORGE_SKIRMISH_BUTTON_MOVE,
 	FORGE_SKIRMISH_BUTTON_HOLD,
 	FORGE_SKIRMISH_BUTTON_FOLLOW,
+	/* TAKE OVER: the player drives the selected squad's character */
+	FORGE_SKIRMISH_BUTTON_POSSESS,
 	NUMBER_OF_FORGE_SKIRMISH_BUTTONS,
 };
 
@@ -767,6 +769,8 @@ struct forge_skirmish_view
 	short tickets[2];
 	short wave_seconds;
 	short result;
+	/* the player drives one of his characters (first person) */
+	boolean possessing;
 };
 
 /* (forge.c's forge_draw, the Spartan's view of a Skirmish game) the squads

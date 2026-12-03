@@ -263,6 +263,17 @@ static struct
 	short hud_press;
 	short hud_pending;
 	short hud_x, hud_y;
+	/* possession: the player drives one of his squads' characters (its
+	placed id, its actor's variant to give back, its squad), the Spartan
+	waiting where he stood; the unit a click picked last; a possession
+	asked (the TAKE OVER button, Start) */
+	boolean possessing;
+	long possessed_id;
+	long possessed_variant;
+	short possessed_squad;
+	long spartan_unit;
+	long picked_object;
+	boolean possess_pending;
 	/* (first person) the quick order's key, and when it was last pressed */
 	boolean quick_was_down;
 	long quick_tick;
@@ -1499,6 +1510,133 @@ static void forge_skirmish_view_set(
 	}
 }
 
+/* ---- possession: the player drives one of his squads' characters in first
+person, its actor set aside (as Stubbs's possession does, stubbs_possession.c)
+and its squad following it; the Spartan waits where he stood. Back to the
+commander view, or the character's death, gives the character an actor of
+its variant again (ai_attach_free's) and the player the Spartan */
+
+/* the character a possession takes: the one a click picked last, while its
+squad is selected, else the selected squad's living member nearest the
+camera's spot; NONE (and its squad) */
+static long forge_skirmish_possess_target(
+	short *squad_out)
+{
+	real best_distance = REAL_MAX;
+	long best = NONE;
+	short squad_index, member;
+
+	*squad_out = NONE;
+	for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+	{
+		struct skirmish_squad const *squad = &forge_skirmish.squads[squad_index];
+
+		if (!squad->selected || squad->side != _skirmish_side_player)
+			continue;
+		for (member = 0; member < squad->member_count; member++)
+		{
+			long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+			real_point3d origin;
+			real distance;
+
+			if (unit_index == NONE || forge_ai_actor(unit_index) == NONE)
+				continue;
+			if (unit_index == forge_skirmish.picked_object)
+			{
+				*squad_out = squad_index;
+				return unit_index;
+			}
+			object_get_origin(unit_index, &origin);
+			distance = forge_ai_distance2d(&origin, &forge_skirmish.focus);
+			if (distance < best_distance)
+			{
+				best_distance = distance;
+				best = unit_index;
+				*squad_out = squad_index;
+			}
+		}
+	}
+	return best;
+}
+
+/* the player takes one of his squads' characters; FALSE (and why, a
+notice) when it can't be */
+static boolean forge_skirmish_possess(
+	long unit_index,
+	short squad_index)
+{
+	long spartan = forge_skirmish_player_unit();
+	struct forge_placed *placed = unit_index != NONE ? forge_placed_of_object(unit_index) : NULL;
+	long actor_index = unit_index != NONE ? forge_ai_actor(unit_index) : NONE;
+	struct skirmish_squad *squad = squad_index != NONE ? &forge_skirmish.squads[squad_index] : NULL;
+	struct unit_datum *unit;
+	short team;
+
+	if (forge_skirmish.possessing || forge_skirmish.result || spartan == NONE || !placed || !squad ||
+		squad->side != _skirmish_side_player || actor_index == NONE || unit_index == spartan ||
+		unit_get(unit_index)->unit.actor_index != actor_index)
+	{
+		forge_skirmish_notice("%s", forge_skirmish.possessing ? "Already in a body" : "Select a squad to take over");
+		return FALSE;
+	}
+	unit = unit_get(unit_index);
+	/* (its mind set aside: kept to give back) */
+	forge_skirmish.possessed_variant = actor_get(actor_index)->meta.variant_definition_index;
+	actor_delete(actor_index, FALSE);
+	if (forge_skirmish.commander)
+		forge_skirmish_view_set(FALSE);
+	/* (the player drives it; it keeps its team) */
+	team = unit->object.owner_team_index;
+	players_set_local_player_unit(forge_globals.local_player_index, unit_index);
+	unit->object.owner_team_index = team;
+	forge_skirmish.possessing = TRUE;
+	forge_skirmish.possessed_id = placed->id;
+	forge_skirmish.possessed_squad = squad_index;
+	forge_skirmish.spartan_unit = spartan;
+	forge_skirmish.picked_object = NONE;
+	/* (its squad after it: FOLLOW follows the player's unit) */
+	forge_skirmish_order(squad_index, _skirmish_order_follow, NULL);
+	forge_skirmish_notice("You are %s's %s. M: back to command", squad->name, forge_tag_leaf(placed->tag_index));
+	return TRUE;
+}
+
+/* the possessed character given back to its AI (dead: nothing to give),
+the player the Spartan again (dead: none, he respawns at the base) */
+static void forge_skirmish_release(
+	char const *why)
+{
+	struct forge_placed *placed;
+	long unit_index, player_unit, spartan = forge_skirmish.spartan_unit;
+	boolean spartan_alive;
+
+	if (!forge_skirmish.possessing)
+		return;
+	forge_skirmish.possessing = FALSE;
+	placed = forge_skirmish_placed_of_id(forge_skirmish.possessed_id);
+	unit_index = forge_skirmish_member_unit(forge_skirmish.possessed_id);
+	player_unit = forge_skirmish_player_unit();
+	spartan_alive = spartan != NONE && forge_object_alive(spartan) &&
+		!TEST_FLAG(object_get(spartan)->object.damage_flags, _object_dead_bit);
+	/* (the player back in the Spartan: from the body he drove, or from no
+	body, the one he drove dead) */
+	if (player_unit == NONE || (placed && player_unit == placed->object_index))
+	{
+		if (spartan_alive)
+			players_set_local_player_unit(forge_globals.local_player_index, spartan);
+		else if (player_unit != NONE && unit_index != NONE)
+			players_set_local_player_unit(forge_globals.local_player_index, NONE);
+	}
+	if (unit_index != NONE && placed && unit_get(unit_index)->unit.actor_index == NONE &&
+		forge_skirmish.possessed_variant != NONE)
+	{
+		ai_scripting_attach_free(unit_index, forge_skirmish.possessed_variant);
+		forge_ai_apply(placed);
+	}
+	platform_log("skirmish: possession over (%s): the character %s, the Spartan %s", why,
+		unit_index != NONE ? "has its AI back" : "is dead", spartan_alive ? "is the player's again" : "is dead");
+	forge_skirmish_notice("%s", why);
+}
+
 /* a point of the screen (the menus' units) as a ray into the frame drawn */
 static boolean forge_skirmish_screen_ray(
 	real x,
@@ -1666,6 +1804,7 @@ static void forge_skirmish_select_box(
 	{
 		struct skirmish_shown const *shown = forge_skirmish_shown_at((real)x1, (real)y1);
 
+		forge_skirmish.picked_object = shown ? shown->object_index : NONE;
 		if (shown && forge_skirmish.squads[shown->squad_index].side == _skirmish_side_player)
 			forge_skirmish_select_squad(shown->squad_index, add);
 		else if (!add)
@@ -1966,6 +2105,9 @@ static void forge_skirmish_hud_click(
 			forge_skirmish_notice("%d squad%s: follow the Spartan", (int)count, count == 1 ? "" : "s");
 		}
 			break;
+		case FORGE_SKIRMISH_BUTTON_POSSESS:
+			forge_skirmish.possess_pending = TRUE;
+			break;
 		}
 		break;
 	}
@@ -2079,14 +2221,42 @@ static void forge_skirmish_update(
 			forge_skirmish_notice("Skirmish: %d squads a side. M: commander view", (int)forge_skirmish.setup.squads);
 		}
 	}
-	/* (the view: the monitor's key flips it) */
+	/* (a body possessed: given back as it dies, or another took the player) */
+	if (forge_skirmish.possessing)
+	{
+		struct forge_placed const *placed = forge_skirmish_placed_of_id(forge_skirmish.possessed_id);
+		long player_unit = forge_skirmish_player_unit();
+
+		if (forge_skirmish_member_unit(forge_skirmish.possessed_id) == NONE)
+			forge_skirmish_release("Your body fell: back to the Spartan");
+		else if (!placed || (player_unit != NONE && player_unit != placed->object_index))
+			forge_skirmish_release("Back to the Spartan");
+	}
+	/* (the view: the monitor's key flips it; leaving a body possessed for
+	the commander view gives it back) */
 	forge_pad_get(&pad, FALSE);
 	toggle_pressed = pad.toggle && !forge_skirmish.toggle_was_down;
 	forge_skirmish.toggle_was_down = pad.toggle;
 	if ((toggle_pressed && !forge_skirmish.commander) || forge_skirmish.view_toggle_pending)
 	{
+		real_point3d body;
+		boolean was_possessing = forge_skirmish.possessing && !forge_skirmish.commander;
+
 		forge_skirmish.view_toggle_pending = FALSE;
+		if (was_possessing)
+		{
+			long body_unit = forge_skirmish_member_unit(forge_skirmish.possessed_id);
+
+			if (body_unit != NONE)
+				object_get_origin(body_unit, &body);
+			else
+				was_possessing = FALSE;
+			forge_skirmish_release("The commander view: the character's AI has it back");
+		}
 		forge_skirmish_view_set(!forge_skirmish.commander);
+		/* (over the body left) */
+		if (was_possessing && forge_skirmish.commander)
+			forge_skirmish.focus = body;
 	}
 	if (forge_skirmish.commander)
 	{
@@ -2108,6 +2278,14 @@ static void forge_skirmish_update(
 		{
 			forge_skirmish.hud_pending = FALSE;
 			forge_skirmish_hud_click(forge_skirmish.hud_x, forge_skirmish.hud_y);
+		}
+		if (forge_skirmish.possess_pending)
+		{
+			short squad_index;
+			long target = forge_skirmish_possess_target(&squad_index);
+
+			forge_skirmish.possess_pending = FALSE;
+			forge_skirmish_possess(target, squad_index);
 		}
 		forge_skirmish.quick_was_down = TRUE;
 	}
@@ -2293,6 +2471,10 @@ static void forge_skirmish_map_loaded(
 	forge_skirmish.place_tried_tick = 0;
 	forge_skirmish.distance = 0.f;
 	forge_skirmish.select_pending = forge_skirmish.order_pending = forge_skirmish.view_toggle_pending = FALSE;
+	/* (a body possessed is the old map's: nothing to give back) */
+	forge_skirmish.possessing = FALSE;
+	forge_skirmish.possess_pending = FALSE;
+	forge_skirmish.picked_object = NONE;
 	if (was_commander)
 		forge_menu_command_close();
 	if (forge_skirmish.active)
@@ -2478,9 +2660,32 @@ static boolean forge_skirmish_command(
 		}
 		return TRUE;
 	}
+	/* "possess [squad]": the selected squad's (or that squad's) character
+	nearest the camera's spot taken; "release": given back */
+	if (!strcmp(word, "possess"))
+	{
+		short squad_index;
+		long target;
+
+		if (atoi(rest) >= 1 && atoi(rest) <= forge_skirmish.squad_count)
+			forge_skirmish_select_squad((short)(atoi(rest) - 1), FALSE);
+		target = forge_skirmish_possess_target(&squad_index);
+		return forge_skirmish_possess(target, squad_index);
+	}
+	if (!strcmp(word, "release"))
+	{
+		forge_skirmish_release("Back to the Spartan");
+		return TRUE;
+	}
 	if (!strcmp(word, "log"))
 	{
 		short index;
+
+		if (forge_skirmish.possessing)
+		{
+			platform_log("skirmish: possessing #%ld of %s (player unit %ld, the Spartan %ld)", forge_skirmish.possessed_id,
+				forge_skirmish.squads[forge_skirmish.possessed_squad].name, forge_skirmish_player_unit(), forge_skirmish.spartan_unit);
+		}
 
 		platform_log("skirmish: %s view, camera over %.1f %.1f %.1f yaw %.2f distance %.1f; %d units on screen; %ld orders given",
 			forge_skirmish.commander ? "commander" : "first person", forge_skirmish.focus.x, forge_skirmish.focus.y,
@@ -2623,6 +2828,9 @@ void forge_skirmish_command_keys(
 		forge_skirmish_select_all();
 	if (pressed & GUIDE_INPUT_B)
 		forge_skirmish_select_none();
+	/* (Start: TAKE OVER, the selected squad's character) */
+	if (pressed & GUIDE_INPUT_START)
+		forge_skirmish.possess_pending = TRUE;
 }
 
 void forge_skirmish_command_pointer(
@@ -2736,6 +2944,7 @@ void forge_skirmish_view_get(
 	view->wave_seconds = forge_skirmish.result ? 0 :
 		(short)MAX(0, (forge_skirmish.wave_tick - game_time_get()) / TICKS_PER_SECOND);
 	view->result = forge_skirmish.result;
+	view->possessing = forge_skirmish.possessing;
 	/* (the units: on the screen where they were drawn, on the minimap where
 	they stand) */
 	for (index = 0; index < forge_skirmish.squad_count; index++)
