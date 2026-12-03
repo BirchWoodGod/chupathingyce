@@ -91,6 +91,8 @@ is roofed when this share of its columns have a floor under another */
 #define TOPDOWN_CUT 1.0f
 #define TOPDOWN_LAYER_GAP 0.8f
 #define TOPDOWN_ROOFED_SHARE 0.4f
+/* (a roofed map's inside) a walk's most step from one column's floor to the next's */
+#define TOPDOWN_INSIDE_STEP 0.9f
 /* a roof is this near over a floor (a sky's ceiling is far higher; a big
 hall's, Damnation's or Hang 'Em High's, as high as this) */
 #define TOPDOWN_ROOF_REACH 25.f
@@ -141,6 +143,11 @@ static struct
 	/* the cutaway: the floors (lowest first), the one drawn now, the one
 	the plain picture is; roofed: drawn cut over a floor */
 	boolean roofed;
+	/* (a roofed map) the columns over the level's inside: a walkable floor
+	in it or the next column; what is outside them (the rock round the
+	level's walls, its outside faces) drawn as background */
+	boolean clipped;
+	unsigned char inside[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS];
 	short floor_count;
 	real floors[TOPDOWN_MOST_FLOORS];
 	short floor;
@@ -307,6 +314,7 @@ static void forge_topdown_floors(
 	short index;
 
 	forge_topdown.roofed = FALSE;
+	forge_topdown.clipped = FALSE;
 	forge_topdown.floor_count = 1;
 	forge_topdown.floors[0] = forge_topdown.ground;
 	forge_topdown.main_floor = 0;
@@ -457,6 +465,114 @@ static void forge_topdown_floors(
 				forge_topdown.anchor.z = layers[column][layer] + 0.5f;
 			}
 		}
+	}
+	/* (the level's inside: the floors a walk reaches from the anchor, one
+	column to the next a step up or down at most, and the columns next to
+	them, so the walls round them stay; rock outside the level, seen through
+	its windows, isn't reached) */
+	{
+		static unsigned char reached[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS][6];
+		static long queue[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS * 6];
+		static unsigned char walked[TOPDOWN_COLUMNS * TOPDOWN_COLUMNS];
+		long inside = 0, head = 0, tail = 0, seed, walked_count = 0;
+		long sx = (long)((forge_topdown.anchor.x - (forge_topdown.center.x - half)) / (2.f * half) * (real)TOPDOWN_COLUMNS);
+		long sy = (long)((forge_topdown.anchor.y - (forge_topdown.center.y - half)) / (2.f * half) * (real)TOPDOWN_COLUMNS);
+		short layer;
+
+		csmemset(reached, 0, sizeof(reached));
+		csmemset(walked, 0, sizeof(walked));
+		/* (from where players start, inside the level for sure; the anchor
+		when none is over this bsp's floors) */
+		{
+			struct scenario *scenario = global_scenario_get();
+			long players = scenario ? scenario->players.count : 0;
+			long flags = scenario ? scenario->netgame_flags.count : 0;
+			long items = scenario ? scenario->netgame_equipment.count : 0;
+			long start, starts = players + flags + items;
+
+			for (start = 0; start <= starts; start++)
+			{
+				real px = forge_topdown.anchor.x, py = forge_topdown.anchor.y, pz = forge_topdown.anchor.z - 0.5f;
+				real_point3d const *position = NULL;
+
+				/* (and every game type's spot and item, so that parts of the
+				level a teleporter or a jump reaches are walked too) */
+				if (start < players)
+					position = &TAG_BLOCK_GET_ELEMENT(&scenario->players, start, struct player_starting_location)->position;
+				else if (start < players + flags)
+					position = &TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, start - players, struct scenario_netgame_flag)->position;
+				else if (start < starts)
+					position = &TAG_BLOCK_GET_ELEMENT(&scenario->netgame_equipment, start - players - flags,
+						struct scenario_netgame_equipment)->position;
+				else if (tail)
+					break;
+				if (position)
+				{
+					px = position->x;
+					py = position->y;
+					pz = position->z;
+				}
+				sx = (long)((px - (forge_topdown.center.x - half)) / (2.f * half) * (real)TOPDOWN_COLUMNS);
+				sy = (long)((py - (forge_topdown.center.y - half)) / (2.f * half) * (real)TOPDOWN_COLUMNS);
+				if (sx < 0 || sy < 0 || sx >= TOPDOWN_COLUMNS || sy >= TOPDOWN_COLUMNS)
+					continue;
+				seed = sy * TOPDOWN_COLUMNS + sx;
+				for (layer = 0; layer < layer_counts[seed]; layer++)
+				{
+					if (!reached[seed][layer] && layers[seed][layer] < pz + 1.5f && layers[seed][layer] > pz - 1.5f)
+					{
+						reached[seed][layer] = 1;
+						queue[tail++] = seed * 6 + layer;
+						break;
+					}
+				}
+			}
+		}
+		while (head < tail)
+		{
+			long node = queue[head++], from = node / 6;
+			long cx = from % TOPDOWN_COLUMNS, cy = from / TOPDOWN_COLUMNS;
+			real z = layers[from][node % 6];
+			short way;
+
+			walked[from] = 1;
+			for (way = 0; way < 4; way++)
+			{
+				long nx = cx + (way == 0) - (way == 1), ny = cy + (way == 2) - (way == 3), next;
+
+				if (nx < 0 || ny < 0 || nx >= TOPDOWN_COLUMNS || ny >= TOPDOWN_COLUMNS)
+					continue;
+				next = ny * TOPDOWN_COLUMNS + nx;
+				for (layer = 0; layer < layer_counts[next]; layer++)
+				{
+					if (!reached[next][layer] && (real)fabs(layers[next][layer] - z) <= TOPDOWN_INSIDE_STEP)
+					{
+						reached[next][layer] = 1;
+						queue[tail++] = next * 6 + layer;
+					}
+				}
+			}
+		}
+		for (seed = 0; seed < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS; seed++)
+			walked_count += walked[seed];
+		for (column = 0; column < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS; column++)
+		{
+			long cx = column % TOPDOWN_COLUMNS, cy = column / TOPDOWN_COLUMNS, nx, ny;
+			unsigned char near = 0;
+
+			for (ny = MAX(0, cy - 1); ny <= MIN(TOPDOWN_COLUMNS - 1, cy + 1) && !near; ny++)
+			{
+				for (nx = MAX(0, cx - 1); nx <= MIN(TOPDOWN_COLUMNS - 1, cx + 1) && !near; nx++)
+					near = walked[ny * TOPDOWN_COLUMNS + nx];
+			}
+			forge_topdown.inside[column] = near;
+			inside += near;
+		}
+		/* (kept whole when the walk found little of what has floors: the
+		anchor on an island of its own) */
+		forge_topdown.clipped = (real)walked_count >= 0.25f * (real)with_hits && inside < TOPDOWN_COLUMNS * TOPDOWN_COLUMNS;
+		platform_log("topdown: %s: %ld of %ld columns with floors walked to, %ld inside the level%s", forge_topdown.stem, walked_count,
+			with_hits, inside, forge_topdown.clipped ? ": the rest drawn as background" : ": drawn whole");
 	}
 	platform_log("topdown: %s: roofed (%ld of %ld columns under a roof): %d floors, the plain picture's at %.2f",
 		forge_topdown.stem, layered, with_hits, (int)forge_topdown.floor_count, forge_topdown.floors[forge_topdown.main_floor]);
@@ -878,6 +994,20 @@ static void forge_topdown_tile_put(
 			unsigned char behind[4];
 			real u, v;
 
+			if (forge_topdown.clipped)
+			{
+				long cx = (long)((real)TOPDOWN_COLUMNS * (x - x0) / side), cy = (long)((real)TOPDOWN_COLUMNS * (y - y0) / side);
+
+				if (cx < 0 || cy < 0 || cx >= TOPDOWN_COLUMNS || cy >= TOPDOWN_COLUMNS ||
+					!forge_topdown.inside[cy * TOPDOWN_COLUMNS + cx])
+				{
+					out[0] = TOPDOWN_BACKGROUND_RED;
+					out[1] = TOPDOWN_BACKGROUND_GREEN;
+					out[2] = TOPDOWN_BACKGROUND_BLUE;
+					out[3] = 255;
+					continue;
+				}
+			}
 			forge_topdown_frame_place(x, y, &u, &v);
 			if (forge_topdown_sample(forge_topdown.frame, forge_topdown.frame_width, forge_topdown.frame_height, u, v, out) &&
 				(!background || (forge_topdown_sample(background, width, height, u, v, behind) &&
@@ -1455,14 +1585,18 @@ static void forge_topdown_layout_keep(
 	static char text[FORGE_STORE_TEXT_MAXIMUM + 1];
 	static char old[FORGE_STORE_TEXT_MAXIMUM + 1];
 	char const *map = forge_skirmish_layout_map();
+	char stem[FORGE_FILE_MAP_NAME_SIZE];
 	char const *next = old;
 	int used = 0;
 	short index;
 
 	if (!map[0] || !forge_skirmish.active)
 		return;
+	/* (beside the picture of the bsp played: a campaign mission's is
+	<map>_bsp<N>) */
+	forge_topdown_stem(map, global_structure_bsp_index_get(), stem, sizeof(stem));
 	/* (its picture's lines kept) */
-	if (forge_store_topdown_text_read(map, old, sizeof(old)) > 0)
+	if (forge_store_topdown_text_read(stem, old, sizeof(old)) > 0)
 	{
 		while (*next && used < (int)sizeof(text) - 1)
 		{
@@ -1492,7 +1626,20 @@ static void forge_topdown_layout_keep(
 			forge_skirmish.bases[index].z);
 	}
 	if (used < (int)sizeof(text))
-		forge_store_topdown_text_write(map, text);
+		forge_store_topdown_text_write(stem, text);
+}
+
+/* a map's picture's name for the lobby: the map's, else its first bsp's (a
+campaign mission's, where its Skirmish is played) */
+static char const *forge_topdown_lobby_stem(
+	char const *map)
+{
+	static char stem[FORGE_FILE_MAP_NAME_SIZE];
+
+	snprintf(stem, sizeof(stem), "%s_bsp0", map);
+	if (!forge_store_topdown_exists(map) && forge_store_topdown_exists(stem))
+		return stem;
+	return map;
 }
 
 /* a layout's points and bases read from text ("point L x y z ...", "base
@@ -1590,6 +1737,8 @@ short forge_skirmish_layout_source(
 
 	if (forge_skirmish_layout_saved(map_index))
 		return FORGE_SKIRMISH_PREVIEW_SAVED;
+	if (map[0] && forge_skirmish_layout_builtin(map))
+		return FORGE_SKIRMISH_PREVIEW_BUILT_IN;
 	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points); entry++)
 	{
 		if (!_stricmp(skirmish_map_points[entry].map, map))
@@ -1606,6 +1755,16 @@ short forge_skirmish_auto_points(
 
 	if (forge_skirmish_layout_saved(map_index) && forge_topdown_lobby.saved_points[map_index] > 0)
 		return forge_topdown_lobby.saved_points[map_index];
+	if (map[0] && forge_skirmish_layout_builtin(map))
+	{
+		real_point2d points[FORGE_SKIRMISH_MAXIMUM_POINTS], bases[2];
+		char letters[FORGE_SKIRMISH_MAXIMUM_POINTS];
+		boolean found[2] = { FALSE, FALSE };
+		short count = forge_topdown_layout_parse(forge_skirmish_layout_builtin(map), points, letters, bases, found);
+
+		if (count > 0)
+			return count;
+	}
 	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points); entry++)
 	{
 		if (!_stricmp(skirmish_map_points[entry].map, map))
@@ -1621,12 +1780,13 @@ boolean forge_skirmish_preview_get(
 	static char text[FORGE_STORE_TEXT_MAXIMUM + 1];
 
 	csmemset(preview, 0, sizeof(*preview));
-	if (map_index < 0 || map_index >= forge_map_count() || forge_maps[map_index].campaign)
+	if (map_index < 0 || map_index >= forge_map_count() || !forge_skirmish_map_playable(map_index))
 		return FALSE;
 	if (!forge_topdown_lobby.valid || forge_topdown_lobby.map_index != map_index)
 	{
 		struct forge_skirmish_preview *made = &forge_topdown_lobby.preview;
 		char const *map = forge_map_short(map_index);
+		char const *stem = forge_topdown_lobby_stem(map);
 		real_point2d points[FORGE_SKIRMISH_MAXIMUM_POINTS], bases[2];
 		char letters[FORGE_SKIRMISH_MAXIMUM_POINTS];
 		boolean found[2] = { FALSE, FALSE };
@@ -1637,7 +1797,7 @@ boolean forge_skirmish_preview_get(
 		forge_topdown_lobby.valid = TRUE;
 		forge_topdown_lobby.map_index = map_index;
 		/* (the picture: the minimap's square of it, the middle) */
-		if (forge_topdown_shown(map))
+		if (forge_topdown_shown(stem))
 		{
 			int row, column;
 
@@ -1665,7 +1825,7 @@ boolean forge_skirmish_preview_get(
 				count = forge_topdown_layout_parse(text, points, letters, bases, found);
 				made->layout = FORGE_SKIRMISH_PREVIEW_SAVED;
 			}
-			if (forge_store_topdown_text_read(map, text, sizeof(text)) >= 0)
+			if (forge_store_topdown_text_read(stem, text, sizeof(text)) >= 0)
 			{
 				real_point2d last_points[FORGE_SKIRMISH_MAXIMUM_POINTS], last_bases[2];
 				char last_letters[FORGE_SKIRMISH_MAXIMUM_POINTS];
@@ -1687,6 +1847,23 @@ boolean forge_skirmish_preview_get(
 						found[index] = TRUE;
 					}
 				}
+			}
+			if (!count && forge_skirmish_layout_builtin(map))
+			{
+				boolean builtin_found[2] = { FALSE, FALSE };
+				real_point2d builtin_bases[2];
+
+				count = forge_topdown_layout_parse(forge_skirmish_layout_builtin(map), points, letters, builtin_bases, builtin_found);
+				for (index = 0; index < 2; index++)
+				{
+					if (!found[index] && builtin_found[index])
+					{
+						bases[index] = builtin_bases[index];
+						found[index] = TRUE;
+					}
+				}
+				if (count)
+					made->layout = FORGE_SKIRMISH_PREVIEW_BUILT_IN;
 			}
 			if (!count)
 			{
