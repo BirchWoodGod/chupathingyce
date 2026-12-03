@@ -128,15 +128,19 @@ static struct
 	char const *name;
 	char const *roster[SKIRMISH_ROSTER_SIZE];
 	unsigned char enemy_team;
+	/* the vehicle its riding squads have (the campaign's first, then the
+	map's own; NULL: none), and its words */
+	char const *vehicle;
+	char const *vehicle_name;
 } const skirmish_factions[NUMBER_OF_FORGE_SKIRMISH_FACTIONS] =
 {
 	{ "MARINES", { "Marine Armored Assault Rifle Major", "Marine Assault Rifle", "Marine Armored Assault Rifle",
-		"Marine Assault Rifle" }, FORGE_AI_TEAM_COVENANT },
+		"Marine Assault Rifle" }, FORGE_AI_TEAM_COVENANT, "warthog", "WARTHOG" },
 	{ "COVENANT", { "Elite Minor Plasma Rifle", "Grunt Minor Plasma Pistol", "Jackal Minor Plasma Pistol",
-		"Grunt Minor Needler" }, FORGE_AI_TEAM_COVENANT },
+		"Grunt Minor Needler" }, FORGE_AI_TEAM_COVENANT, "ghost", "GHOST" },
 	{ "FLOOD", { "Floodcombat Elite Plasma Rifle", "Floodcombat Human Assault Rifle", "Floodcombat Human Shotgun",
-		"Floodcombat Human Assault Rifle" }, FORGE_AI_TEAM_FLOOD },
-	{ "SENTINELS", { "Sentinel Major", "Sentinel", "Sentinel", "Sentinel" }, FORGE_AI_TEAM_SENTINEL },
+		"Floodcombat Human Assault Rifle" }, FORGE_AI_TEAM_FLOOD, "warthog", "WARTHOG" },
+	{ "SENTINELS", { "Sentinel Major", "Sentinel", "Sentinel", "Sentinel" }, FORGE_AI_TEAM_SENTINEL, NULL, "" },
 };
 /* REINFORCEMENTS: the characters a side brings back, in a wave every
 SKIRMISH_WAVE_SECONDS at its base, its squads filled up again */
@@ -166,6 +170,8 @@ struct skirmish_squad
 there, of it) */
 	real_point3d home;
 	short faction;
+	/* (a riding squad) its vehicle's placed id, NONE */
+	long vehicle_id;
 	/* the way to its order's point on the squads' map, found as the order
 	was given (from where the squad stood): its waypoints */
 	short route_count;
@@ -1089,6 +1095,77 @@ static long forge_skirmish_place_member(
 	return placed->id;
 }
 
+/* (VEHICLES) a riding squad's vehicle placed beside it, toward the enemy,
+and its members set to board it (Forge's VEHICLES: they board a free one
+near them, and drive it, or gun it, to their goals) */
+static void forge_skirmish_squad_vehicle(
+	struct skirmish_squad *squad,
+	real_point3d const *spot,
+	real facing)
+{
+	char const *word = skirmish_factions[squad->faction].vehicle;
+	short entry = NONE, index;
+	real_point3d at, ground;
+	real_vector3d forward, up;
+	struct forge_placed *placed;
+	long object_index;
+	short refusal;
+
+	if (!word)
+		return;
+	/* (the campaign's, whose seats the AI's bodies have animations for,
+	before the map's own) */
+	for (index = 0; index < forge_globals.palette_count && entry == NONE; index++)
+	{
+		if (forge_globals.palette[index].category == _forge_category_campaign_vehicles &&
+			strstr(tag_get_name(forge_globals.palette[index].tag_index), word))
+		{
+			entry = index;
+		}
+	}
+	for (index = 0; index < forge_globals.palette_count && entry == NONE; index++)
+	{
+		if (forge_globals.palette[index].category == _forge_category_vehicles &&
+			strstr(tag_get_name(forge_globals.palette[index].tag_index), word))
+		{
+			entry = index;
+		}
+	}
+	if (entry == NONE)
+	{
+		platform_log("skirmish: no %s on this map or in the campaign maps", word);
+		return;
+	}
+	at = *spot;
+	at.x += cosine(facing) * 5.f;
+	at.y += sine(facing) * 5.f;
+	if (forge_skirmish_ground(at.x, at.y, spot->z - 10.f, &ground) && (real)fabs(ground.z - spot->z) < 1.5f)
+		at = ground;
+	else
+		at = *spot;
+	at.z += 0.8f;
+	forward.i = cosine(facing);
+	forward.j = sine(facing);
+	forward.k = 0.f;
+	up = *global_up3d;
+	object_index = forge_place(forge_globals.palette[entry].tag_index, &at, &forward, &up, TRUE, &refusal);
+	if (object_index == NONE || (placed = forge_placed_of_object(object_index)) == NULL)
+	{
+		platform_log("skirmish: %s's %s not placed (%d)", squad->name, word, (int)refusal);
+		return;
+	}
+	object_set_automatic_deactivation(object_index, FALSE);
+	squad->vehicle_id = placed->id;
+	for (index = 0; index < squad->member_count; index++)
+	{
+		struct forge_placed *member = forge_skirmish_placed_of_id(squad->member_ids[index]);
+
+		if (member)
+			member->move.options |= FORGE_FILE_AI_OPTION_VEHICLES;
+	}
+	platform_log("skirmish: %s rides a %s", squad->name, forge_tag_leaf(placed->tag_index));
+}
+
 /* the two armies placed: squads_per_side squads a side at its base */
 static boolean forge_skirmish_place_armies(
 	void)
@@ -1128,6 +1205,8 @@ static boolean forge_skirmish_place_armies(
 
 			csmemset(squad, 0, sizeof(*squad));
 			squad->side = side;
+			squad->faction = (short)PIN(side == _skirmish_side_player ? forge_skirmish.setup.ally : forge_skirmish.setup.enemy, 0,
+				NUMBER_OF_FORGE_SKIRMISH_FACTIONS - 1);
 			snprintf(squad->name, sizeof(squad->name), "%s", skirmish_squad_names[squad_number % NUMBEROF(skirmish_squad_names)]);
 			for (member = 0; member < roster_count && member < SKIRMISH_MAXIMUM_MEMBERS; member++)
 			{
@@ -1158,12 +1237,13 @@ static boolean forge_skirmish_place_armies(
 			}
 			if (!squad->member_count)
 				continue;
+			squad->vehicle_id = NONE;
+			if (squad_number < forge_skirmish.setup.vehicles)
+				forge_skirmish_squad_vehicle(squad, spot, facing);
 			squad->order = _skirmish_order_hold;
 			squad->order_point = *spot;
 			squad->order_tick = game_time_get();
 			squad->home = *spot;
-			squad->faction = (short)PIN(side == _skirmish_side_player ? forge_skirmish.setup.ally : forge_skirmish.setup.enemy, 0,
-				NUMBER_OF_FORGE_SKIRMISH_FACTIONS - 1);
 			forge_skirmish.squad_count++;
 			platform_log("skirmish: %s squad %s: %d at %.1f %.1f %.1f", skirmish_side_names[side], squad->name,
 				(int)squad->member_count, spot->x, spot->y, spot->z);
@@ -1204,6 +1284,8 @@ static void forge_skirmish_wave(
 			if (id == NONE)
 				continue;
 			squad->member_ids[member] = id;
+			if (squad->vehicle_id != NONE && forge_skirmish_placed_of_id(id))
+				forge_skirmish_placed_of_id(id)->move.options |= FORGE_FILE_AI_OPTION_VEHICLES;
 			forge_skirmish.tickets[squad->side]--;
 			brought[squad->side]++;
 			filled++;
@@ -2269,6 +2351,7 @@ static boolean forge_skirmish_command(
 				_stricmp(word2, skirmish_factions[setup.enemy].name); setup.enemy++)
 				;
 		}
+		setup.vehicles = 0;
 		/* (reinforcements: 0, 24, 48 or 96 a side) */
 		if (forge_word(&at, word2, sizeof(word2)))
 		{
@@ -2276,6 +2359,9 @@ static boolean forge_skirmish_command(
 				setup.reinforcements > 0 && atoi(word2) < skirmish_tickets[setup.reinforcements]; setup.reinforcements--)
 				;
 		}
+		/* (riding squads a side) */
+		if (forge_word(&at, word2, sizeof(word2)))
+			setup.vehicles = (short)PIN(atoi(word2), 0, FORGE_SKIRMISH_MAXIMUM_VEHICLES);
 		if (!forge_skirmish_start(map_index, &setup, why, sizeof(why)))
 		{
 			console_warning("forge skirmish: %s", why);
@@ -2483,7 +2569,8 @@ boolean forge_skirmish_start(
 		snprintf(why, (size_t)why_size, "%s", "Skirmish is played on the multiplayer maps.");
 		return FALSE;
 	}
-	if (setup->reinforcements < 0 || setup->reinforcements >= FORGE_SKIRMISH_REINFORCEMENT_CHOICES ||
+	if (setup->reinforcements < 0 || setup->reinforcements >= FORGE_SKIRMISH_REINFORCEMENT_CHOICES || setup->vehicles < 0 ||
+		setup->vehicles > FORGE_SKIRMISH_MAXIMUM_VEHICLES ||
 		setup->ally < 0 || setup->ally >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->enemy < 0 ||
 		setup->enemy >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->difficulty < 0 ||
 		setup->difficulty >= NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES)
@@ -2624,6 +2711,8 @@ void forge_skirmish_view_get(
 		shown->total = squad->member_count;
 		snprintf(shown->name, sizeof(shown->name), "%s", squad->name);
 		snprintf(shown->order, sizeof(shown->order), "%s", skirmish_order_names[squad->order]);
+		if (squad->vehicle_id != NONE && forge_skirmish_member_unit(squad->vehicle_id) != NONE)
+			snprintf(shown->vehicle, sizeof(shown->vehicle), "%s", skirmish_factions[squad->faction].vehicle_name);
 		view->alive[shown->enemy ? 1 : 0] += alive;
 	}
 	view->pointer_valid = forge_skirmish.pointer_valid;

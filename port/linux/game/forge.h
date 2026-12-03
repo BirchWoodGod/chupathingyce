@@ -734,6 +734,8 @@ struct forge_skirmish_view_squad
 	boolean selected;
 	short alive;
 	short total;
+	/* its vehicle's name ("" for none, or none left) */
+	char vehicle[24];
 };
 
 /* what the commander screen draws, read each frame */
@@ -799,7 +801,12 @@ struct forge_skirmish_setup
 	/* the characters each side may bring back (FORGE_SKIRMISH_TICKETS_*'s
 	index), in waves at its base */
 	short reinforcements;
+	/* squads a side that ride a vehicle (0 to FORGE_SKIRMISH_MAXIMUM_VEHICLES):
+	the faction's vehicle placed by them, which they board and drive */
+	short vehicles;
 };
+
+#define FORGE_SKIRMISH_MAXIMUM_VEHICLES 3
 
 /* REINFORCEMENTS' choices: none, or this many a side */
 #define FORGE_SKIRMISH_REINFORCEMENT_CHOICES 4

@@ -209,6 +209,7 @@ enum
 	_skirmish_row_squads,
 	_skirmish_row_difficulty,
 	_skirmish_row_reinforcements,
+	_skirmish_row_vehicles,
 	_skirmish_row_start,
 	NUMBER_OF_SKIRMISH_ROWS
 };
@@ -334,6 +335,10 @@ static void skirmish_step(short row, short step)
 	case _skirmish_row_difficulty:
 		setup->difficulty = (short)((setup->difficulty + step + NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES) %
 			NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES);
+		break;
+	case _skirmish_row_vehicles:
+		setup->vehicles = (short)((setup->vehicles + step + FORGE_SKIRMISH_MAXIMUM_VEHICLES + 1) %
+			(FORGE_SKIRMISH_MAXIMUM_VEHICLES + 1));
 		break;
 	case _skirmish_row_reinforcements:
 		setup->reinforcements = (short)((setup->reinforcements + step + FORGE_SKIRMISH_REINFORCEMENT_CHOICES) %
@@ -1235,7 +1240,7 @@ static void render_lobby(void)
 			{
 				static char const *const labels[NUMBER_OF_SKIRMISH_ROWS] =
 				{
-					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "",
+					"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "VEHICLES", "",
 				};
 				char value[32];
 
@@ -1253,8 +1258,12 @@ static void render_lobby(void)
 						snprintf(value, sizeof(value), "%d", (int)forge_menu.skirmish.squads);
 					else if (row == _skirmish_row_difficulty)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_difficulty_name(forge_menu.skirmish.difficulty));
-					else
+					else if (row == _skirmish_row_reinforcements)
 						snprintf(value, sizeof(value), "%s", forge_skirmish_reinforcements_name(forge_menu.skirmish.reinforcements));
+					else if (forge_menu.skirmish.vehicles)
+						snprintf(value, sizeof(value), "%d A SIDE", (int)forge_menu.skirmish.vehicles);
+					else
+						snprintf(value, sizeof(value), "%s", "NONE");
 					ui_style_setting(x, y, width, OPTION_HEIGHT, 0.9f, labels[row], NULL, value, on);
 					target_add(x, y, x + width, y + OPTION_HEIGHT, _target_pane, row);
 				}
@@ -1923,6 +1932,7 @@ void forge_menu_open_lobby(
 		forge_menu.skirmish.squads = 3;
 		forge_menu.skirmish.difficulty = FORGE_SKIRMISH_NORMAL;
 		forge_menu.skirmish.reinforcements = 1;
+		forge_menu.skirmish.vehicles = 1;
 	}
 	opened(_screen_lobby);
 	platform_log("forge: the lobby opened (%d maps, %d layouts)", forge_menu.map_count, forge_menu.entry_count);
@@ -2178,7 +2188,8 @@ static void skirmish_card(struct forge_skirmish_view_squad const *squad, short n
 	ui_style_row(x, y, width, FORGE_SKIRMISH_CARD_HEIGHT, lit);
 	snprintf(line, sizeof(line), "%d  %s", (int)number, squad->name);
 	ui_style_text(UI_TEXT_NAME, x + 8, y + 3, UI_ALIGN_LEFT, line);
-	snprintf(line, sizeof(line), "%d/%d  %s", (int)squad->alive, (int)squad->total, squad->order);
+	snprintf(line, sizeof(line), "%d/%d  %s%s%s", (int)squad->alive, (int)squad->total, squad->order,
+		squad->vehicle[0] ? "  -  " : "", squad->vehicle);
 	ui_style_text(UI_TEXT_STATUS, x + 8, y + 16, UI_ALIGN_LEFT, line);
 	ui_overlay_rect(x + width - 30, y + 21, 24, 3, 1, 0x00000080);
 	if (squad->total > 0)
