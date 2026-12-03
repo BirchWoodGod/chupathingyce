@@ -1052,6 +1052,8 @@ static void read_social_game(struct reader *reader, struct social_game *game)
 			game->players = (int)number_value(reader);
 		else if (!strcmp(key, "maximum_players"))
 			game->maximum_players = (int)number_value(reader);
+		else if (!strcmp(key, "gametype"))
+			text_value(reader, game->gametype, sizeof(game->gametype));
 		else
 			skip_value(reader, 1);
 	}
@@ -1256,6 +1258,8 @@ static void read_party_go(struct reader *reader, struct social_party_go *go)
 			text_value(reader, go->reason, sizeof(go->reason));
 		else if (!strcmp(key, "error"))
 			text_value(reader, go->error, sizeof(go->error));
+		else if (!strcmp(key, "gametype"))
+			text_value(reader, go->gametype, sizeof(go->gametype));
 		else
 			skip_value(reader, 1);
 	}

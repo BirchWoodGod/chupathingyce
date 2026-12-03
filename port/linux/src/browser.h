@@ -577,8 +577,10 @@ Its result as browser_social_result's (its action is 0) */
 int browser_party_act(const char *action, const char *value, const char *name);
 void browser_party_result(struct browser_social_result *result);
 /* the leader's game (its invite's code) told to the party, apart from the
-actions (the latest wins) */
-void browser_party_go(const char *invite);
+actions (the latest wins), with its game type's name ("Forge"; "" or NULL
+for none: a field older sites ignore), which a member's copy shows for a
+game the list doesn't have */
+void browser_party_go(const char *invite, const char *gametype);
 /* a halo://party/ link (opened, or on the command line): kept for the
 Guide, which asks the player before joining it as a code typed would be. 1
 if the text was one */

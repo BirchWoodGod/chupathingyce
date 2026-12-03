@@ -168,6 +168,14 @@ enum
 	says VOICE_CONFIG this often (and on a change, no sooner than the
 	roster's gap), and a client that hears none for the expiry forgets it
 	(voice off); the voice datagrams read in one frame, beside the others */
+	/* Forge (docs/delta/peer.md, Forge): the edits a host takes from one
+	machine a second (and at once: a carried object's moves), and the layout's
+	pieces a client takes from its host (a whole layout at once), each a
+	budget of its own beside the messages' */
+	DELTA_PEER_FORGE_EDIT_RATE = 30,
+	DELTA_PEER_FORGE_EDIT_BURST = 60,
+	DELTA_PEER_FORGE_STATE_RATE = 200,
+	DELTA_PEER_FORGE_STATE_BURST = 100,
 	DELTA_PEER_VOICE_UP_RATE = 50,
 	DELTA_PEER_VOICE_UP_BURST = 10,
 	DELTA_PEER_VOICE_DOWN_RATE = 400,
@@ -490,6 +498,16 @@ struct delta_peer_grenades_client
 	void (*counts)(void *context, const struct delta_wire_grenade_counts *counts);
 };
 
+/* Forge (docs/delta/peer.md, Forge): the client's, where its host's layout
+pieces go; the host's, where its clients' edits go (read for their size
+alone: the game's Forge checks the rest) */
+struct delta_peer_forge
+{
+	void *context;
+	void (*state)(void *context, const struct delta_wire_forge_state *state);
+	void (*edit)(void *context, int machine_index, const unsigned char *edit, int size);
+};
+
 /* a host's server badge (the dedicated server's: its certificate and its
 link key, server/src/server_link.h); a host with none does not offer
 server_badge */
@@ -741,6 +759,8 @@ struct delta_peer_host_peer
 	delta_u32 identity_cards_time;
 	/* BADGE_ASK's rate */
 	struct delta_rate badge_rate;
+	/* Forge: its edits' rate */
+	struct delta_rate forge_rate;
 	/* party teams: the party tag it sent (zeros: none), and when it last
 	changed (party_tag_changes: how often, so the first one isn't held) */
 	int has_party_tag;
@@ -925,6 +945,10 @@ struct delta_peer
 	/* grenade counts: the client's (NULL: none, and GRENADE_COUNTS is
 	dropped) */
 	const struct delta_peer_grenades_client *grenades_client;
+	/* Forge: the game's (NULL: none, and FORGE_STATE and FORGE_EDIT are
+	dropped), and a client's rate of its host's layout pieces */
+	const struct delta_peer_forge *forge;
+	struct delta_rate client_forge_rate;
 
 	/* voice: the host's rules (voice_hosting: it relays, and offers voice),
 	its game's players (voice_world), each machine's last frame's time
@@ -1249,6 +1273,24 @@ int delta_peer_send_grenade_counts(struct delta_peer *peer, int machine_index,
 /* (client) where what the host says goes (NULL: nowhere, dropped) */
 void delta_peer_set_grenades_client(struct delta_peer *peer, const struct delta_peer_grenades_client *client);
 
+/* ---------- Forge (docs/delta/peer.md, Forge)
+
+The host of a Forge game sends its layout in pieces (FORGE_STATE) to every
+client that agreed to forge; such a client sends its player's edits
+(FORGE_EDIT) to the host, which decides. */
+
+/* (host) the clients that agreed to forge now */
+int delta_peer_forge_clients(const struct delta_peer *peer);
+/* (host) a piece to each of them (machine_index -1), or to one: how many it
+went to */
+int delta_peer_send_forge_state(struct delta_peer *peer, int machine_index, const struct delta_wire_forge_state *state);
+/* (client) whether its host takes edits (both agreed to forge) */
+int delta_peer_client_forge_ready(const struct delta_peer *peer);
+/* (client) an edit to the host: 1 sent */
+int delta_peer_client_forge_edit(struct delta_peer *peer, const unsigned char *edit, int size);
+/* where the pieces (a client's) and the edits (a host's) go (NULL: dropped) */
+void delta_peer_set_forge(struct delta_peer *peer, const struct delta_peer_forge *forge);
+
 /* ---------- voice (docs/delta/peer.md, Voice)
 
 A client says its player's frames on a channel (VOICE_UP); with no frame,
@@ -1534,6 +1576,14 @@ void delta_peer_game_set_objects_client(const struct delta_peer_objects_client *
 that agreed to it and what goes to them; the client's, where what its host
 says goes */
 int delta_peer_game_grenades_clients(void);
+/* Forge (port/linux/game/forge_network.inc): the host's clients that agreed to
+it and the pieces that go to them, its machine index; the client's edits;
+where pieces and edits go */
+int delta_peer_game_forge_clients(void);
+int delta_peer_game_send_forge_state(int machine_index, const struct delta_wire_forge_state *state);
+int delta_peer_game_forge_ready(void);
+int delta_peer_game_forge_edit(const unsigned char *edit, int size);
+void delta_peer_game_set_forge(const struct delta_peer_forge *forge);
 int delta_peer_game_send_grenade_counts(int machine_index, const struct delta_wire_grenade_counts *counts);
 void delta_peer_game_set_grenades_client(const struct delta_peer_grenades_client *client);
 

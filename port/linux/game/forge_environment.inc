@@ -236,6 +236,7 @@ static short forge_environment_capture(
 		if (!sets)
 			return 1;
 	}
+	forge_network_capture_id(layout, 0, NONE);
 	record = &layout->records[layout->record_count++];
 	csmemset(record, 0, sizeof(*record));
 	record->kind = _forge_record_environment;

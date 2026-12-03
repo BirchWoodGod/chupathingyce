@@ -245,6 +245,11 @@ enum delta_capability
 	(GRENADE_COUNTS) to each client that agreed to it; a machine without it
 	plays as it always did, and its third and fourth counts stay its own */
 	_delta_capability_grenade_counts = 27,
+	/* multiplayer Forge (docs/delta/peer.md, Forge): the host of a Forge game
+	sends its layout (FORGE_STATE) to each client that agreed to it, and takes
+	their editors' edits (FORGE_EDIT); the host decides everything. A machine
+	without it plays the game as a plain game of the host's objects */
+	_delta_capability_forge = 28,
 
 	NUMBER_OF_DELTA_CAPABILITIES
 };

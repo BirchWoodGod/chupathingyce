@@ -380,6 +380,12 @@
       "name": "grenade_counts",
       "status": "in use",
       "ports_never_send": false
+    },
+    {
+      "bit": 28,
+      "name": "forge",
+      "status": "in use",
+      "ports_never_send": false
     }
   ],
   "wires": {
@@ -1295,6 +1301,18 @@
       "name": "GRENADE_COUNTS",
       "direction": "host to client",
       "capability": "grenade_counts"
+    },
+    {
+      "type": 43,
+      "name": "FORGE_STATE",
+      "direction": "host to client",
+      "capability": "forge"
+    },
+    {
+      "type": 44,
+      "name": "FORGE_EDIT",
+      "direction": "client to host",
+      "capability": "forge"
     }
   ],
   "map_families": [

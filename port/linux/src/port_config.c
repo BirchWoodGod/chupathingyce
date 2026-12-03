@@ -2320,7 +2320,7 @@ static const struct config_setting config_settings[] =
 	{ "debug.delta_test", _config_string, "\"\"", "HALO_DELTA_TEST", _environment_value, _platform_all,
 		"Buttons pressed in the Delta Guide once debug.delta_open opened it, one\n"
 		"at a time, separated by ; (up, down, left, right, a, b, x, y, lb, rb,\n"
-		"start, back, lt, rt), for tests.\n"
+		"start, back, lt, rt; wait presses nothing), for tests.\n"
 		"Debug builds only: a release build ignores it." },
 	{ "debug.battery", _config_string, "\"\"", "HALO_BATTERY", _environment_value, _platform_all,
 		"A battery for the Delta Guide's card to show, for screenshots: its\n"

@@ -166,6 +166,13 @@ int delta_peer_player_platform(int player_index);
 boolean discord_game_get(struct discord_activity_game *game);
 /* virtual_keyboard.c's */
 boolean virtual_keyboard_active(void);
+/* forge_network.inc's: this copy hosts a network Forge game (its party is
+told where it is, as with BRING PARTY TO MY GAME) */
+#ifndef HALO_CONSOLE_NO_FORGE
+boolean forge_network_hosting(void);
+#else
+#define forge_network_hosting() FALSE
+#endif
 /* p2p.c's: this copy's game's invite (hosted, else joined), and an invite
 link joined */
 int p2p_hosting_invite(char *text, int size);
@@ -501,6 +508,9 @@ enum
 	_party_action_who,
 	_party_action_new_code,
 	_party_action_follow,
+	/* (a member's: the leader's game joined now - JOIN FORGE when it is a
+	Forge game, forge_network.inc) */
+	_party_action_join_game,
 	_party_action_leave,
 	_party_action_start,
 	_party_action_join_code,
@@ -681,8 +691,12 @@ static struct
 	boolean code_entry;
 	char code[SOCIAL_PARTY_CODE_SIZE];
 	short code_cursor;
-	/* the leader's game last told to the party (its invite's code) */
+	/* the leader's game last told to the party (its invite's code), and
+	when (told again every PARTY_GO_RENEW: the site forgets a go after two
+	minutes, party.py's GO_LIFETIME, and a member who joins the party or
+	leaves the game later still finds it) */
 	char go_sent[160];
+	unsigned long go_sent_time;
 	/* following the leader: the offer up, since when, its link and line;
 	the last go acted on. Or a party's link opened (follow_party: its code),
 	asked about the same way with no countdown */
@@ -2717,6 +2731,34 @@ static void party_invite_answer(struct browser_social_result const *result)
 	message_ok_set(line);
 }
 
+/* (a member's) the leader's game told to the party, a link this copy can
+join, and not the game this copy is in */
+static boolean party_join_shown(void)
+{
+	char joined[160];
+
+	if (!guide.party.has || guide.party.leader || !guide.party.go.has || !guide.party.go.join[0])
+		return FALSE;
+	joined[0] = 0;
+	if (network_game_get_game() && p2p_joined_invite(joined, sizeof(joined)) && joined[0] &&
+		strstr(guide.party.go.join, joined))
+	{
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* (a member's) whether the leader's game is a Forge game: the game type
+the leader's copy told with the go (an unlisted game's, as a party's
+usually is), the list's game type, or its listed name ("Forge",
+forge_network.inc) */
+static boolean party_go_is_forge(void)
+{
+	return !strcmp(guide.party.go.gametype, "Forge") ||
+		(guide.party.go.game.listed && (!strcmp(guide.party.go.game.gametype, "Forge") ||
+		!strncmp(guide.party.go.game.name, "Forge", 5)));
+}
+
 /* the party's own buttons, in the order they show */
 static short party_actions(short *actions)
 {
@@ -2745,7 +2787,11 @@ static short party_actions(short *actions)
 	if (guide.party.leader)
 		actions[count++] = _party_action_new_code;
 	else
+	{
+		if (party_join_shown())
+			actions[count++] = _party_action_join_game;
 		actions[count++] = _party_action_follow;
+	}
 	actions[count++] = _party_action_leave;
 	return count;
 }
@@ -2927,6 +2973,7 @@ static char const *party_action_label(short action)
 	case _party_action_who: return "WHO CAN JOIN";
 	case _party_action_new_code: return "NEW PARTY CODE";
 	case _party_action_follow: return "FOLLOW LEADER";
+	case _party_action_join_game: return party_go_is_forge() ? "JOIN FORGE" : "JOIN LEADER'S GAME";
 	case _party_action_leave: return guide.party_armed == _party_action_leave ? "CONFIRM LEAVE" : "LEAVE PARTY";
 	case _party_action_start: return "START A PARTY";
 	case _party_action_join_code: return "JOIN WITH A CODE";
@@ -2943,6 +2990,7 @@ static char const *party_action_word(short action)
 	case _party_action_invite_friends:
 	case _party_action_join_code: return "OPEN";
 	case _party_action_copy_link: return "COPY";
+	case _party_action_join_game: return "JOIN";
 	case _party_action_who: return guide.party.leader ? "CHANGE" : NULL;
 	case _party_action_bring:
 	case _party_action_follow: return "CHANGE";
@@ -3099,6 +3147,22 @@ static void party_activate(void)
 	case _party_action_follow:
 		config_write("delta.follow_leader", social_follow_mode_next(config_string("delta.follow_leader")));
 		break;
+	case _party_action_join_game:
+		if (party_join_shown())
+		{
+			struct social_party_member const *leader = social_party_leader(&guide.party);
+			char link[sizeof(guide.party.go.join)];
+			char name[64];
+
+			social_copy_text(link, sizeof(link), guide.party.go.join);
+			snprintf(name, sizeof(name), "%s's %s", leader ? leader->name : "the leader",
+				party_go_is_forge() ? "Forge" : "game");
+			platform_log("DELTA: joining the party leader's %s from PARTY", party_go_is_forge() ? "Forge game" : "game");
+			guide_close();
+			if (!browser_screen_join_link(link, name))
+				p2p_join_invite(link);
+		}
+		break;
 	case _party_action_leave:
 		if (guide.party_armed != _party_action_leave)
 			guide.party_armed = _party_action_leave;
@@ -3236,6 +3300,9 @@ static void party_update(void)
 	voice_game_set_party(tagged ? tag : NULL);
 }
 
+/* (the leader's go told again: within the site's two minutes) */
+#define PARTY_GO_RENEW 60000
+
 /* about once a second: the leader's game told to the party (with BRING PARTY
 TO MY GAME), a member's copy following it */
 static void party_where(void)
@@ -3252,12 +3319,16 @@ static void party_where(void)
 	{
 		if (!in_network_game || !invite[0])
 			guide.go_sent[0] = 0;
-		else if (config_boolean("delta.bring_party") && social_presence_invite_valid(invite) &&
-			strcmp(invite, guide.go_sent))
+		else if ((config_boolean("delta.bring_party") || forge_network_hosting()) && social_presence_invite_valid(invite) &&
+			(strcmp(invite, guide.go_sent) || system_milliseconds() - guide.go_sent_time > PARTY_GO_RENEW))
 		{
+			boolean again = !strcmp(invite, guide.go_sent);
+
 			social_copy_text(guide.go_sent, sizeof(guide.go_sent), invite);
-			browser_party_go(invite);
-			platform_log("DELTA: the party is told where its leader went");
+			guide.go_sent_time = system_milliseconds();
+			browser_party_go(invite, forge_network_hosting() ? "Forge" : "");
+			if (!again)
+				platform_log("DELTA: the party is told where its leader went");
 		}
 		return;
 	}
@@ -6087,6 +6158,10 @@ static void debug_steps(void)
 		return;
 	guide.debug_step_time = now;
 	guide.debug_step++;
+	/* ("wait": a step with no press, for what comes later, such as the party
+	leader's game) */
+	if (!strncmp(steps, "wait", 4) && (steps[4] == ';' || !steps[4]))
+		return;
 	for (index = 0; index < (short)NUMBEROF(words); index++)
 	{
 		size_t length = strlen(words[index]);

@@ -70,8 +70,22 @@ static void forge_menu_asks_run(
 		char const *file = forge_menu_asks[index].file;
 		char title[FORGE_FILE_TITLE_SIZE];
 		char why[FORGE_STORE_WHY_SIZE];
+		short ask = forge_menu_asks[index].ask;
 
-		switch (forge_menu_asks[index].ask)
+		/* (a client of a network Forge game: the layout's own steps - undo, a
+		new round, the sky, saving, loading - are the host's; a network game's
+		host keeps a round as it is, the engine's reset being a local game's) */
+		if ((forge_network_is_client() && (ask == _forge_menu_ask_undo || ask == _forge_menu_ask_redo ||
+			ask == _forge_menu_ask_round || ask == _forge_menu_ask_environment || ask == _forge_menu_ask_save ||
+			ask == _forge_menu_ask_save_new || ask == _forge_menu_ask_load || ask == _forge_menu_ask_delete ||
+			ask == _forge_menu_ask_clear_ai || ask == _forge_menu_ask_skirmish_save)) ||
+			(forge_network_is_host() && (ask == _forge_menu_ask_round || ask == _forge_menu_ask_load)))
+		{
+			forge_menu_notice("%s", forge_network_is_client() ? "The host does that in a network Forge game." :
+				"Not in a network Forge game.");
+			continue;
+		}
+		switch (ask)
 		{
 		case _forge_menu_ask_place:
 			forge_category_choose(first, second);

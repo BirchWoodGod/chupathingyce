@@ -1555,6 +1555,14 @@ void network_test_update(
 {
 	if (!network_test.checked)
 		network_test_read_settings();
+#ifndef HALO_CONSOLE_NO_FORGE
+	/* (multiplayer Forge's hosting and its layout sent: forge_network.inc) */
+	{
+		void forge_network_frame(boolean main_menu_loaded, real seconds);
+
+		forge_network_frame(main_menu_loaded, seconds);
+	}
+#endif
 	if (network_test.mode == _network_test_off)
 		return;
 #ifdef HALO_GAME_BROWSER

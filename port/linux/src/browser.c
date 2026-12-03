@@ -313,6 +313,7 @@ static struct
 	char party_name[48];
 	struct browser_social_result party_result;
 	char party_go[BROWSER_INVITE_LENGTH + 1];
+	char party_go_type[BROWSER_GAMETYPE_LENGTH];
 	struct social_poll party_poll;
 #endif
 
@@ -3915,7 +3916,7 @@ static void update_party(void)
 	static char *response;
 	static struct social_state *read;
 	static int command_line_checked;
-	char fields[320], error[256], action[16], value[96], name[48], text[96];
+	char fields[360], error[256], action[16], value[96], name[48], text[96], go_type[BROWSER_GAMETYPE_LENGTH] = "";
 	int linked, wanted, going = 0, polling = 0, status, no_key, parsed;
 
 	if (!command_line_checked)
@@ -3944,6 +3945,7 @@ static void update_party(void)
 		going = 1;
 		snprintf(action, sizeof(action), "go");
 		snprintf(value, sizeof(value), "%s", browser.party_go);
+		snprintf(go_type, sizeof(go_type), "%s", browser.party_go_type);
 		browser.party_go[0] = 0;
 	}
 	else if (!wanted && !linked && browser.party.has)
@@ -3972,6 +3974,13 @@ static void update_party(void)
 		}
 		pthread_mutex_unlock(&browser_lock);
 		return;
+	}
+	/* (the leader's game type with the go: a field older sites ignore) */
+	if (going && go_type[0])
+	{
+		size_t length = strlen(fields);
+
+		snprintf(fields + length, sizeof(fields) - length, ", \"gametype\": \"%s\"", go_type);
 	}
 	response[0] = 0;
 	status = game_request("/v1/party", fields, response, SOCIAL_RESPONSE, error, sizeof(error), &no_key);
@@ -5500,13 +5509,26 @@ void browser_party_result(struct browser_social_result *result)
 	pthread_mutex_unlock(&browser_lock);
 }
 
-void browser_party_go(const char *invite)
+void browser_party_go(const char *invite, const char *gametype)
 {
+	size_t length = 0;
+
 	if (!social_presence_invite_valid(invite))
 		return;
 	pthread_once(&browser_once, start_thread);
 	pthread_mutex_lock(&browser_lock);
 	snprintf(browser.party_go, sizeof(browser.party_go), "%s", invite);
+	/* (letters, digits, spaces and dashes only: it goes into the request's
+	JSON as it is) */
+	for (; gametype && gametype[length] && length < sizeof(browser.party_go_type) - 1; length++)
+	{
+		char c = gametype[length];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-'))
+			break;
+		browser.party_go_type[length] = c;
+	}
+	browser.party_go_type[length] = 0;
 	pthread_mutex_unlock(&browser_lock);
 }
 

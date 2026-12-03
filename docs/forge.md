@@ -2,7 +2,7 @@
 
 Forge is a layout editor for the multiplayer maps and the campaign missions. You fly the map as a monitor, place, move, turn and delete objects, put down your own spawn points, teleporters and game type objects (CTF flags, hill points, oddball spawns, race checkpoints), place AI characters (from your own campaign maps), and save the result as a layout. A saved layout can then be played as a normal game of any game type.
 
-It's off by default. Turn it on with FORGE in the Delta Guide's SETTINGS, or `game.forge = true` in `config.toml` (`HALO_FORGE=1`). The Multiplayer menu shows FORGE the next time the menus load. Forge is local only: a Forge game is a game you play alone, and a layout is played as a local game. Nothing of it is sent over the network.
+It's off by default. Turn it on with FORGE in the Delta Guide's SETTINGS, or `game.forge = true` in `config.toml` (`HALO_FORGE=1`). The Multiplayer menu shows FORGE the next time the menus load. A Forge game is local, or hosted over the network for several players to edit together (below, Multiplayer Forge). A layout is played as a local game.
 
 ## Starting from the menus
 
@@ -169,3 +169,12 @@ Every file goes through the validator before anything is read from it, whether y
 ## Console commands
 
 Besides `start`, `play` and `layouts`: `forge` (switch monitor and Spartan), `forge save <title>`, `forge spawn <name>`, `forge marker respawn|initial|sender|receiver|flag|hill|oddball|race|route|area|kill|damage|gravity`, `forge effect <name>`, `forge decal <name>`, `forge grab [#id]`, `forge drop`, `forge delete [#id]`, `forge turn <degrees>`, `forge property <name> [-]`, `forge distance <world units>`, `forge environment sky|fog|color|density|start|end [-]`, `forge nudge <direction>`, `forge snap [on|off]`, `forge undo`, `forge redo`, `forge deleteall <category>`, `forge clearai dead|all`, `forge round`, `forge camera x y z yaw pitch`, `forge list [category]`, and `forge where`, `budget`, `objects`, `spawns`, `netflags`, `map [category]` (the map's own objects, and the ones the layout takes away), `ai` (and `ai move`, the characters' movement and the flown routes) to log the state. The tests' controller: `forge press`, `forge stick`, `forge look`, `forge menu open|close`, `forge shot`, `forge kill #id` (an AI character).
+
+## Multiplayer Forge
+
+`forge host <map> [seconds]` hosts a system link game of Forge on a multiplayer map and starts it that many seconds later (5 by default); players join it as any system link game, before it starts or while it runs. Every player is a monitor with the same buttons and Forge menu, editing one layout:
+
+- The host decides. A client's placing, move, let go, delete and property step are asked of the host, which checks them (its palette, budget and the map's bounds) and does them; what a client places is put in its hand once the host has placed it.
+- Everyone sees the host's layout: it is sent to each player as it changes and every 3 seconds (Delta Peer's `forge` capability, docs/delta/peer.md, Forge), so a player who joins in the middle gets all of it. Vehicles, weapons and equipment are the game's own networked objects; scenery, machines and the like are made on each machine where the host has them. Markers (spawns, teleporters, game type objects, volumes, Skirmish's points, bases, rally points and blockers), the sky and fog come with it.
+- Saving, loading, undo and redo, the sky, effects and decals and the map's own objects stay the host's. NEW ROUND is off in a network Forge game. AI characters and the campaign's vehicles and objects are local Forge only (their tags are brought in on one machine).
+

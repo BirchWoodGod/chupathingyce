@@ -716,6 +716,11 @@ int delta_peer_protocol(void)
 		/* (units' shield and health and objects' names, as the host has
 		them: network_objects.c) */
 		local.capabilities |= (delta_u32)1 << _delta_capability_object_sync;
+#ifndef HALO_CONSOLE_NO_FORGE
+		/* (multiplayer Forge: a Forge game's host sends its layout, a client
+		its player's edits, port/linux/game/forge_network.inc) */
+		local.capabilities |= (delta_u32)1 << _delta_capability_forge;
+#endif
 		/* (the host's rules for its players' extras: host_rules.c; a host
 		sends them, a client plays by them) */
 		local.capabilities |= (delta_u32)1 << _delta_capability_host_rules;
@@ -2116,3 +2121,36 @@ void delta_peer_game_set_grenades_client(const struct delta_peer_grenades_client
 	delta_peer_set_grenades_client(&delta_game.peer, client);
 }
 
+/* ---------- Forge (port/linux/game/forge_network.inc) */
+
+int delta_peer_game_forge_clients(void)
+{
+	if (!delta_game.ready || delta_game.role != _role_host)
+		return 0;
+	return delta_peer_forge_clients(&delta_game.peer);
+}
+
+int delta_peer_game_send_forge_state(int machine_index, const struct delta_wire_forge_state *state)
+{
+	if (!delta_game.ready || delta_game.role != _role_host)
+		return 0;
+	return delta_peer_send_forge_state(&delta_game.peer, machine_index, state);
+}
+
+int delta_peer_game_forge_ready(void)
+{
+	return delta_game.ready && delta_game.role == _role_client && delta_peer_client_forge_ready(&delta_game.peer);
+}
+
+int delta_peer_game_forge_edit(const unsigned char *edit, int size)
+{
+	if (!delta_game.ready || delta_game.role != _role_client)
+		return 0;
+	return delta_peer_client_forge_edit(&delta_game.peer, edit, size);
+}
+
+void delta_peer_game_set_forge(const struct delta_peer_forge *forge)
+{
+	delta_peer_protocol();
+	delta_peer_set_forge(&delta_game.peer, forge);
+}

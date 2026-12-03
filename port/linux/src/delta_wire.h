@@ -199,6 +199,16 @@ enum
 		(DELTA_WIRE_MAXIMUM_PAYLOAD - DELTA_WIRE_GRENADE_COUNTS_SIZE) / DELTA_WIRE_GRENADE_COUNTS_ENTRY_SIZE,
 	DELTA_WIRE_MAXIMUM_GRENADE_COUNT = 127,
 
+	/* Forge (docs/delta/peer.md, Forge): FORGE_STATE's revision, total,
+	offset, length, flags and reserved byte, then the piece (1024 bytes, or
+	the rest); a layout of at most DELTA_WIRE_FORGE_MAXIMUM_TOTAL bytes.
+	FORGE_EDIT's payload is the edit itself, 8 to 128 bytes */
+	DELTA_WIRE_FORGE_STATE_SIZE = 16,
+	DELTA_WIRE_FORGE_CHUNK = 1024,
+	DELTA_WIRE_FORGE_MAXIMUM_TOTAL = 96 * 1024,
+	DELTA_WIRE_FORGE_EDIT_MINIMUM = 8,
+	DELTA_WIRE_FORGE_EDIT_MAXIMUM = 128,
+
 	/* object sync (docs/delta/peer.md, Object sync): UNIT_VITALS's count and
 	reserved bytes, then 12-byte entries, as many as a datagram holds */
 	DELTA_WIRE_UNIT_VITALS_SIZE = 4,
@@ -558,7 +568,13 @@ enum delta_message_type
 	_delta_message_lobby_state = 41,
 	/* host to client, if both agreed to grenade_counts: units' third and
 	fourth grenade counts, as they change and every second */
-	_delta_message_grenade_counts = 42
+	_delta_message_grenade_counts = 42,
+	/* host to client, if both agreed to forge: a piece of the host's Forge
+	layout, as it changes and every few seconds */
+	_delta_message_forge_state = 43,
+	/* client to host, if both agreed to forge: an edit the client's player
+	asks of the layout, which the host's Forge reads, checks and decides */
+	_delta_message_forge_edit = 44
 };
 
 /* voice's channels: who a player talks to (VOICE_UP, VOICE_DOWN); a number
@@ -1130,6 +1146,31 @@ struct delta_wire_report_result
 	unsigned char clip_token[DELTA_WIRE_REPORT_CLIP_TOKEN_SIZE];
 };
 
+/* FORGE_STATE's flags */
+enum
+{
+	/* the host's game is a Forge game (else the layout is empty and the
+	client leaves its Forge) */
+	DELTA_WIRE_FORGE_SESSION = 0x01,
+	DELTA_WIRE_FORGE_FLAGS = DELTA_WIRE_FORGE_SESSION
+};
+
+/* a piece of the host's Forge layout (FORGE_STATE) */
+struct delta_wire_forge_state
+{
+	/* the layout's revision (never 0): a piece of a newer one starts over */
+	delta_u32 revision;
+	/* the layout's whole size (1 to DELTA_WIRE_FORGE_MAXIMUM_TOTAL) */
+	delta_u32 total;
+	/* where this piece goes (a multiple of DELTA_WIRE_FORGE_CHUNK) */
+	delta_u32 offset;
+	/* its bytes: DELTA_WIRE_FORGE_CHUNK, or what is left */
+	int length;
+	unsigned char flags;
+	/* (read: into the payload, nothing copied) */
+	const unsigned char *data;
+};
+
 /* a unit's third and fourth grenade counts (GRENADE_COUNTS) */
 struct delta_wire_grenade_count
 {
@@ -1361,6 +1402,15 @@ int delta_wire_write_voice_config(unsigned char *data, delta_u32 session, const 
 /* the most bytes a frame may be at a quality (kbps): twice a 20 ms frame's
 average share, and 16 more, never past DELTA_WIRE_VOICE_PACKET_SIZE */
 int delta_wire_voice_packet_cap(int kbps);
+/* FORGE_STATE. A piece that is not where its layout's pieces go, a
+layout past DELTA_WIRE_FORGE_MAXIMUM_TOTAL, revision 0 or unknown flags are
+refused */
+int delta_wire_read_forge_state(const unsigned char *payload, int size, struct delta_wire_forge_state *state);
+int delta_wire_write_forge_state(unsigned char *data, delta_u32 session, const struct delta_wire_forge_state *state);
+/* FORGE_EDIT: its size checked (DELTA_WIRE_FORGE_EDIT_MINIMUM to _MAXIMUM),
+the bytes left to the host's Forge */
+int delta_wire_read_forge_edit(const unsigned char *payload, int size, const unsigned char **edit, int *edit_size);
+int delta_wire_write_forge_edit(unsigned char *data, delta_u32 session, const unsigned char *edit, int edit_size);
 /* GRENADE_COUNTS. A count of entries past what the datagram holds, or a
 grenade count past 127, is refused; the reserved bytes are ignored */
 int delta_wire_read_grenade_counts(const unsigned char *payload, int size, struct delta_wire_grenade_counts *counts);

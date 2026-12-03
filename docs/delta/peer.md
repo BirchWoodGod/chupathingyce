@@ -106,6 +106,7 @@ How Delta's versions meet the game protocol's: [versioning.md](versioning.md).
 | 25 | `game_modes` | the game modes layer ([modes.md](https://github.com/ChupathingyCE/chupathingyce/blob/main/docs/modes.md)): OpenCE's game types played by their version 35 rules. Which modes a machine plays rides in the modes field of its HELLO and WELCOME (bit 0 SWAT, 1 Hardcore, 2 Gun Game, 3 Infection), so one bit serves them all. Room-wide for a game of a mode: a host playing one drops every Delta machine without the capability or that mode's bit, and every machine without Delta when the host announces a number before 35 (it would read a record without the mode); a machine without Delta of 35 or later plays by its own code. See "Game modes" |
 | 26 | `lobby_ready` | the game lobby's READY: a client says whether its player is ready (LOBBY_READY), the host says who is and whether it started the countdown (LOBBY_STATE); see "Lobby ready". A player host offers it while its lobby is up; a dedicated server never does. A machine without it counts as ready |
 | 27 | `grenade_counts` | a unit's third and fourth grenade counts (GRENADE_COUNTS), which the game's messages leave out: an OpenSauce map may list four grenade types. A host sends them only to clients that agreed to it; see "Grenade counts" |
+| 28 | `forge` | multiplayer Forge: the host's layout (FORGE_STATE) and its editors' edits (FORGE_EDIT); see "Forge" |
 
 `platform` is the one capability a port needs for plain cross-play. Bits 5
 and 9 were retired before use: never set them. Bits 12 (`ping`) and 18
@@ -279,6 +280,8 @@ a later version may append):
 | 40 | LOBBY_READY | client to host, if both agreed to `lobby_ready` | sequence (4, above the session's last), player (1, the game's player list index, under 128), ready (1: 0 or 1), reserved (2). A sequence not above the last, a ready past 1 or a player past 127 is dropped; at most 2 a second from one machine, 8 at once |
 | 41 | LOBBY_STATE | host to client, if both agreed to `lobby_ready` | version (1; 1 now, 0 refused, a later one read as far as this build knows it), flags (1: 0x01 the host started the countdown, 0x02 the host waits for READY; others ignored), reserved (2), generation (4, the host's count, raised each time the state changes; 0 refused), then 16 bytes of bits, bit n set while the player at player list index n is ready. Sent at once when it changes and every 3 seconds; a client keeps the newest generation |
 | 42 | GRENADE_COUNTS | host to client, if both agreed to `grenade_counts` | count (1, at most 148), reserved (3), then 8-byte entries: the host's object (4, its datum index, which a client's copy shares), the unit's third grenade type's count (1), its fourth's (1), reserved (2); a count past 127 is refused, reserved bytes are written 0 and ignored |
+| 43 | FORGE_STATE | host to client, if both agreed to `forge` | revision (4; 0 refused), the layout's whole size (4, 1 to 98304), offset (4, a multiple of 1024), length (2: 1024, or the rest), flags (1: 0x01 the host's game is a Forge game; others refused), reserved (1), then the piece. The payload's size must be 16 and the length exactly. See "Forge" |
+| 44 | FORGE_EDIT | client to host, if both agreed to `forge` | an edit, 8 to 128 bytes, read and checked by the host's Forge (see "Forge"); its own budget of 30 a second (60 at once) per machine |
 
 A roster covers every machine of the game, in as many datagrams as it takes
 (32 machines each). A client forgets a machine the roster has not named for
@@ -1315,6 +1318,41 @@ and fourth counts stay their own).
   lower count stands until the host could have heard of the throw (its round
   trip and 5 ticks), so the count does not jump back up meanwhile. A count
   for an object it does not have, or that is not a unit, is dropped.
+
+## Forge
+
+Multiplayer Forge (`forge`, bit 28): several players editing one Forge
+layout, the host deciding. The host of a Forge game takes a snapshot of its
+layout ten times a second and sends it to every client that agreed to
+`forge` when it changed, and every 3 seconds whatever it is, in FORGE_STATE
+pieces of 1024 bytes (a client takes them from a budget of its own, 200 a
+second, 100 at once); a piece of a newer revision starts the layout over.
+A snapshot (version 1):
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | `"HFMP"` |
+| 4 | 1 | version (1) |
+| 5 | 1 | reserved |
+| 6 | 2 | the layout file's record count |
+| 8 | 4 | the layout file's size (at most 65536) |
+| 12 | 2 | Skirmish markers (at most 64) |
+| 14 | 2 | placings answered (at most 16) |
+| 16 | | the layout file (docs/forge.md's format, `forge_files.h`), read by the same validator as a file |
+| | 8 each | per record: its Forge id (4), the host's object (4, its datum index for a biped, vehicle, weapon or equipment, which a client's copy shares; 0xFFFFFFFF none) |
+| | 36 each | per Skirmish marker: id (4), kind (1), team (1), channel (2), option (2), volume shape, size (3), amount, target (1 each), position (12), yaw (4), reserved (4) |
+| | 8 each | per placing answered: the client's request (4), the id placed (4) |
+
+A client mirrors the layout: the host's objects are the netcode's; the
+objects no netcode sends (scenery, machines, controls, light fixtures) it
+makes and moves itself, as the snapshot says. An edit (FORGE_EDIT, version 1,
+56 bytes): version (1), kind (1: 1 place an object, 2 place a marker, 3 move,
+4 let go, 5 delete, 6 step a property), reserved (2), request (4, the
+client's), id (4, the layout's object or marker), argument (4: the tag to
+place, a marker's kind), property (2), step (2: -1 or 1), position (12),
+forward (12), up (12), little-endian floats. The host checks every field
+(its palette, budget and bounds, finite numbers within 5000 world units) and
+does what it takes with its own Forge; nothing of a client is trusted.
 
 ## Verified names
 
