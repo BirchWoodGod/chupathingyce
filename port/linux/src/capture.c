@@ -41,6 +41,8 @@ struct capture_job
 	char name[160];
 	/* no toast when saved (a named shot of the console's: a tool's) */
 	int quiet;
+	/* for the game, not a file (capture_request_pixels) */
+	int to_game;
 };
 
 static struct
@@ -57,6 +59,12 @@ static struct
 	char map[64];
 	char wanted_name[160];
 	int wanted_quiet;
+	/* the game's ask for a frame's pixels (capture_request_pixels): asked,
+	being read back, and the picture ready for it */
+	volatile int pixels_wanted;
+	int pixels_taking;
+	unsigned char *pixels_ready;
+	long pixels_width, pixels_height;
 
 	/* the toast for the game to show */
 	char notice_title[64];
@@ -225,6 +233,63 @@ static void write_screenshot(struct capture_job *job)
 	}
 }
 
+/* the frame as the game's picture: RGBA, rows from the top */
+static void hand_to_game(struct capture_job *job)
+{
+	unsigned char *rgba = NULL;
+	long x, y;
+
+	if (job->lent)
+	{
+		rgba = malloc((size_t)job->width * (size_t)job->height * 4);
+		if (rgba)
+		{
+			for (y = 0; y < job->height; y++)
+				memcpy(rgba + y * job->width * 4, job->lent + (job->bottom_up ? job->height - 1 - y : y) * job->pitch,
+					(size_t)job->width * 4);
+		}
+		__atomic_store_n(job->released, 1, __ATOMIC_RELEASE);
+		job->lent = NULL;
+	}
+	else if (job->pixels)
+	{
+		rgba = malloc((size_t)job->width * (size_t)job->height * 4);
+		if (rgba)
+		{
+			for (y = 0; y < job->height; y++)
+				memcpy(rgba + y * job->width * 4, job->pixels + (job->bottom_up ? job->height - 1 - y : y) * job->pitch,
+					(size_t)job->width * 4);
+		}
+		free(job->pixels);
+		job->pixels = NULL;
+	}
+	if (!rgba)
+		return;
+	for (y = 0; y < job->height; y++)
+	{
+		unsigned char *pixel = rgba + y * job->width * 4;
+
+		for (x = 0; x < job->width; x++, pixel += 4)
+		{
+			if (job->bgra)
+			{
+				unsigned char blue = pixel[0];
+
+				pixel[0] = pixel[2];
+				pixel[2] = blue;
+			}
+			/* (the frame's alpha is the game's scratch) */
+			pixel[3] = 255;
+		}
+	}
+	pthread_mutex_lock(&capture.lock);
+	free(capture.pixels_ready);
+	capture.pixels_ready = rgba;
+	capture.pixels_width = job->width;
+	capture.pixels_height = job->height;
+	pthread_mutex_unlock(&capture.lock);
+}
+
 static void *writer_main(void *unused)
 {
 	(void)unused;
@@ -239,7 +304,10 @@ static void *writer_main(void *unused)
 		memmove(capture.queue, capture.queue + 1, sizeof(capture.queue[0]) * (size_t)(capture.queued - 1));
 		capture.queued--;
 		pthread_mutex_unlock(&capture.lock);
-		write_screenshot(&job);
+		if (job.to_game)
+			hand_to_game(&job);
+		else
+			write_screenshot(&job);
 		pthread_mutex_lock(&capture.lock);
 	}
 	return NULL;
@@ -284,9 +352,39 @@ void capture_request_screenshot_named(const char *name)
 	pthread_mutex_unlock(&capture.lock);
 }
 
+void capture_request_pixels(void)
+{
+	pthread_mutex_lock(&capture.lock);
+	capture.pixels_wanted = 1;
+	pthread_mutex_unlock(&capture.lock);
+}
+
+int capture_pixels_take(unsigned char **rgba, long *width, long *height)
+{
+	int taken = 0;
+
+	if (!capture.pixels_ready || pthread_mutex_trylock(&capture.lock) != 0)
+		return 0;
+	if (capture.pixels_ready)
+	{
+		*rgba = capture.pixels_ready;
+		*width = capture.pixels_width;
+		*height = capture.pixels_height;
+		capture.pixels_ready = NULL;
+		taken = 1;
+	}
+	pthread_mutex_unlock(&capture.lock);
+	return taken;
+}
+
+void capture_pixels_free(unsigned char *rgba)
+{
+	free(rgba);
+}
+
 int capture_screenshot_wanted(void)
 {
-	return capture.screenshot_wanted;
+	return capture.screenshot_wanted || capture.pixels_wanted;
 }
 
 int capture_screenshot_take(void)
@@ -294,11 +392,21 @@ int capture_screenshot_take(void)
 	int wanted;
 
 	/* (the renderer asks every frame: no lock until there is an ask) */
-	if (!capture.screenshot_wanted)
+	if (!capture.screenshot_wanted && !capture.pixels_wanted)
 		return 0;
 	pthread_mutex_lock(&capture.lock);
-	wanted = capture.screenshot_wanted;
-	capture.screenshot_wanted = 0;
+	/* (the game's pixels first; a screenshot asked too is the next frame's) */
+	if (capture.pixels_wanted)
+	{
+		capture.pixels_wanted = 0;
+		capture.pixels_taking = 1;
+		wanted = 1;
+	}
+	else
+	{
+		wanted = capture.screenshot_wanted;
+		capture.screenshot_wanted = 0;
+	}
 	pthread_mutex_unlock(&capture.lock);
 	return wanted;
 }
@@ -336,6 +444,8 @@ static int queue_job(unsigned char *pixels, const unsigned char *lent, volatile 
 		job->bottom_up = bottom_up;
 		snprintf(job->name, sizeof(job->name), "%s", capture.wanted_name);
 		job->quiet = capture.wanted_quiet;
+		job->to_game = capture.pixels_taking;
+		capture.pixels_taking = 0;
 		pthread_cond_signal(&capture.wake);
 		queued = 1;
 	}

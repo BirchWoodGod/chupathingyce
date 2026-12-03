@@ -725,6 +725,13 @@ void forge_render_world(
 {
 	if (!forge_globals.game_active)
 		return;
+	/* (the map's picture from above being made: its camera kept, nothing
+	drawn; forge_topdown.inc) */
+	if (forge_topdown_busy())
+	{
+		forge_topdown_render_seen();
+		return;
+	}
 	forge_markers_render();
 	/* (a Skirmish game's rings: forge_skirmish.inc) */
 	forge_skirmish_render_world();

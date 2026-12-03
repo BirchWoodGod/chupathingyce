@@ -244,6 +244,8 @@ enum
 	_skirmish_hud_card,
 	_skirmish_hud_minimap,
 	_skirmish_hud_button,
+	/* the map overlay (MAP) */
+	_skirmish_hud_overlay,
 };
 
 /* ---------- globals */
@@ -313,6 +315,8 @@ static struct
 	short select_x0, select_y0, select_x1, select_y1;
 	boolean select_add;
 	boolean order_pending;
+	/* the map overlay is up (MAP, pad Back) */
+	boolean map_overlay;
 	short order_x, order_y;
 	boolean view_toggle_pending;
 	/* the frame drawn: its camera, and the units' places on the screen */
@@ -435,6 +439,8 @@ static void forge_skirmish_layout_position(
 /* the ground under a point of the map, looking down from high
 over it; FALSE for none */
 static boolean forge_skirmish_ground(real x, real y, real above, real_point3d *ground);
+static short forge_skirmish_hud_at(short x, short y, short *which);
+static boolean forge_skirmish_map_point(short x, short y, real_point3d *point);
 static void forge_skirmish_point_ring_heights(real_point3d const *position, real radius, real *ring_z);
 
 
@@ -1853,6 +1859,12 @@ static void forge_skirmish_points_place(
 	char const *leaf = strrchr(forge_globals.game_map, '\\');
 	short entry, index;
 
+	/* (AUTO: the map's Skirmish layout's, its table's, else 3) */
+	if (forge_skirmish.setup.points == FORGE_SKIRMISH_POINTS_AUTO)
+	{
+		wanted = forge_skirmish_auto_points(forge_map_of_level(forge_globals.game_map));
+		platform_log("skirmish: control points AUTO: %d", (int)wanted);
+	}
 	forge_skirmish.point_count = 0;
 	if (!wanted || !forge_skirmish_grid.built || !forge_skirmish.squad_count)
 		return;
@@ -2671,10 +2683,28 @@ static void forge_skirmish_order_at(
 		forge_skirmish_notice("No squad selected");
 		return;
 	}
+	{
+		short which, kind = forge_skirmish_hud_at(x, y, &which);
+
+		/* (on the minimap or the map overlay: the ground there) */
+		if (kind == _skirmish_hud_minimap || kind == _skirmish_hud_overlay)
+		{
+			if (!forge_skirmish_map_point(x, y, &point))
+				return;
+			shown = NULL;
+		}
+		else if (kind != _skirmish_hud_none)
+		{
+			return;
+		}
+		else if (!(shown && forge_skirmish.squads[shown->squad_index].side == _skirmish_side_enemy &&
+			object_try_and_get(shown->object_index)) && !forge_skirmish_pointer_point(x, y, &point))
+		{
+			return;
+		}
+	}
 	if (shown && forge_skirmish.squads[shown->squad_index].side == _skirmish_side_enemy && object_try_and_get(shown->object_index))
 		object_get_origin(shown->object_index, &point);
-	else if (!forge_skirmish_pointer_point(x, y, &point))
-		return;
 	for (index = 0; index < forge_skirmish.squad_count; index++)
 	{
 		if (!forge_skirmish.squads[index].selected)
@@ -2817,6 +2847,30 @@ static boolean forge_skirmish_from_minimap(
 	return TRUE;
 }
 
+/* the ground at a point of the minimap or the map overlay (the menus'
+units): the squads' map's height there, else the ground under it; FALSE when
+off them */
+static boolean forge_skirmish_map_point(
+	short x,
+	short y,
+	real_point3d *point)
+{
+	real left = forge_skirmish.map_overlay ? FORGE_SKIRMISH_OVERLAY_X : FORGE_SKIRMISH_MINIMAP_X;
+	real top = forge_skirmish.map_overlay ? FORGE_SKIRMISH_OVERLAY_Y : FORGE_SKIRMISH_MINIMAP_Y;
+	real size = forge_skirmish.map_overlay ? FORGE_SKIRMISH_OVERLAY_SIZE : FORGE_SKIRMISH_MINIMAP_SIZE;
+	real_point3d ground;
+	long cell;
+
+	if (!forge_skirmish_from_minimap((float)(((real)x - left) / size), (float)(((real)y - top) / size), point))
+		return FALSE;
+	cell = forge_skirmish_grid.built ? forge_skirmish_grid_cell(point) : NONE;
+	if (cell != NONE && forge_skirmish_grid.heights[cell] != SKIRMISH_GRID_NONE)
+		point->z = forge_skirmish_grid.heights[cell];
+	else if (forge_skirmish_ground(point->x, point->y, point->z + 60.f, &ground))
+		*point = ground;
+	return TRUE;
+}
+
 /* what is on the HUD at a point of the screen: its kind, and which (a card's
 squad, a button) */
 static short forge_skirmish_hud_at(
@@ -2845,7 +2899,12 @@ static short forge_skirmish_hud_at(
 		}
 		card++;
 	}
-	if (x >= FORGE_SKIRMISH_MINIMAP_X && x < FORGE_SKIRMISH_MINIMAP_X + FORGE_SKIRMISH_MINIMAP_SIZE &&
+	if (forge_skirmish.map_overlay && x >= FORGE_SKIRMISH_OVERLAY_X && x < FORGE_SKIRMISH_OVERLAY_X + FORGE_SKIRMISH_OVERLAY_SIZE &&
+		y >= FORGE_SKIRMISH_OVERLAY_Y && y < FORGE_SKIRMISH_OVERLAY_Y + FORGE_SKIRMISH_OVERLAY_SIZE)
+	{
+		return _skirmish_hud_overlay;
+	}
+	if (!forge_skirmish.map_overlay && x >= FORGE_SKIRMISH_MINIMAP_X && x < FORGE_SKIRMISH_MINIMAP_X + FORGE_SKIRMISH_MINIMAP_SIZE &&
 		y >= FORGE_SKIRMISH_MINIMAP_Y && y < FORGE_SKIRMISH_MINIMAP_Y + FORGE_SKIRMISH_MINIMAP_SIZE)
 	{
 		return _skirmish_hud_minimap;
@@ -2910,15 +2969,18 @@ static void forge_skirmish_hud_click(
 		break;
 	}
 	case _skirmish_hud_minimap:
+	case _skirmish_hud_overlay:
 	{
 		real_point3d point;
 
-		if (forge_skirmish_from_minimap(((float)x - FORGE_SKIRMISH_MINIMAP_X) / FORGE_SKIRMISH_MINIMAP_SIZE,
-			((float)y - FORGE_SKIRMISH_MINIMAP_Y) / FORGE_SKIRMISH_MINIMAP_SIZE, &point))
+		/* (the camera over it; the overlay's closes, the view there) */
+		if (forge_skirmish_map_point(x, y, &point))
 		{
 			forge_skirmish.focus.x = point.x;
 			forge_skirmish.focus.y = point.y;
 		}
+		if (kind == _skirmish_hud_overlay)
+			forge_skirmish.map_overlay = FALSE;
 		break;
 	}
 	case _skirmish_hud_button:
@@ -2945,6 +3007,9 @@ static void forge_skirmish_hud_click(
 			break;
 		case FORGE_SKIRMISH_BUTTON_POSSESS:
 			forge_skirmish.possess_pending = TRUE;
+			break;
+		case FORGE_SKIRMISH_BUTTON_MAP:
+			forge_skirmish.map_overlay = !forge_skirmish.map_overlay;
 			break;
 		}
 		break;
@@ -3011,6 +3076,12 @@ static void forge_skirmish_update(
 		{
 			return;
 		}
+		/* (the map's picture from above first, if it has none: an empty map's,
+		forge_topdown.inc) */
+		if (!forge_topdown_waited())
+		{
+			return;
+		}
 		forge_skirmish.place_tried_tick = now;
 		forge_palette_ready();
 		if (!forge_globals.palette_counts[_forge_category_ai])
@@ -3058,6 +3129,9 @@ static void forge_skirmish_update(
 				platform_log("skirmish: the Spartan with his army at %.1f %.1f %.1f", at.x, at.y, at.z);
 			}
 			forge_skirmish_points_place();
+			/* (the layout played kept beside the map's picture: the lobby's
+			preview, forge_topdown.inc) */
+			forge_topdown_layout_keep();
 			forge_skirmish.point_tick = now;
 			forge_skirmish.income_tick = now + SKIRMISH_INCOME_SECONDS * TICKS_PER_SECOND;
 			forge_skirmish_notice("Skirmish: %d squads a side. M: commander view", (int)forge_skirmish.setup.squads);
@@ -4287,6 +4361,7 @@ static void forge_skirmish_map_loaded(
 	forge_skirmish.point_count = 0;
 	forge_skirmish.reach_active = FALSE;
 	forge_skirmish.commander = FALSE;
+	forge_skirmish.map_overlay = FALSE;
 	forge_skirmish.view_valid = FALSE;
 	forge_skirmish.shown_count = 0;
 	forge_skirmish.place_tried_tick = 0;
@@ -4321,6 +4396,10 @@ static boolean forge_skirmish_command(
 		return FALSE;
 	}
 	forge_rest(text, rest, sizeof(rest));
+	/* "topdown [all]": the map's picture from above made again (all: every
+	multiplayer map's in turn, a Forge game of each; forge_topdown.inc) */
+	if (!strcmp(word, "topdown"))
+		return forge_topdown_command(rest);
 	if (!strcmp(word, "start"))
 	{
 		struct forge_skirmish_setup setup;
@@ -4371,9 +4450,10 @@ static boolean forge_skirmish_command(
 		if (forge_word(&at, word2, sizeof(word2)))
 			setup.vehicles = (short)PIN(atoi(word2), 0, FORGE_SKIRMISH_MAXIMUM_VEHICLES);
 		/* (control points: 0 to 3) */
-		setup.points = FORGE_SKIRMISH_MAXIMUM_POINTS;
+		setup.points = FORGE_SKIRMISH_POINTS_AUTO;
 		if (forge_word(&at, word2, sizeof(word2)))
-			setup.points = (short)PIN(atoi(word2), 0, FORGE_SKIRMISH_MAXIMUM_POINTS);
+			setup.points = !_stricmp(word2, "auto") ? FORGE_SKIRMISH_POINTS_AUTO :
+				(short)PIN(atoi(word2), 0, FORGE_SKIRMISH_MAXIMUM_POINTS);
 		if (!forge_skirmish_start(map_index, &setup, why, sizeof(why)))
 		{
 			console_warning("forge skirmish: %s", why);
@@ -4384,6 +4464,8 @@ static boolean forge_skirmish_command(
 	if (!strcmp(word, "lobby"))
 	{
 		forge_menu_open_skirmish();
+		if (rest[0] && forge_map_of_word(rest) != NONE)
+			forge_menu_lobby_choose(forge_map_of_word(rest));
 		return TRUE;
 	}
 	/* (the tests': "after <seconds> <command>", run that long after the
@@ -4545,6 +4627,7 @@ static boolean forge_skirmish_command(
 	{
 		int x0 = 0, y0 = 0, x1, y1;
 		int count = sscanf(rest, "%d %d %d %d", &x0, &y0, &x1, &y1);
+		short hud_which;
 
 		if (count < 2)
 			return FALSE;
@@ -4558,6 +4641,13 @@ static boolean forge_skirmish_command(
 			forge_skirmish.order_pending = TRUE;
 			forge_skirmish.order_x = (short)x0;
 			forge_skirmish.order_y = (short)y0;
+		}
+		else if (count < 4 && forge_skirmish_hud_at((short)x0, (short)y0, &hud_which) != _skirmish_hud_none)
+		{
+			/* (on the HUD: a card, the minimap, a button, the map overlay) */
+			forge_skirmish.hud_pending = TRUE;
+			forge_skirmish.hud_x = (short)x0;
+			forge_skirmish.hud_y = (short)y0;
 		}
 		else
 		{
@@ -4730,7 +4820,7 @@ boolean forge_skirmish_start(
 		return FALSE;
 	}
 	if (setup->reinforcements < 0 || setup->reinforcements >= FORGE_SKIRMISH_REINFORCEMENT_CHOICES || setup->vehicles < 0 ||
-		setup->vehicles > FORGE_SKIRMISH_MAXIMUM_VEHICLES || setup->points < 0 || setup->points > FORGE_SKIRMISH_MAXIMUM_POINTS ||
+		setup->vehicles > FORGE_SKIRMISH_MAXIMUM_VEHICLES || setup->points < FORGE_SKIRMISH_POINTS_AUTO || setup->points > FORGE_SKIRMISH_MAXIMUM_POINTS ||
 		setup->ally < 0 || setup->ally >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->enemy < 0 ||
 		setup->enemy >= NUMBER_OF_FORGE_SKIRMISH_FACTIONS || setup->difficulty < 0 ||
 		setup->difficulty >= NUMBER_OF_FORGE_SKIRMISH_DIFFICULTIES)
@@ -4781,8 +4871,14 @@ void forge_skirmish_command_keys(
 		forge_skirmish_select_next();
 	if (pressed & GUIDE_INPUT_A)
 		forge_skirmish_select_all();
-	if (pressed & GUIDE_INPUT_B)
+	/* (B / Esc: the map overlay closed, else no squad selected) */
+	if ((pressed & GUIDE_INPUT_B) && forge_skirmish.map_overlay)
+		forge_skirmish.map_overlay = FALSE;
+	else if (pressed & GUIDE_INPUT_B)
 		forge_skirmish_select_none();
+	/* (Back: the map overlay) */
+	if (pressed & GUIDE_INPUT_BACK)
+		forge_skirmish.map_overlay = !forge_skirmish.map_overlay;
 	/* (Start: TAKE OVER, the selected squad's character) */
 	if (pressed & GUIDE_INPUT_START)
 		forge_skirmish.possess_pending = TRUE;
@@ -4861,6 +4957,8 @@ void forge_skirmish_view_get(
 	view->commander = forge_skirmish_commander();
 	if (!forge_skirmish.active)
 		return;
+	view->map_overlay = forge_skirmish.map_overlay && view->commander;
+	view->picture = forge_topdown_turned(&view->picture_side, &view->picture_serial);
 	view->placed = forge_skirmish.placed;
 	for (index = 0; index < forge_skirmish.squad_count && view->squad_count < FORGE_SKIRMISH_VIEW_SQUADS; index++)
 	{

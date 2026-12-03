@@ -178,6 +178,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/game_engine.h"
 #include "game/players.h"
 #include "input/input.h"
+#include "interface/hud.h"
 #include "interface/hud_messaging.h"
 #include "items/equipment_definitions.h"
 #include "items/item_definitions.h"
@@ -201,6 +202,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "scenario/sky_definitions.h"
 #include "scenario/scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
+#include "structures/structure_visibility.h"
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
 #include "text/draw_string.h"
@@ -1091,6 +1093,16 @@ static short forge_campaign_spawn_location(long player_index, struct player_star
 static void forge_category_choose(short category, short item_index);
 static short forge_map_of_level(char const *level_name);
 static void forge_rotate_snap_text(char *text, size_t size);
+/* ---- the map seen from above (forge_topdown.inc) */
+static boolean forge_topdown_busy(void);
+static boolean forge_topdown_waited(void);
+static void forge_topdown_render_seen(void);
+static unsigned char const *forge_topdown_turned(int *side, int *serial);
+static void forge_topdown_layout_keep(void);
+static boolean forge_topdown_command(char const *rest);
+static void forge_topdown_update(void);
+static void forge_topdown_map_loaded(void);
+static struct sky_atmospheric_fog const *forge_topdown_fog(void);
 /* ---- the sky and fog (forge_environment.inc) */
 static void forge_environment_clear(void);
 static void forge_environment_from_layout(struct forge_file_layout const *layout);
@@ -4804,6 +4816,8 @@ void forge_map_loaded(
 	forge_netgame_changed();
 	/* (a Skirmish game's, when it was asked for: forge_skirmish.inc) */
 	forge_skirmish_map_loaded();
+	/* (the map's picture from above, made once: forge_topdown.inc) */
+	forge_topdown_map_loaded();
 	if (!forge_globals.game_active)
 	{
 		forge_globals.game_requested = FALSE;
@@ -5253,6 +5267,8 @@ void forge_update(
 
 	if (!forge_globals.game_active && !forge_globals.game_requested)
 		return;
+	/* (the map's picture from above, while it is made: forge_topdown.inc) */
+	forge_topdown_update();
 	if (forge_globals.test_buttons_frames > 0)
 		forge_globals.test_buttons_frames--;
 	if (forge_globals.test_sticks_frames > 0)
@@ -5649,7 +5665,7 @@ void forge_draw(
 	rectangle2d window;
 	short height;
 
-	if (local_player_index != forge_globals.local_player_index || forge_globals.hud_hidden)
+	if (local_player_index != forge_globals.local_player_index || forge_globals.hud_hidden || forge_topdown_busy())
 		return;
 	/* (a Skirmish game's Spartan: the squads and the quick order,
 	forge_skirmish.inc) */
@@ -6455,3 +6471,4 @@ with this file's) */
 #include "forge_menu_link.inc"
 #include "forge_map_objects.inc"
 #include "forge_skirmish.inc"
+#include "forge_topdown.inc"

@@ -376,6 +376,9 @@ long forge_sky_definition_index(
 struct sky_atmospheric_fog const *forge_outdoor_fog(
 	struct sky_atmospheric_fog const *fog)
 {
+	/* (none while the map's picture from above is made: forge_topdown.inc) */
+	if (forge_topdown_busy())
+		return forge_topdown_fog();
 	if (!forge_environment.fog || !forge_environment_active())
 		return fog;
 	return &forge_environment.outdoor_fog;

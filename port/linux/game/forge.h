@@ -710,6 +710,8 @@ enum
 	FORGE_SKIRMISH_BUTTON_FOLLOW,
 	/* TAKE OVER: the player drives the selected squad's character */
 	FORGE_SKIRMISH_BUTTON_POSSESS,
+	/* MAP: the map from above over the view, the whole of it (pad: Back) */
+	FORGE_SKIRMISH_BUTTON_MAP,
 	NUMBER_OF_FORGE_SKIRMISH_BUTTONS,
 };
 
@@ -733,6 +735,10 @@ minimap at the bottom left, the order buttons along the bottom */
 #define FORGE_SKIRMISH_BUTTON_WIDTH 74.0f
 #define FORGE_SKIRMISH_BUTTON_HEIGHT 22.0f
 #define FORGE_SKIRMISH_BUTTON_STEP 80.0f
+/* the map overlay (MAP): the minimap's picture large, in the middle */
+#define FORGE_SKIRMISH_OVERLAY_X 145.0f
+#define FORGE_SKIRMISH_OVERLAY_Y 48.0f
+#define FORGE_SKIRMISH_OVERLAY_SIZE 350.0f
 
 /* a column of squads' cards from top to bottom (the menus' units): each
 card's step down and height, short ones (one line) when the squads don't fit
@@ -824,6 +830,14 @@ struct forge_skirmish_view
 	short point_count;
 	struct forge_skirmish_view_point points[FORGE_SKIRMISH_MAXIMUM_POINTS];
 	short points_held[2];
+	/* the map overlay is up (MAP) */
+	boolean map_overlay;
+	/* the map's picture from above turned as the minimap is (forge_topdown.inc:
+	RGBA, picture_side pixels a side, ui_overlay_picture's serial), NULL
+	for none: the minimap's plain glass then */
+	unsigned char const *picture;
+	int picture_side;
+	int picture_serial;
 };
 
 /* (forge.c's forge_draw, the Spartan's view of a Skirmish game) the squads
@@ -861,10 +875,13 @@ struct forge_skirmish_setup
 	/* squads a side that ride a vehicle (0 to FORGE_SKIRMISH_MAXIMUM_VEHICLES):
 	the faction's vehicle placed by them, which they board and drive */
 	short vehicles;
-	/* control points (0 to FORGE_SKIRMISH_MAXIMUM_POINTS): held, each gives
-	its side reinforcements */
+	/* control points (0 to FORGE_SKIRMISH_MAXIMUM_POINTS, or
+	FORGE_SKIRMISH_POINTS_AUTO: the map's Skirmish layout's, else its own
+	table's, else 3): held, each gives its side reinforcements */
 	short points;
 };
+
+#define FORGE_SKIRMISH_POINTS_AUTO (-1)
 
 #define FORGE_SKIRMISH_MAXIMUM_VEHICLES 3
 
@@ -898,6 +915,59 @@ void forge_skirmish_command_pointer(
 	struct halo_ui_pointer const *pointer);
 void forge_skirmish_view_get(
 	struct forge_skirmish_view *view);
+
+/* ---- the map seen from above (forge_topdown.inc) */
+
+/* the Skirmish lobby's map preview: the map's picture from above (its
+playable ground, north up; NULL when it has none yet), and its Skirmish
+layout on it (0 to 1 across and down the picture): the Skirmish layout
+saved in Forge, else the last one played there, else the map's own
+points */
+enum
+{
+	FORGE_SKIRMISH_PREVIEW_NONE = 0,
+	FORGE_SKIRMISH_PREVIEW_BUILT_IN,
+	FORGE_SKIRMISH_PREVIEW_LAST_PLAYED,
+	FORGE_SKIRMISH_PREVIEW_SAVED,
+};
+
+struct forge_skirmish_preview
+{
+	unsigned char const *pixels;
+	int width, height;
+	int serial;
+	short layout;
+	short point_count;
+	float point_x[FORGE_SKIRMISH_MAXIMUM_POINTS], point_y[FORGE_SKIRMISH_MAXIMUM_POINTS];
+	char point_letter[FORGE_SKIRMISH_MAXIMUM_POINTS];
+	boolean base_shown[2];
+	float base_x[2], base_y[2];
+};
+
+/* a multiplayer map's preview (read once, until forge_skirmish_lobby_refresh);
+FALSE for no map */
+boolean forge_skirmish_preview_get(
+	short map_index,
+	struct forge_skirmish_preview *preview);
+/* whether a map has a Skirmish layout saved (Forge's SKIRMISH LAYOUT) */
+boolean forge_skirmish_layout_saved(
+	short map_index);
+/* where a map's Skirmish layout comes from: FORGE_SKIRMISH_PREVIEW_SAVED,
+_BUILT_IN (its table's points), else _NONE (found as the game starts) */
+short forge_skirmish_layout_source(
+	short map_index);
+/* how many control points AUTO gives on a map: its Skirmish layout's, its
+own table's, else 3 */
+short forge_skirmish_auto_points(
+	short map_index);
+/* (the lobby opened) what it shows read again */
+void forge_skirmish_lobby_refresh(
+	void);
+
+/* whether the map's picture from above is being made: the menus draw
+nothing over the frame for those few frames */
+boolean forge_topdown_hiding(
+	void);
 
 /* ---- the Skirmish layout tools (Forge's SKIRMISH LAYOUT markers) */
 

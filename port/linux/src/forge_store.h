@@ -124,6 +124,35 @@ int forge_store_text_write(
 	char const *file_name,
 	char const *text);
 
+/* a map's picture from above (Forge's map pictures:
+port/linux/game/forge_topdown.inc), made by the game from the player's own
+map, so kept with what the game can make again: <cache>/topdown/<map>.png,
+and its text beside it, <map>.txt (where the picture is in the world, the
+last Skirmish layout played). The image: RGBA, rows from the top; written
+as a PNG (1, or 0), read back (let go of with forge_store_topdown_free),
+NULL for none. The text as forge_store_text_read and _write's */
+int forge_store_topdown_write(
+	char const *map_name,
+	unsigned char const *rgba,
+	int width,
+	int height);
+unsigned char *forge_store_topdown_read(
+	char const *map_name,
+	int *width,
+	int *height);
+/* (the picture read let go of: this unit's memory, not the game's) */
+void forge_store_topdown_free(
+	unsigned char *rgba);
+int forge_store_topdown_exists(
+	char const *map_name);
+int forge_store_topdown_text_read(
+	char const *map_name,
+	char *text,
+	int capacity);
+int forge_store_topdown_text_write(
+	char const *map_name,
+	char const *text);
+
 /* the date now, "YYYY-MM-DD HH:MM" */
 void forge_store_date_now(
 	char *date,

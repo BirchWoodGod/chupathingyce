@@ -91,6 +91,10 @@ void forge_menu_command_open(
 /* the Forge lobby opened on SKIRMISH ("forge skirmish lobby", in the menus) */
 void forge_menu_open_skirmish(
 	void);
+/* (the tests' "forge skirmish lobby <map>") the lobby's map chosen, its
+pane open */
+void forge_menu_lobby_choose(
+	short map_index);
 void forge_menu_command_close(
 	void);
 

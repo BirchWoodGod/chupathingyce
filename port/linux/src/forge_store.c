@@ -30,6 +30,21 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include <string.h>
 #include <time.h>
 
+/* (the map pictures' PNGs: forge_store_topdown_*) */
+#define STBIW_ASSERT(x) ((void)0)
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "../../third_party/stb/stb_image_write.h"
+#define STBI_ASSERT(x) ((void)0)
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#include "../../third_party/stb/stb_image.h"
+
 /* (the game's: platform.h, which this unit leaves out to build alone in
 the tests) */
 const char *platform_folder(enum port_folder folder);
@@ -684,6 +699,179 @@ int forge_store_text_write(
 	}
 	platform_log("forge store: %s/%s written, %d bytes", map_name, file_name, size);
 	return 1;
+}
+
+/* ---- the map pictures */
+
+/* the largest picture file read */
+#define FORGE_STORE_TOPDOWN_MAXIMUM_SIZE (8 * 1024 * 1024)
+
+/* <cache>/topdown/<map><extension>, the folders made when make is set */
+static int forge_store_topdown_path(
+	char const *map_name,
+	char const *extension,
+	int make,
+	char *path,
+	int size)
+{
+	char const *cache = platform_folder(_port_folder_cache);
+
+	if (!cache || !cache[0] || !map_name || !forge_file_map_name_valid(map_name))
+		return 0;
+	if (snprintf(path, (size_t)size, "%s/topdown", cache) >= size)
+		return 0;
+	if (make)
+	{
+		posix_make_directory(cache);
+		posix_make_directory(path);
+	}
+	return snprintf(path, (size_t)size, "%s/topdown/%s%s", cache, map_name, extension) < size;
+}
+
+struct forge_store_png
+{
+	unsigned char *bytes;
+	int size;
+	int capacity;
+	int failed;
+};
+
+static void forge_store_png_put(void *context, void *data, int size)
+{
+	struct forge_store_png *png = (struct forge_store_png *)context;
+
+	if (png->failed || size <= 0)
+		return;
+	if (png->size + size > png->capacity)
+	{
+		int capacity = (png->size + size) * 2;
+		unsigned char *bytes = realloc(png->bytes, (size_t)capacity);
+
+		if (!bytes)
+		{
+			png->failed = 1;
+			return;
+		}
+		png->bytes = bytes;
+		png->capacity = capacity;
+	}
+	memcpy(png->bytes + png->size, data, (size_t)size);
+	png->size += size;
+}
+
+/* bytes written whole to path (a temporary file renamed over it) */
+static int forge_store_replace(
+	char const *path,
+	unsigned char const *bytes,
+	int size)
+{
+	char temporary[FORGE_STORE_PATH_SIZE + 8];
+
+	if (snprintf(temporary, sizeof(temporary), "%s%s", path, FORGE_STORE_TEMPORARY_EXTENSION) >= (int)sizeof(temporary) ||
+		!forge_store_write(temporary, bytes, size))
+	{
+		return 0;
+	}
+	if (rename(temporary, path) != 0)
+	{
+		remove(path);
+		if (rename(temporary, path) != 0)
+		{
+			remove(temporary);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int forge_store_topdown_write(
+	char const *map_name,
+	unsigned char const *rgba,
+	int width,
+	int height)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	struct forge_store_png png = { NULL, 0, 0, 0 };
+	int written;
+
+	if (!rgba || width <= 0 || height <= 0 || !forge_store_topdown_path(map_name, ".png", 1, path, sizeof(path)))
+		return 0;
+	stbi_write_png_compression_level = 6;
+	written = stbi_write_png_to_func(forge_store_png_put, &png, width, height, 4, rgba, width * 4) && !png.failed &&
+		forge_store_replace(path, png.bytes, png.size);
+	free(png.bytes);
+	platform_log("forge store: %s %s (%dx%d)", path, written ? "written" : "could not be written", width, height);
+	return written;
+}
+
+unsigned char *forge_store_topdown_read(
+	char const *map_name,
+	int *width,
+	int *height)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	unsigned char *bytes, *rgba;
+	int count, channels;
+
+	if (!forge_store_topdown_path(map_name, ".png", 0, path, sizeof(path)) || !forge_store_file_exists(path))
+		return NULL;
+	bytes = malloc(FORGE_STORE_TOPDOWN_MAXIMUM_SIZE);
+	if (!bytes)
+		return NULL;
+	count = forge_store_read(path, bytes, FORGE_STORE_TOPDOWN_MAXIMUM_SIZE);
+	rgba = count > 0 ? stbi_load_from_memory(bytes, count, width, height, &channels, 4) : NULL;
+	free(bytes);
+	if (rgba && (*width <= 0 || *height <= 0 || *width > 4096 || *height > 4096))
+	{
+		stbi_image_free(rgba);
+		rgba = NULL;
+	}
+	return rgba;
+}
+
+void forge_store_topdown_free(
+	unsigned char *rgba)
+{
+	if (rgba)
+		stbi_image_free(rgba);
+}
+
+int forge_store_topdown_exists(
+	char const *map_name)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+
+	return forge_store_topdown_path(map_name, ".png", 0, path, sizeof(path)) && forge_store_file_exists(path);
+}
+
+int forge_store_topdown_text_read(
+	char const *map_name,
+	char *text,
+	int capacity)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	int count;
+
+	if (!text || capacity < 2 || !forge_store_topdown_path(map_name, ".txt", 0, path, sizeof(path)))
+		return -1;
+	count = forge_store_read(path, (unsigned char *)text, capacity - 1 < FORGE_STORE_TEXT_MAXIMUM ? capacity - 1 :
+		FORGE_STORE_TEXT_MAXIMUM);
+	if (count < 0)
+		return -1;
+	text[count] = 0;
+	return count;
+}
+
+int forge_store_topdown_text_write(
+	char const *map_name,
+	char const *text)
+{
+	char path[FORGE_STORE_PATH_SIZE];
+	int size = text ? (int)strlen(text) : 0;
+
+	if (!text || size > FORGE_STORE_TEXT_MAXIMUM || !forge_store_topdown_path(map_name, ".txt", 1, path, sizeof(path)))
+		return 0;
+	return forge_store_replace(path, (unsigned char const *)text, size);
 }
 
 void forge_store_date_now(

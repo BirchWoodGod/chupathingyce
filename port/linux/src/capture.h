@@ -28,6 +28,15 @@ letters, digits, - and _ kept) for the tools that compare pictures
 one */
 void capture_request_screenshot_named(const char *name);
 
+/* the game's (Forge's map pictures, port/linux/game/forge_topdown.inc): the
+next frame's picture handed back to the game, not written to a file - the
+same read back (no wait for the GPU), with no toast. capture_pixels_take
+gives it once it is there: RGBA, rows from the top, the caller's to let go
+of with capture_pixels_free; 0 until then */
+void capture_request_pixels(void);
+int capture_pixels_take(unsigned char **rgba, long *width, long *height);
+void capture_pixels_free(unsigned char *rgba);
+
 /* whether a screenshot has been asked for and not yet taken (the game's,
 as it draws: the frame it draws then is the one the shot is of) */
 int capture_screenshot_wanted(void);
