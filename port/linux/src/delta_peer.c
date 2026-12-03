@@ -2271,6 +2271,74 @@ void delta_peer_set_grenades_client(struct delta_peer *peer, const struct delta_
 	peer->grenades_client = client;
 }
 
+/* ---------- Forge */
+
+/* (whether a client's session takes Forge) */
+static int host_forge_client(const struct delta_peer *peer, const struct delta_peer_host_peer *client)
+{
+	return peer->mode == _mode_host && client->used &&
+		(client->agreed & offered(peer) & CAPABILITY(_delta_capability_forge));
+}
+
+int delta_peer_forge_clients(const struct delta_peer *peer)
+{
+	int count = 0;
+	int index;
+
+	for (index = 0; index < DELTA_PEER_MAXIMUM_MACHINES; index++)
+	{
+		if (host_forge_client(peer, &peer->peers[index]))
+			count++;
+	}
+	return count;
+}
+
+int delta_peer_send_forge_state(struct delta_peer *peer, int machine_index, const struct delta_wire_forge_state *state)
+{
+	unsigned char data[DELTA_WIRE_MAXIMUM_DATAGRAM];
+	int sent = 0;
+	int index;
+
+	for (index = 0; index < DELTA_PEER_MAXIMUM_MACHINES; index++)
+	{
+		struct delta_peer_host_peer *client = &peer->peers[index];
+		int size;
+
+		if ((machine_index >= 0 && index != machine_index) || !host_forge_client(peer, client))
+			continue;
+		size = delta_wire_write_forge_state(data, client->session, state);
+		if (!size)
+			return sent;
+		peer_send(peer, client->ipv4, client->port, data, size);
+		sent++;
+	}
+	return sent;
+}
+
+int delta_peer_client_forge_ready(const struct delta_peer *peer)
+{
+	return client_chatting(peer, _delta_capability_forge);
+}
+
+int delta_peer_client_forge_edit(struct delta_peer *peer, const unsigned char *edit, int size)
+{
+	unsigned char data[DELTA_WIRE_MAXIMUM_DATAGRAM];
+	int length;
+
+	if (!delta_peer_client_forge_ready(peer))
+		return 0;
+	length = delta_wire_write_forge_edit(data, peer->session, edit, size);
+	if (!length)
+		return 0;
+	peer_send(peer, peer->host_ipv4, peer->host_port, data, length);
+	return 1;
+}
+
+void delta_peer_set_forge(struct delta_peer *peer, const struct delta_peer_forge *forge)
+{
+	peer->forge = forge;
+}
+
 /* ---------- object sync */
 
 /* (whether a client's session takes object sync) */
@@ -2425,7 +2493,7 @@ static void host_receive(struct delta_peer *peer, delta_u32 now, delta_u32 ipv4,
 	the full rate. 50 frames a second would take a machine's messages'
 	budget, so voice never touches it) */
 	if (!valid_machine(first) ||
-		(!(size > 3 && data[3] == _delta_message_voice_up) &&
+		(!(size > 3 && (data[3] == _delta_message_voice_up || data[3] == _delta_message_forge_edit)) &&
 			!delta_rate_take(&peer->rates[first], now, DELTA_PEER_HOST_RATE, DELTA_PEER_HOST_BURST)))
 	{
 		peer->dropped++;
@@ -2579,6 +2647,32 @@ static void host_receive(struct delta_peer *peer, delta_u32 now, delta_u32 ipv4,
 			break;
 		}
 		host_report(peer, now, machine_index, &header, payload);
+		break;
+	}
+	case _delta_message_forge_edit:
+	{
+		int machine_index = host_find_session(peer, ipv4, header.session);
+		const unsigned char *edit;
+		int edit_size;
+
+		/* (an edit of no session takes from the address's messages, as a
+		voice frame's does; a session's from its own Forge budget) */
+		if (machine_index < 0)
+		{
+			delta_rate_take(&peer->rates[first], now, DELTA_PEER_HOST_RATE, DELTA_PEER_HOST_BURST);
+			peer->dropped++;
+			break;
+		}
+		if (!peer->forge || !peer->forge->edit ||
+			!(peer->peers[machine_index].agreed & offered(peer) & CAPABILITY(_delta_capability_forge)) ||
+			!delta_rate_take(&peer->peers[machine_index].forge_rate, now, DELTA_PEER_FORGE_EDIT_RATE,
+				DELTA_PEER_FORGE_EDIT_BURST) ||
+			!delta_wire_read_forge_edit(payload, header.length, &edit, &edit_size))
+		{
+			peer->dropped++;
+			break;
+		}
+		peer->forge->edit(peer->forge->context, machine_index, edit, edit_size);
 		break;
 	}
 	case _delta_message_voice_up:
@@ -3605,6 +3699,9 @@ static void client_receive(struct delta_peer *peer, delta_u32 now, delta_u32 ipv
 		/* (voice frames take from a budget of their own) */
 		(size > 3 && data[3] == _delta_message_voice_down ?
 			!delta_rate_take(&peer->client_voice_rate, now, DELTA_PEER_VOICE_DOWN_RATE, DELTA_PEER_VOICE_DOWN_BURST) :
+		/* (and a Forge layout's pieces from one of their own) */
+		size > 3 && data[3] == _delta_message_forge_state ?
+			!delta_rate_take(&peer->client_forge_rate, now, DELTA_PEER_FORGE_STATE_RATE, DELTA_PEER_FORGE_STATE_BURST) :
 			!delta_rate_take(&peer->host_rate, now, DELTA_PEER_CLIENT_RATE, DELTA_PEER_CLIENT_BURST)) ||
 		!delta_wire_read_header(data, size, &header) || header.session != peer->session)
 	{
@@ -3844,6 +3941,20 @@ static void client_receive(struct delta_peer *peer, delta_u32 now, delta_u32 ipv
 			else if (peer->objects_client->names)
 				peer->objects_client->names(peer->objects_client->context, &names);
 		}
+		break;
+	}
+	case _delta_message_forge_state:
+	{
+		struct delta_wire_forge_state state;
+
+		if (peer->client_state != _delta_peer_client_delta || !peer->forge || !peer->forge->state ||
+			!(peer->agreed & offered(peer) & CAPABILITY(_delta_capability_forge)) ||
+			!delta_wire_read_forge_state(payload, header.length, &state))
+		{
+			peer->dropped++;
+			break;
+		}
+		peer->forge->state(peer->forge->context, &state);
 		break;
 	}
 	case _delta_message_grenade_counts:

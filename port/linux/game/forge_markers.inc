@@ -716,6 +716,9 @@ static void forge_marker_drop(
 		home.forward = *global_forward3d;
 	home.up = *global_up3d;
 	spawn->home = home;
+	/* (a client: where it was let go told to the host) */
+	if (forge_network_is_client())
+		forge_network_ask(_forge_edit_drop, spawn->id, 0, 0, 0, &home, NULL);
 	forge_spawn_log("moved", spawn);
 }
 

@@ -312,6 +312,12 @@ boolean forge_camera_input(
 
 /* (main.c, each frame once the cameras have updated, before the tick
 starts) the monitor's buttons and the object it holds */
+/* (each frame, in the menus as in a game: network_test.c) multiplayer Forge's
+hosting steps and the host's layout sent (forge_network.inc) */
+void forge_network_frame(
+	boolean main_menu_loaded,
+	real seconds);
+
 void forge_update(
 	void);
 

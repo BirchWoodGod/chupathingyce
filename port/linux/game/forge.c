@@ -1103,6 +1103,30 @@ static boolean forge_topdown_command(char const *rest);
 static void forge_topdown_update(void);
 static void forge_topdown_map_loaded(void);
 static struct sky_atmospheric_fog const *forge_topdown_fog(void);
+/* ---- multiplayer Forge (forge_network.inc): an edit's kinds, the session's
+connection, the snapshot's ids, the host's edits and the client's asks */
+enum
+{
+	_forge_edit_spawn_object = 1,
+	_forge_edit_spawn_marker,
+	_forge_edit_move,
+	_forge_edit_drop,
+	_forge_edit_delete,
+	_forge_edit_property,
+	NUMBER_OF_FORGE_EDITS
+};
+static boolean forge_network_connection_allowed(void);
+static boolean forge_network_is_client(void);
+static boolean forge_network_is_host(void);
+static void forge_network_capture_id(struct forge_file_layout const *layout, long id, long object_index);
+static void forge_network_host_update(void);
+static void forge_network_client_update(void);
+static void forge_network_client_moves(void);
+static boolean forge_network_ask(unsigned char op, long id, unsigned long argument, short row, short step,
+	struct forge_transform const *transform, unsigned long *request);
+static void forge_network_ask_place(long tag_index, struct forge_transform const *transform, boolean marker);
+static boolean forge_network_host_start(short map_index, real delay);
+static void forge_network_log(void);
 /* ---- the sky and fog (forge_environment.inc) */
 static void forge_environment_clear(void);
 static void forge_environment_from_layout(struct forge_file_layout const *layout);
@@ -2447,6 +2471,15 @@ layout's from now on: forge_map_objects.inc) */
 static void forge_grab(
 	long object_index)
 {
+	/* (a client: the layout's objects only, the map's own stay the host's) */
+	if (forge_network_is_client())
+	{
+		if (forge_placed_of_object(object_index))
+			forge_grab_local(object_index);
+		else
+			forge_notice("%s", "The map's own objects are the host's to move.");
+		return;
+	}
 	if (!forge_map_object_take(object_index, TRUE))
 		return;
 	forge_grab_local(object_index);
@@ -2457,6 +2490,19 @@ static void forge_drop(
 {
 	struct object_datum *object = object_try_and_get(forge_globals.held_object_index);
 
+	/* (a client: let go where the host has it, the host settles it) */
+	if (object && forge_network_is_client())
+	{
+		struct forge_placed *placed = forge_placed_of_object(forge_globals.held_object_index);
+		struct forge_transform transform;
+
+		forge_transform_get(forge_globals.held_object_index, &transform);
+		if (placed)
+			forge_network_ask(_forge_edit_drop, placed->id, 0, 0, 0, &transform, NULL);
+		forge_globals.held_object_index = NONE;
+		forge_globals.held_spawned = FALSE;
+		return;
+	}
 	if (object)
 	{
 		char name[FORGE_NAME_SIZE];
@@ -2738,6 +2784,21 @@ static void forge_delete(
 
 	if (!object || forge_object_is_players(object_index))
 		return;
+	/* (a client: asked of the host) */
+	if (forge_network_is_client())
+	{
+		struct forge_placed *placed = forge_placed_of_object(object_index);
+
+		if (!placed)
+		{
+			forge_notice("%s", "The map's own objects are the host's to delete.");
+			return;
+		}
+		if (object_index == forge_globals.held_object_index)
+			forge_globals.held_object_index = NONE;
+		forge_network_ask(_forge_edit_delete, placed->id, 0, 0, 0, NULL, NULL);
+		return;
+	}
 	/* (one of the map's own: taken away from the map's, saved so) */
 	if (!forge_map_object_take(object_index, FALSE))
 		return;
@@ -2785,6 +2846,19 @@ static long forge_place(
 	char name[FORGE_NAME_SIZE];
 
 	*refusal = _forge_place_ok;
+	/* (a client of a network Forge game: asked of the host, which places it;
+	forge_network.inc takes it in hand once the host says so) */
+	if (forge_network_is_client())
+	{
+		struct forge_transform transform;
+
+		transform.position = *position;
+		transform.forward = *forward;
+		transform.up = *up;
+		forge_network_ask_place(tag_index, &transform, FALSE);
+		*refusal = _forge_place_refused;
+		return NONE;
+	}
 	if (entry != NONE)
 		snprintf(name, sizeof(name), "%s", forge_globals.palette[entry].name);
 	else
@@ -3024,7 +3098,7 @@ static boolean forge_begin(
 
 	if (forge_globals.active)
 		return TRUE;
-	if (game_connection() != _game_connection_local || !forge_globals.game_active || forge_globals.playing)
+	if (!forge_network_connection_allowed() || !forge_globals.game_active || forge_globals.playing)
 	{
 		platform_log("forge: the monitor is only in a Forge game (forge start <map>)");
 		return FALSE;
@@ -3661,6 +3735,13 @@ static void forge_property_apply(
 	struct forge_spawn *spawn = forge_properties_spawn();
 	short index;
 
+	/* (a client: asked of the host, the next snapshot shows it) */
+	if (forge_network_is_client())
+	{
+		if (spawn || placed)
+			forge_network_ask(_forge_edit_property, spawn ? spawn->id : placed->id, 0, property, step, NULL, NULL);
+		return;
+	}
 	/* (a marker's: forge_spawns.inc) */
 	if (spawn)
 	{
@@ -3952,6 +4033,7 @@ static boolean forge_variant_capture(
 			skipped++;
 			continue;
 		}
+		forge_network_capture_id(layout, placed->id, placed->object_index);
 		layout->record_count++;
 	}
 	if (spawns)
@@ -4249,8 +4331,9 @@ static void forge_session_update(
 	and its layout, wait for them - forge_ai_tags.c) */
 	if (forge_ai_tags_pending())
 		return;
-	/* (a local game only: never a network game's, hosted or joined) */
-	if (game_connection() != _game_connection_local)
+	/* (a local game, or a network game hosted or joined as a Forge game:
+	forge_network.inc) */
+	if (!forge_network_connection_allowed())
 	{
 		forge_globals.game_active = FALSE;
 		forge_globals.game_requested = FALSE;
@@ -4791,7 +4874,7 @@ void forge_map_loaded(
 	/* (the map asked for is the one loaded, by its path; a local game only) */
 	forge_globals.reload_pending = FALSE;
 	forge_globals.game_active = forge_globals.game_requested && scenario_name &&
-		!_stricmp(scenario_name, forge_globals.game_map) && game_connection() == _game_connection_local;
+		!_stricmp(scenario_name, forge_globals.game_map) && forge_network_connection_allowed();
 	if (forge_globals.game_requested && !forge_globals.game_active)
 		platform_log("forge: a Forge game of %s was asked for, but %s loaded", forge_globals.game_map,
 			scenario_name ? scenario_name : "nothing");
@@ -5265,6 +5348,9 @@ void forge_update(
 	real seconds = 1.f / 30.f;
 	long player_index;
 
+	/* (a client of a network Forge game: the host's layout taken, the session
+	begun with it - forge_network.inc) */
+	forge_network_client_update();
 	if (!forge_globals.game_active && !forge_globals.game_requested)
 		return;
 	/* (the map's picture from above, while it is made: forge_topdown.inc) */
@@ -5283,6 +5369,8 @@ void forge_update(
 		forge_flyable_tune();
 	}
 	forge_session_update();
+	/* (the host of a network Forge game: its clients' edits) */
+	forge_network_host_update();
 	/* (the layout's teleporters and flags the engine's, before the tick) */
 	forge_netgame_update();
 	/* (a layout played: the layout kept, nothing of Forge's asked for or
@@ -5309,10 +5397,14 @@ void forge_update(
 	}
 	if (!forge_globals.game_active)
 		return;
-	forge_item_life_update();
-	forge_ai_life_update();
-	/* (the characters' movement, the craft's flights: forge_ai_move.inc) */
-	forge_ai_move_update();
+	/* (a client's layout is the host's: its life is the host's) */
+	if (!forge_network_is_client())
+	{
+		forge_item_life_update();
+		forge_ai_life_update();
+		/* (the characters' movement, the craft's flights: forge_ai_move.inc) */
+		forge_ai_move_update();
+	}
 	/* (NEW ROUND: once the Forge menu has closed and the game runs - the engine
 	resets a map only then) */
 	if (forge_globals.round_requested)
@@ -5331,7 +5423,7 @@ void forge_update(
 	commands: forge_skirmish.inc) */
 	forge_skirmish_editor_update();
 	player_index = local_player_get_player_index(forge_globals.local_player_index);
-	if (player_index == NONE || game_connection() != _game_connection_local)
+	if (player_index == NONE || !forge_network_connection_allowed())
 	{
 		/* (no player, or not a local game: the monitor's state is gone; the
 		player's own camera is the director's again) */
@@ -5382,9 +5474,12 @@ void forge_update(
 		return;
 	}
 	forge_placed_update();
-	forge_homes_update();
-	forge_physics_update();
-	forge_ai_hold();
+	if (!forge_network_is_client())
+	{
+		forge_homes_update();
+		forge_physics_update();
+		forge_ai_hold();
+	}
 
 	/* (the Spartan: the combo is the monitor) */
 	if (!forge_globals.active)
@@ -5543,6 +5638,9 @@ void forge_update(
 		forge_held_object_place();
 	if (forge_globals.held_marker_id)
 		forge_marker_held_update();
+	/* (a client: what it carries told to the host) */
+	if (forge_network_is_client())
+		forge_network_client_moves();
 	forge_hud_update();
 
 	return;
@@ -5907,6 +6005,31 @@ boolean forge_command(
 			platform_log("forge: %s refused: %s", word, why);
 		}
 		return started;
+	}
+	/* (multiplayer Forge: "host <map> [seconds]" hosts a system link Forge
+game; "net" logs its state - forge_network.inc) */
+	if (!strcmp(word, "host"))
+	{
+		char map_word[64];
+		char seconds_word[16];
+		char const *cursor = rest;
+		short map_index;
+
+		map_word[0] = seconds_word[0] = 0;
+		forge_word(&cursor, map_word, sizeof(map_word));
+		forge_word(&cursor, seconds_word, sizeof(seconds_word));
+		map_index = forge_map_of_word(map_word);
+		if (map_index == NONE || !forge_network_host_start(map_index, seconds_word[0] ? (real)atof(seconds_word) : 5.f))
+		{
+			console_warning("forge host <multiplayer map> [seconds before it starts]");
+			return FALSE;
+		}
+		return TRUE;
+	}
+	if (!strcmp(word, "net"))
+	{
+		forge_network_log();
+		return TRUE;
 	}
 	if (!strcmp(word, "layouts"))
 	{
@@ -6472,3 +6595,4 @@ with this file's) */
 #include "forge_map_objects.inc"
 #include "forge_skirmish.inc"
 #include "forge_topdown.inc"
+#include "forge_network.inc"

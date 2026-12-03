@@ -117,6 +117,7 @@ static const char *const delta_capability_names[] =
 	"server_badge", "object_sync", "host_cheats", "host_rules", "identity",
 	"party_teams", "voice", "reports", "mcc_maps", "game_modes", "lobby_ready",
 	"grenade_counts",
+	"forge",
 };
 _Static_assert(sizeof(delta_capability_names) / sizeof(*delta_capability_names) == NUMBER_OF_DELTA_CAPABILITIES,
 	"a name for each capability");

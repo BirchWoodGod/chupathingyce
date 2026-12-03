@@ -1830,6 +1830,91 @@ int delta_wire_write_grenade_counts(unsigned char *data, delta_u32 session, cons
 	return DELTA_WIRE_HEADER_SIZE + length;
 }
 
+/* ---------- Forge
+FORGE_STATE:
+	0  revision (4, never 0)
+	4  the layout's whole size (4, 1 to DELTA_WIRE_FORGE_MAXIMUM_TOTAL)
+	8  offset (4, a multiple of 1024)
+	12 length (2: 1024, or the rest)
+	14 flags (1, DELTA_WIRE_FORGE_*)
+	15 reserved (1)
+	16 the piece's bytes
+FORGE_EDIT: the edit's bytes (8 to 128), the host's Forge reads them */
+
+/* the length of the piece at offset of a layout of total bytes (0: none) */
+static int forge_piece(delta_u32 total, delta_u32 offset)
+{
+	if (total == 0 || total > DELTA_WIRE_FORGE_MAXIMUM_TOTAL || offset >= total || offset % DELTA_WIRE_FORGE_CHUNK)
+		return 0;
+	return total - offset < DELTA_WIRE_FORGE_CHUNK ? (int)(total - offset) : DELTA_WIRE_FORGE_CHUNK;
+}
+
+int delta_wire_read_forge_state(const unsigned char *payload, int size, struct delta_wire_forge_state *state)
+{
+	clear(state, (int)sizeof(*state));
+	if (!payload || size < DELTA_WIRE_FORGE_STATE_SIZE || size > DELTA_WIRE_MAXIMUM_PAYLOAD)
+		return 0;
+	state->revision = content_u32le(payload);
+	state->total = content_u32le(payload + 4);
+	state->offset = content_u32le(payload + 8);
+	state->length = content_u16le(payload + 12);
+	state->flags = payload[14];
+	if (!state->revision || (state->flags & ~DELTA_WIRE_FORGE_FLAGS) || !state->length ||
+		state->length != forge_piece(state->total, state->offset) || size != DELTA_WIRE_FORGE_STATE_SIZE + state->length)
+	{
+		clear(state, (int)sizeof(*state));
+		return 0;
+	}
+	state->data = payload + DELTA_WIRE_FORGE_STATE_SIZE;
+	return 1;
+}
+
+int delta_wire_write_forge_state(unsigned char *data, delta_u32 session, const struct delta_wire_forge_state *state)
+{
+	unsigned char *payload = data + DELTA_WIRE_HEADER_SIZE;
+	int index;
+
+	if (!state->data || !state->revision || (state->flags & ~DELTA_WIRE_FORGE_FLAGS) || state->length <= 0 ||
+		state->length != forge_piece(state->total, state->offset))
+	{
+		return 0;
+	}
+	write_u32(payload, state->revision);
+	write_u32(payload + 4, state->total);
+	write_u32(payload + 8, state->offset);
+	write_u16(payload + 12, (unsigned int)state->length);
+	payload[14] = state->flags;
+	payload[15] = 0;
+	for (index = 0; index < state->length; index++)
+		payload[DELTA_WIRE_FORGE_STATE_SIZE + index] = state->data[index];
+	delta_wire_write_header(data, DELTA_MAJOR, _delta_message_forge_state, DELTA_WIRE_FORGE_STATE_SIZE + state->length,
+		session);
+	return DELTA_WIRE_HEADER_SIZE + DELTA_WIRE_FORGE_STATE_SIZE + state->length;
+}
+
+int delta_wire_read_forge_edit(const unsigned char *payload, int size, const unsigned char **edit, int *edit_size)
+{
+	*edit = 0;
+	*edit_size = 0;
+	if (!payload || size < DELTA_WIRE_FORGE_EDIT_MINIMUM || size > DELTA_WIRE_FORGE_EDIT_MAXIMUM)
+		return 0;
+	*edit = payload;
+	*edit_size = size;
+	return 1;
+}
+
+int delta_wire_write_forge_edit(unsigned char *data, delta_u32 session, const unsigned char *edit, int edit_size)
+{
+	int index;
+
+	if (!edit || edit_size < DELTA_WIRE_FORGE_EDIT_MINIMUM || edit_size > DELTA_WIRE_FORGE_EDIT_MAXIMUM)
+		return 0;
+	for (index = 0; index < edit_size; index++)
+		data[DELTA_WIRE_HEADER_SIZE + index] = edit[index];
+	delta_wire_write_header(data, DELTA_MAJOR, _delta_message_forge_edit, edit_size, session);
+	return DELTA_WIRE_HEADER_SIZE + edit_size;
+}
+
 /* ---------- object sync */
 
 int delta_wire_read_unit_vitals(const unsigned char *payload, int size, struct delta_wire_unit_vitals *vitals)

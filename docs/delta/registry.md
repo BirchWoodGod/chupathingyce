@@ -106,6 +106,7 @@ never carries: retired ones, and the game list's own.
 | 25 | `game_modes` | in use |  |  |
 | 26 | `lobby_ready` | in use |  |  |
 | 27 | `grenade_counts` | in use |  |  |
+| 28 | `forge` | in use |  |  |
 
 ## Wire IDs
 
@@ -344,6 +345,8 @@ sent; none means any Delta session.
 | 40 | LOBBY_READY | client to host | `lobby_ready` |
 | 41 | LOBBY_STATE | host to client | `lobby_ready` |
 | 42 | GRENADE_COUNTS | host to client | `grenade_counts` |
+| 43 | FORGE_STATE | host to client | `forge` |
+| 44 | FORGE_EDIT | client to host | `forge` |
 
 ## Map families
 

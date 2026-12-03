@@ -687,6 +687,7 @@ static short forge_spawns_capture(
 			record->position[2] = spawn->home.position.z;
 			forge_angles_from_facing(&spawn->home.forward, global_up3d, angles);
 			record->angles[0] = angles[0];
+			forge_network_capture_id(layout, spawn->id, NONE);
 			layout->record_count++;
 			layout->flags |= FORGE_FILE_FLAG_NETGAME_SPAWNS;
 			continue;
@@ -704,6 +705,7 @@ static short forge_spawns_capture(
 			record->position[2] = spawn->home.position.z;
 			forge_angles_from_facing(&spawn->home.forward, global_up3d, angles);
 			record->angles[0] = angles[0];
+			forge_network_capture_id(layout, spawn->id, NONE);
 			layout->record_count++;
 			layout->flags |= FORGE_FILE_FLAG_NETGAME_SPAWNS;
 			continue;
@@ -720,6 +722,7 @@ static short forge_spawns_capture(
 			record->position[2] = spawn->home.position.z;
 			forge_angles_from_facing(&spawn->home.forward, global_up3d, angles);
 			record->angles[0] = angles[0];
+			forge_network_capture_id(layout, spawn->id, NONE);
 			layout->record_count++;
 			layout->flags |= FORGE_FILE_FLAG_NETGAME_SPAWNS;
 			continue;
@@ -734,6 +737,7 @@ static short forge_spawns_capture(
 			record->position[2] = spawn->home.position.z;
 			forge_angles_from_facing(&spawn->home.forward, global_up3d, angles);
 			record->angles[0] = angles[0];
+			forge_network_capture_id(layout, spawn->id, NONE);
 			layout->record_count++;
 			layout->flags |= FORGE_FILE_FLAG_NETGAME_SPAWNS;
 			continue;
@@ -747,6 +751,7 @@ static short forge_spawns_capture(
 		record->position[2] = spawn->home.position.z;
 		forge_angles_from_facing(&spawn->home.forward, global_up3d, angles);
 		record->angles[0] = angles[0];
+		forge_network_capture_id(layout, spawn->id, NONE);
 		layout->record_count++;
 		layout->flags |= FORGE_FILE_FLAG_NETGAME_SPAWNS;
 	}
@@ -1017,6 +1022,16 @@ static void forge_spawn_choose(
 	if (normalize3d(&home.forward) < 0.0001f)
 		home.forward = *global_forward3d;
 	home.up = *global_up3d;
+	/* (a client of a network Forge game: asked of the host, taken in hand once
+	it is placed - forge_network.inc; effects and decals are the host's) */
+	if (forge_network_is_client())
+	{
+		if (kind == _forge_spawn_effect || kind == _forge_spawn_decal)
+			forge_notice("%s", "Effects and decals are placed by the host.");
+		else
+			forge_network_ask_place((long)kind, &home, TRUE);
+		return;
+	}
 	spawn = forge_spawn_add(0, kind, NONE, 0, forge_marker_new_index(kind), &home);
 	if (!spawn)
 		return;
@@ -1046,6 +1061,12 @@ static void forge_spawn_delete(
 		return;
 	if (forge_globals.held_marker_id == id)
 		forge_globals.held_marker_id = 0;
+	/* (a client: asked of the host) */
+	if (forge_network_is_client())
+	{
+		forge_network_ask(_forge_edit_delete, id, 0, 0, 0, NULL, NULL);
+		return;
+	}
 	forge_spawn_name(spawn, name, sizeof(name));
 	forge_spawn_log("deleted", spawn);
 	forge_notice(("Deleted %s"), name);
