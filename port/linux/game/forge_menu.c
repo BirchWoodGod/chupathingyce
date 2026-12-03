@@ -2189,22 +2189,33 @@ void forge_menu_command_close(
 }
 
 /* (the commander's HUD and the Spartan's strip) a squad's card: its number
-and name, its members alive and its order, its strength as a bar */
+and name, its members alive and its order, its strength as a bar; a short
+card (many squads) has it all on one line */
 static void skirmish_card(struct forge_skirmish_view_squad const *squad, short number, float x, float y, float width,
-	boolean lit)
+	float height, boolean lit)
 {
 	char line[64];
+	boolean one_line = height < FORGE_SKIRMISH_CARD_HEIGHT - 4.0f;
 
-	ui_style_row(x, y, width, FORGE_SKIRMISH_CARD_HEIGHT, lit);
-	snprintf(line, sizeof(line), "%d  %s", (int)number, squad->name);
-	ui_style_text(UI_TEXT_NAME, x + 8, y + 3, UI_ALIGN_LEFT, line);
-	snprintf(line, sizeof(line), "%d/%d  %s%s%s", (int)squad->alive, (int)squad->total, squad->order,
-		squad->vehicle[0] ? "  -  " : "", squad->vehicle);
-	ui_style_text(UI_TEXT_STATUS, x + 8, y + 16, UI_ALIGN_LEFT, line);
-	ui_overlay_rect(x + width - 30, y + 21, 24, 3, 1, 0x00000080);
+	ui_style_row(x, y, width, height, lit);
+	if (one_line)
+	{
+		snprintf(line, sizeof(line), "%d %s  %d/%d %s", (int)number, squad->name, (int)squad->alive, (int)squad->total,
+			squad->order);
+		ui_style_text(UI_TEXT_STATUS, x + 6, y + height * 0.5f - 5, UI_ALIGN_LEFT, line);
+	}
+	else
+	{
+		snprintf(line, sizeof(line), "%d  %s", (int)number, squad->name);
+		ui_style_text(UI_TEXT_NAME, x + 8, y + 3, UI_ALIGN_LEFT, line);
+		snprintf(line, sizeof(line), "%d/%d  %s%s%s", (int)squad->alive, (int)squad->total, squad->order,
+			squad->vehicle[0] ? "  -  " : "", squad->vehicle);
+		ui_style_text(UI_TEXT_STATUS, x + 8, y + 16, UI_ALIGN_LEFT, line);
+	}
+	ui_overlay_rect(x + width - 30, y + height - 9, 24, 3, 1, 0x00000080);
 	if (squad->total > 0)
 	{
-		ui_overlay_rect(x + width - 30, y + 21, 24.0f * (float)squad->alive / (float)squad->total, 3, 1,
+		ui_overlay_rect(x + width - 30, y + height - 9, 24.0f * (float)squad->alive / (float)squad->total, 3, 1,
 			squad->alive * 2 >= squad->total ? 0x5FD07AFF : 0xE8A33DFF);
 	}
 }
@@ -2347,14 +2358,23 @@ static void render_command(void)
 	}
 	ui_overlay_text(UI_FONT_MENU, 10.0f, 636, 17, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "COMMANDER VIEW");
 	skirmish_result(&view);
-	/* (the player's squads) */
-	for (index = 0; index < view.squad_count; index++)
+	/* (the player's squads, between the multiplayer HUD's messages' lines
+and the minimap) */
 	{
-		if (view.squads[index].enemy)
-			continue;
-		skirmish_card(&view.squads[index], (short)(index + 1), FORGE_SKIRMISH_CARD_X,
-			FORGE_SKIRMISH_CARD_Y + FORGE_SKIRMISH_CARD_STEP * (float)card, FORGE_SKIRMISH_CARD_WIDTH, view.squads[index].selected);
-		card++;
+		short own = 0;
+		float step, height;
+
+		for (index = 0; index < view.squad_count; index++)
+			own += !view.squads[index].enemy;
+		forge_skirmish_cards_fit(own, FORGE_SKIRMISH_CARD_Y, FORGE_SKIRMISH_MINIMAP_Y - 6.0f, &step, &height);
+		for (index = 0; index < view.squad_count; index++)
+		{
+			if (view.squads[index].enemy)
+				continue;
+			skirmish_card(&view.squads[index], (short)(index + 1), FORGE_SKIRMISH_CARD_X, FORGE_SKIRMISH_CARD_Y + step * (float)card,
+				FORGE_SKIRMISH_CARD_WIDTH, height, view.squads[index].selected);
+			card++;
+		}
 	}
 	skirmish_minimap(&view);
 	/* (the order buttons: the right click's lit) */
@@ -2400,27 +2420,49 @@ static void render_command(void)
 	}
 }
 
+/* the first person strip (the menus' units): its top under the multiplayer
+HUD's messages ("Hold TAB for score", "Rejoin in 9"), its bottom over the
+motion sensor */
+#define FORGE_SKIRMISH_STRIP_Y 146.0f
+#define FORGE_SKIRMISH_STRIP_BOTTOM 352.0f
+
 /* (forge.c's forge_draw) the Spartan's view of a Skirmish game: the player's
-squads, small, down the left, and the quick order's prompt */
+squads, small, down the left, the control points' badges under them, and
+the quick order's prompt */
 void forge_menu_skirmish_strip(
 	struct forge_skirmish_view const *view)
 {
 	struct forge_hud_prompt prompts[2];
-	short index, card = 0;
+	short index, card = 0, own = 0;
+	float step, height;
 
 	if (!ui_overlay_available() || forge_menu.screen != _screen_none)
 		return;
 	ui_style_theme(ui_style_theme_named(config_string("display.theme")));
 	ui_overlay_layer(0);
 	for (index = 0; index < view->squad_count; index++)
+		own += !view->squads[index].enemy;
+	forge_skirmish_cards_fit(own, FORGE_SKIRMISH_STRIP_Y, FORGE_SKIRMISH_STRIP_BOTTOM - (view->point_count ? 20.0f : 0.0f), &step,
+		&height);
+	for (index = 0; index < view->squad_count; index++)
 	{
 		if (view->squads[index].enemy)
 			continue;
-		skirmish_card(&view->squads[index], (short)(index + 1), -60, 120 + 32.0f * (float)card, 120, view->squads[index].selected);
+		skirmish_card(&view->squads[index], (short)(index + 1), -60, FORGE_SKIRMISH_STRIP_Y + step * (float)card, 120, height,
+			view->squads[index].selected);
 		card++;
 	}
 	for (index = 0; index < view->point_count; index++)
-		skirmish_point_badge(&view->points[index], index, -60 + 18.0f * (float)index, 122 + 32.0f * (float)card, 14);
+	{
+		skirmish_point_badge(&view->points[index], index, -60 + 18.0f * (float)index, FORGE_SKIRMISH_STRIP_Y + 2 + step * (float)card,
+			14);
+		/* (and over the point in the world, when it is in sight) */
+		if (view->points[index].on_screen && view->points[index].y > 0.0f && view->points[index].y < 480.0f &&
+			view->points[index].x > -120.0f && view->points[index].x < 760.0f)
+		{
+			skirmish_point_badge(&view->points[index], index, view->points[index].x - 7, view->points[index].y - 7, 14);
+		}
+	}
 	if (view->notice[0])
 		ui_style_text(UI_TEXT_LINE, 320, 330, UI_ALIGN_CENTER, view->notice);
 	skirmish_result(view);

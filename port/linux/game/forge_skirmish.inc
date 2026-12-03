@@ -114,6 +114,19 @@ Points are kept this far apart, and this far from either base */
 #define SKIRMISH_MAXIMUM_TICKETS 199
 #define SKIRMISH_POINT_SPACING 18.f
 #define SKIRMISH_POINT_BASE_CLEARANCE 22.f
+/* a point's ground: within this of its middle's height all round */
+#define SKIRMISH_POINT_FLAT 1.8f
+/* the stock maps' points (forge_skirmish_points_place): map, count, spots.
+Each is checked with "forge skirmish reach" (a Marine and a Covenant squad
+sent from their homes, on foot and riding); the walks' lengths are logged */
+#define SKIRMISH_MAP_POINTS_TABLE \
+	/* Blood Gulch: the middle of the field, where the two bases' ways meet, \
+	and one either side of it out on the open grass (the cave way's side and \
+	the far side), clear of the cliffs and the ledges */ \
+	{ "bloodgulch", 3, { { 59.2f, -125.f, 0.4f }, { 47.f, -136.f, 0.9f }, { 81.f, -107.f, 1.f } } }, \
+	/* Sidewinder: the bottom of the U (as far from either base), and a \
+	mirrored pair halfway along each arm, one nearer each base */ \
+	{ "sidewinder", 3, { { -0.9f, 38.f, -3.9f }, { -21.6f, 9.3f, -3.8f }, { 21.6f, 9.3f, -3.8f } } },
 /* a point's ring drawn in this many pieces, each end on the ground */
 #define SKIRMISH_POINT_RING_SIDES 32
 /* (the tests') console commands waiting their time ("forge skirmish after") */
@@ -256,6 +269,20 @@ static struct
 	struct skirmish_point points[FORGE_SKIRMISH_MAXIMUM_POINTS];
 	long point_tick;
 	long income_tick;
+	/* (the tests' "reach") each side's first squad sent from its home to each
+	point in turn, given a time to get there: the job under way, when it
+	started, the time given (ticks), the arrivals */
+	boolean reach_active;
+	short reach_job;
+	short reach_job_count;
+	long reach_tick;
+	long reach_limit;
+	short reach_arrived;
+	struct
+	{
+		short squad_index;
+		short point_index;
+	} reach_jobs[NUMBER_OF_SKIRMISH_SIDES * FORGE_SKIRMISH_MAXIMUM_POINTS];
 	/* the commander view */
 	boolean commander;
 	boolean toggle_was_down;
@@ -1382,127 +1409,298 @@ static void forge_skirmish_result_update(
 	}
 }
 
-/* ---- control points */
+/* ---- control points: where they are. A table of spots picked by hand for
+the stock maps (open, flat ground the fight goes through, about as far
+from either base on foot, reached by the squads and their vehicles: tried
+with "forge skirmish reach"); on another map, spots found on the squads'
+map: the middle of the way between the bases, then the most even spots
+either side of it. Every point is checked on the squads' map as the game
+starts: one no squad reaches from both bases, or not on open flat ground,
+is moved to the nearest spot that is */
 
-/* a spot for a point, on the navigation's ground: FALSE for none, or one
-too near a base or another point */
-static boolean forge_skirmish_point_fits(
-	real_point3d const *at,
-	real_point3d *spot)
+/* a map's points (its tag's last part) */
+static struct
 {
-	real_point3d ground;
-	short index;
+	char const *map;
+	short count;
+	real_point3d points[FORGE_SKIRMISH_MAXIMUM_POINTS];
+} const skirmish_map_points[] =
+{
+	SKIRMISH_MAP_POINTS_TABLE
+};
 
-	if (!forge_skirmish_ground(at->x, at->y, at->z, &ground) || forge_ai_ground(&ground, spot) == NONE ||
-		(real)fabs(spot->z - ground.z) > 0.8f)
+/* the squads' map's way lengths (world units) from each side's home, every
+cell's (REAL_MAX: none) */
+static float skirmish_grid_reach[NUMBER_OF_SKIRMISH_SIDES][SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+
+/* the way lengths from a cell to every cell, into lengths */
+static void forge_skirmish_grid_flood(
+	long start,
+	float *lengths)
+{
+	long cell;
+
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE; cell++)
+		lengths[cell] = (float)REAL_MAX;
+	if (start == NONE)
+		return;
+	csmemset(forge_skirmish_grid.state, 0, sizeof(forge_skirmish_grid.state));
+	forge_skirmish_grid.heap_count = 0;
+	forge_skirmish_grid.cost[start] = 0.f;
+	forge_skirmish_grid.state[start] = 1;
+	forge_skirmish_heap_push(start);
+	while (forge_skirmish_grid.heap_count > 0)
+	{
+		short direction;
+
+		cell = forge_skirmish_heap_pop();
+		if (forge_skirmish_grid.state[cell] == 2)
+			continue;
+		forge_skirmish_grid.state[cell] = 2;
+		lengths[cell] = forge_skirmish_grid.cost[cell] * (float)forge_skirmish_grid.cell;
+		for (direction = 0; direction < 8; direction++)
+		{
+			long next = forge_skirmish_grid_joined(cell, direction);
+			float cost;
+
+			if (next == NONE || forge_skirmish_grid.state[next] == 2)
+				continue;
+			cost = forge_skirmish_grid.cost[cell] + (direction < 4 ? 1.f : 1.4142f);
+			if (forge_skirmish_grid.state[next] == 1 && forge_skirmish_grid.cost[next] <= cost)
+				continue;
+			forge_skirmish_grid.cost[next] = cost;
+			forge_skirmish_grid.state[next] = 1;
+			forge_skirmish_heap_push(next);
+		}
+	}
+}
+
+/* a cell's middle on the ground */
+static void forge_skirmish_grid_point(
+	long cell,
+	real_point3d *point)
+{
+	point->x = forge_skirmish_grid.x0 + ((real)(cell % SKIRMISH_GRID_SIDE) + 0.5f) * forge_skirmish_grid.cell;
+	point->y = forge_skirmish_grid.y0 + ((real)(cell / SKIRMISH_GRID_SIDE) + 0.5f) * forge_skirmish_grid.cell;
+	point->z = (real)forge_skirmish_grid.heights[cell];
+}
+
+/* whether a cell is a point's spot: both homes reach it, the ground round it
+(the point's radius) open and flat, both bases far enough */
+static boolean forge_skirmish_point_cell_fits(
+	long cell)
+{
+	long cx = cell % SKIRMISH_GRID_SIDE, cy = cell / SKIRMISH_GRID_SIDE;
+	long reach = (long)(SKIRMISH_POINT_RADIUS / forge_skirmish_grid.cell + 0.5f);
+	float here = forge_skirmish_grid.heights[cell];
+	real_point3d point;
+	long dx, dy;
+	short side;
+
+	if (here == SKIRMISH_GRID_NONE || skirmish_grid_reach[0][cell] >= (float)REAL_MAX ||
+		skirmish_grid_reach[1][cell] >= (float)REAL_MAX)
 	{
 		return FALSE;
 	}
-	for (index = 0; index < NUMBER_OF_SKIRMISH_SIDES; index++)
+	forge_skirmish_grid_point(cell, &point);
+	for (side = 0; side < NUMBER_OF_SKIRMISH_SIDES; side++)
 	{
-		if (forge_ai_distance2d(spot, &forge_skirmish.bases[index]) < SKIRMISH_POINT_BASE_CLEARANCE)
+		if (forge_ai_distance2d(&point, &forge_skirmish.bases[side]) < SKIRMISH_POINT_BASE_CLEARANCE)
 			return FALSE;
 	}
-	for (index = 0; index < forge_skirmish.point_count; index++)
+	for (dy = -reach; dy <= reach; dy++)
 	{
-		if (forge_ai_distance2d(spot, &forge_skirmish.points[index].position) < SKIRMISH_POINT_SPACING)
-			return FALSE;
+		for (dx = -reach; dx <= reach; dx++)
+		{
+			long x = cx + dx, y = cy + dy;
+			float height;
+
+			if (dx * dx + dy * dy > reach * reach)
+				continue;
+			if (x < 0 || y < 0 || x >= forge_skirmish_grid.width || y >= forge_skirmish_grid.height)
+				return FALSE;
+			height = forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x];
+			/* (open: walked, and reached; flat: within a step of the middle) */
+			if (height == SKIRMISH_GRID_NONE || (real)fabs(height - here) > SKIRMISH_POINT_FLAT ||
+				skirmish_grid_reach[0][y * SKIRMISH_GRID_SIDE + x] >= (float)REAL_MAX)
+			{
+				return FALSE;
+			}
+		}
 	}
 	return TRUE;
 }
 
-/* the control points: the map's King of the Hill hills (their markers'
-middles), the most even between the two bases first; then, while fewer
-than asked, spots across the middle of the way between the bases */
+/* the fitting cell nearest a point, apart from the points already placed;
+NONE */
+static long forge_skirmish_point_nearest_fit(
+	real_point3d const *at,
+	real most)
+{
+	long best = NONE, cell;
+	real best_distance = most;
+
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * forge_skirmish_grid.height; cell++)
+	{
+		real_point3d point;
+		real distance;
+		short other;
+
+		if (cell % SKIRMISH_GRID_SIDE >= forge_skirmish_grid.width || forge_skirmish_grid.heights[cell] == SKIRMISH_GRID_NONE)
+			continue;
+		forge_skirmish_grid_point(cell, &point);
+		distance = forge_ai_distance2d(&point, at) + (real)fabs(point.z - at->z) * 2.f;
+		if (distance >= best_distance)
+			continue;
+		for (other = 0; other < forge_skirmish.point_count &&
+			forge_ai_distance2d(&point, &forge_skirmish.points[other].position) >= SKIRMISH_POINT_SPACING; other++)
+			;
+		if (other < forge_skirmish.point_count || !forge_skirmish_point_cell_fits(cell))
+			continue;
+		best_distance = distance;
+		best = cell;
+	}
+	return best;
+}
+
+/* a point placed at a cell, on the navigation's ground */
+static void forge_skirmish_point_add(
+	long cell,
+	char const *how)
+{
+	real_point3d point, walkable;
+
+	forge_skirmish_grid_point(cell, &point);
+	if (forge_ai_ground(&point, &walkable) != NONE && (real)fabs(walkable.z - point.z) < 1.f)
+		point = walkable;
+	forge_skirmish.points[forge_skirmish.point_count++].position = point;
+	platform_log("skirmish: control point %c at %.1f %.1f %.1f (%s): %.0f world units from the player's home, %.0f from the enemy's",
+		(char)('A' + forge_skirmish.point_count - 1), point.x, point.y, point.z, how, skirmish_grid_reach[0][cell],
+		skirmish_grid_reach[1][cell]);
+}
+
+/* (no table entry) spots found: the middle of the way between the homes
+(of the cells nearly on its shortest way, the most even), then either side
+of the line between the bases the most even spot farthest from it, on a way
+not much longer */
+static void forge_skirmish_points_find(
+	short wanted)
+{
+	real_point3d const *a = &forge_skirmish.bases[0], *b = &forge_skirmish.bases[1];
+	real dx = b->x - a->x, dy = b->y - a->y;
+	real length = (real)sqrt(dx * dx + dy * dy);
+	float shortest = (float)REAL_MAX;
+	long cell;
+	short pass;
+
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE; cell++)
+	{
+		if (skirmish_grid_reach[0][cell] < (float)REAL_MAX && skirmish_grid_reach[1][cell] < (float)REAL_MAX)
+			shortest = MIN(shortest, skirmish_grid_reach[0][cell] + skirmish_grid_reach[1][cell]);
+	}
+	if (shortest >= (float)REAL_MAX || length < 1.f)
+		return;
+	/* (pass 0: the middle; 1 and 2: either side) */
+	for (pass = 0; pass < 3 && forge_skirmish.point_count < wanted; pass++)
+	{
+		long best = NONE;
+		real best_score = REAL_MAX;
+
+		for (cell = 0; cell < SKIRMISH_GRID_SIDE * forge_skirmish_grid.height; cell++)
+		{
+			float to0 = skirmish_grid_reach[0][cell], to1 = skirmish_grid_reach[1][cell];
+			real_point3d point;
+			real across, score, uneven;
+			short other;
+
+			if (cell % SKIRMISH_GRID_SIDE >= forge_skirmish_grid.width || to0 >= (float)REAL_MAX || to1 >= (float)REAL_MAX)
+				continue;
+			uneven = (real)fabs(to0 - to1);
+			if (uneven > MAX(3.f, 0.08f * (to0 + to1)) || to0 + to1 > shortest * (pass ? 1.5f : 1.15f))
+				continue;
+			forge_skirmish_grid_point(cell, &point);
+			across = ((point.x - a->x) * -dy + (point.y - a->y) * dx) / length;
+			if (pass == 0)
+				score = uneven + (to0 + to1 - shortest) * 0.25f;
+			else if ((pass == 1) == (across > 0.f))
+				score = -(real)fabs(across) + uneven;
+			else
+				continue;
+			if (score >= best_score)
+				continue;
+			for (other = 0; other < forge_skirmish.point_count &&
+				forge_ai_distance2d(&point, &forge_skirmish.points[other].position) >= SKIRMISH_POINT_SPACING; other++)
+				;
+			if (other < forge_skirmish.point_count || !forge_skirmish_point_cell_fits(cell))
+				continue;
+			best_score = score;
+			best = cell;
+		}
+		if (best != NONE)
+			forge_skirmish_point_add(best, pass == 0 ? "found: the middle" : "found: a side");
+	}
+}
+
+/* the control points placed (the map's table entry, else found), each on a
+spot that fits, as many as the setup asks */
 static void forge_skirmish_points_place(
 	void)
 {
-	struct scenario *scenario = global_scenario_get();
-	real_point3d hills[16];
-	short hill_numbers[16], hill_markers[16];
-	short hill_count = 0, wanted = (short)PIN(forge_skirmish.setup.points, 0, FORGE_SKIRMISH_MAXIMUM_POINTS);
-	long index;
-	short hill;
+	short wanted = (short)PIN(forge_skirmish.setup.points, 0, FORGE_SKIRMISH_MAXIMUM_POINTS);
+	char const *leaf = strrchr(forge_globals.game_map, '\\');
+	short entry, index;
 
 	forge_skirmish.point_count = 0;
-	for (index = 0; index < scenario->netgame_flags.count; index++)
+	if (!wanted || !forge_skirmish_grid.built || !forge_skirmish.squad_count)
+		return;
+	leaf = leaf ? leaf + 1 : forge_globals.game_map;
+	/* (the homes: each side's first squad's, out on the open ground) */
+	for (index = 0; index < NUMBER_OF_SKIRMISH_SIDES; index++)
 	{
-		struct scenario_netgame_flag const *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, index,
-			struct scenario_netgame_flag);
+		short squad_index;
 
-		if (flag->type != _netgame_flag_hill)
-			continue;
-		for (hill = 0; hill < hill_count && hill_numbers[hill] != flag->team_index; hill++)
+		for (squad_index = 0; squad_index < forge_skirmish.squad_count && forge_skirmish.squads[squad_index].side != index;
+			squad_index++)
 			;
-		if (hill >= hill_count)
-		{
-			if (hill_count >= (short)NUMBEROF(hills))
-				continue;
-			hill_numbers[hill_count] = flag->team_index;
-			hill_markers[hill_count] = 0;
-			hills[hill_count].x = hills[hill_count].y = hills[hill_count].z = 0.f;
-			hill_count++;
-		}
-		hills[hill].x += flag->position.x;
-		hills[hill].y += flag->position.y;
-		hills[hill].z += flag->position.z;
-		hill_markers[hill]++;
+		forge_skirmish_grid_flood(squad_index < forge_skirmish.squad_count ?
+			forge_skirmish_grid_cell(&forge_skirmish.squads[squad_index].home) : NONE, skirmish_grid_reach[index]);
 	}
-	for (hill = 0; hill < hill_count; hill++)
+	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points) && _stricmp(skirmish_map_points[entry].map, leaf); entry++)
+		;
+	if (entry < (short)NUMBEROF(skirmish_map_points))
 	{
-		hills[hill].x /= (real)hill_markers[hill];
-		hills[hill].y /= (real)hill_markers[hill];
-		hills[hill].z /= (real)hill_markers[hill];
-	}
-	while (forge_skirmish.point_count < wanted)
-	{
-		real best_balance = REAL_MAX;
-		short best = NONE;
-		real_point3d spot;
-
-		for (hill = 0; hill < hill_count; hill++)
+		/* (the table's; one that doesn't fit moved to the nearest that does) */
+		for (index = 0; index < skirmish_map_points[entry].count && forge_skirmish.point_count < wanted; index++)
 		{
-			real balance = (real)fabs(forge_ai_distance2d(&hills[hill], &forge_skirmish.bases[0]) -
-				forge_ai_distance2d(&hills[hill], &forge_skirmish.bases[1]));
+			real_point3d const *at = &skirmish_map_points[entry].points[index];
+			long cell = forge_skirmish_grid_cell(at);
 
-			if (balance < best_balance && forge_skirmish_point_fits(&hills[hill], &spot))
+			if (cell != NONE && forge_skirmish_point_cell_fits(cell))
 			{
-				best_balance = balance;
-				best = hill;
+				forge_skirmish_point_add(cell, "the map's");
+				continue;
+			}
+			cell = forge_skirmish_point_nearest_fit(at, 40.f);
+			if (cell != NONE)
+			{
+				platform_log("skirmish: the map's point at %.1f %.1f %.1f doesn't fit (not reached, or not open and flat): moved",
+					at->x, at->y, at->z);
+				forge_skirmish_point_add(cell, "the map's, moved");
+			}
+			else
+			{
+				platform_log("skirmish: the map's point at %.1f %.1f %.1f doesn't fit, nor anywhere near it", at->x, at->y, at->z);
 			}
 		}
-		if (best == NONE)
-			break;
-		forge_skirmish_point_fits(&hills[best], &spot);
-		forge_skirmish.points[forge_skirmish.point_count].position = spot;
-		forge_skirmish.point_count++;
-		/* (taken: not again) */
-		hills[best] = hills[--hill_count];
 	}
-	/* (none or too few: the middle, then either side of it) */
+	else
 	{
-		real_point3d const *a = &forge_skirmish.bases[0], *b = &forge_skirmish.bases[1];
-		real dx = b->x - a->x, dy = b->y - a->y;
-		real length = (real)sqrt(dx * dx + dy * dy);
-		short attempt;
-
-		for (attempt = 0; attempt < 24 && forge_skirmish.point_count < wanted && length > 1.f; attempt++)
-		{
-			/* (across the way: 0, then a third of its length to either side,
-			then nearer and farther along it) */
-			static real const across[] = { 0.f, 0.33f, -0.33f, 0.25f, -0.25f, 0.4f, -0.4f, 0.15f };
-			static real const along[] = { 0.5f, 0.42f, 0.58f };
-			real_point3d at, spot;
-
-			at.x = a->x + dx * along[attempt / 8] - dy / length * across[attempt % 8] * length;
-			at.y = a->y + dy * along[attempt / 8] + dx / length * across[attempt % 8] * length;
-			at.z = (a->z + b->z) * 0.5f;
-			if (!forge_skirmish_point_fits(&at, &spot))
-				continue;
-			forge_skirmish.points[forge_skirmish.point_count].position = spot;
-			forge_skirmish.point_count++;
-		}
+		forge_skirmish_points_find(wanted);
 	}
+	/* (none: a small or roofed map (Derelict, Longest, Hang 'Em High...),
+	whose squads' map has no open ground both homes reach; their King of the
+	Hill hills were tried, 2026-12-03, and the squads didn't get to them, or
+	stood in them from the start: no points rather than unfair ones) */
 	for (index = 0; index < forge_skirmish.point_count; index++)
 	{
 		struct skirmish_point *point = &forge_skirmish.points[index];
@@ -1525,12 +1723,9 @@ static void forge_skirmish_points_place(
 				point->ring_z[side] = ground.z;
 			}
 		}
-		platform_log("skirmish: control point %c at %.1f %.1f %.1f", (char)('A' + index), point->position.x, point->position.y,
-			point->position.z);
 	}
-	if (wanted && forge_skirmish.point_count < wanted)
-		platform_log("skirmish: %d control points asked for, room for %d (%d hills)", (int)wanted, (int)forge_skirmish.point_count,
-			(int)hill_count);
+	if (forge_skirmish.point_count < wanted)
+		platform_log("skirmish: %d control points asked for, room for %d", (int)wanted, (int)forge_skirmish.point_count);
 }
 
 /* whether a unit stands in a point */
@@ -1636,6 +1831,104 @@ static void forge_skirmish_points_update(
 				(int)forge_skirmish.tickets[0], (int)income[1], (int)forge_skirmish.tickets[1]);
 		}
 	}
+}
+
+/* (the tests' "reach") a squad put back at its home, holding there (one
+riding is left where it is): TRUE when it rides */
+static boolean forge_skirmish_reach_home(
+	struct skirmish_squad *squad)
+{
+	boolean riding = FALSE;
+	short member;
+
+	for (member = 0; member < squad->member_count; member++)
+	{
+		long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+
+		if (unit_index != NONE && object_get(unit_index)->object.parent_object_index != NONE)
+			riding = TRUE;
+	}
+	for (member = 0; member < squad->member_count && !riding; member++)
+	{
+		long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+		real_point3d at;
+
+		if (unit_index == NONE)
+			continue;
+		forge_skirmish_formation_point(squad, member, &squad->home, &at);
+		at.z += 0.5f;
+		object_set_position(unit_index, &at, NULL, NULL);
+	}
+	if (!riding)
+		forge_skirmish_order((short)(squad - forge_skirmish.squads), _skirmish_order_hold, &squad->home);
+	return riding;
+}
+
+/* (the tests' "reach") a job started: its squad back at its home (unless it
+rides), then sent to its point */
+static void forge_skirmish_reach_start(
+	void)
+{
+	struct skirmish_squad *squad = &forge_skirmish.squads[forge_skirmish.reach_jobs[forge_skirmish.reach_job].squad_index];
+	struct skirmish_point const *point = &forge_skirmish.points[forge_skirmish.reach_jobs[forge_skirmish.reach_job].point_index];
+	boolean riding = forge_skirmish_reach_home(squad);
+
+	forge_skirmish_order((short)(squad - forge_skirmish.squads), _skirmish_order_move, &point->position);
+	forge_skirmish.reach_tick = game_time_get();
+	platform_log("skirmish: reach: %s %s (%s%s) sent to point %c", skirmish_side_names[squad->side], squad->name,
+		skirmish_factions[squad->faction].name, riding ? ", riding" : "",
+		(char)('A' + forge_skirmish.reach_jobs[forge_skirmish.reach_job].point_index));
+}
+
+/* (the tests' "reach", each tick) the job's squad there (its middle in the
+point), or out of time: logged, the next one */
+static void forge_skirmish_reach_update(
+	void)
+{
+	struct skirmish_squad const *squad;
+	struct skirmish_point const *point;
+	real_point3d center;
+	real seconds;
+	boolean there;
+
+	if (!forge_skirmish.reach_active)
+		return;
+	squad = &forge_skirmish.squads[forge_skirmish.reach_jobs[forge_skirmish.reach_job].squad_index];
+	point = &forge_skirmish.points[forge_skirmish.reach_jobs[forge_skirmish.reach_job].point_index];
+	seconds = (real)(game_time_get() - forge_skirmish.reach_tick) / (real)TICKS_PER_SECOND;
+	if (!forge_skirmish_squad_center(squad, &center))
+	{
+		platform_log("skirmish: reach: FAILED: %s %s to point %c: all dead after %.1f s", skirmish_side_names[squad->side],
+			squad->name, (char)('A' + forge_skirmish.reach_jobs[forge_skirmish.reach_job].point_index), seconds);
+		there = FALSE;
+	}
+	else
+	{
+		there = forge_ai_distance2d(&center, &point->position) <= SKIRMISH_POINT_RADIUS &&
+			(real)fabs(center.z - point->position.z) <= SKIRMISH_POINT_REACH;
+		if (!there && game_time_get() - forge_skirmish.reach_tick < forge_skirmish.reach_limit)
+			return;
+		if (there)
+			forge_skirmish.reach_arrived++;
+		platform_log("skirmish: reach: %s: %s %s (%s) to point %c in %.1f s%s", there ? "arrived" : "FAILED",
+			skirmish_side_names[squad->side], squad->name, skirmish_factions[squad->faction].name,
+			(char)('A' + forge_skirmish.reach_jobs[forge_skirmish.reach_job].point_index), seconds,
+			there ? "" : " (out of time)");
+		if (!there)
+		{
+			platform_log("skirmish: reach: ... it stands at %.1f %.1f %.1f, %.1f world units from the point", center.x, center.y,
+				center.z, forge_ai_distance2d(&center, &point->position));
+		}
+	}
+	/* (home again: out of the next one's way) */
+	forge_skirmish_reach_home(&forge_skirmish.squads[forge_skirmish.reach_jobs[forge_skirmish.reach_job].squad_index]);
+	if (++forge_skirmish.reach_job < forge_skirmish.reach_job_count)
+	{
+		forge_skirmish_reach_start();
+		return;
+	}
+	forge_skirmish.reach_active = FALSE;
+	platform_log("skirmish: reach: done: %d of %d arrived", (int)forge_skirmish.reach_arrived, (int)forge_skirmish.reach_job_count);
 }
 
 /* the enemy commander: every few seconds, a squad of its holding sent to
@@ -2313,17 +2606,21 @@ static short forge_skirmish_hud_at(
 	short y,
 	short *which)
 {
-	short index, card = 0;
+	short index, card = 0, own = 0;
+	float step, height;
 
 	*which = NONE;
 	for (index = 0; index < forge_skirmish.squad_count; index++)
+		own += forge_skirmish.squads[index].side == _skirmish_side_player;
+	forge_skirmish_cards_fit(own, FORGE_SKIRMISH_CARD_Y, FORGE_SKIRMISH_MINIMAP_Y - 6.0f, &step, &height);
+	for (index = 0; index < forge_skirmish.squad_count; index++)
 	{
-		real top = FORGE_SKIRMISH_CARD_Y + FORGE_SKIRMISH_CARD_STEP * (real)card;
+		real top = FORGE_SKIRMISH_CARD_Y + step * (real)card;
 
 		if (forge_skirmish.squads[index].side != _skirmish_side_player)
 			continue;
 		if (x >= FORGE_SKIRMISH_CARD_X && x < FORGE_SKIRMISH_CARD_X + FORGE_SKIRMISH_CARD_WIDTH && y >= top &&
-			y < top + FORGE_SKIRMISH_CARD_HEIGHT)
+			y < top + height)
 		{
 			*which = index;
 			return _skirmish_hud_card;
@@ -2629,7 +2926,11 @@ static void forge_skirmish_update(
 	}
 	if (!game_time_get_paused() && !forge_skirmish.result)
 	{
-		forge_skirmish_enemy_think();
+		/* (the tests' reach: the commander quiet while it runs) */
+		if (forge_skirmish.reach_active)
+			forge_skirmish_reach_update();
+		else
+			forge_skirmish_enemy_think();
 		if (now >= forge_skirmish.wave_tick)
 		{
 			forge_skirmish.wave_tick = now + SKIRMISH_WAVE_SECONDS * TICKS_PER_SECOND;
@@ -2719,10 +3020,8 @@ static void forge_skirmish_render_world(
 	forge_skirmish.view_frustum = render.frustum;
 	forge_skirmish.view_valid = render.frustum.projection_valid;
 	forge_skirmish.shown_count = 0;
-	if (!forge_skirmish.commander)
-		return;
-	/* (the control points: a wide ring each, the holder's color; a faint
-	disc inside, filled as far as the hold has come) */
+	/* (the control points, in both views: a wide ring each, the holder's
+	color; a faint disc inside, filled as far as the hold has come) */
 	for (squad_index = 0; squad_index < forge_skirmish.point_count; squad_index++)
 	{
 		struct skirmish_point const *point = &forge_skirmish.points[squad_index];
@@ -2777,6 +3076,8 @@ static void forge_skirmish_render_world(
 			forge_marker_pixel(&marker, 1.f, 0.3f));
 		forge_skirmish_draw_vertices(vertices, count);
 	}
+	if (!forge_skirmish.commander)
+		return;
 	for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
 	{
 		struct skirmish_squad const *squad = &forge_skirmish.squads[squad_index];
@@ -2854,6 +3155,7 @@ static void forge_skirmish_map_loaded(
 	forge_skirmish.placed = FALSE;
 	forge_skirmish.squad_count = 0;
 	forge_skirmish.point_count = 0;
+	forge_skirmish.reach_active = FALSE;
 	forge_skirmish.commander = FALSE;
 	forge_skirmish.view_valid = FALSE;
 	forge_skirmish.shown_count = 0;
@@ -2982,6 +3284,67 @@ static boolean forge_skirmish_command(
 		forge_skirmish.yaw = yaw_degrees * 3.14159265f / 180.f;
 		return TRUE;
 	}
+	/* "spartan x y z [yaw]": the player's unit put on the ground there, looking
+	yaw degrees round (the tests') */
+	if (!strcmp(word, "spartan"))
+	{
+		long unit_index = forge_skirmish_player_unit();
+		real_point3d at, ground;
+		float yaw_degrees = 0.f;
+		int words;
+
+		words = sscanf(rest, "%f %f %f %f", &at.x, &at.y, &at.z, &yaw_degrees);
+		if (unit_index == NONE || words < 3)
+			return FALSE;
+		/* (stood on the ground under the spot, facing yaw: the look turned
+		with him) */
+		if (forge_skirmish_ground(at.x, at.y, at.z, &ground))
+			at = ground;
+		at.z += 0.6f;
+		object_set_position(unit_index, &at, NULL, NULL);
+		if (words == 4)
+		{
+			real_vector3d forward;
+
+			forward.i = (real)cos(yaw_degrees * 3.14159265f / 180.f);
+			forward.j = (real)sin(yaw_degrees * 3.14159265f / 180.f);
+			forward.k = 0.f;
+			player_control_set_facing(0, &forward);
+		}
+		return TRUE;
+	}
+	/* "overview": the camera over the middle of the control points (none: of
+	the map's ground), as far out as it goes, looking from the player's base
+	toward the enemy's */
+	if (!strcmp(word, "overview"))
+	{
+		real_point3d const *from = &forge_skirmish.bases[_skirmish_side_player];
+		real_point3d const *to = &forge_skirmish.bases[_skirmish_side_enemy];
+		real_point2d center;
+		real half;
+
+		if (!forge_skirmish_minimap_frame(&center, &half))
+			return FALSE;
+		forge_skirmish.focus.x = center.x;
+		forge_skirmish.focus.y = center.y;
+		forge_skirmish.focus.z = (from->z + to->z) * 0.5f;
+		/* (with control points: over their middle, so all of them show) */
+		if (forge_skirmish.point_count)
+		{
+			short index;
+
+			forge_skirmish.focus.x = forge_skirmish.focus.y = forge_skirmish.focus.z = 0.f;
+			for (index = 0; index < forge_skirmish.point_count; index++)
+			{
+				forge_skirmish.focus.x += forge_skirmish.points[index].position.x / (real)forge_skirmish.point_count;
+				forge_skirmish.focus.y += forge_skirmish.points[index].position.y / (real)forge_skirmish.point_count;
+				forge_skirmish.focus.z += forge_skirmish.points[index].position.z / (real)forge_skirmish.point_count;
+			}
+		}
+		forge_skirmish.yaw = arctangent(to->y - from->y, to->x - from->x);
+		forge_skirmish.distance = SKIRMISH_CAMERA_FAR;
+		return TRUE;
+	}
 	if (!strcmp(word, "view"))
 	{
 		forge_skirmish.view_toggle_pending = TRUE;
@@ -3064,6 +3427,40 @@ static boolean forge_skirmish_command(
 			forge_skirmish_select_squad((short)(atoi(rest) - 1), FALSE);
 		target = forge_skirmish_possess_target(&squad_index);
 		return forge_skirmish_possess(target, squad_index);
+	}
+	/* "reach [seconds]": each side's first squad sent from its home to each
+	control point in turn, given that long to get there (90 s), sent home
+	after; "skirmish: reach: done" logged at the end (the tests') */
+	if (!strcmp(word, "reach"))
+	{
+		short side, point_index;
+
+		forge_skirmish.reach_job_count = 0;
+		for (side = 0; side < NUMBER_OF_SKIRMISH_SIDES; side++)
+		{
+			short squad_index;
+
+			for (squad_index = 0; squad_index < forge_skirmish.squad_count &&
+				(forge_skirmish.squads[squad_index].side != side || !forge_skirmish_squad_alive(&forge_skirmish.squads[squad_index]));
+				squad_index++)
+				;
+			if (squad_index >= forge_skirmish.squad_count)
+				continue;
+			for (point_index = 0; point_index < forge_skirmish.point_count; point_index++)
+			{
+				forge_skirmish.reach_jobs[forge_skirmish.reach_job_count].squad_index = squad_index;
+				forge_skirmish.reach_jobs[forge_skirmish.reach_job_count].point_index = point_index;
+				forge_skirmish.reach_job_count++;
+			}
+		}
+		if (!forge_skirmish.reach_job_count)
+			return FALSE;
+		forge_skirmish.reach_limit = (long)((atof(rest) > 0.0 ? atof(rest) : 90.0) * TICKS_PER_SECOND);
+		forge_skirmish.reach_job = 0;
+		forge_skirmish.reach_arrived = 0;
+		forge_skirmish.reach_active = TRUE;
+		forge_skirmish_reach_start();
+		return TRUE;
 	}
 	if (!strcmp(word, "release"))
 	{
@@ -3354,13 +3751,17 @@ void forge_skirmish_view_get(
 	{
 		struct skirmish_point const *point = &forge_skirmish.points[index];
 		struct forge_skirmish_view_point *shown = &view->points[view->point_count++];
+		real_point3d over = point->position;
 		real x, y;
 
 		shown->owner = point->owner == NONE ? 0 : point->owner == _skirmish_side_player ? 1 : 2;
 		shown->control = (float)point->control;
 		shown->contested = point->present[0] && point->present[1];
 		forge_skirmish_to_minimap(&point->position, &shown->map_x, &shown->map_y);
-		if (forge_skirmish.commander && forge_skirmish.view_valid && forge_skirmish_world_to_menu(&point->position, &x, &y))
+		/* (first person: the badge over the point, at a head's height) */
+		if (!forge_skirmish.commander)
+			over.z += 2.f;
+		if (forge_skirmish.view_valid && forge_skirmish_world_to_menu(&over, &x, &y))
 		{
 			shown->on_screen = TRUE;
 			shown->x = (float)x;

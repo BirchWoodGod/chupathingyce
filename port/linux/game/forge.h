@@ -704,7 +704,7 @@ enum
 margins reaching below 0 and past 640): the squads' cards down the left, the
 minimap at the bottom left, the order buttons along the bottom */
 #define FORGE_SKIRMISH_CARD_X -30.0f
-#define FORGE_SKIRMISH_CARD_Y 54.0f
+#define FORGE_SKIRMISH_CARD_Y 124.0f
 #define FORGE_SKIRMISH_CARD_WIDTH 170.0f
 #define FORGE_SKIRMISH_CARD_HEIGHT 30.0f
 #define FORGE_SKIRMISH_CARD_STEP 34.0f
@@ -716,6 +716,22 @@ minimap at the bottom left, the order buttons along the bottom */
 #define FORGE_SKIRMISH_BUTTON_WIDTH 74.0f
 #define FORGE_SKIRMISH_BUTTON_HEIGHT 22.0f
 #define FORGE_SKIRMISH_BUTTON_STEP 80.0f
+
+/* a column of squads' cards from top to bottom (the menus' units): each
+card's step down and height, short ones (one line) when the squads don't fit
+full size (the commander's HUD draws them, its clicks find them) */
+static inline void forge_skirmish_cards_fit(short count, float top, float bottom, float *step, float *height)
+{
+	float room = bottom - top;
+
+	*step = FORGE_SKIRMISH_CARD_STEP;
+	*height = FORGE_SKIRMISH_CARD_HEIGHT;
+	if (count > 0 && *step * (float)count > room)
+	{
+		*step = room / (float)count;
+		*height = *step - 2.0f < FORGE_SKIRMISH_CARD_HEIGHT ? *step - 2.0f : FORGE_SKIRMISH_CARD_HEIGHT;
+	}
+}
 
 /* a control point on the screen and the minimap, its holder (0 none, 1 the
 player, 2 the enemy), its hold (-1 the enemy's to 1 the player's), and
