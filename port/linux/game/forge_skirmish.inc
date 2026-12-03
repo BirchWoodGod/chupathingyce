@@ -120,13 +120,12 @@ Points are kept this far apart, and this far from either base */
 Each is checked with "forge skirmish reach" (a Marine and a Covenant squad
 sent from their homes, on foot and riding); the walks' lengths are logged */
 #define SKIRMISH_MAP_POINTS_TABLE \
-	/* Blood Gulch: the middle of the field, where the two bases' ways meet, \
-	and one either side of it out on the open grass (the cave way's side and \
-	the far side), clear of the cliffs and the ledges */ \
-	{ "bloodgulch", 3, { { 59.2f, -125.f, 0.4f }, { 47.f, -136.f, 0.9f }, { 81.f, -107.f, 1.f } } }, \
-	/* Sidewinder: the bottom of the U (as far from either base), and a \
-	mirrored pair halfway along each arm, one nearer each base */ \
-	{ "sidewinder", 3, { { -0.9f, 38.f, -3.9f }, { -21.6f, 9.3f, -3.8f }, { 21.6f, 9.3f, -3.8f } } },
+	/* Blood Gulch: A in the middle of the field; B and C each ~25 units from \
+	the middle toward their own base and ~20 out to the side, turned half \
+	round the middle from each other (as the map is) */ \
+	{ "bloodgulch", 3, { { 65.2f, -120.5f, 0.1f }, { 93.7f, -132.5f, 1.f }, { 37.4f, -102.6f, 2.f } } },
+/* a side's near point: this share of the shortest way from its home */
+#define SKIRMISH_POINT_FORWARD 0.3f
 /* a point's ring drawn in this many pieces, each end on the ground */
 #define SKIRMISH_POINT_RING_SIDES 32
 /* (the tests') console commands waiting their time ("forge skirmish after") */
@@ -1579,10 +1578,13 @@ static void forge_skirmish_point_add(
 		skirmish_grid_reach[1][cell]);
 }
 
-/* (no table entry) spots found: the middle of the way between the homes
-(of the cells nearly on its shortest way, the most even), then either side
-of the line between the bases the most even spot farthest from it, on a way
-not much longer */
+/* spots found on the squads' map, as a front line: A in the middle of the
+way between the homes (as far from either, on the way or near it), B on the
+player's half and C on the enemy's, each SKIRMISH_POINT_FORWARD of the way
+from its own home: the side's near point, mirrored so either side's is as far
+from its home as the other's. A side's near point is easier to keep, the
+middle is fought over, and taking the other side's near point pushes the
+front to its base. B and C keep near the way (not much longer) */
 static void forge_skirmish_points_find(
 	short wanted)
 {
@@ -1590,6 +1592,7 @@ static void forge_skirmish_points_find(
 	real dx = b->x - a->x, dy = b->y - a->y;
 	real length = (real)sqrt(dx * dx + dy * dy);
 	float shortest = (float)REAL_MAX;
+	float b_near = 0.f, b_far = 0.f;
 	long cell;
 	short pass;
 
@@ -1600,8 +1603,9 @@ static void forge_skirmish_points_find(
 	}
 	if (shortest >= (float)REAL_MAX || length < 1.f)
 		return;
-	/* (pass 0: the middle; 1 and 2: either side) */
-	for (pass = 0; pass < 3 && forge_skirmish.point_count < wanted; pass++)
+	/* (pass 0: the middle; 1: the player's near point; 2: the enemy's,
+	mirroring it; one point wanted: the middle only; two: the near points) */
+	for (pass = wanted == 2 ? 1 : 0; pass < 3 && forge_skirmish.point_count < wanted; pass++)
 	{
 		long best = NONE;
 		real best_score = REAL_MAX;
@@ -1609,23 +1613,37 @@ static void forge_skirmish_points_find(
 		for (cell = 0; cell < SKIRMISH_GRID_SIDE * forge_skirmish_grid.height; cell++)
 		{
 			float to0 = skirmish_grid_reach[0][cell], to1 = skirmish_grid_reach[1][cell];
+			float own, detour;
 			real_point3d point;
-			real across, score, uneven;
+			real score;
 			short other;
 
 			if (cell % SKIRMISH_GRID_SIDE >= forge_skirmish_grid.width || to0 >= (float)REAL_MAX || to1 >= (float)REAL_MAX)
 				continue;
-			uneven = (real)fabs(to0 - to1);
-			if (uneven > MAX(3.f, 0.08f * (to0 + to1)) || to0 + to1 > shortest * (pass ? 1.5f : 1.15f))
+			detour = to0 + to1 - shortest;
+			if (detour > shortest * (pass ? 0.3f : 0.15f))
 				continue;
 			forge_skirmish_grid_point(cell, &point);
-			across = ((point.x - a->x) * -dy + (point.y - a->y) * dx) / length;
 			if (pass == 0)
-				score = uneven + (to0 + to1 - shortest) * 0.25f;
-			else if ((pass == 1) == (across > 0.f))
-				score = -(real)fabs(across) + uneven;
+			{
+				score = (real)fabs(to0 - to1) + detour * 0.25f;
+			}
 			else
-				continue;
+			{
+				own = pass == 1 ? to0 : to1;
+				if (pass == 1)
+				{
+					/* (as near the wanted share of the way as can be, near the way) */
+					score = (real)fabs(own - SKIRMISH_POINT_FORWARD * shortest) + detour * 0.2f;
+				}
+				else
+				{
+					/* (the player's near point mirrored: as far from either home
+					as it is from the other; on a map turned about its middle
+					(Blood Gulch) or mirrored across it (Sidewinder) alike) */
+					score = (real)fabs(own - b_near) * 2.f + (real)fabs(to0 - b_far) * 2.f + detour * 0.2f;
+				}
+			}
 			if (score >= best_score)
 				continue;
 			for (other = 0; other < forge_skirmish.point_count &&
@@ -1636,8 +1654,15 @@ static void forge_skirmish_points_find(
 			best_score = score;
 			best = cell;
 		}
-		if (best != NONE)
-			forge_skirmish_point_add(best, pass == 0 ? "found: the middle" : "found: a side");
+		if (best == NONE)
+			continue;
+		if (pass == 1)
+		{
+			b_near = skirmish_grid_reach[0][best];
+			b_far = skirmish_grid_reach[1][best];
+		}
+		forge_skirmish_point_add(best, pass == 0 ? "found: the middle" : pass == 1 ? "found: the player's near point" :
+			"found: the enemy's near point");
 	}
 }
 
