@@ -34,6 +34,7 @@ whose globals stand where they say.
 
 #if defined(HALO_H2_DECOMP)
 
+#include "h2_map_source.h"
 #include "h2_cache.h"
 #include "h2_tag_window.h"
 #include "h2d_api.h"
@@ -269,7 +270,7 @@ boolean h2_tag_window_open(
 		stats = &local;
 	memset(stats, 0, sizeof(*stats));
 	h2_tag_window_close();
-	if (!cache || !h2_cache_is_mcc(cache))
+	if (!cache || !h2_map_source_supports(cache, _h2_map_subsystem_tag_window))
 	{
 		why_set(why, why_size, "not an MCC map", 0, 0);
 		return FALSE;
