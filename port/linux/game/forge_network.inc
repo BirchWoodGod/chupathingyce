@@ -1252,9 +1252,9 @@ static void forge_network_client_apply(
 				continue;
 			marker->option = (short)forge_network_u16(entry + 8);
 			marker->volume_shape = (unsigned char)MIN(entry[10], NUMBER_OF_FORGE_FILE_VOLUME_SHAPES - 1);
-			marker->volume_size[0] = (unsigned char)MAX(entry[11], 1);
-			marker->volume_size[1] = (unsigned char)MAX(entry[12], 1);
-			marker->volume_size[2] = (unsigned char)MAX(entry[13], 1);
+			marker->volume_size[0] = entry[11];
+			marker->volume_size[1] = entry[12];
+			marker->volume_size[2] = entry[13];
 			marker->volume_amount = entry[14];
 			marker->volume_target = (unsigned char)MIN(entry[15], NUMBER_OF_FORGE_FILE_VOLUME_TARGETS - 1);
 		}
@@ -1436,6 +1436,8 @@ static void forge_network_host_steps(
 			}
 			return;
 		}
+		/* (the game listed as "Forge": a party member's PARTY says JOIN FORGE) */
+		network_game_server_port_set_settings(L"Forge", 0);
 		main_set_multiplayer_map_name(forge_network.host_map);
 		player_ui_fast_setup_network_server();
 		if (!global_network_game_server_get())
@@ -1578,7 +1580,15 @@ static void forge_network_log(
 		forge_network.hold_count, forge_network.applied_revision, forge_network.snapshots_applied);
 }
 
+boolean forge_network_hosting(
+	void)
+{
+	return forge_network_is_host() && forge_globals.game_active;
+}
+
 #else /* HALO_GAME_BROWSER */
+
+boolean forge_network_hosting(void) { return FALSE; }
 
 /* (a build without Delta Peer: Forge is local only) */
 static boolean forge_network_connection_allowed(void) { return game_connection() == _game_connection_local; }
