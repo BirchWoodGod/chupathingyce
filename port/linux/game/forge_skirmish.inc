@@ -3342,6 +3342,23 @@ static boolean forge_skirmish_command(
 			}
 		}
 		forge_skirmish.yaw = arctangent(to->y - from->y, to->x - from->x);
+		/* (the points' spread across the wide screen: turned a quarter when
+		they spread more along the look than across it) */
+		{
+			real along = 0.f, across = 0.f;
+			short index;
+
+			for (index = 0; index < forge_skirmish.point_count; index++)
+			{
+				real dx = forge_skirmish.points[index].position.x - forge_skirmish.focus.x;
+				real dy = forge_skirmish.points[index].position.y - forge_skirmish.focus.y;
+
+				along = MAX(along, (real)fabs(dx * cosine(forge_skirmish.yaw) + dy * sine(forge_skirmish.yaw)));
+				across = MAX(across, (real)fabs(-dx * sine(forge_skirmish.yaw) + dy * cosine(forge_skirmish.yaw)));
+			}
+			if (along > across)
+				forge_skirmish.yaw += 1.5707963f;
+		}
 		forge_skirmish.distance = SKIRMISH_CAMERA_FAR;
 		return TRUE;
 	}
