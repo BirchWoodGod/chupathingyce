@@ -162,6 +162,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai/actors.h"
 #include "ai/ai.h"
 #include "ai/ai_script.h"
+#include "ai/ai_communication.h"
 #include "ai/props.h"
 #include "cache/cache_files.h"
 #include "camera/observer.h"
@@ -212,6 +213,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "units/units.h"
 #include "units/vehicle_definitions.h"
 #include "units/unit_definitions.h"
+#include "units/dialogue_definitions.h"
+#include "sound/game_sound.h"
 
 #include "forge.h"
 #include "forge_files.h"
@@ -1075,6 +1078,7 @@ struct forge_camera_input;
 static boolean forge_skirmish_active(void);
 static boolean forge_skirmish_goal(struct forge_ai_mover *mover);
 static void forge_skirmish_moving(struct forge_ai_mover *mover);
+static boolean forge_skirmish_to_cover(struct forge_ai_mover *mover);
 static boolean forge_skirmish_member(struct forge_ai_mover const *mover);
 static boolean forge_skirmish_boards(struct forge_ai_mover const *mover, long vehicle_index);
 static boolean forge_skirmish_draw_first_person(void);
@@ -1082,6 +1086,8 @@ static void forge_skirmish_update(void);
 static boolean forge_skirmish_camera_input(short local_player_index, real seconds, struct forge_camera_input *input);
 static void forge_skirmish_render_world(void);
 static void forge_skirmish_map_loaded(void);
+static void forge_skirmish_level_tick(void);
+static void forge_skirmish_objects_session(void);
 static boolean forge_skirmish_command(char const *text);
 static void forge_skirmish_editor_update(void);
 static void forge_skirmish_layout_draw(void);
@@ -4396,6 +4402,12 @@ static void forge_session_update(
 			{
 				forge_globals.variant_pending = FALSE;
 				forge_variant_apply(&forge_variant_layout, FALSE);
+			}
+			else
+			{
+				/* (no layout of its own: the map's Skirmish layout's objects
+				are the session's, forge_skirmish.inc) */
+				forge_skirmish_objects_session();
 			}
 		}
 	}

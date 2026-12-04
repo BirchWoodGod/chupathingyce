@@ -213,6 +213,7 @@ enum
 	_skirmish_row_reinforcements,
 	_skirmish_row_vehicles,
 	_skirmish_row_points,
+	_skirmish_row_voices,
 	_skirmish_row_start,
 	NUMBER_OF_SKIRMISH_ROWS
 };
@@ -350,6 +351,9 @@ static void skirmish_step(short row, short step)
 	case _skirmish_row_reinforcements:
 		setup->reinforcements = (short)((setup->reinforcements + step + FORGE_SKIRMISH_REINFORCEMENT_CHOICES) %
 			FORGE_SKIRMISH_REINFORCEMENT_CHOICES);
+		break;
+	case _skirmish_row_voices:
+		setup->voices_off = !setup->voices_off;
 		break;
 	}
 }
@@ -1198,7 +1202,7 @@ it, then the setup's rows, closer together, and START */
 enum
 {
 	SKIRMISH_PREVIEW_SIZE = 96,
-	SKIRMISH_ROW_HEIGHT = 16,
+	SKIRMISH_ROW_HEIGHT = 14,
 	SKIRMISH_ROW_GAP = 2,
 };
 
@@ -1206,7 +1210,7 @@ static void render_skirmish_pane(short map_index)
 {
 	static char const *const labels[NUMBER_OF_SKIRMISH_ROWS] =
 	{
-		"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "VEHICLES", "CONTROL POINTS", "",
+		"YOUR ARMY", "ENEMY ARMY", "SQUADS A SIDE", "ENEMY COMMANDER", "REINFORCEMENTS", "VEHICLES", "CONTROL POINTS", "SQUAD VOICES", "",
 	};
 	struct forge_skirmish_preview preview;
 	float x = DETAIL_LEFT + 12, width = CONTENT_RIGHT - DETAIL_LEFT - 24;
@@ -1295,6 +1299,8 @@ static void render_skirmish_pane(short map_index)
 			snprintf(value, sizeof(value), "%d", (int)forge_menu.skirmish.points);
 		else if (row == _skirmish_row_points)
 			snprintf(value, sizeof(value), "%s", "NONE");
+		else if (row == _skirmish_row_voices)
+			snprintf(value, sizeof(value), "%s", forge_menu.skirmish.voices_off ? "OFF" : "ON");
 		else if (forge_menu.skirmish.vehicles)
 			snprintf(value, sizeof(value), "%d A SIDE", (int)forge_menu.skirmish.vehicles);
 		else

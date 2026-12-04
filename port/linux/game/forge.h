@@ -596,6 +596,11 @@ short forge_spawn_location(
 played) of a multiplayer map, with Forge on: its AI characters are brought
 in from the player's campaign maps; a mission's name as Forge says it
 ("The Silent Cartographer" for "b30"), "" for none */
+/* (forge_ai_tags.c) whether a line of the campaign characters' dialogue (a
+vocalization type; NONE: any at all) is brought in with them: a Skirmish
+game's squads' answers (forge_skirmish.inc), nothing else's */
+boolean forge_ai_tags_dialogue_line(
+	short vocalization_type);
 boolean forge_ai_tags_wanted(
 	char const *scenario_name);
 char const *forge_mission_title(
@@ -886,6 +891,9 @@ struct forge_skirmish_setup
 	FORGE_SKIRMISH_POINTS_AUTO: the map's Skirmish layout's, else its own
 	table's, else 3): held, each gives its side reinforcements */
 	short points;
+	/* the player's squads don't answer a selection or an order aloud (0: they
+	do, in their characters' own lines) */
+	short voices_off;
 };
 
 #define FORGE_SKIRMISH_POINTS_AUTO (-1)

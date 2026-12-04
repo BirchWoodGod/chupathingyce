@@ -666,6 +666,8 @@ void forge_volumes_tick(
 	short volumes = 0;
 	short index;
 
+	/* (a Skirmish game: the whole level active, forge_skirmish.inc) */
+	forge_skirmish_level_tick();
 	if (!forge_globals.game_active || forge_globals.round_resetting)
 		return;
 	for (index = 0; index < forge_globals.spawn_count && index < FORGE_SPAWN_TABLE; index++)

@@ -690,8 +690,13 @@ void forge_ai_move_actor_control(
 			now - prop->last_visible_time < TICKS_PER_SECOND &&
 			distance3d(&prop->last_perceived_body_position, &position) < (driving ? FORGE_AI_ENGAGE_DRIVING : FORGE_AI_ENGAGE))
 		{
-			mover->headway_tick = now;
-			return;
+			/* (but a Skirmish character with cover by its squad's point, not
+			in it yet: it goes on to it, firing on its way - forge_skirmish.inc) */
+			if (driving || !forge_skirmish_to_cover(mover))
+			{
+				mover->headway_tick = now;
+				return;
+			}
 		}
 	}
 	/* (the engine moving it already this tick: a flee, a charge, an evasion) */

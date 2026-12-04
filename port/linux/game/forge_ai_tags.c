@@ -37,7 +37,9 @@ second for a while):
 4. the faction's actor variants and every tag they reach (references and
    tag indices, by the schema) are taken; a tag the multiplayer map has of
    the same group and name is the map's (a weapon both have), a dialogue
-   (udlg) none;
+   (udlg) none of its lines but those a Skirmish game's squads answer their
+   orders with (forge_ai_tags_dialogue_line: a handful of sounds a voice,
+   not the two hundred of a dialogue);
 5. the bytes those tags take (their roots, blocks, data, names, their
    models' buffers, vertices and indices) are copied end to end into the
    tag cache's room past the map's tags, which its structure bsps' loads
@@ -97,6 +99,7 @@ void cache_files_set_tag_instances(void *instances, long count);
 /* forge.c's: whether this map's load is a Forge game's of a multiplayer
 map, and a mission's name as Forge says it */
 boolean forge_ai_tags_wanted(char const *scenario_name);
+boolean forge_ai_tags_dialogue_line(short vocalization_type);
 char const *forge_mission_title(char const *short_name);
 
 /* ---------- constants */
@@ -129,6 +132,10 @@ enum
 #define FORGE_AI_HEADER_SIGNATURE 'head'
 #define FORGE_AI_TAGS_SIGNATURE 'tags'
 #define FORGE_AI_DIALOGUE_TAG 'udlg'
+/* (unit_dialogue.c's dialogue_definition: its lines' references, one a
+vocalization type, after its 16 bytes of header) */
+#define FORGE_AI_DIALOGUE_FIRST_LINE 16
+#define FORGE_AI_DIALOGUE_LINES 209
 #define FORGE_AI_ACTOR_VARIANT_TAG 'actv'
 #define FORGE_AI_MODEL_TAG 'mode'
 #define FORGE_AI_BITMAP_TAG 'bitm'
@@ -1758,15 +1765,37 @@ static short source_reach(
 		struct tag_schema_definition const *definition = schema_root((unsigned long)instance->group_tag);
 		byte *root_element;
 
-		/* (one the map has of the same group and name is the map's; a
-		dialogue none: no further) */
-		if ((unsigned long)instance->group_tag == FORGE_AI_DIALOGUE_TAG ||
-			tag_loaded(instance->group_tag, source_tag_name(source, absolute)) != NONE || !definition ||
+		/* (one the map has of the same group and name is the map's) */
+		if (tag_loaded(instance->group_tag, source_tag_name(source, absolute)) != NONE || !definition ||
 			!instance->base_address)
 		{
 			continue;
 		}
 		root_element = source_at(source, (unsigned long)instance->base_address);
+		/* (a dialogue: no further - a character's every line is some 200
+		sounds -, but for the lines asked for by name (a Skirmish game's
+		squads' answers: forge_ai_tags_dialogue_line), each a sound of its
+		own; the rest of its lines are none once it is numbered) */
+		if ((unsigned long)instance->group_tag == FORGE_AI_DIALOGUE_TAG)
+		{
+			short line;
+
+			for (line = 0; line < FORGE_AI_DIALOGUE_LINES; line++)
+			{
+				struct tag_reference *reference = (struct tag_reference *)(root_element + FORGE_AI_DIALOGUE_FIRST_LINE) + line;
+				long line_tag;
+
+				if (!forge_ai_tags_dialogue_line(line))
+					continue;
+				line_tag = source_tag(source, reference->index);
+				if (line_tag != NONE && !source->wanted[line_tag] && pending_count < source->tag_count)
+				{
+					source->wanted[line_tag] = TRUE;
+					pending[pending_count++] = line_tag;
+				}
+			}
+			continue;
+		}
 		if (walk_visit(&walk, root_element))
 			reach_element(&walk, root_element, definition, FALSE, pending, &pending_count, 0);
 	}
@@ -1792,7 +1821,8 @@ static boolean source_number(
 		struct cache_file_tag_instance *instance = source_instance(source, absolute);
 
 		source->new_index[absolute] = NONE;
-		if (!source->wanted[absolute] || (unsigned long)instance->group_tag == FORGE_AI_DIALOGUE_TAG ||
+		if (!source->wanted[absolute] ||
+			((unsigned long)instance->group_tag == FORGE_AI_DIALOGUE_TAG && !forge_ai_tags_dialogue_line(NONE)) ||
 			!instance->base_address || !schema_root((unsigned long)instance->group_tag))
 		{
 			source->wanted[absolute] = FALSE;

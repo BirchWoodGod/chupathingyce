@@ -134,7 +134,12 @@ layout file's lines (see forge_skirmish_layout_load) */
 	C a mirrored pair, each army's near point, 22 from its home: B east of \
 	the player's way to the middle, C west of the enemy's (the map is turned \
 	half round its middle). Bases at the flags, rally points in front of \
-	them toward the middle */ \
+	them toward the middle. \
+	Cover (the "object" lines): in each point's ring two logs across the way \
+	between the homes, a rock either side and two small pieces inside; large \
+	boulders either side of the middle lane, a nest of Covenant crates a side \
+	overlooking A, rocks on the flanks' ways - every piece off a point with \
+	its twin through the middle */ \
 	{ "bloodgulch", \
 		"point A 65.200 -120.500 0.395 6.0\n" \
 		"point B 95.200 -129.500 1.235 6.0\n" \
@@ -144,14 +149,69 @@ layout file's lines (see forge_skirmish_layout_load) */
 		"base player 95.700 -159.400 -0.100 124.6\n" \
 		"base enemy 40.200 -79.100 -0.100 -55.4\n" \
 		"rally player 84.500 -143.000 0.955 0.0\n" \
-		"rally enemy 51.000 -95.500 0.318 0.0\n" }, \
+		"rally enemy 51.000 -95.500 0.318 0.0\n" \
+		"object 63.090 -117.460 0.971 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 61.990 -122.720 0.330 154.7 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 63.230 -120.140 0.255 169.7 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 67.310 -123.540 0.747 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 68.410 -118.280 0.236 -25.3 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 67.170 -120.860 0.136 -10.3 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 93.090 -126.460 1.574 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 91.990 -131.720 0.884 154.7 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 93.230 -129.140 0.984 169.7 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 97.310 -132.540 0.609 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 98.410 -127.280 1.778 -25.3 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 97.170 -129.860 1.033 -10.3 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 43.310 -111.540 1.144 34.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 44.410 -106.280 0.643 -25.3 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 43.170 -108.860 1.056 -10.3 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 39.090 -105.460 0.959 34.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 37.990 -110.720 2.245 154.7 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 39.230 -108.140 1.395 169.7 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 43.590 -133.960 0.950 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 42.490 -139.220 1.727 154.7 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 43.730 -136.640 1.200 169.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 47.810 -140.040 1.163 -145.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 48.910 -134.780 0.847 -25.3 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 47.670 -137.360 0.812 -10.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 86.810 -108.540 1.367 34.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 87.910 -103.280 1.648 -25.3 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 86.670 -105.860 1.499 -10.3 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 82.590 -102.460 1.965 34.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 81.490 -107.720 1.632 154.7 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 82.730 -105.140 1.755 169.7 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 53.020 -114.330 0.763 20.0 0.0 -0.0 scen scenery\\rocks\\boulder_large_grey\\boulder_large_grey\n" \
+		"object 77.380 -126.670 0.632 -160.0 0.0 -0.0 scen scenery\\rocks\\boulder_large_grey\\boulder_large_grey\n" \
+		"object 63.710 -106.930 2.000 70.0 0.0 -0.0 scen scenery\\rocks\\boulder_large_grey\\boulder_large_grey\n" \
+		"object 66.690 -134.070 1.702 -110.0 0.0 -0.0 scen scenery\\rocks\\boulder_large_grey\\boulder_large_grey\n" \
+		"object 48.570 -105.260 0.057 40.0 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 81.830 -135.740 0.877 -140.0 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 55.240 -98.210 -0.024 10.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 75.160 -142.790 1.606 -170.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 46.320 -95.870 1.652 100.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 84.080 -145.130 0.131 -80.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 66.910 -138.780 1.673 -145.3 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object 69.150 -138.320 1.314 99.7 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 65.700 -140.710 1.760 149.7 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 63.490 -102.220 1.326 34.7 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object 61.250 -102.680 1.106 -80.3 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 64.700 -100.290 1.365 -30.3 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 87.890 -118.920 1.521 15.0 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 87.670 -114.210 1.930 60.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 45.510 -121.330 0.573 -165.0 0.0 -0.0 scen scenery\\rocks\\a50_rock_large\\a50_rock_large\n" \
+		"object 45.730 -126.040 0.107 -120.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 55.450 -128.750 0.991 30.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 74.950 -113.000 1.186 -150.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" }, \
 	/* Sidewinder: the automatic search's three kept (A at the bottom of the \
 	U, B and C a mirrored pair halfway along the arms), and D and E, a \
 	mirrored pair in the U's corners under the tunnel mouths' ledges: a chain \
 	of five round the U. Bases at the flags, rally points up the arms. The \
 	blocker closes the top of the ridge between the arms, which the squads' \
 	map joined to the ice at its tip (a Warthog sent from B to C went up it \
-	and stuck): the way between the arms goes round the tip */ \
+	and stuck): the way between the arms goes round the tip. Cover: the \
+	same ring of logs, snow rocks and small pieces at every point, snow rocks \
+	beside the ways up the arms and round the bottom, a nest of crates a side \
+	up its arm - mirrored left to right */ \
 	{ "sidewinder", \
 		"point A -0.900 37.800 -3.672 6.0\n" \
 		"point B -21.900 9.300 -3.672 6.0\n" \
@@ -160,9 +220,57 @@ layout file's lines (see forge_skirmish_layout_load) */
 		"point E 21.600 31.800 -3.579 6.0\n" \
 		"base player -32.000 -42.100 -3.700 90.0\n" \
 		"base enemy 30.400 -46.100 -3.700 90.0\n" \
-		"blocker -1.000 11.000 0.000 90.0 8.00 11.00 8.00\n" \
+		"blocker -0.150 11.000 0.000 90.0 14.00 11.00 8.00\n" \
 		"rally player -21.500 -27.000 -3.672 0.0\n" \
-		"rally enemy 24.000 -27.000 -3.537 0.0\n" }, \
+		"rally enemy 24.000 -27.000 -3.537 0.0\n" \
+		"object 2.800 37.800 -3.842 90.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -0.900 41.700 -3.512 30.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 0.510 39.210 -3.702 45.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object -4.600 37.800 -3.762 90.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -0.900 33.900 -3.842 -150.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -2.310 36.390 -3.842 -135.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object -21.900 13.000 -4.127 -180.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -25.800 9.300 -3.842 120.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -23.310 10.710 -3.842 135.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object -21.900 5.600 -3.842 -180.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -18.000 9.300 -4.155 -60.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -20.490 7.890 -3.771 -45.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object -19.280 34.420 -3.842 135.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -24.660 34.560 -3.762 75.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -21.900 33.800 -3.842 90.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object -24.520 29.180 -3.762 135.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -19.140 29.040 -3.776 -105.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -21.900 29.800 -3.764 -90.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object 21.600 13.000 -3.653 0.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 25.500 9.300 -3.750 60.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 23.010 10.710 -3.696 45.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object 21.600 5.600 -3.762 0.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 17.700 9.300 -3.708 -120.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 20.190 7.890 -3.693 -135.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object 18.980 34.420 -3.529 45.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 24.360 34.560 -3.437 105.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 21.600 33.800 -3.666 90.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object 24.220 29.180 -3.842 45.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 18.840 29.040 -3.762 -75.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 21.600 29.800 -3.842 -90.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object -29.000 -10.000 -3.762 20.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 28.700 -10.000 -3.762 160.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -27.000 -2.500 -3.710 70.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 26.700 -2.500 -3.762 110.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -27.500 20.500 -3.795 110.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 27.200 20.500 -3.831 70.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -29.000 25.000 -3.762 0.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object 28.700 25.000 -3.774 -180.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocksmall\\snowrocksmall\n" \
+		"object -11.500 42.500 -3.762 45.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object 11.200 42.500 -3.762 135.0 0.0 -0.0 scen scenery\\rocks\\b40_snowrocks\\snowrock\n" \
+		"object -11.000 30.500 -3.683 0.0 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object 10.700 30.500 -3.842 -180.0 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object -30.000 -18.000 -3.701 -180.0 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object -27.900 -18.900 -3.482 65.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object -32.100 -18.900 -3.753 115.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 29.700 -18.000 -3.666 -180.0 0.0 -0.0 scen scenery\\c_storage_large\\c_storage_large\n" \
+		"object 31.800 -18.900 -3.727 65.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 27.600 -18.900 -3.579 115.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" }, \
 	/* The Silent Cartographer: the whole island. The beach is a ring (under \
 	the pier south of the landing and through the east shore's cave: the \
 	bounds' "under"), the player's base on the landing beach, the enemy's on \
@@ -174,7 +282,10 @@ layout file's lines (see forge_skirmish_layout_load) */
 	the hill's doors and the shore's dead-end caves (found with "forge \
 	skirmish layout grid": the floors under a roof beside the open ground), \
 	and the cliff's foot beside the south-east ramp (squads sent down it to \
-	E stood under the overhang there) */ \
+	E stood under the overhang there). Cover: a ring of logs, boulders and \
+	small pieces at every point (the same at both of a mirrored pair), \
+	boulders beside the squads' ways round the beach (pairs as far from each \
+	home), a nest a side on the north shore */ \
 	{ "b30", \
 		"bounds -100.0 -110.0 130.0 100.0 -0.3 0.90 1\n" \
 		"point A 23.800 73.800 0.408 6.0\n" \
@@ -202,13 +313,64 @@ layout file's lines (see forge_skirmish_layout_load) */
 		"blocker -21.000 21.000 12.000 0.0 3.00 3.00 6.00\n" \
 		"blocker 16.500 -59.500 4.000 0.0 2.25 5.00 5.00\n" \
 		"rally player -50.600 22.000 3.292 0.0\n" \
-		"rally enemy 62.000 -20.000 0.711 0.0\n" },
+		"rally enemy 62.000 -20.000 0.711 0.0\n" \
+		"object 27.440 74.440 0.225 100.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 23.120 77.640 -0.099 40.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 24.950 75.440 0.120 55.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 20.160 73.160 0.189 100.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 24.480 69.960 0.651 -140.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 22.650 72.160 0.358 -125.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object -34.600 57.650 0.147 120.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -39.750 59.180 0.020 60.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -37.280 57.730 0.158 75.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object -41.000 53.950 0.329 120.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -35.850 52.420 0.354 -120.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -38.320 53.870 0.289 -105.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 70.070 26.720 1.453 20.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 72.460 31.530 0.855 -40.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 70.610 29.350 1.257 -25.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 67.530 33.680 0.970 20.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 65.140 28.870 1.434 140.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 66.990 31.050 1.270 155.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object -62.500 -65.800 0.292 90.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -66.200 -61.900 0.291 30.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -64.790 -64.390 0.293 45.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object -69.900 -65.800 0.022 90.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object -66.200 -69.700 -0.100 -150.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -67.610 -67.210 0.048 -135.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 7.400 -51.950 3.524 120.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 2.250 -50.420 3.041 60.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 4.720 -51.870 3.191 75.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object 1.000 -55.650 2.545 120.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_fallentrunk\\tree_leafy_fallentrunk\n" \
+		"object 6.150 -57.180 3.439 -120.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 3.680 -55.730 2.945 -105.0 0.0 -0.0 scen scenery\\trees\\tree_leafy_stump_crouch\\tree_leafy_stump_crouch\n" \
+		"object -58.860 43.370 0.766 50.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 63.260 2.510 2.527 120.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -17.800 61.340 0.172 70.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 62.860 53.770 0.921 10.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object -1.110 63.860 0.214 90.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 40.430 65.440 1.232 80.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 7.200 69.800 -0.001 120.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object 47.970 57.370 2.370 95.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object -62.200 -31.200 1.875 70.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object 41.970 -40.370 3.746 -135.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -62.200 -40.200 1.409 110.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 28.800 -64.660 9.557 -110.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object -39.200 -60.200 1.770 -120.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -21.200 -60.200 1.645 -100.0 0.0 -0.0 scen scenery\\rocks\\boulder\\boulder\n" \
+		"object -30.200 -60.200 1.913 -80.0 0.0 -0.0 scen scenery\\rocks\\boulder_crouch\\boulder_crouch\n" \
+		"object -28.800 58.500 0.032 20.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object -28.930 56.220 0.161 -5.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object -30.360 60.170 -0.071 45.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 63.500 42.000 1.248 110.0 0.0 -0.0 scen scenery\\rocks\\boulder_doublewide\\boulder_doublewide\n" \
+		"object 65.780 41.870 1.183 85.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" \
+		"object 61.830 40.440 1.388 135.0 0.0 -0.0 scen scenery\\c_storage\\c_storage\n" },
 /* a side's near point: this share of the shortest way from its home */
 #define SKIRMISH_POINT_FORWARD 0.3f
 /* a point's ring drawn in this many pieces, each end on the ground */
 #define SKIRMISH_POINT_RING_SIDES 32
 /* (the tests') console commands waiting their time ("forge skirmish after") */
-#define SKIRMISH_MAXIMUM_AFTER 48
+#define SKIRMISH_MAXIMUM_AFTER 200
 
 enum
 {
@@ -293,6 +455,11 @@ there, of it) */
 	was given (from where the squad stood): its waypoints */
 	short route_count;
 	real_point3d route[SKIRMISH_ROUTE_POINTS];
+	/* each member's cover (forge_skirmish_cover_spot): its cover and spot
+	(their number plus one; 0 none), where, and when it was chosen */
+	long cover_code[SKIRMISH_MAXIMUM_MEMBERS];
+	real_point3d cover_spot[SKIRMISH_MAXIMUM_MEMBERS];
+	long cover_tick[SKIRMISH_MAXIMUM_MEMBERS];
 };
 
 /* a control point: where, its hold (-1 the enemy's to 1 the player's), its
@@ -521,6 +688,7 @@ static void forge_skirmish_layout_position(
 /* the ground under a point of the map, looking down from high
 over it; FALSE for none */
 static boolean forge_skirmish_ground(real x, real y, real above, real_point3d *ground);
+static short forge_skirmish_objects_place(void);
 static short forge_skirmish_hud_at(short x, short y, short *which);
 static boolean forge_skirmish_map_point(short x, short y, real_point3d *point);
 static void forge_skirmish_point_ring_heights(real_point3d const *position, real radius, real *ring_z);
@@ -768,6 +936,15 @@ static unsigned char skirmish_grid_grown[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE
 the commander's camera keeps over it - a cell's height may be a floor under
 it, or none where a blocker closes it */
 static float skirmish_grid_tops[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+/* the cells one of the layout's objects closes (forge_skirmish_cover_build):
+not walked through, but open ground to a control point's check - cover in
+its ring is what the ring is for */
+static unsigned char skirmish_grid_covered[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+/* (their ground's height: the walks from the homes - forge_skirmish_grid_flood,
+the layout's readout - are the ground's, measured as if the objects were
+not there, so a rock beside a way doesn't make a mirrored pair of points
+"not balanced" by a cell or two) */
+static float skirmish_grid_covered_heights[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
 
 /* a Skirmish blocker's cells closed on the squads' map: those whose middle
 is in its box (half a cell round it, a squad's width), the ground there
@@ -934,6 +1111,257 @@ static long forge_skirmish_grid_grow(
 	return grown;
 }
 
+/* ---- the layout's objects and the squads' cover. A Skirmish layout places
+objects of the Forge palette (its file's "object" lines: boulders, crates,
+barricades, wreckage - cover round the control points and along the lanes
+between them), put down as the map loads as any Forge object is (forge_place):
+a Skirmish game's scenery, a Forge game's objects to move, turn, delete and
+add to, saved back with the layout.
+
+The engine's own AI knows them as it knows any object in its way: its path
+following steers round them (path_obstacles.c's discs). It does not take
+cover behind them: a campaign encounter's characters fight from the firing
+positions its designer placed, and Forge's characters are free actors, with
+none. So Skirmish gives its squads cover itself: each object that stands
+over the ground is measured (its footprint and height, by lines cast down
+on it: forge_skirmish_cover_build), its cells closed on the squads' map (a
+squad's way, and its vehicle's, goes round it), and the spots round it kept;
+a squad at its order's point takes them, each member the spot that puts the
+object between it and the enemy it knows of (or the enemy's side of the
+map), from which it still has a line to fire - over a low object, round the
+edge of a tall one (forge_skirmish_cover_spot) */
+
+#define SKIRMISH_LAYOUT_OBJECTS 128
+#define SKIRMISH_LAYOUT_PATH_SIZE 112
+/* the spots round an object (directions), how far from its edge one is,
+how near a squad's point an object is its cover, how near its point a
+member takes cover (farther, it marches), the height a character standing
+fires over, its eyes' height, how often a member chooses again (ticks) */
+#define SKIRMISH_COVER_SPOTS 12
+#define SKIRMISH_COVER_STAND 0.6f
+#define SKIRMISH_COVER_REACH 10.f
+#define SKIRMISH_COVER_ARRIVED 9.f
+#define SKIRMISH_COVER_LOW 0.5f
+#define SKIRMISH_COVER_EYES 0.6f
+#define SKIRMISH_COVER_TICKS 120
+/* an object's footprint is looked for this far from its middle at most */
+#define SKIRMISH_COVER_FOOTPRINT 5.f
+
+struct skirmish_layout_object
+{
+	unsigned long group_tag;
+	char path[SKIRMISH_LAYOUT_PATH_SIZE];
+	real_point3d position;
+	/* yaw, pitch, roll (radians: forge_facing_from_angles) */
+	float angles[3];
+};
+
+static struct
+{
+	/* the layout file's objects as read; to be placed (the map's tags in) */
+	short count;
+	boolean pending;
+	/* (a Forge game) the session's objects are the layout's: placed from it,
+	and written back by its save (a session of a named layout keeps its own
+	objects, and the file's object lines are kept as they were) */
+	boolean session;
+	struct skirmish_layout_object objects[SKIRMISH_LAYOUT_OBJECTS];
+} forge_skirmish_objects;
+
+struct skirmish_cover
+{
+	long object_index;
+	/* its footprint's middle on the ground, its height over it, how far its
+	edge is from the middle in each direction */
+	real_point3d center;
+	real height;
+	real radius;
+	real reach[SKIRMISH_COVER_SPOTS];
+};
+
+static struct
+{
+	short count;
+	struct skirmish_cover covers[SKIRMISH_LAYOUT_OBJECTS];
+	/* (the log's) spots taken, and members seen standing at theirs */
+	long chosen;
+} forge_skirmish_cover;
+
+/* whether a placed entry is an object of the layout that may be cover:
+scenery or a machine, there */
+static boolean forge_skirmish_cover_object(
+	struct forge_placed const *placed)
+{
+	short type;
+
+	if (placed->ai || placed->object_index == NONE || !object_try_and_get(placed->object_index))
+		return FALSE;
+	type = object_get_type(placed->object_index);
+	return type == _object_type_scenery || type == _object_type_machine;
+}
+
+/* the top of an object under a point over it: a line cast down on it from
+`above`; FALSE when the line meets something else first, or nothing */
+static boolean forge_skirmish_cover_top(
+	long object_index,
+	real x,
+	real y,
+	real above,
+	real depth,
+	real *top)
+{
+	struct collision_result collision;
+	real_point3d from;
+	real_vector3d down;
+
+	from.x = x;
+	from.y = y;
+	from.z = above;
+	down.i = down.j = 0.f;
+	down.k = -depth;
+	if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+		&from, &down, NONE, &collision))
+	{
+		return FALSE;
+	}
+	if (collision.type != _collision_result_object || collision.object_index != object_index)
+		return FALSE;
+	*top = collision.point.z;
+	return TRUE;
+}
+
+/* (forge_skirmish_grid_build) the layout's objects measured: each one that
+stands over the ground is cover (its footprint, height and spots), and its
+cells are closed on the squads' map; how many cells */
+static long forge_skirmish_cover_build(
+	void)
+{
+	long closed = 0;
+	short index;
+
+	forge_skirmish_cover.count = 0;
+	for (index = 0; index < forge_globals.placed_count && index < FORGE_MAXIMUM_OBJECTS; index++)
+	{
+		struct forge_placed const *placed = &forge_globals.placed[index];
+		struct skirmish_cover *cover;
+		real_point3d origin, ground;
+		real radius, above, depth, top, sum_x = 0.f, sum_y = 0.f, height = 0.f, x, y;
+		long hits = 0;
+		short spot;
+
+		if (!forge_skirmish_cover_object(placed) || forge_skirmish_cover.count >= SKIRMISH_LAYOUT_OBJECTS)
+			continue;
+		object_get_origin(placed->object_index, &origin);
+		radius = object_definition_get(object_get(placed->object_index)->definition_index)->object.bounding_radius;
+		radius = PIN(radius, 0.3f, SKIRMISH_COVER_FOOTPRINT);
+		if (!forge_skirmish_ground(origin.x, origin.y, origin.z - 10.5f, &ground))
+			ground = origin;
+		above = MAX(origin.z, ground.z) + radius + 1.f;
+		depth = above - ground.z + 0.5f;
+		/* (its footprint: where a line down meets it, a hand over the ground) */
+		for (y = -radius; y <= radius; y += 0.25f)
+		{
+			for (x = -radius; x <= radius; x += 0.25f)
+			{
+				if (forge_skirmish_cover_top(placed->object_index, origin.x + x, origin.y + y, above, depth, &top) &&
+					top - ground.z > 0.2f)
+				{
+					sum_x += origin.x + x;
+					sum_y += origin.y + y;
+					height = MAX(height, top - ground.z);
+					hits++;
+				}
+			}
+		}
+		/* (nothing of it over the ground, or too low to hide a Grunt: no cover) */
+		if (hits < 4 || height < 0.3f)
+		{
+			char name[FORGE_NAME_SIZE];
+
+			forge_object_name(placed->object_index, name, sizeof(name));
+			platform_log("skirmish: the squads' map: %s at %.1f %.1f %.1f is no cover (%ld lines down meet it, %.2f over the ground at %.2f)",
+				name, origin.x, origin.y, origin.z, hits, height, ground.z);
+			continue;
+		}
+		cover = &forge_skirmish_cover.covers[forge_skirmish_cover.count++];
+		cover->object_index = placed->object_index;
+		cover->center.x = sum_x / (real)hits;
+		cover->center.y = sum_y / (real)hits;
+		cover->center.z = ground.z;
+		cover->height = height;
+		cover->radius = 0.f;
+		for (spot = 0; spot < SKIRMISH_COVER_SPOTS; spot++)
+		{
+			real angle = (real)spot * (real)(2.0 * 3.14159265358979) / (real)SKIRMISH_COVER_SPOTS;
+			real out;
+
+			cover->reach[spot] = 0.f;
+			for (out = 0.f; out <= radius * 2.f; out += 0.2f)
+			{
+				if (forge_skirmish_cover_top(placed->object_index, cover->center.x + cosine(angle) * out,
+					cover->center.y + sine(angle) * out, above, depth, &top) && top - ground.z > 0.2f)
+				{
+					cover->reach[spot] = out;
+				}
+			}
+			cover->radius = MAX(cover->radius, cover->reach[spot]);
+		}
+		/* (its cells: any of nine lines down a cell meets it) */
+		if (forge_skirmish_grid.cell > 0.f)
+		{
+			real size = forge_skirmish_grid.cell;
+			long x0 = MAX(0, (long)((origin.x - radius - forge_skirmish_grid.x0) / size));
+			long y0 = MAX(0, (long)((origin.y - radius - forge_skirmish_grid.y0) / size));
+			long x1 = MIN((long)forge_skirmish_grid.width - 1, (long)((origin.x + radius - forge_skirmish_grid.x0) / size));
+			long y1 = MIN((long)forge_skirmish_grid.height - 1, (long)((origin.y + radius - forge_skirmish_grid.y0) / size));
+			long cx, cy;
+
+			for (cy = y0; cy <= y1; cy++)
+			{
+				for (cx = x0; cx <= x1; cx++)
+				{
+					float *cell_height = &forge_skirmish_grid.heights[cy * SKIRMISH_GRID_SIDE + cx];
+					boolean met = FALSE;
+					short sample;
+
+					if (*cell_height == SKIRMISH_GRID_NONE || (real)fabs(*cell_height - ground.z) > 3.f)
+						continue;
+					for (sample = 0; sample < 9 && !met; sample++)
+					{
+						met = forge_skirmish_cover_top(placed->object_index,
+							forge_skirmish_grid.x0 + ((real)cx + 0.5f + (real)(sample % 3 - 1) * 0.33f) * size,
+							forge_skirmish_grid.y0 + ((real)cy + 0.5f + (real)(sample / 3 - 1) * 0.33f) * size, above, depth, &top) &&
+							top - *cell_height > 0.3f;
+					}
+					if (met)
+					{
+						skirmish_grid_covered[cy * SKIRMISH_GRID_SIDE + cx] = 1;
+						skirmish_grid_covered_heights[cy * SKIRMISH_GRID_SIDE + cx] = *cell_height;
+						*cell_height = SKIRMISH_GRID_NONE;
+						closed++;
+					}
+				}
+			}
+		}
+	}
+	return closed;
+}
+
+/* the spot of a cover in a direction */
+static void forge_skirmish_cover_point(
+	struct skirmish_cover const *cover,
+	short spot,
+	real_point3d *point)
+{
+	real angle = (real)spot * (real)(2.0 * 3.14159265358979) / (real)SKIRMISH_COVER_SPOTS;
+	real out = cover->reach[spot] + SKIRMISH_COVER_STAND;
+
+	point->x = cover->center.x + cosine(angle) * out;
+	point->y = cover->center.y + sine(angle) * out;
+	point->z = cover->center.z;
+}
+
 static void forge_skirmish_grid_pieces(void);
 
 static void forge_skirmish_grid_build(
@@ -986,6 +1414,7 @@ static void forge_skirmish_grid_build(
 			for (layer = 0; layer < SKIRMISH_GRID_UNDER; layer++)
 				skirmish_grid_under[layer][y * SKIRMISH_GRID_SIDE + x] = SKIRMISH_GRID_NONE;
 			skirmish_grid_grown[y * SKIRMISH_GRID_SIDE + x] = 0;
+			skirmish_grid_covered[y * SKIRMISH_GRID_SIDE + x] = 0;
 			from.x = forge_skirmish_grid.x0 + ((real)x + 0.5f) * forge_skirmish_grid.cell;
 			from.y = forge_skirmish_grid.y0 + ((real)y + 0.5f) * forge_skirmish_grid.cell;
 			from.z = bsp->world_bounds.z1 - 0.1f;
@@ -1037,6 +1466,16 @@ static void forge_skirmish_grid_build(
 		{
 			forge_skirmish_grid.walkable -= closed;
 			platform_log("skirmish: the squads' map: %ld blockers close %ld cells", blockers, closed);
+		}
+	}
+	/* (the layout's objects: cover, their cells closed) */
+	{
+		long closed = forge_skirmish_cover_build();
+
+		if (forge_skirmish_cover.count)
+		{
+			platform_log("skirmish: the squads' map: %d objects are cover, they close %ld cells", (int)forge_skirmish_cover.count,
+				closed);
 		}
 	}
 	forge_skirmish_grid_pieces();
@@ -1398,6 +1837,209 @@ static void forge_skirmish_goal_set(
 		mover->goal = *point;
 }
 
+/* ---- cover taken (the layout's objects measured: forge_skirmish_cover_build) */
+
+/* what a member takes cover from: the nearest enemy it knows of (its props,
+within 45 world units: known), else the nearest squad of the other side,
+else the other side's base */
+static boolean forge_skirmish_cover_threat(
+	struct forge_ai_mover const *mover,
+	struct skirmish_squad const *squad,
+	real_point3d *threat)
+{
+	real_point3d const *position = &actor_get(mover->actor_index)->input.position.body_position;
+	real best = REAL_MAX;
+	short index;
+
+	if (forge_ai_enemy_goal(mover->actor_index, FALSE, 45.f, position, threat))
+		return TRUE;
+	*threat = forge_skirmish.bases[!squad->side];
+	for (index = 0; index < forge_skirmish.squad_count; index++)
+	{
+		real_point3d center;
+
+		if (forge_skirmish.squads[index].side != squad->side && forge_skirmish_squad_center(&forge_skirmish.squads[index], &center) &&
+			forge_ai_distance2d(&center, position) < best)
+		{
+			best = forge_ai_distance2d(&center, position);
+			*threat = center;
+		}
+	}
+	return FALSE;
+}
+
+/* a member's cover near its squad's point (anchor): the spot round one of
+the layout's objects that puts the object between it and the threat, with a
+line to fire (over a low object; past the edge of a tall one), nobody
+else's, and - the point a control point's - within its ring; kept a few seconds, then chosen again. FALSE for none */
+static boolean forge_skirmish_cover_spot(
+	struct forge_ai_mover const *mover,
+	short squad_index,
+	short member,
+	real_point3d const *anchor,
+	real_point3d const *threat,
+	real_point3d *result)
+{
+	struct skirmish_squad *squad = &forge_skirmish.squads[squad_index];
+	real_point3d const *position = &actor_get(mover->actor_index)->input.position.body_position;
+	long now = game_time_get();
+	long current = squad->cover_code[member] - 1;
+	long best_code = NONE;
+	real best = -REAL_MAX;
+	real_point3d best_point = *anchor;
+	struct skirmish_point const *ring = NULL;
+	short index, spot;
+
+	if (!forge_skirmish_cover.count)
+		return FALSE;
+	for (index = 0; index < forge_skirmish.point_count; index++)
+	{
+		if (forge_ai_distance2d(anchor, &forge_skirmish.points[index].position) < forge_skirmish.points[index].radius)
+			ring = &forge_skirmish.points[index];
+	}
+	if (current != NONE && now - squad->cover_tick[member] < SKIRMISH_COVER_TICKS && now >= squad->cover_tick[member])
+	{
+		*result = squad->cover_spot[member];
+		return TRUE;
+	}
+	for (index = 0; index < forge_skirmish_cover.count; index++)
+	{
+		struct skirmish_cover const *cover = &forge_skirmish_cover.covers[index];
+
+		if (forge_ai_distance2d(&cover->center, anchor) > SKIRMISH_COVER_REACH + cover->radius ||
+			(real)fabs(cover->center.z - anchor->z) > 3.f || !object_try_and_get(cover->object_index))
+		{
+			continue;
+		}
+		for (spot = 0; spot < SKIRMISH_COVER_SPOTS; spot++)
+		{
+			long code = (long)index * SKIRMISH_COVER_SPOTS + spot;
+			real_point3d point, ground;
+			real_vector3d to_cover, to_threat;
+			real score, range;
+			short other, other_member;
+			boolean taken = FALSE;
+
+			forge_skirmish_cover_point(cover, spot, &point);
+			to_cover.i = cover->center.x - point.x;
+			to_cover.j = cover->center.y - point.y;
+			to_cover.k = 0.f;
+			to_threat.i = threat->x - point.x;
+			to_threat.j = threat->y - point.y;
+			to_threat.k = 0.f;
+			range = normalize3d(&to_threat);
+			if (normalize3d(&to_cover) < 0.01f || range < 3.f ||
+				(ring && forge_ai_distance2d(&point, &ring->position) > ring->radius - 0.4f))
+			{
+				continue;
+			}
+			score = dot_product3d(&to_cover, &to_threat);
+			if (score < 0.25f)
+				continue;
+			score = score * 3.f - forge_ai_distance2d(&point, anchor) * 0.12f - forge_ai_distance2d(&point, position) * 0.06f +
+				(code == current ? 1.f : 0.f);
+			if (score <= best)
+				continue;
+			/* (a tall object: a line to fire past it) */
+			if (cover->height > SKIRMISH_COVER_LOW)
+			{
+				struct collision_result collision;
+				real_point3d eyes = point;
+				real_vector3d line;
+				real length = MIN(range, cover->radius * 2.f + 3.f);
+
+				eyes.z += SKIRMISH_COVER_EYES;
+				line.i = to_threat.i * length;
+				line.j = to_threat.j * length;
+				line.k = 0.f;
+				if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+					FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &eyes, &line, NONE,
+					&collision))
+				{
+					continue;
+				}
+			}
+			/* (another's) */
+			for (other = 0; other < forge_skirmish.squad_count && !taken; other++)
+			{
+				struct skirmish_squad const *others = &forge_skirmish.squads[other];
+
+				for (other_member = 0; other_member < others->member_count && !taken; other_member++)
+				{
+					if ((other != squad_index || other_member != member) && others->cover_code[other_member] != 0 &&
+						now - others->cover_tick[other_member] < 2 * SKIRMISH_COVER_TICKS &&
+						forge_skirmish_member_unit(others->member_ids[other_member]) != NONE &&
+						forge_ai_distance2d(&others->cover_spot[other_member], &point) < 0.9f)
+					{
+						taken = TRUE;
+					}
+				}
+			}
+			/* (ground a character stands on) */
+			if (taken || forge_ai_ground(&point, &ground) == NONE || (real)fabs(ground.z - cover->center.z) > 1.5f)
+				continue;
+			best = score;
+			best_code = code;
+			best_point = ground;
+		}
+	}
+	squad->cover_code[member] = best_code + 1;
+	squad->cover_tick[member] = now;
+	if (best_code == NONE)
+		return FALSE;
+	if (best_code != current)
+		forge_skirmish_cover.chosen++;
+	squad->cover_spot[member] = best_point;
+	*result = best_point;
+	return TRUE;
+}
+
+/* (the log's) the cover and who is in it */
+static void forge_skirmish_cover_log(
+	boolean each)
+{
+	long now = game_time_get();
+	short squad_index, member, alive = 0, have = 0, at = 0, sides[NUMBER_OF_SKIRMISH_SIDES] = { 0, 0 };
+
+	for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+	{
+		struct skirmish_squad const *squad = &forge_skirmish.squads[squad_index];
+
+		for (member = 0; member < squad->member_count; member++)
+		{
+			long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+			real_point3d origin;
+
+			if (unit_index == NONE)
+				continue;
+			alive++;
+			if (!squad->cover_code[member] || squad->cover_code[member] > (long)forge_skirmish_cover.count * SKIRMISH_COVER_SPOTS || now - squad->cover_tick[member] > 2 * SKIRMISH_COVER_TICKS)
+				continue;
+			have++;
+			object_get_origin(unit_index, &origin);
+			if (forge_ai_distance2d(&origin, &squad->cover_spot[member]) < 1.6f)
+			{
+				at++;
+				sides[squad->side]++;
+			}
+			if (each)
+			{
+				struct skirmish_cover const *cover = &forge_skirmish_cover.covers[(squad->cover_code[member] - 1) / SKIRMISH_COVER_SPOTS];
+				char name[FORGE_NAME_SIZE];
+
+				forge_object_name(cover->object_index, name, sizeof(name));
+				platform_log("skirmish: cover: %s %s #%ld: %s at %.1f %.1f (spot %.1f %.1f, %.1f away)", skirmish_side_names[squad->side],
+					squad->name, squad->member_ids[member], name, cover->center.x, cover->center.y, squad->cover_spot[member].x,
+					squad->cover_spot[member].y, forge_ai_distance2d(&origin, &squad->cover_spot[member]));
+			}
+		}
+	}
+	platform_log("skirmish: cover: %d objects are cover; %d of %d fighters have a cover spot, %d stand at theirs (%d player's, %d enemy's); %ld spots taken so far",
+		(int)forge_skirmish_cover.count, (int)have, (int)alive, (int)at, (int)sides[0], (int)sides[1], forge_skirmish_cover.chosen);
+}
+
+static boolean forge_skirmish_member_cover(struct forge_ai_mover const *mover, short squad_index, short member, real_point3d *cover);
+
 /* (forge_ai_goal_choose asks first) a Skirmish character's goal: its
 squad's order's. FALSE for a character of no squad (Forge's own goals) */
 static boolean forge_skirmish_goal(
@@ -1406,13 +2048,19 @@ static boolean forge_skirmish_goal(
 	struct skirmish_squad const *squad;
 	short member = 0;
 	short squad_index;
-	real_point3d point, target;
+	real_point3d point, target, cover;
 
 	if (!forge_skirmish.active || (squad_index = forge_skirmish_squad_of_id(mover->placed_id, &member)) == NONE)
 		return FALSE;
 	squad = &forge_skirmish.squads[squad_index];
 	mover->goal_tick = game_time_get();
 	point = squad->order_point;
+	/* (cover by its order's point, once it is there) */
+	if (forge_skirmish_member_cover(mover, squad_index, member, &cover))
+	{
+		forge_skirmish_goal_set(mover, _forge_ai_goal_home, &cover);
+		return TRUE;
+	}
 	if (squad->order == _skirmish_order_follow)
 	{
 		long unit_index = forge_skirmish_player_unit();
@@ -1433,6 +2081,50 @@ static boolean forge_skirmish_goal(
 	/* (a point it holds once it is there: its "home" goal) */
 	forge_skirmish_goal_set(mover, _forge_ai_goal_home, &target);
 	return TRUE;
+}
+
+/* a member's cover now (forge_skirmish_goal's): at its order's point - not
+following, not riding -, cover near the point, if the layout has some
+there; in a control point, cover within its ring alone - a point is taken,
+and kept, by standing in it. Not while its goal is left for want of
+headway: its place in the squad's ring then, as without cover, and cover
+again from there. FALSE for none */
+static boolean forge_skirmish_member_cover(
+	struct forge_ai_mover const *mover,
+	short squad_index,
+	short member,
+	real_point3d *cover)
+{
+	struct skirmish_squad const *squad = &forge_skirmish.squads[squad_index];
+	struct actor_datum const *actor = actor_get(mover->actor_index);
+	real_point3d threat;
+
+	if (squad->order == _skirmish_order_follow || actor->input.vehicle_index != NONE || game_time_get() < mover->blocked_until ||
+		forge_ai_distance2d(&actor->input.position.body_position, &squad->order_point) >= SKIRMISH_COVER_ARRIVED)
+	{
+		return FALSE;
+	}
+	forge_skirmish_cover_threat(mover, squad, &threat);
+	return forge_skirmish_cover_spot(mover, squad_index, member, &squad->order_point, &threat, cover);
+}
+
+/* (forge_ai_move_actor_control, a character with an enemy in sight near it,
+which is otherwise left to the engine's fighting where it stands) whether a
+Skirmish character has cover to go to first: a spot of its own it is not
+at yet */
+static boolean forge_skirmish_to_cover(
+	struct forge_ai_mover *mover)
+{
+	short member = 0;
+	short squad_index;
+	real_point3d cover;
+
+	if (!forge_skirmish.active || (squad_index = forge_skirmish_squad_of_id(mover->placed_id, &member)) == NONE ||
+		!forge_skirmish_member_cover(mover, squad_index, member, &cover))
+	{
+		return FALSE;
+	}
+	return forge_ai_distance2d(&actor_get(mover->actor_index)->input.position.body_position, &cover) > 1.2f;
 }
 
 /* (forge_ai_move_actor_control, a tick its character walks to its goal) a
@@ -1496,6 +2188,186 @@ static void forge_skirmish_squad_replan(
 	}
 }
 
+static boolean skirmish_reach_alone;
+
+/* ---- the squads' voices: a squad of the player's answers when it is
+selected or ordered, in its characters' own words. One of its members
+speaks a line of its unit's dialogue (the engine's vocalizations, as its AI
+picks them: unit_test_speech finds the line of the kind in the character's
+dialogue, by the kind's own fallbacks) - an "advance re" for MOVE, an
+"advance" for ATTACK, "cover" for HOLD... (skirmish_voice_lines). In first
+person the character says it where it stands (unit_speak, the AI's own way:
+its mouth moves, the sound is the unit's); in the commander view it is
+heard as a radio line is, not placed in the world (the engine's
+unspatialized sound, as a conversation's radio participant). One voice an
+order, however many squads or members: the next waits SKIRMISH_VOICE_GAP,
+a selection's longer, and the members take turns. SQUAD VOICES (the
+lobby's, "forge skirmish voices on|off") turns them off */
+
+enum
+{
+	_skirmish_voice_select = 0,
+	_skirmish_voice_move,
+	_skirmish_voice_attack,
+	_skirmish_voice_hold,
+	_skirmish_voice_follow,
+	_skirmish_voice_take_over,
+	NUMBER_OF_SKIRMISH_VOICES
+};
+
+#define SKIRMISH_VOICE_LINES 3
+static char const *const skirmish_voice_names[NUMBER_OF_SKIRMISH_VOICES] = { "SELECT", "MOVE", "ATTACK", "HOLD", "FOLLOW", "TAKE OVER" };
+/* (dialogue_definitions.c's names, tried in turn) */
+static char const *const skirmish_voice_lines[NUMBER_OF_SKIRMISH_VOICES][SKIRMISH_VOICE_LINES] =
+{
+	{ "sighted friend player", "alert friend re", NULL },
+	{ "advance re", "alert friend re", "advance" },
+	{ "advance", "new combat group re", "advance re" },
+	{ "cover", "alert friend re", "advance re" },
+	{ "advance re", "alert friend re", "sighted friend player" },
+	{ "sighted friend player", "advance re", NULL },
+};
+/* ticks between two voices; after a selection's, an order's may come
+sooner; between two selections' */
+#define SKIRMISH_VOICE_GAP (TICKS_PER_SECOND * 3 / 2)
+#define SKIRMISH_VOICE_AFTER_SELECT (TICKS_PER_SECOND / 2)
+#define SKIRMISH_VOICE_SELECT_GAP (TICKS_PER_SECOND * 4)
+
+static struct
+{
+	long tick;
+	short kind;
+	short turn;
+	/* the squads selected when last looked at (a bit each) */
+	unsigned long selected;
+	/* (the log's) */
+	long played;
+	long quiet;
+} forge_skirmish_voice_state;
+
+static void forge_skirmish_voice(
+	short squad_index,
+	short kind)
+{
+	struct skirmish_squad const *squad;
+	long now = game_time_get();
+	long since = now - forge_skirmish_voice_state.tick;
+	short try_index, line;
+
+	if (!forge_skirmish.active || forge_skirmish.setup.voices_off || squad_index < 0 || squad_index >= forge_skirmish.squad_count ||
+		skirmish_reach_alone)
+	{
+		return;
+	}
+	squad = &forge_skirmish.squads[squad_index];
+	if (squad->side != _skirmish_side_player)
+		return;
+	/* (not on top of the last one) */
+	if (forge_skirmish_voice_state.played && since >= 0 &&
+		since < (kind == _skirmish_voice_select ? SKIRMISH_VOICE_SELECT_GAP :
+			forge_skirmish_voice_state.kind == _skirmish_voice_select ? SKIRMISH_VOICE_AFTER_SELECT : SKIRMISH_VOICE_GAP))
+	{
+		forge_skirmish_voice_state.quiet++;
+		return;
+	}
+	for (try_index = 0; try_index < squad->member_count; try_index++)
+	{
+		short member = (short)((forge_skirmish_voice_state.turn + try_index) % squad->member_count);
+		long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+
+		if (unit_index == NONE || unit_get(unit_index)->unit.dialogue_index == NONE ||
+			TEST_FLAG(object_get(unit_index)->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		for (line = 0; line < SKIRMISH_VOICE_LINES && skirmish_voice_lines[kind][line]; line++)
+		{
+			short vocalization_type = dialogue_get_vocalization_type_by_name(skirmish_voice_lines[kind][line]);
+			long sound_definition_index = NONE;
+			short play_type;
+
+			if (vocalization_type == NONE)
+				continue;
+			play_type = unit_test_speech(unit_index, _unit_speech_communicate, TRUE, FALSE, NULL, &vocalization_type,
+				&sound_definition_index);
+			if (play_type <= 0 || sound_definition_index == NONE)
+				continue;
+			if (forge_skirmish.commander)
+			{
+				unspatialized_impulse_sound_new(sound_definition_index, 1.f);
+			}
+			else
+			{
+				struct unit_speech_item speech_item;
+
+				csmemset(&speech_item, 0, sizeof(speech_item));
+				speech_item.vocalization_type = vocalization_type;
+				speech_item.sound_definition_index = sound_definition_index;
+				speech_item.priority = _unit_speech_communicate;
+				ai_communication_packet_new(&speech_item.ai);
+				unit_speak(unit_index, play_type, &speech_item);
+			}
+			forge_skirmish_voice_state.tick = now;
+			forge_skirmish_voice_state.kind = kind;
+			forge_skirmish_voice_state.turn = (short)(member + 1);
+			forge_skirmish_voice_state.played++;
+			platform_log("skirmish: voice: %s #%ld answers %s with \"%s\" (%s): %s, %s", squad->name, squad->member_ids[member],
+				skirmish_voice_names[kind], skirmish_voice_lines[kind][line], dialogue_get_vocalization_name(vocalization_type, FALSE),
+				tag_get_name(sound_definition_index) ? tag_get_name(sound_definition_index) : "?",
+				forge_skirmish.commander ? "heard as a radio line (commander view)" : "said by the character");
+			return;
+		}
+	}
+	forge_skirmish_voice_state.quiet++;
+	platform_log("skirmish: voice: %s has no line for %s now (its members busy speaking, or none in their dialogue)", squad->name,
+		skirmish_voice_names[kind]);
+}
+
+/* (forge_ai_tags.c, a multiplayer map's campaign characters brought in:
+their dialogue is left out but for these) whether a vocalization is one of
+the squads' answers (NONE: whether any is wanted: a Skirmish game with its
+voices on) */
+boolean forge_ai_tags_dialogue_line(
+	short vocalization_type)
+{
+	short kind, line;
+
+	if ((!forge_skirmish.requested && !forge_skirmish.active) || forge_skirmish.setup.voices_off)
+		return FALSE;
+	if (vocalization_type == NONE)
+		return TRUE;
+	for (kind = 0; kind < NUMBER_OF_SKIRMISH_VOICES; kind++)
+	{
+		for (line = 0; line < SKIRMISH_VOICE_LINES && skirmish_voice_lines[kind][line]; line++)
+		{
+			if (dialogue_get_vocalization_type_by_name(skirmish_voice_lines[kind][line]) == vocalization_type)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (forge_skirmish_update) a squad newly selected answers */
+static void forge_skirmish_voice_selection(
+	void)
+{
+	unsigned long selected = 0;
+	short index, newly = NONE;
+
+	for (index = 0; index < forge_skirmish.squad_count && index < 32; index++)
+	{
+		if (forge_skirmish.squads[index].selected && forge_skirmish.squads[index].side == _skirmish_side_player)
+		{
+			selected |= 1UL << index;
+			if (newly == NONE && !(forge_skirmish_voice_state.selected & (1UL << index)))
+				newly = index;
+		}
+	}
+	forge_skirmish_voice_state.selected = selected;
+	if (newly != NONE)
+		forge_skirmish_voice(newly, _skirmish_voice_select);
+}
+
 static void forge_skirmish_order(
 	short squad_index,
 	short order,
@@ -1520,6 +2392,8 @@ static void forge_skirmish_order(
 		}
 	}
 	forge_skirmish_squad_replan(squad);
+	forge_skirmish_voice(squad_index, order == _skirmish_order_move ? _skirmish_voice_move : order == _skirmish_order_attack ?
+		_skirmish_voice_attack : order == _skirmish_order_follow ? _skirmish_voice_follow : _skirmish_voice_hold);
 	forge_skirmish.orders_given++;
 	platform_log("skirmish: %s %s: %s at %.1f %.1f %.1f (%d alive)", skirmish_side_names[squad->side], squad->name,
 		skirmish_order_names[order], squad->order_point.x, squad->order_point.y, squad->order_point.z,
@@ -1959,6 +2833,13 @@ static void forge_skirmish_grid_flood(
 		lengths[cell] = (float)REAL_MAX;
 	if (start == NONE)
 		return;
+	/* (the ground under the layout's objects walked, for this: see
+	skirmish_grid_covered_heights) */
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * (long)forge_skirmish_grid.height; cell++)
+	{
+		if (skirmish_grid_covered[cell])
+			forge_skirmish_grid.heights[cell] = skirmish_grid_covered_heights[cell];
+	}
 	csmemset(forge_skirmish_grid.state, 0, sizeof(forge_skirmish_grid.state));
 	forge_skirmish_grid.heap_count = 0;
 	forge_skirmish_grid.cost[start] = 0.f;
@@ -1987,6 +2868,11 @@ static void forge_skirmish_grid_flood(
 			forge_skirmish_grid.state[next] = 1;
 			forge_skirmish_heap_push(next);
 		}
+	}
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * (long)forge_skirmish_grid.height; cell++)
+	{
+		if (skirmish_grid_covered[cell])
+			forge_skirmish_grid.heights[cell] = SKIRMISH_GRID_NONE;
 	}
 }
 
@@ -2049,6 +2935,9 @@ static long forge_skirmish_point_cell_check(
 				break;
 			}
 			height = forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x];
+			/* (a cell under one of the layout's objects: cover, open ground) */
+			if (height == SKIRMISH_GRID_NONE && skirmish_grid_covered[y * SKIRMISH_GRID_SIDE + x])
+				continue;
 			/* (open: walked, and reached; flat: within a step of the middle) */
 			if (height == SKIRMISH_GRID_NONE || (real)fabs(height - here) > SKIRMISH_POINT_FLAT ||
 				(!(misfit & _skirmish_misfit_player_way) && skirmish_grid_reach[0][y * SKIRMISH_GRID_SIDE + x] >= (float)REAL_MAX))
@@ -2745,6 +3634,7 @@ static boolean forge_skirmish_possess(
 		return FALSE;
 	}
 	unit = unit_get(unit_index);
+	forge_skirmish_voice(squad_index, _skirmish_voice_take_over);
 	/* (its mind set aside: kept to give back) */
 	forge_skirmish.possessed_variant = actor_get(actor_index)->meta.variant_definition_index;
 	actor_delete(actor_index, FALSE);
@@ -3428,6 +4318,8 @@ static void forge_skirmish_update(
 		forge_skirmish.wave_tick = now + SKIRMISH_WAVE_SECONDS * TICKS_PER_SECOND;
 		forge_skirmish.tickets[0] = forge_skirmish.tickets[1] =
 			skirmish_tickets[PIN(forge_skirmish.setup.reinforcements, 0, FORGE_SKIRMISH_REINFORCEMENT_CHOICES - 1)];
+		/* (the layout's objects first: the squads' map closes their cells) */
+		forge_skirmish_objects_place();
 		forge_skirmish_grid_build();
 		forge_skirmish.enemy_think_tick = 0;
 		forge_skirmish.point_count = 0;
@@ -3565,6 +4457,7 @@ static void forge_skirmish_update(
 			forge_skirmish_wave();
 		}
 		forge_skirmish_points_update();
+		forge_skirmish_voice_selection();
 		if (!skirmish_reach_alone)
 			forge_skirmish_result_update();
 	}
@@ -3829,11 +4722,16 @@ The file, <save root>/forge/<map>/skirmish.txt, text, a marker a line
 	base player|enemy <x> <y> <z> <yaw>
 	rally player|enemy <x> <y> <z> <yaw>
 	blocker <x> <y> <z> <yaw> <half width> <half length> <height>
+	object <x> <y> <z> <yaw> <pitch> <roll> <tag group> <tag path>
 	bounds <x0> <y0> <x1> <y1> [<floor> [<step> [<under>]]]
 (bounds: the part of the level the squads' map covers, the ground under
 floor not walked, the step up or down a cell's side walked, and - under 1 -
 the ground under what stands over it walked too: forge_skirmish_bounds;
-hand-edited, kept by a save.)
+hand-edited, kept by a save. object: an object of the Forge palette - cover
+and scenery -, placed as the map loads; in a Forge game started with no
+layout of its own they are the session's objects, moved, deleted and added
+to as any, and the save writes every object of the session - anything but
+a character - back.)
 A Skirmish game of the map takes its points (by letter, with their radii),
 its bases (else the map's CTF flags, then its team spawns), its rally points
 (reinforcements come there, else at their squads' homes) and its blockers
@@ -3912,6 +4810,8 @@ static void forge_skirmish_layout_clear(
 			forge_spawn_remove(&forge_globals.spawns[index]);
 	}
 	csmemset(&forge_skirmish_bounds, 0, sizeof(forge_skirmish_bounds));
+	forge_skirmish_objects.count = 0;
+	forge_skirmish_objects.pending = FALSE;
 	forge_skirmish_editor.ready = FALSE;
 }
 
@@ -4013,6 +4913,43 @@ static short forge_skirmish_layout_load(
 		}
 		if (!strcmp(word, "map"))
 			continue;
+		if (!strcmp(word, "object"))
+		{
+			/* (object x y z yaw pitch roll group path: the tag's path to the
+			line's end, it may have spaces) */
+			char group[8];
+			int used = 0;
+
+			group[0] = 0;
+			if (sscanf(line, "%*s %f %f %f %f %f %f %7s %n", &x, &y, &z, &a, &b, &c, group, &used) == 7 && used > 0 &&
+				strlen(group) == 4 && line[used] && strlen(line + used) < SKIRMISH_LAYOUT_PATH_SIZE &&
+				forge_skirmish_objects.count < SKIRMISH_LAYOUT_OBJECTS && forge_skirmish_layout_number_ok(x) &&
+				forge_skirmish_layout_number_ok(y) && forge_skirmish_layout_number_ok(z) && forge_skirmish_layout_number_ok(a) &&
+				forge_skirmish_layout_number_ok(b) && forge_skirmish_layout_number_ok(c))
+			{
+				struct skirmish_layout_object *object = &forge_skirmish_objects.objects[forge_skirmish_objects.count++];
+				size_t length;
+
+				object->group_tag = ((unsigned long)(byte)group[0] << 24) | ((unsigned long)(byte)group[1] << 16) |
+					((unsigned long)(byte)group[2] << 8) | (unsigned long)(byte)group[3];
+				snprintf(object->path, sizeof(object->path), "%s", line + used);
+				for (length = strlen(object->path); length && (object->path[length - 1] == ' ' || object->path[length - 1] == '\r'); length--)
+					object->path[length - 1] = 0;
+				object->position.x = x;
+				object->position.y = y;
+				object->position.z = z;
+				object->angles[0] = DEGREES_TO_RADIANS(a);
+				object->angles[1] = DEGREES_TO_RADIANS(b);
+				object->angles[2] = DEGREES_TO_RADIANS(c);
+				read++;
+			}
+			else
+			{
+				refused++;
+				platform_log("skirmish layout: line %d not read: %s", lines, line);
+			}
+			continue;
+		}
 		if (!strcmp(word, "bounds"))
 		{
 			float floor = -(float)FORGE_FILE_MAXIMUM_COORDINATE, step = 0.f, under = 0.f;
@@ -4093,11 +5030,95 @@ static short forge_skirmish_layout_load(
 			platform_log("skirmish layout: line %d not read: %s", lines, line);
 		}
 	}
-	platform_log("skirmish layout: %s/%s read: %d control points, %d bases, %d rally points, %d blockers (%d lines not read)", map, source,
+	platform_log("skirmish layout: %s/%s read: %d control points, %d bases, %d rally points, %d blockers, %d objects (%d lines not read)", map, source,
 		forge_skirmish_layout_count(_forge_spawn_skirmish_point), forge_skirmish_layout_count(_forge_spawn_skirmish_base),
 		forge_skirmish_layout_count(_forge_spawn_skirmish_rally), forge_skirmish_layout_count(_forge_spawn_skirmish_blocker),
-		refused);
+		(int)forge_skirmish_objects.count, refused);
+	forge_skirmish_objects.pending = forge_skirmish_objects.count > 0;
 	return read;
+}
+
+/* the layout's objects (its file's "object" lines) placed, once the map's
+tags are all in: each of the palette's tag of its path, where the line says
+(a Skirmish game as its armies are placed; a Forge game as its session
+starts: forge_skirmish_objects_session). How many */
+static short forge_skirmish_objects_place(
+	void)
+{
+	short index, placed = 0, missing = 0, refused = 0;
+
+	if (!forge_skirmish_objects.pending)
+		return 0;
+	forge_skirmish_objects.pending = FALSE;
+	forge_palette_ready();
+	for (index = 0; index < forge_skirmish_objects.count; index++)
+	{
+		struct skirmish_layout_object const *object = &forge_skirmish_objects.objects[index];
+		real_vector3d forward, up;
+		long tag_index = NONE;
+		short entry, refusal;
+
+		for (entry = 0; entry < forge_globals.palette_count && tag_index == NONE; entry++)
+		{
+			char const *name = tag_get_name(forge_globals.palette[entry].tag_index);
+
+			if ((unsigned long)tag_get_group_tag(forge_globals.palette[entry].tag_index) == object->group_tag && name &&
+				!_stricmp(name, object->path))
+			{
+				tag_index = forge_globals.palette[entry].tag_index;
+			}
+		}
+		if (tag_index == NONE || tag_get_group_tag(tag_index) == ACTOR_VARIANT_DEFINITION_TAG)
+		{
+			if (!missing++)
+				platform_log("skirmish layout: object %s is not in this map's palette (a campaign map missing?)", object->path);
+			continue;
+		}
+		forge_facing_from_angles(object->angles, &forward, &up);
+		if (forge_place(tag_index, &object->position, &forward, &up, TRUE, &refusal) == NONE)
+			refused++;
+		else
+			placed++;
+	}
+	platform_log("skirmish layout: %d objects placed (%d not in the palette, %d refused)", (int)placed, (int)missing, (int)refused);
+	return placed;
+}
+
+/* (forge.c, a Forge game's session started with no layout of its own) the
+session's objects are the Skirmish layout's: placed from it now, written
+back by its save */
+static void forge_skirmish_objects_session(
+	void)
+{
+	if (forge_globals.playing || forge_network_is_client())
+		return;
+	forge_skirmish_objects.session = TRUE;
+	forge_skirmish_objects_place();
+}
+
+/* whether a placed entry is an object the Skirmish layout keeps (anything
+but a character) */
+static boolean forge_skirmish_objects_kept(
+	struct forge_placed const *placed)
+{
+	unsigned long group_tag = placed->ai || placed->tag_index == NONE ? 0 : (unsigned long)tag_get_group_tag(placed->tag_index);
+
+	return (group_tag == FORGE_SCENERY_DEFINITION_TAG || group_tag == MACHINE_DEFINITION_TAG || group_tag == CONTROL_DEFINITION_TAG ||
+		group_tag == LIGHT_FIXTURE_DEFINITION_TAG || group_tag == VEHICLE_DEFINITION_TAG || group_tag == WEAPON_DEFINITION_TAG ||
+		group_tag == EQUIPMENT_DEFINITION_TAG) && tag_get_name(placed->tag_index) && (placed->has_home || placed->object_index != NONE);
+}
+
+/* how many objects the layout's save would write */
+static short forge_skirmish_objects_count(
+	void)
+{
+	short index, count = 0;
+
+	if (!forge_skirmish_objects.session)
+		return forge_skirmish_objects.count;
+	for (index = 0; index < forge_globals.placed_count && index < FORGE_MAXIMUM_OBJECTS; index++)
+		count += forge_skirmish_objects_kept(&forge_globals.placed[index]) ? 1 : 0;
+	return count;
 }
 
 /* the session's Skirmish layout markers written to the map's file (none:
@@ -4167,6 +5188,54 @@ static boolean forge_skirmish_layout_save(
 				spawn->volume_size[1] * FORGE_FILE_VOLUME_SIZE_UNIT, spawn->volume_size[2] * FORGE_FILE_VOLUME_SIZE_UNIT);
 		}
 	}
+	/* (its objects: the session's when they are the layout's, else the
+	file's as they were read) */
+	{
+		short objects = 0;
+
+		for (index = 0; index < (forge_skirmish_objects.session ? forge_globals.placed_count : forge_skirmish_objects.count) &&
+			objects < SKIRMISH_LAYOUT_OBJECTS; index++)
+		{
+			unsigned long group_tag;
+			char const *path;
+			real_point3d position;
+			float angles[3];
+
+			if (forge_skirmish_objects.session)
+			{
+				struct forge_placed const *placed = &forge_globals.placed[index];
+				struct forge_transform home;
+
+				if (!forge_skirmish_objects_kept(placed))
+					continue;
+				if (placed->has_home)
+					home = placed->home;
+				else
+					forge_transform_get(placed->object_index, &home);
+				group_tag = (unsigned long)tag_get_group_tag(placed->tag_index);
+				path = tag_get_name(placed->tag_index);
+				position = home.position;
+				forge_angles_from_facing(&home.forward, &home.up, angles);
+			}
+			else
+			{
+				struct skirmish_layout_object const *object = &forge_skirmish_objects.objects[index];
+
+				group_tag = object->group_tag;
+				path = object->path;
+				position = object->position;
+				angles[0] = object->angles[0];
+				angles[1] = object->angles[1];
+				angles[2] = object->angles[2];
+			}
+			if (strlen(path) >= SKIRMISH_LAYOUT_PATH_SIZE)
+				continue;
+			SKIRMISH_TEXT("object %.3f %.3f %.3f %.1f %.1f %.1f %c%c%c%c %s\n", position.x, position.y, position.z,
+				RADIANS_TO_DEGREES(angles[0]), RADIANS_TO_DEGREES(angles[1]), RADIANS_TO_DEGREES(angles[2]),
+				(char)(group_tag >> 24), (char)(group_tag >> 16), (char)(group_tag >> 8), (char)group_tag, path);
+			objects++;
+		}
+	}
 #undef SKIRMISH_TEXT
 	if (used >= (int)sizeof(text) || !forge_store_text_write(map, SKIRMISH_LAYOUT_FILE, text))
 	{
@@ -4175,15 +5244,17 @@ static boolean forge_skirmish_layout_save(
 			forge_menu_notice("%s", "The Skirmish layout can't be saved.");
 		return FALSE;
 	}
-	platform_log("skirmish layout: saved %s/%s: %d control points, %d bases, %d rally points, %d blockers", map,
+	platform_log("skirmish layout: saved %s/%s: %d control points, %d bases, %d rally points, %d blockers, %d objects%s", map,
 		SKIRMISH_LAYOUT_FILE, forge_skirmish_layout_count(_forge_spawn_skirmish_point),
 		forge_skirmish_layout_count(_forge_spawn_skirmish_base), forge_skirmish_layout_count(_forge_spawn_skirmish_rally),
-		forge_skirmish_layout_count(_forge_spawn_skirmish_blocker));
+		forge_skirmish_layout_count(_forge_spawn_skirmish_blocker), (int)forge_skirmish_objects_count(),
+		forge_skirmish_objects.session ? "" : " (the file's, kept: this session has a layout of its own)");
 	if (!quiet)
 	{
-		forge_menu_notice("Skirmish layout saved: %d points, %d bases, %d rally, %d blockers",
+		forge_menu_notice("Skirmish layout saved: %d points, %d bases, %d rally, %d blockers, %d objects",
 			forge_skirmish_layout_count(_forge_spawn_skirmish_point), forge_skirmish_layout_count(_forge_spawn_skirmish_base),
-			forge_skirmish_layout_count(_forge_spawn_skirmish_rally), forge_skirmish_layout_count(_forge_spawn_skirmish_blocker));
+			forge_skirmish_layout_count(_forge_spawn_skirmish_rally), forge_skirmish_layout_count(_forge_spawn_skirmish_blocker),
+			(int)forge_skirmish_objects_count());
 	}
 	return TRUE;
 }
@@ -4213,6 +5284,18 @@ static unsigned long forge_skirmish_layout_hash(
 		values[7] = index;
 		for (value = 0; value < 8; value++)
 			hash = (hash ^ (unsigned long)values[value]) * 16777619UL;
+	}
+	/* (and the objects that may be cover: where they were put) */
+	for (index = 0; index < forge_globals.placed_count && index < FORGE_MAXIMUM_OBJECTS; index++)
+	{
+		struct forge_placed const *placed = &forge_globals.placed[index];
+
+		if (!placed->has_home || !forge_skirmish_cover_object(placed) || placed->object_index == forge_globals.held_object_index)
+			continue;
+		hash = (hash ^ (unsigned long)(long)(placed->home.position.x * 8.f)) * 16777619UL;
+		hash = (hash ^ (unsigned long)(long)(placed->home.position.y * 8.f)) * 16777619UL;
+		hash = (hash ^ (unsigned long)(long)(placed->home.forward.i * 100.f)) * 16777619UL;
+		hash = (hash ^ (unsigned long)placed->id) * 16777619UL;
 	}
 	return hash;
 }
@@ -4612,7 +5695,7 @@ static boolean forge_skirmish_layout_command(
 	while (*text == ' ')
 		text++;
 	/* (the tests' "grid" in a Skirmish game too: the navigation is made there) */
-	if (!forge_globals.game_active || (forge_globals.playing && strcmp(word, "grid") && strcmp(word, "probe")))
+	if (!forge_globals.game_active || (forge_globals.playing && strcmp(word, "grid") && strcmp(word, "probe") && strcmp(word, "cover")))
 	{
 		console_warning("forge skirmish layout: a Forge game of the map (forge start <map>)");
 		return FALSE;
@@ -4623,6 +5706,9 @@ static boolean forge_skirmish_layout_command(
 	{
 		short read = forge_skirmish_layout_load();
 
+		/* (its objects are placed with the session, not again) */
+		forge_skirmish_objects.pending = FALSE;
+
 		forge_menu_notice(read == NONE ? "No Skirmish layout saved for this map." : "Skirmish layout loaded: %d markers.", (int)read);
 		return read != NONE;
 	}
@@ -4630,6 +5716,74 @@ static boolean forge_skirmish_layout_command(
 	{
 		forge_skirmish_layout_clear();
 		return TRUE;
+	}
+	/* "cover": the squads' map made again, and what of the session's objects
+	is cover on it */
+	if (!strcmp(word, "cover"))
+	{
+		short index;
+
+		if (!forge_globals.playing)
+			forge_skirmish_layout_prepare();
+		else
+			forge_skirmish_grid_build();
+		for (index = 0; index < forge_skirmish_cover.count; index++)
+		{
+			struct skirmish_cover const *cover = &forge_skirmish_cover.covers[index];
+			char name[FORGE_NAME_SIZE];
+
+			forge_object_name(cover->object_index, name, sizeof(name));
+			short spot, longest = 0, shortest = 0;
+
+			for (spot = 1; spot < SKIRMISH_COVER_SPOTS; spot++)
+			{
+				longest = cover->reach[spot] > cover->reach[longest] ? spot : longest;
+				shortest = cover->reach[spot] < cover->reach[shortest] ? spot : shortest;
+			}
+			platform_log("skirmish layout: cover %d: %s at %.1f %.1f %.1f, %.2f high, %.2f long toward %d degrees, %.2f across", (int)index,
+				name, cover->center.x, cover->center.y, cover->center.z, cover->height, cover->reach[longest] * 2.f,
+				(int)longest * 360 / SKIRMISH_COVER_SPOTS, cover->reach[shortest] * 2.f);
+		}
+		platform_log("skirmish layout: %d of the session's %d objects are cover", (int)forge_skirmish_cover.count,
+			(int)forge_skirmish_objects_count());
+		return TRUE;
+	}
+	/* "put object x y yaw dz <name>": a palette object on the ground there
+	(dz over it, or under), facing yaw degrees */
+	if (!strcmp(word, "put") && !strncmp(text, "object ", 7))
+	{
+		float x, y, yaw, dz;
+		int used = 0;
+		short entry, refusal;
+		real_point3d ground;
+		real_vector3d forward;
+		long object_index;
+
+		if (sscanf(text, "%*s %f %f %f %f %n", &x, &y, &yaw, &dz, &used) < 4 || used <= 0 || !text[used])
+		{
+			console_warning("forge skirmish layout put object x y yaw dz <name>");
+			return FALSE;
+		}
+		forge_palette_ready();
+		entry = forge_palette_find(text + used);
+		if (entry == NONE || forge_globals.palette[entry].category == _forge_category_ai ||
+			!forge_skirmish_ground(x, y, (global_structure_bsp_get() ? global_structure_bsp_get()->world_bounds.z1 : 100.f) - 12.f, &ground))
+		{
+			platform_log("skirmish layout: object \"%s\" not placed at %.1f %.1f (%s)", text + used, x, y,
+				entry == NONE ? "no such object in the palette" : "no ground there");
+			return FALSE;
+		}
+		/* (a hair over the ground: an object whose origin is in the ground is
+		in no cluster of the level - not drawn, and no line meets it) */
+		ground.z += dz + 0.08f;
+		forward.i = cosine(DEGREES_TO_RADIANS(yaw));
+		forward.j = sine(DEGREES_TO_RADIANS(yaw));
+		forward.k = 0.f;
+		object_index = forge_place(forge_globals.palette[entry].tag_index, &ground, &forward, global_up3d, TRUE, &refusal);
+		platform_log("skirmish layout: object %s %s at %.2f %.2f %.2f", forge_globals.palette[entry].name,
+			object_index != NONE ? "placed" : "refused", ground.x, ground.y, ground.z);
+		forge_skirmish_editor.ready = FALSE;
+		return object_index != NONE;
 	}
 	if (!strcmp(word, "put"))
 	{
@@ -4932,6 +6086,33 @@ static boolean forge_skirmish_layout_command(
 	return FALSE;
 }
 
+/* (forge_volumes_tick: every tick, after the players' update and before the
+objects') a Skirmish game's battle is the whole level's. The engine keeps
+the objects of the clusters no player sees asleep, and deletes what is made
+there - a shot fired, its effects - at once (objects.c's activation, by
+the players' combined PVS, which the players' update has just made): the
+squads marched across The Silent Cartographer's island, met on its far
+beach, out of the Spartan's sight, and stood there firing shots that never
+were - nobody was ever hurt. Blood Gulch is one room, where it did not
+show. So every cluster is put in the players' combined PVS for this tick:
+the commander's armies fight wherever they are. Nothing of the game's code
+is changed, and no other game's tick: a Skirmish game alone */
+static void forge_skirmish_level_tick(
+	void)
+{
+	struct structure_bsp *bsp;
+	short cluster;
+
+	if (!forge_skirmish.active || !forge_skirmish.placed)
+		return;
+	bsp = global_structure_bsp_get();
+	for (cluster = 0; bsp && cluster < bsp->clusters.count &&
+		cluster < (short)(sizeof(players_globals->combined_pvs) * 8); cluster++)
+	{
+		BIT_VECTOR_SET_FLAG(players_globals->combined_pvs, cluster, TRUE);
+	}
+}
+
 /* (forge_map_loaded) a map loaded: a Skirmish game is this one's when it
 was asked for and Forge's game is up */
 static void forge_skirmish_map_loaded(
@@ -4964,6 +6145,9 @@ static void forge_skirmish_map_loaded(
 	/* (the map's Skirmish layout: a Forge game's to edit, a Skirmish game's
 	to play; nobody else's) */
 	csmemset(&forge_skirmish_editor, 0, sizeof(forge_skirmish_editor));
+	forge_skirmish_objects.session = FALSE;
+	forge_skirmish_cover.count = 0;
+	forge_skirmish_cover.chosen = 0;
 	if (forge_globals.game_active && (!forge_globals.playing || forge_skirmish.active))
 		forge_skirmish_layout_load();
 }
@@ -4999,6 +6183,7 @@ static boolean forge_skirmish_command(
 			console_warning("forge skirmish start <map> [squads a side] [easy|normal|heroic|legendary] [ally] [enemy]");
 			return FALSE;
 		}
+		csmemset(&setup, 0, sizeof(setup));
 		setup.squads = SKIRMISH_DEFAULT_SQUADS;
 		setup.difficulty = FORGE_SKIRMISH_NORMAL;
 		setup.ally = FORGE_SKIRMISH_FACTION_MARINES;
@@ -5045,6 +6230,14 @@ static boolean forge_skirmish_command(
 			console_warning("forge skirmish: %s", why);
 			return FALSE;
 		}
+		return TRUE;
+	}
+	/* "voices on|off": the squads' answers to a selection or an order */
+	if (!strcmp(word, "voices"))
+	{
+		forge_skirmish.setup.voices_off = !_stricmp(rest, "off") ? 1 : !_stricmp(rest, "on") ? 0 : !forge_skirmish.setup.voices_off;
+		platform_log("skirmish: squad voices %s (%ld played, %ld kept quiet so far)", forge_skirmish.setup.voices_off ? "off" : "on",
+			forge_skirmish_voice_state.played, forge_skirmish_voice_state.quiet);
 		return TRUE;
 	}
 	if (!strcmp(word, "lobby"))
@@ -5364,6 +6557,7 @@ static boolean forge_skirmish_command(
 				forge_skirmish.squads[forge_skirmish.possessed_squad].name, forge_skirmish_player_unit(), forge_skirmish.spartan_unit);
 		}
 
+		forge_skirmish_cover_log(TRUE);
 		platform_log("skirmish: %s view, camera over %.1f %.1f %.1f yaw %.2f distance %.1f; %d units on screen; %ld orders given",
 			forge_skirmish.commander ? "commander" : "first person", forge_skirmish.focus.x, forge_skirmish.focus.y,
 			forge_skirmish.focus.z, forge_skirmish.yaw, forge_skirmish.distance, (int)forge_skirmish.shown_count,
@@ -5768,9 +6962,9 @@ void forge_skirmish_layout_text(
 	char const *map = forge_skirmish_layout_map();
 	char saved[8];
 
-	snprintf(text, (size_t)size, "%d points, %d bases, %d rally, %d blockers%s",
+	snprintf(text, (size_t)size, "%d points, %d bases, %d rally, %d blockers, %d objects%s",
 		forge_skirmish_layout_count(_forge_spawn_skirmish_point), forge_skirmish_layout_count(_forge_spawn_skirmish_base),
 		forge_skirmish_layout_count(_forge_spawn_skirmish_rally), forge_skirmish_layout_count(_forge_spawn_skirmish_blocker),
-		map[0] && forge_store_text_read(map, SKIRMISH_LAYOUT_FILE, saved, sizeof(saved)) >= 0 ? " (a file is saved)" :
+		(int)forge_skirmish_objects_count(), map[0] && forge_store_text_read(map, SKIRMISH_LAYOUT_FILE, saved, sizeof(saved)) >= 0 ? " (a file is saved)" :
 		" (none saved: built-in)");
 }
