@@ -1081,6 +1081,8 @@ static void forge_skirmish_moving(struct forge_ai_mover *mover);
 static boolean forge_skirmish_to_cover(struct forge_ai_mover *mover);
 static boolean forge_skirmish_member(struct forge_ai_mover const *mover);
 static boolean forge_skirmish_boards(struct forge_ai_mover const *mover, long vehicle_index);
+static boolean forge_skirmish_drive_yields(struct forge_ai_mover const *mover, long vehicle_index);
+static boolean forge_skirmish_spawn_location(long player_index, struct player_starting_location *location, short *result);
 static boolean forge_skirmish_draw_first_person(void);
 static void forge_skirmish_update(void);
 static boolean forge_skirmish_camera_input(short local_player_index, real seconds, struct forge_camera_input *input);

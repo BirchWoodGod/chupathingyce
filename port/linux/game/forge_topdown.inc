@@ -1635,8 +1635,10 @@ static char const *forge_topdown_lobby_stem(
 	char const *map)
 {
 	static char stem[FORGE_FILE_MAP_NAME_SIZE];
+	short bsp = forge_skirmish_layout_bsp_of(map);
 
-	snprintf(stem, sizeof(stem), "%s_bsp0", map);
+	/* (the bsp its Skirmish layout names, when it names one) */
+	snprintf(stem, sizeof(stem), "%s_bsp%d", map, bsp != NONE ? (int)bsp : 0);
 	if (!forge_store_topdown_exists(map) && forge_store_topdown_exists(stem))
 		return stem;
 	return map;

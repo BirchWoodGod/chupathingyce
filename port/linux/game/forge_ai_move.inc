@@ -157,6 +157,10 @@ struct forge_ai_mover
 	long hops_taken;
 	long moves_failed;
 	long moves;
+	/* (a Skirmish character) ticks walked straight, off the navigation;
+	until when it does so after making no headway on a way the search gave */
+	long straight;
+	long straight_until;
 	/* (a vehicle the engine's AI has no driving for: a Warthog, a
 	Scorpion) the way found on the navigation's copy closed for vehicles, its
 	steps, the one driven to, and when it was found */
@@ -595,6 +599,17 @@ void forge_ai_move_actor_output(
 		actor->output.throttle.i = along > 0.5f ? 1.f : along > 0.f ? 0.6f : 0.3f;
 		actor->output.throttle.j = 0.f;
 		actor->output.throttle.k = 0.f;
+		/* (a Skirmish squad's driver waits for its own side's walkers right in
+		front of it - forge_skirmish.inc -, a few seconds; then it backs out
+		and round as from anything else in its way) */
+		if (now >= mover->drive_reverse_until && forge_skirmish_drive_yields(mover, actor->input.vehicle_index))
+		{
+			real_vector3d const *velocity = &object_get(actor->input.vehicle_index)->object.translational_velocity;
+
+			actor->output.throttle.i = velocity->i * forward->i + velocity->j * forward->j > 0.02f ? -1.f : 0.f;
+			if (now - mover->drive_headway_tick <= FORGE_AI_DRIVE_STUCK_TICKS)
+				return;
+		}
 		/* (no headway for a while - against a rock, a tree, a bank, nose down
 		at a waterline -: backed out, turned away from the step, then on) */
 		if (distance3d(&actor->input.position.body_position, &mover->drive_headway_position) > 1.5f ||
@@ -648,6 +663,51 @@ void forge_ai_move_path_structure(
 	(void)actor_index;
 	(void)state;
 #endif
+}
+
+/* a Skirmish squad's member the navigation has no way for - it stands on
+ground the level's pathfinding leaves out (a mission's valleys have such
+patches: Assault on the Control Room's pass between its first two), its
+waypoint is on some, or the search finds nothing - walks straight at its
+goal, as its squad's vehicle is driven: the squads' map found the ground
+walkable (forge_skirmish.inc). FALSE: not a Skirmish character, or the goal
+far */
+static boolean forge_ai_walk_straight(
+	struct forge_ai_mover *mover,
+	struct actor_datum *actor,
+	real_point3d const *position,
+	real_point3d const *to)
+{
+	real_vector3d direction;
+
+	if (!forge_skirmish_member(mover) || forge_ai_distance2d(position, to) > FORGE_AI_DRIVE_STRAIGHT)
+		return FALSE;
+	direction.i = to->x - position->x;
+	direction.j = to->y - position->y;
+	direction.k = 0.f;
+	if (normalize3d(&direction) <= 0.f)
+		return FALSE;
+	/* (no headway for a second - a boulder, a tree in its line -: round it,
+	to one side then the other) */
+	{
+		long stopped = game_time_get() - mover->headway_tick;
+
+		if (stopped > TICKS_PER_SECOND)
+		{
+			real side = ((stopped / (TICKS_PER_SECOND * 3 / 2)) & 1) ? 1.f : -1.f;
+			real_vector3d turned;
+
+			turned.i = direction.i * 0.34f - direction.j * side * 0.94f;
+			turned.j = direction.j * 0.34f + direction.i * side * 0.94f;
+			turned.k = 0.f;
+			direction = turned;
+		}
+	}
+	actor->orders.move.override_movement_direction = TRUE;
+	actor->orders.move.override_movement_direction_vector = direction;
+	forge_skirmish_moving(mover);
+	mover->straight++;
+	return TRUE;
 }
 
 /* (actors.c actor_update, once its action has given its orders this tick)
@@ -766,6 +826,11 @@ void forge_ai_move_actor_control(
 	{
 		mover->headway_tick = now;
 		mover->blocked_until = now + 6 * TICKS_PER_SECOND;
+		/* (a Skirmish character on a march: the search took the order and
+		its path came to nothing - Assault on the Control Room's pass, going
+		west -: straight at its waypoint for a while) */
+		if (!driving && mover->goal_kind == _forge_ai_goal_route && forge_skirmish_member(mover))
+			mover->straight_until = now + 4 * TICKS_PER_SECOND;
 		if (mover->goal_kind == _forge_ai_goal_route || mover->goal_kind == _forge_ai_goal_area)
 			forge_ai_goal_choose(mover, TRUE);
 		else
@@ -798,8 +863,16 @@ void forge_ai_move_actor_control(
 				waypoint_surface = hop->entrance_surface_index;
 			}
 		}
-		if (waypoint_surface == NONE && !driving)
+		if ((waypoint_surface == NONE || (now < mover->straight_until && mover->goal_kind == _forge_ai_goal_route)) && !driving)
+		{
+			/* (off the navigation: a Skirmish character straight at it) */
+			if (forge_ai_walk_straight(mover, actor, &position, &waypoint))
+			{
+				mover->moves++;
+				return;
+			}
 			return;
+		}
 		/* (a vehicle the AI has no driving for: driven as a player drives,
 		forge_ai_move_actor_output; its way found again now and then) */
 		if (driving && actor->input.vehicle_driver_type == _actor_vehicle_driver_unknown)
@@ -850,6 +923,8 @@ void forge_ai_move_actor_control(
 				platform_log("forge: ai move: #%ld%s finds no path to %.1f %.1f %.1f (surface %ld, from %ld)", mover->placed_id,
 					driving ? " (driving)" : "", waypoint.x, waypoint.y, waypoint.z, waypoint_surface, surface_index);
 			}
+			if (!driving)
+				forge_ai_walk_straight(mover, actor, &position, &waypoint);
 		}
 	}
 #else

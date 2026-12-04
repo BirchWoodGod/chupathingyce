@@ -185,6 +185,13 @@ static short forge_campaign_spawn_location(
 
 	if (!forge_globals.campaign || !forge_globals.game_active || player_index == NONE)
 		return _forge_spawn_location_map;
+	/* (a mission whose Skirmish layout names its bsp: at the layout's base) */
+	{
+		short result;
+
+		if (forge_skirmish_spawn_location(player_index, location, &result))
+			return result;
+	}
 	scenario = global_scenario_get();
 	if (!scenario || scenario->players.count <= 0)
 		return _forge_spawn_location_map;
