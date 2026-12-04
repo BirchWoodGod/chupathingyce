@@ -82,6 +82,11 @@ its route or area for an enemy, how often a goal is chosen again (ticks) */
 #define FORGE_AI_CROSS_TICKS 45
 /* no headway for this long (ticks): the goal left for a while */
 #define FORGE_AI_STUCK_TICKS 120
+/* (a vehicle driven as a player drives) a goal this near is driven straight
+at when no way to it is found; standing this long it backs out, this long */
+#define FORGE_AI_DRIVE_STRAIGHT 30.f
+#define FORGE_AI_DRIVE_STUCK_TICKS 60
+#define FORGE_AI_DRIVE_REVERSE_TICKS 45
 /* a free vehicle looked for this near, this often (ticks) */
 #define FORGE_AI_BOARD_DISTANCE 30.f
 #define FORGE_AI_BOARD_TICKS 30
@@ -158,6 +163,12 @@ struct forge_ai_mover
 	short drive_step;
 	real_point3d drive_steps[4];
 	long drive_tick;
+	/* (driven so) where it last made headway and when; backing out of what
+	it is stuck against until when, and which way round it backs */
+	real_point3d drive_headway_position;
+	long drive_headway_tick;
+	long drive_reverse_until;
+	short drive_reverses;
 };
 
 struct forge_ai_pilot
@@ -512,19 +523,32 @@ static boolean forge_ai_drive_plan(
 	mover->drive_tick = game_time_get();
 	mover->drive_step_count = 0;
 	mover->drive_step = 0;
-	if (!structure || start_surface == NONE || mover->goal_surface_index == NONE)
-		return FALSE;
-	path_input_new(&input, 1.0f, FALSE, vehicle_index);
-	path_input_set_start(&input, &ground, start_surface);
-	path_state_new(&input, &state, NULL);
-	state.structure = structure;
-	path_state_destination(&state, &mover->goal, mover->goal_surface_index, 1000.0f);
-	if (!path_state_find(&state) || !path_state_build_path(&state, &result) || result.step_count <= 0)
-		return FALSE;
-	for (step = 0; step < result.step_count && step < 4; step++)
-		mover->drive_steps[step] = result.steps[step].point;
-	mover->drive_step_count = step;
-	return TRUE;
+	if (structure && start_surface != NONE && mover->goal_surface_index != NONE)
+	{
+		path_input_new(&input, 1.0f, FALSE, vehicle_index);
+		path_input_set_start(&input, &ground, start_surface);
+		path_state_new(&input, &state, NULL);
+		state.structure = structure;
+		path_state_destination(&state, &mover->goal, mover->goal_surface_index, 1000.0f);
+		if (path_state_find(&state) && path_state_build_path(&state, &result) && result.step_count > 0)
+		{
+			for (step = 0; step < result.step_count && step < 4; step++)
+				mover->drive_steps[step] = result.steps[step].point;
+			mover->drive_step_count = step;
+			return TRUE;
+		}
+	}
+	/* (no way found - the navigation not made yet on a large level, its
+	copy closed where the vehicle stands, the search out of reach -: a goal
+	near is driven straight at, as a Skirmish squad's next waypoint is, a few
+	units on over open ground: forge_skirmish.inc) */
+	if (forge_skirmish_member(mover) && forge_ai_distance2d(&start, &mover->goal) <= FORGE_AI_DRIVE_STRAIGHT)
+	{
+		mover->drive_steps[0] = mover->goal;
+		mover->drive_step_count = 1;
+		return TRUE;
+	}
+	return FALSE;
 #else
 	(void)mover;
 	(void)vehicle_index;
@@ -564,10 +588,42 @@ void forge_ai_move_actor_output(
 	{
 		real_vector3d const *forward = &object_get(actor->input.vehicle_index)->object.forward;
 		real along = to.i * forward->i + to.j * forward->j;
+		long now = game_time_get();
 
 		actor->output.throttle.i = along > 0.5f ? 1.f : along > 0.f ? 0.6f : 0.3f;
 		actor->output.throttle.j = 0.f;
 		actor->output.throttle.k = 0.f;
+		/* (no headway for a while - against a rock, a tree, a bank, nose down
+		at a waterline -: backed out, turned away from the step, then on) */
+		if (distance3d(&actor->input.position.body_position, &mover->drive_headway_position) > 1.5f ||
+			now - mover->drive_headway_tick > 10 * TICKS_PER_SECOND)
+		{
+			mover->drive_headway_position = actor->input.position.body_position;
+			mover->drive_headway_tick = now;
+		}
+		else if (now >= mover->drive_reverse_until && now - mover->drive_headway_tick > FORGE_AI_DRIVE_STUCK_TICKS)
+		{
+			mover->drive_reverse_until = now + FORGE_AI_DRIVE_REVERSE_TICKS;
+			mover->drive_headway_tick = now + FORGE_AI_DRIVE_REVERSE_TICKS;
+			mover->drive_reverses++;
+		}
+		if (now < mover->drive_reverse_until)
+		{
+			/* (backing: the wheels turned to one side, the other the next time) */
+			real side = (mover->drive_reverses & 1) ? 1.f : -1.f;
+			real_vector3d facing;
+
+			facing.i = forward->i - forward->j * side * 0.8f;
+			facing.j = forward->j + forward->i * side * 0.8f;
+			facing.k = 0.f;
+			if (normalize3d(&facing) > 0.f)
+			{
+				actor->output.facing_vector = facing;
+				actor->output.aiming_vector = facing;
+				actor->output.looking_vector = facing;
+			}
+			actor->output.throttle.i = -1.f;
+		}
 	}
 }
 

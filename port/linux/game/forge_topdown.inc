@@ -1733,17 +1733,11 @@ short forge_skirmish_layout_source(
 	short map_index)
 {
 	char const *map = map_index != NONE ? forge_map_short(map_index) : "";
-	short entry;
 
 	if (forge_skirmish_layout_saved(map_index))
 		return FORGE_SKIRMISH_PREVIEW_SAVED;
 	if (map[0] && forge_skirmish_layout_builtin(map))
 		return FORGE_SKIRMISH_PREVIEW_BUILT_IN;
-	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points); entry++)
-	{
-		if (!_stricmp(skirmish_map_points[entry].map, map))
-			return FORGE_SKIRMISH_PREVIEW_BUILT_IN;
-	}
 	return FORGE_SKIRMISH_PREVIEW_NONE;
 }
 
@@ -1751,7 +1745,6 @@ short forge_skirmish_auto_points(
 	short map_index)
 {
 	char const *map = map_index != NONE ? forge_map_short(map_index) : "";
-	short entry;
 
 	if (forge_skirmish_layout_saved(map_index) && forge_topdown_lobby.saved_points[map_index] > 0)
 		return forge_topdown_lobby.saved_points[map_index];
@@ -1764,11 +1757,6 @@ short forge_skirmish_auto_points(
 
 		if (count > 0)
 			return count;
-	}
-	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points); entry++)
-	{
-		if (!_stricmp(skirmish_map_points[entry].map, map))
-			return skirmish_map_points[entry].count;
 	}
 	return 3;
 }
@@ -1790,7 +1778,7 @@ boolean forge_skirmish_preview_get(
 		real_point2d points[FORGE_SKIRMISH_MAXIMUM_POINTS], bases[2];
 		char letters[FORGE_SKIRMISH_MAXIMUM_POINTS];
 		boolean found[2] = { FALSE, FALSE };
-		short count = 0, index, entry;
+		short count = 0, index;
 		real inner_half, cx, cy;
 
 		csmemset(made, 0, sizeof(*made));
@@ -1861,19 +1849,6 @@ boolean forge_skirmish_preview_get(
 						bases[index] = builtin_bases[index];
 						found[index] = TRUE;
 					}
-				}
-				if (count)
-					made->layout = FORGE_SKIRMISH_PREVIEW_BUILT_IN;
-			}
-			if (!count)
-			{
-				for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points) && _stricmp(skirmish_map_points[entry].map, map); entry++)
-					;
-				for (index = 0; entry < (short)NUMBEROF(skirmish_map_points) && index < skirmish_map_points[entry].count; index++)
-				{
-					points[count].x = skirmish_map_points[entry].points[index].x;
-					points[count].y = skirmish_map_points[entry].points[index].y;
-					letters[count++] = (char)('A' + index);
 				}
 				if (count)
 					made->layout = FORGE_SKIRMISH_PREVIEW_BUILT_IN;

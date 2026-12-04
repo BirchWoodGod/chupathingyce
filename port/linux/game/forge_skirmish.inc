@@ -48,7 +48,7 @@ TAKE OVER (the commander's button, Start) drops the player into a
 character of the selected squad, in first person (forge_skirmish_possess);
 the monitor's key gives it back to its AI and returns to the commander view.
 
-CONTROL POINTS (the map's King of the Hill hills, else spots between the
+CONTROL POINTS (the map's Skirmish layout's, else spots found between the
 bases): held by the side whose units alone stand in one for a while, each
 gives its side a reinforcement every few seconds; the enemy commander sends
 every other squad after them (forge_skirmish_points_*).
@@ -125,48 +125,84 @@ Points are kept this far apart, and this far from either base */
 #define SKIRMISH_POINT_BASE_CLEARANCE 22.f
 /* a point's ground: within this of its middle's height all round */
 #define SKIRMISH_POINT_FLAT 1.8f
-/* the stock maps' points (forge_skirmish_points_place): map, count, spots.
-Each is checked with "forge skirmish reach" (a Marine and a Covenant squad
-sent from their homes, on foot and riding); the walks' lengths are logged */
-#define SKIRMISH_MAP_POINTS_TABLE \
-	/* Blood Gulch: A in the middle of the field; B and C each ~25 units from \
-	the middle toward their own base and ~20 out to the side, turned half \
-	round the middle from each other (as the map is) */ \
-	{ "bloodgulch", 3, { { 65.2f, -120.5f, 0.1f }, { 93.7f, -132.5f, 1.f }, { 37.4f, -102.6f, 2.f } } },
 /* the maps' built-in Skirmish layouts (skirmish_builtin_layouts), the
 layout file's lines (see forge_skirmish_layout_load) */
 #define SKIRMISH_BUILTIN_LAYOUTS \
-	/* The Silent Cartographer: the island's north half, from the landing \
-	beach (the player's) round the north shore to the far east shore (the \
-	enemy's), some 170 units' walk; the south half and the hill's top are \
-	cut off from it by cliffs on the squads' map. A on the north beach, \
-	as far from both; B and C a mirrored pair, each some 57 from its own \
-	side's home. The blockers close the doors of the north beach's \
-	Forerunner building, the hill's, the caves by the shore and the pier \
-	south of the landing (found with "forge skirmish layout grid": the \
-	floors under a roof beside the open ground) */ \
+	/* Blood Gulch: five points. A in the middle of the field, as far from \
+	both homes; D (the open grass of the west side) and E (the foot of the \
+	east ridge, by the side cave) on the middle line too, a flank each; B and \
+	C a mirrored pair, each army's near point, 22 from its home: B east of \
+	the player's way to the middle, C west of the enemy's (the map is turned \
+	half round its middle). Bases at the flags, rally points in front of \
+	them toward the middle */ \
+	{ "bloodgulch", \
+		"point A 65.200 -120.500 0.395 6.0\n" \
+		"point B 95.200 -129.500 1.235 6.0\n" \
+		"point C 41.200 -108.500 1.419 6.0\n" \
+		"point D 45.700 -137.000 1.134 6.0\n" \
+		"point E 84.700 -105.500 1.626 6.0\n" \
+		"base player 95.700 -159.400 -0.100 124.6\n" \
+		"base enemy 40.200 -79.100 -0.100 -55.4\n" \
+		"rally player 84.500 -143.000 0.955 0.0\n" \
+		"rally enemy 51.000 -95.500 0.318 0.0\n" }, \
+	/* Sidewinder: the automatic search's three kept (A at the bottom of the \
+	U, B and C a mirrored pair halfway along the arms), and D and E, a \
+	mirrored pair in the U's corners under the tunnel mouths' ledges: a chain \
+	of five round the U. Bases at the flags, rally points up the arms. The \
+	blocker closes the top of the ridge between the arms, which the squads' \
+	map joined to the ice at its tip (a Warthog sent from B to C went up it \
+	and stuck): the way between the arms goes round the tip */ \
+	{ "sidewinder", \
+		"point A -0.900 37.800 -3.672 6.0\n" \
+		"point B -21.900 9.300 -3.672 6.0\n" \
+		"point C 21.600 9.300 -3.507 6.0\n" \
+		"point D -21.900 31.800 -3.672 6.0\n" \
+		"point E 21.600 31.800 -3.579 6.0\n" \
+		"base player -32.000 -42.100 -3.700 90.0\n" \
+		"base enemy 30.400 -46.100 -3.700 90.0\n" \
+		"blocker -1.000 11.000 0.000 90.0 8.00 11.00 8.00\n" \
+		"rally player -21.500 -27.000 -3.672 0.0\n" \
+		"rally enemy 24.000 -27.000 -3.537 0.0\n" }, \
+	/* The Silent Cartographer: the whole island. The beach is a ring (under \
+	the pier south of the landing and through the east shore's cave: the \
+	bounds' "under"), the player's base on the landing beach, the enemy's on \
+	the far side, the east-south-east beach, as far by the north shore as by \
+	the south (some 230). A on the north-east beach, as far from both; B and \
+	C each army's near point along the north shore, D and E along the south, \
+	two mirrored pairs. The blockers close the Forerunner buildings (the \
+	pier's inside, the north beach's, the canyon's, the valley's round one), \
+	the hill's doors and the shore's dead-end caves (found with "forge \
+	skirmish layout grid": the floors under a roof beside the open ground), \
+	and the cliff's foot beside the south-east ramp (squads sent down it to \
+	E stood under the overhang there) */ \
 	{ "b30", \
-		"bounds -100 -110 130 100 0.0 0.9\n" \
-		"base player -62.0 22.0 1.0 -20.0\n" \
-		"base enemy 80.0 48.0 1.0 200.0\n" \
-		"point A -0.5 61.0 0.5 6.0\n" \
-		"point B -25.0 57.0 0.5 6.0\n" \
-		"point C 23.5 70.0 0.5 6.0\n" \
-		"blocker -2.5 49.5 -0.5 0.0 5.00 7.50 6.00\n" \
-		"blocker -17.0 40.0 1.0 0.0 6.00 7.00 6.00\n" \
-		"blocker -31.8 35.0 1.0 0.0 3.00 3.50 6.00\n" \
-		"blocker 5.0 42.0 0.5 0.0 7.00 5.00 6.00\n" \
-		"blocker 33.5 65.0 -0.5 0.0 4.50 4.50 6.00\n" \
-		"blocker 36.0 49.0 5.5 0.0 3.00 3.00 6.00\n" \
-		"blocker -61.0 -7.5 -0.5 0.0 4.50 11.00 6.00\n" \
-		"blocker 70.0 15.5 0.5 0.0 3.00 4.00 6.00\n" \
-		"blocker 30.0 38.0 12.5 0.0 3.00 3.00 6.00\n" \
-		"blocker 27.0 50.0 9.5 0.0 3.00 3.00 6.00\n" \
-		"blocker -6.0 13.0 14.5 0.0 3.00 4.50 6.00\n" \
-		"blocker 27.0 17.5 16.5 0.0 6.50 3.00 6.00\n" \
-		"blocker 25.5 8.5 18.5 0.0 3.50 3.00 6.00\n" \
-		"blocker -17.5 16.0 13.0 0.0 3.00 3.00 6.00\n" \
-		"blocker -21.0 21.0 12.0 0.0 3.00 3.00 6.00\n" },
+		"bounds -100.0 -110.0 130.0 100.0 -0.3 0.90 1\n" \
+		"point A 23.800 73.800 0.408 6.0\n" \
+		"point B -37.800 55.800 0.451 6.0\n" \
+		"point C 68.800 30.200 1.427 6.0\n" \
+		"point D -66.200 -65.800 0.446 6.0\n" \
+		"point E 4.200 -53.800 3.149 6.0\n" \
+		"base player -62.000 22.000 1.000 0.0\n" \
+		"base enemy 76.000 -22.000 0.500 -180.0\n" \
+		"blocker -53.500 -13.000 1.500 0.0 9.50 7.00 6.00\n" \
+		"blocker 31.000 -19.500 3.000 0.0 5.50 7.00 6.00\n" \
+		"blocker 27.000 17.000 16.500 0.0 9.00 2.50 5.00\n" \
+		"blocker -2.500 49.500 -0.500 0.0 5.00 7.50 6.00\n" \
+		"blocker -17.000 40.000 1.000 0.0 6.00 7.00 6.00\n" \
+		"blocker -31.800 35.000 1.000 0.0 3.00 3.50 6.00\n" \
+		"blocker 5.000 42.000 0.500 0.0 7.00 5.00 6.00\n" \
+		"blocker 33.500 65.000 -0.500 0.0 4.50 4.50 6.00\n" \
+		"blocker 36.000 49.000 5.500 0.0 3.00 3.00 6.00\n" \
+		"blocker 30.000 38.000 12.500 0.0 3.00 3.00 6.00\n" \
+		"blocker 27.000 50.000 9.500 0.0 3.00 3.00 6.00\n" \
+		"blocker -6.000 13.000 14.500 0.0 3.00 4.50 6.00\n" \
+		"blocker 27.000 17.500 16.500 0.0 6.50 3.00 6.00\n" \
+		"blocker 25.500 8.500 18.500 0.0 3.50 3.00 6.00\n" \
+		"blocker -17.500 16.000 13.000 0.0 3.00 3.00 6.00\n" \
+		"blocker -21.000 21.000 12.000 0.0 3.00 3.00 6.00\n" \
+		"blocker 16.500 -59.500 4.000 0.0 2.25 5.00 5.00\n" \
+		"rally player -50.600 22.000 3.292 0.0\n" \
+		"rally enemy 62.000 -20.000 0.711 0.0\n" },
 /* a side's near point: this share of the shortest way from its home */
 #define SKIRMISH_POINT_FORWARD 0.3f
 /* a point's ring drawn in this many pieces, each end on the ground */
@@ -250,6 +286,9 @@ there, of it) */
 	short faction;
 	/* (a riding squad) its vehicle's placed id, NONE */
 	long vehicle_id;
+	/* where it was put (the tests' "reach" puts it back there) */
+	real_point3d vehicle_home;
+	real_vector3d vehicle_forward;
 	/* the way to its order's point on the squads' map, found as the order
 	was given (from where the squad stood): its waypoints */
 	short route_count;
@@ -670,6 +709,8 @@ static struct
 	real x0, y0, x1, y1;
 	real floor;
 	real step;
+	/* the ground under what stands over it walked too (forge_skirmish_grid_under) */
+	boolean under;
 } forge_skirmish_bounds;
 
 static real forge_skirmish_grid_step(
@@ -708,6 +749,26 @@ static long forge_skirmish_grid_joined(
 	return next;
 }
 
+/* the ground under the ground seen from above (the layout's bounds' "under"):
+a cell's floors below its top surface with a character's headroom, the
+highest first. The squads' map has one height a cell, and from above an
+island's ring of beach is cut wherever something stands over it (a pier, a
+rock arch, a cliff's overhang): the halves of The Silent Cartographer's
+island were two pieces of ground. With these, the open ground is grown
+under what stands over it (forge_skirmish_grid_grow): a cell takes a floor
+under its top when that joins it to the open ground beside it and its top
+doesn't. The floors of a building's inside are grown into the same way:
+the layout's blockers close its doors */
+#define SKIRMISH_GRID_UNDER 3
+#define SKIRMISH_GRID_HEADROOM 2.f
+static float skirmish_grid_under[SKIRMISH_GRID_UNDER][SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+/* the cells whose height is a floor under their top (the tests' "layout grid") */
+static unsigned char skirmish_grid_grown[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+/* every cell's top surface as seen from above, walked or not (NONE: none):
+the commander's camera keeps over it - a cell's height may be a floor under
+it, or none where a blocker closes it */
+static float skirmish_grid_tops[SKIRMISH_GRID_SIDE * SKIRMISH_GRID_SIDE];
+
 /* a Skirmish blocker's cells closed on the squads' map: those whose middle
 is in its box (half a cell round it, a squad's width), the ground there
 within its height; how many */
@@ -741,8 +802,23 @@ static long forge_skirmish_grid_block(
 			real along = dx * forward.i + dy * forward.j;
 			real across = dy * forward.i - dx * forward.j;
 
-			if (*cell_height == SKIRMISH_GRID_NONE || (real)fabs(along) > half_length || (real)fabs(across) > half_width ||
-				*cell_height < spawn->home.position.z - 2.f || *cell_height > spawn->home.position.z + height + 0.5f)
+			short layer;
+
+			if ((real)fabs(along) > half_length || (real)fabs(across) > half_width)
+				continue;
+			/* (and its floors under, forge_skirmish_grid_under) */
+			for (layer = 0; layer < SKIRMISH_GRID_UNDER; layer++)
+			{
+				float *under = &skirmish_grid_under[layer][y * SKIRMISH_GRID_SIDE + x];
+
+				if (*under != SKIRMISH_GRID_NONE && *under >= spawn->home.position.z - 2.f &&
+					*under <= spawn->home.position.z + height + 0.5f)
+				{
+					*under = SKIRMISH_GRID_NONE;
+				}
+			}
+			if (*cell_height == SKIRMISH_GRID_NONE || *cell_height < spawn->home.position.z - 2.f ||
+				*cell_height > spawn->home.position.z + height + 0.5f)
 			{
 				continue;
 			}
@@ -752,6 +828,113 @@ static long forge_skirmish_grid_block(
 	}
 	return closed;
 }
+
+/* a cell's floors under its top surface (at top_z), into the table */
+static void forge_skirmish_grid_under_sample(
+	struct structure_bsp const *bsp,
+	long cell,
+	real x,
+	real y,
+	real top_z)
+{
+	real ceiling = top_z;
+	short found = 0, tries;
+
+	for (tries = 0; tries < 8 && found < SKIRMISH_GRID_UNDER; tries++)
+	{
+		struct collision_result collision;
+		real_point3d from;
+		real_vector3d down;
+
+		from.x = x;
+		from.y = y;
+		from.z = ceiling - 0.05f;
+		down.i = down.j = 0.f;
+		down.k = bsp->world_bounds.z0 - from.z;
+		if (down.k >= -0.1f || !collision_test_vector(FLAG(_collision_test_structure_bit) |
+			FLAG(_collision_test_front_facing_surfaces_bit), &from, &down, NONE, &collision))
+		{
+			break;
+		}
+		if (collision.plane.n.k > 0.7f && ceiling - collision.point.z >= SKIRMISH_GRID_HEADROOM &&
+			collision.point.z >= forge_skirmish_bounds.floor)
+		{
+			skirmish_grid_under[found++][cell] = (float)collision.point.z;
+		}
+		/* (what is under that floor: the next ceiling) */
+		from.z = collision.point.z - 0.05f;
+		down.k = bsp->world_bounds.z0 - from.z;
+		if (down.k >= -0.1f || !collision_test_vector(FLAG(_collision_test_structure_bit), &from, &down, NONE, &collision))
+			break;
+		ceiling = MIN(collision.point.z, from.z - 0.05f);
+	}
+}
+
+/* the open ground grown under what stands over it: from every cell of the
+largest piece of ground (the level's open ground), a cell beside it that
+its height doesn't join (none there, a step too high, or another piece: a
+pier's top, a roof, the cliff top a cave runs under) takes its floor under
+that does; how many took one */
+static long forge_skirmish_grid_grow(
+	void)
+{
+	long grown = 0, count = 0, at = 0, cell;
+	long *queue = forge_skirmish_grid.heap;
+	short largest = 0, piece;
+
+	for (piece = 1; piece <= forge_skirmish_grid.piece_count; piece++)
+	{
+		if (!largest || forge_skirmish_grid.piece_sizes[piece] > forge_skirmish_grid.piece_sizes[largest])
+			largest = piece;
+	}
+	for (cell = 0; cell < SKIRMISH_GRID_SIDE * forge_skirmish_grid.height; cell++)
+	{
+		if (forge_skirmish_grid.heights[cell] != SKIRMISH_GRID_NONE && forge_skirmish_grid.piece[cell] == largest)
+			queue[count++] = cell;
+	}
+	while (at < count)
+	{
+		long x, y;
+		short direction;
+		float here;
+
+		cell = queue[at++];
+		x = cell % SKIRMISH_GRID_SIDE;
+		y = cell / SKIRMISH_GRID_SIDE;
+		here = forge_skirmish_grid.heights[cell];
+		for (direction = 0; direction < 4; direction++)
+		{
+			long nx = x + skirmish_grid_steps[direction][0], ny = y + skirmish_grid_steps[direction][1];
+			long next = ny * SKIRMISH_GRID_SIDE + nx;
+			short layer;
+
+			if (nx < 0 || ny < 0 || nx >= forge_skirmish_grid.width || ny >= forge_skirmish_grid.height || skirmish_grid_grown[next])
+				continue;
+			if (forge_skirmish_grid.heights[next] != SKIRMISH_GRID_NONE &&
+				((real)fabs(forge_skirmish_grid.heights[next] - here) <= forge_skirmish_grid_step() ||
+				forge_skirmish_grid.piece[next] == largest))
+			{
+				continue;
+			}
+			for (layer = 0; layer < SKIRMISH_GRID_UNDER; layer++)
+			{
+				float under = skirmish_grid_under[layer][next];
+
+				if (under != SKIRMISH_GRID_NONE && (real)fabs(under - here) <= forge_skirmish_grid_step())
+				{
+					forge_skirmish_grid.heights[next] = under;
+					skirmish_grid_grown[next] = 1;
+					queue[count++] = next;
+					grown++;
+					break;
+				}
+			}
+		}
+	}
+	return grown;
+}
+
+static void forge_skirmish_grid_pieces(void);
 
 static void forge_skirmish_grid_build(
 	void)
@@ -798,7 +981,11 @@ static void forge_skirmish_grid_build(
 			real_point3d from;
 			real_vector3d down;
 			float height = SKIRMISH_GRID_NONE;
+			short layer;
 
+			for (layer = 0; layer < SKIRMISH_GRID_UNDER; layer++)
+				skirmish_grid_under[layer][y * SKIRMISH_GRID_SIDE + x] = SKIRMISH_GRID_NONE;
+			skirmish_grid_grown[y * SKIRMISH_GRID_SIDE + x] = 0;
 			from.x = forge_skirmish_grid.x0 + ((real)x + 0.5f) * forge_skirmish_grid.cell;
 			from.y = forge_skirmish_grid.y0 + ((real)y + 0.5f) * forge_skirmish_grid.cell;
 			from.z = bsp->world_bounds.z1 - 0.1f;
@@ -806,9 +993,17 @@ static void forge_skirmish_grid_build(
 			down.j = 0.f;
 			down.k = bsp->world_bounds.z0 - bsp->world_bounds.z1;
 			/* (the ground seen from above, no steeper than a biped walks) */
-			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
-				&from, &down, NONE, &collision) && collision.plane.n.k > 0.7f &&
-				(!forge_skirmish_bounds.set || collision.point.z >= forge_skirmish_bounds.floor))
+			skirmish_grid_tops[y * SKIRMISH_GRID_SIDE + x] = SKIRMISH_GRID_NONE;
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&from, &down, NONE, &collision))
+			{
+				forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x] = height;
+				continue;
+			}
+			skirmish_grid_tops[y * SKIRMISH_GRID_SIDE + x] = (float)collision.point.z;
+			if (forge_skirmish_bounds.set && forge_skirmish_bounds.under)
+				forge_skirmish_grid_under_sample(bsp, y * SKIRMISH_GRID_SIDE + x, from.x, from.y, collision.point.z);
+			if (collision.plane.n.k > 0.7f && (!forge_skirmish_bounds.set || collision.point.z >= forge_skirmish_bounds.floor))
 			{
 				height = (float)collision.point.z;
 				if (!forge_skirmish_grid.walkable++)
@@ -844,8 +1039,36 @@ static void forge_skirmish_grid_build(
 			platform_log("skirmish: the squads' map: %ld blockers close %ld cells", blockers, closed);
 		}
 	}
-	/* (the pieces of ground: a flood of the joined cells from each one not
-	reached yet; past the table's room, the rest are one piece) */
+	forge_skirmish_grid_pieces();
+	if (forge_skirmish_bounds.set && forge_skirmish_bounds.under)
+	{
+		long grown = forge_skirmish_grid_grow();
+
+		if (grown)
+		{
+			forge_skirmish_grid_pieces();
+			platform_log("skirmish: the squads' map: %ld cells of ground under what stands over it", grown);
+		}
+	}
+	forge_skirmish_grid.walkable = 0;
+	for (y = 0; y < forge_skirmish_grid.height; y++)
+	{
+		for (x = 0; x < forge_skirmish_grid.width; x++)
+			forge_skirmish_grid.walkable += forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x] != SKIRMISH_GRID_NONE;
+	}
+	forge_skirmish_grid.built = TRUE;
+	platform_log("skirmish: the squads' map: %dx%d cells of %.2f world units, %ld walkable in %d pieces, made in %lu ms",
+		(int)forge_skirmish_grid.width, (int)forge_skirmish_grid.height, forge_skirmish_grid.cell, forge_skirmish_grid.walkable,
+		(int)forge_skirmish_grid.piece_count, system_milliseconds() - started);
+}
+
+/* the pieces of ground: a flood of the joined cells from each one not
+reached yet; past the table's room, the rest are one piece */
+static void forge_skirmish_grid_pieces(
+	void)
+{
+	short x, y;
+
 	csmemset(forge_skirmish_grid.piece, 0, sizeof(forge_skirmish_grid.piece));
 	forge_skirmish_grid.piece_count = 0;
 	for (y = 0; y < forge_skirmish_grid.height; y++)
@@ -885,10 +1108,6 @@ static void forge_skirmish_grid_build(
 			}
 		}
 	}
-	forge_skirmish_grid.built = TRUE;
-	platform_log("skirmish: the squads' map: %dx%d cells of %.2f world units, %ld walkable in %d pieces, made in %lu ms",
-		(int)forge_skirmish_grid.width, (int)forge_skirmish_grid.height, forge_skirmish_grid.cell, forge_skirmish_grid.walkable,
-		(int)forge_skirmish_grid.piece_count, system_milliseconds() - started);
 }
 
 /* the cell of a point (NONE: off the map), the walkable one nearest it
@@ -1226,6 +1445,15 @@ static void forge_skirmish_moving(
 		actor_get(mover->actor_index)->orders.move.override_movement_type = _actor_movement_type_combat;
 }
 
+/* (forge_ai_drive_plan) whether a character is a Skirmish squad's: its
+vehicle is driven straight at its squad's next waypoint when the
+navigation finds no way there (a campaign level's is long in the making) */
+static boolean forge_skirmish_member(
+	struct forge_ai_mover const *mover)
+{
+	return forge_skirmish.active && forge_skirmish_squad_of_id(mover->placed_id, NULL) != NONE;
+}
+
 /* a squad's members' goals chosen again at their next tick (an order given) */
 static void forge_skirmish_squad_replan(
 	struct skirmish_squad const *squad)
@@ -1496,6 +1724,8 @@ static void forge_skirmish_squad_vehicle(
 	}
 	object_set_automatic_deactivation(object_index, FALSE);
 	squad->vehicle_id = placed->id;
+	squad->vehicle_home = at;
+	squad->vehicle_forward = forward;
 	for (index = 0; index < squad->member_count; index++)
 	{
 		struct forge_placed *member = forge_skirmish_placed_of_id(squad->member_ids[index]);
@@ -1519,6 +1749,9 @@ static boolean forge_skirmish_place_armies(
 		platform_log("skirmish: the map has no two teams' bases (CTF flags or team spawns)");
 		return FALSE;
 	}
+	platform_log("skirmish: the bases: the player's at %.1f %.1f %.1f, the enemy's at %.1f %.1f %.1f",
+		forge_skirmish.bases[0].x, forge_skirmish.bases[0].y, forge_skirmish.bases[0].z, forge_skirmish.bases[1].x,
+		forge_skirmish.bases[1].y, forge_skirmish.bases[1].z);
 	for (side = 0; side < NUMBER_OF_SKIRMISH_SIDES; side++)
 	{
 		real_point3d spots[SKIRMISH_MAXIMUM_SQUADS];
@@ -1677,25 +1910,13 @@ static void forge_skirmish_result_update(
 	}
 }
 
-/* ---- control points: where they are. A table of spots picked by hand for
-the stock maps (open, flat ground the fight goes through, about as far
-from either base on foot, reached by the squads and their vehicles: tried
-with "forge skirmish reach"); on another map, spots found on the squads'
-map: the middle of the way between the bases, then the most even spots
-either side of it. Every point is checked on the squads' map as the game
-starts: one no squad reaches from both bases, or not on open flat ground,
-is moved to the nearest spot that is */
-
-/* a map's points (its tag's last part) */
-static struct
-{
-	char const *map;
-	short count;
-	real_point3d points[FORGE_SKIRMISH_MAXIMUM_POINTS];
-} const skirmish_map_points[] =
-{
-	SKIRMISH_MAP_POINTS_TABLE
-};
+/* ---- control points: where they are. The map's Skirmish layout's (the
+one saved from Forge, else the map's built-in one: spots picked by hand,
+open, flat ground the fight goes through, as far from either home or in
+mirrored pairs, reached by the squads and their vehicles: tried with "forge
+skirmish reach"); on a map with neither, spots found on the squads' map:
+the middle of the way between the bases, then the most even spots either
+side of it, each checked there (both homes reach it, open and flat) */
 
 /* the squads' map's way lengths (world units) from each side's home, every
 cell's (REAL_MAX: none) */
@@ -1821,38 +2042,6 @@ static boolean forge_skirmish_point_cell_fits(
 	return !forge_skirmish_point_cell_check(cell, SKIRMISH_POINT_RADIUS);
 }
 
-/* the fitting cell nearest a point, apart from the points already placed;
-NONE */
-static long forge_skirmish_point_nearest_fit(
-	real_point3d const *at,
-	real most)
-{
-	long best = NONE, cell;
-	real best_distance = most;
-
-	for (cell = 0; cell < SKIRMISH_GRID_SIDE * forge_skirmish_grid.height; cell++)
-	{
-		real_point3d point;
-		real distance;
-		short other;
-
-		if (cell % SKIRMISH_GRID_SIDE >= forge_skirmish_grid.width || forge_skirmish_grid.heights[cell] == SKIRMISH_GRID_NONE)
-			continue;
-		forge_skirmish_grid_point(cell, &point);
-		distance = forge_ai_distance2d(&point, at) + (real)fabs(point.z - at->z) * 2.f;
-		if (distance >= best_distance)
-			continue;
-		for (other = 0; other < forge_skirmish.point_count &&
-			forge_ai_distance2d(&point, &forge_skirmish.points[other].position) >= SKIRMISH_POINT_SPACING; other++)
-			;
-		if (other < forge_skirmish.point_count || !forge_skirmish_point_cell_fits(cell))
-			continue;
-		best_distance = distance;
-		best = cell;
-	}
-	return best;
-}
-
 /* a point placed at a cell, on the navigation's ground */
 static void forge_skirmish_point_add(
 	long cell,
@@ -1958,16 +2147,15 @@ static void forge_skirmish_points_find(
 	}
 }
 
-/* the control points placed (the map's table entry, else found), each on a
-spot that fits, as many as the setup asks */
+/* the control points placed (the map's Skirmish layout's - saved, else
+built in -, else found), as many as the setup asks */
 static void forge_skirmish_points_place(
 	void)
 {
 	short wanted = (short)PIN(forge_skirmish.setup.points, 0, FORGE_SKIRMISH_MAXIMUM_POINTS);
-	char const *leaf = strrchr(forge_globals.game_map, '\\');
-	short entry, index;
+	short index;
 
-	/* (AUTO: the map's Skirmish layout's, its table's, else 3) */
+	/* (AUTO: the map's Skirmish layout's, else 3) */
 	if (forge_skirmish.setup.points == FORGE_SKIRMISH_POINTS_AUTO)
 	{
 		wanted = forge_skirmish_auto_points(forge_map_of_level(forge_globals.game_map));
@@ -1976,7 +2164,6 @@ static void forge_skirmish_points_place(
 	forge_skirmish.point_count = 0;
 	if (!wanted || !forge_skirmish_grid.built || !forge_skirmish.squad_count)
 		return;
-	leaf = leaf ? leaf + 1 : forge_globals.game_map;
 	/* (the homes: each side's first squad's, out on the open ground) */
 	for (index = 0; index < NUMBER_OF_SKIRMISH_SIDES; index++)
 	{
@@ -1988,8 +2175,6 @@ static void forge_skirmish_points_place(
 		forge_skirmish_grid_flood(squad_index < forge_skirmish.squad_count ?
 			forge_skirmish_grid_cell(&forge_skirmish.squads[squad_index].home) : NONE, skirmish_grid_reach[index]);
 	}
-	for (entry = 0; entry < (short)NUMBEROF(skirmish_map_points) && _stricmp(skirmish_map_points[entry].map, leaf); entry++)
-		;
 	if (forge_skirmish_layout_count(_forge_spawn_skirmish_point) > 0)
 	{
 		/* (the map's Skirmish layout's, as they were placed - by letter -,
@@ -2018,32 +2203,6 @@ static void forge_skirmish_points_place(
 					cell != NONE ? skirmish_grid_reach[1][cell] : -1.f, !misfit ? "" : (misfit & _skirmish_misfit_ground) ?
 					" (doesn't fit, its ground not open and flat all round: kept where it was placed)" : (misfit & _skirmish_misfit_base) ?
 					" (doesn't fit, near a base: kept where it was placed)" : " (doesn't fit, not walked to: kept where it was placed)");
-			}
-		}
-	}
-	else if (entry < (short)NUMBEROF(skirmish_map_points))
-	{
-		/* (the table's; one that doesn't fit moved to the nearest that does) */
-		for (index = 0; index < skirmish_map_points[entry].count && forge_skirmish.point_count < wanted; index++)
-		{
-			real_point3d const *at = &skirmish_map_points[entry].points[index];
-			long cell = forge_skirmish_grid_cell(at);
-
-			if (cell != NONE && forge_skirmish_point_cell_fits(cell))
-			{
-				forge_skirmish_point_add(cell, "the map's");
-				continue;
-			}
-			cell = forge_skirmish_point_nearest_fit(at, 40.f);
-			if (cell != NONE)
-			{
-				platform_log("skirmish: the map's point at %.1f %.1f %.1f doesn't fit (not reached, or not open and flat): moved",
-					at->x, at->y, at->z);
-				forge_skirmish_point_add(cell, "the map's, moved");
-			}
-			else
-			{
-				platform_log("skirmish: the map's point at %.1f %.1f %.1f doesn't fit, nor anywhere near it", at->x, at->y, at->z);
 			}
 		}
 	}
@@ -2173,34 +2332,38 @@ static void forge_skirmish_points_update(
 	}
 }
 
-/* (the tests' "reach") a squad put back at its home, holding there (one
-riding is left where it is): TRUE when it rides */
+/* (the tests' "reach <seconds> player|enemy") one side's squad tried alone:
+everything else of both armies taken away, so no fight is in its way, and
+the game not ended for it */
+static boolean skirmish_reach_alone;
+
+/* (the tests' "reach") a squad put back at its home, holding there; its
+vehicle put back where it was placed, those in it with it (the others
+board it again from their home). TRUE when it rides */
 static boolean forge_skirmish_reach_home(
 	struct skirmish_squad *squad)
 {
+	long vehicle_index = squad->vehicle_id != NONE ? forge_skirmish_member_unit(squad->vehicle_id) : NONE;
 	boolean riding = FALSE;
 	short member;
 
-	for (member = 0; member < squad->member_count; member++)
+	if (vehicle_index != NONE)
 	{
-		long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
-
-		if (unit_index != NONE && object_get(unit_index)->object.parent_object_index != NONE)
-			riding = TRUE;
+		object_set_position(vehicle_index, &squad->vehicle_home, &squad->vehicle_forward, global_up3d);
+		riding = TRUE;
 	}
-	for (member = 0; member < squad->member_count && !riding; member++)
+	for (member = 0; member < squad->member_count; member++)
 	{
 		long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
 		real_point3d at;
 
-		if (unit_index == NONE)
+		if (unit_index == NONE || object_get(unit_index)->object.parent_object_index != NONE)
 			continue;
 		forge_skirmish_formation_point(squad, member, &squad->home, &at);
 		at.z += 0.5f;
 		object_set_position(unit_index, &at, NULL, NULL);
 	}
-	if (!riding)
-		forge_skirmish_order((short)(squad - forge_skirmish.squads), _skirmish_order_hold, &squad->home);
+	forge_skirmish_order((short)(squad - forge_skirmish.squads), _skirmish_order_hold, &squad->home);
 	return riding;
 }
 
@@ -2901,9 +3064,9 @@ static void forge_skirmish_camera_move(
 			long y = (long)((forge_skirmish.focus.y - forge_skirmish_grid.y0) / forge_skirmish_grid.cell);
 
 			if (x >= 0 && y >= 0 && x < forge_skirmish_grid.width && y < forge_skirmish_grid.height &&
-				forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x] != SKIRMISH_GRID_NONE)
+				skirmish_grid_tops[y * SKIRMISH_GRID_SIDE + x] != SKIRMISH_GRID_NONE)
 			{
-				above = MAX(above, (real)forge_skirmish_grid.heights[y * SKIRMISH_GRID_SIDE + x] + 1.f);
+				above = MAX(above, (real)skirmish_grid_tops[y * SKIRMISH_GRID_SIDE + x] + 1.f);
 			}
 		}
 		if (forge_skirmish_ground(forge_skirmish.focus.x, forge_skirmish.focus.y, above, &ground))
@@ -3356,7 +3519,8 @@ static void forge_skirmish_update(
 			forge_skirmish_wave();
 		}
 		forge_skirmish_points_update();
-		forge_skirmish_result_update();
+		if (!skirmish_reach_alone)
+			forge_skirmish_result_update();
 	}
 	/* (the tests' commands, each in its time) */
 	while (forge_skirmish.after_next < forge_skirmish.after_count &&
@@ -3619,11 +3783,17 @@ The file, <save root>/forge/<map>/skirmish.txt, text, a marker a line
 	base player|enemy <x> <y> <z> <yaw>
 	rally player|enemy <x> <y> <z> <yaw>
 	blocker <x> <y> <z> <yaw> <half width> <half length> <height>
+	bounds <x0> <y0> <x1> <y1> [<floor> [<step> [<under>]]]
+(bounds: the part of the level the squads' map covers, the ground under
+floor not walked, the step up or down a cell's side walked, and - under 1 -
+the ground under what stands over it walked too: forge_skirmish_bounds;
+hand-edited, kept by a save.)
 A Skirmish game of the map takes its points (by letter, with their radii),
 its bases (else the map's CTF flags, then its team spawns), its rally points
 (reinforcements come there, else at their squads' homes) and its blockers
 (closed on the squads' map; units put back out of them) first; a map without
-points in it has the built-in table's, else the search's.
+points in it has the search's. A map with no file saved has its built-in
+layout (skirmish_builtin_layouts), read the same way.
 
 While the monitor holds (or aims at) a control point, the readout says how
 far each army walks to it from its home (the squads' map, blockers and
@@ -3799,8 +3969,8 @@ static short forge_skirmish_layout_load(
 			continue;
 		if (!strcmp(word, "bounds"))
 		{
-			float floor = -(float)FORGE_FILE_MAXIMUM_COORDINATE, step = 0.f;
-			int words = sscanf(line, "%*s %f %f %f %f %f %f", &x, &y, &z, &a, &floor, &step);
+			float floor = -(float)FORGE_FILE_MAXIMUM_COORDINATE, step = 0.f, under = 0.f;
+			int words = sscanf(line, "%*s %f %f %f %f %f %f %f", &x, &y, &z, &a, &floor, &step, &under);
 
 			if (words >= 4 && forge_skirmish_layout_number_ok(x) && forge_skirmish_layout_number_ok(y) &&
 				forge_skirmish_layout_number_ok(z) && forge_skirmish_layout_number_ok(a) && z > x && a > y)
@@ -3812,6 +3982,7 @@ static short forge_skirmish_layout_load(
 				forge_skirmish_bounds.y1 = a;
 				forge_skirmish_bounds.floor = words >= 5 ? floor : -(real)FORGE_FILE_MAXIMUM_COORDINATE;
 				forge_skirmish_bounds.step = words >= 6 ? PIN(step, 0.3f, 1.4f) : 0.f;
+				forge_skirmish_bounds.under = words >= 7 && under >= 0.5f;
 				read++;
 			}
 			else
@@ -3914,8 +4085,9 @@ static boolean forge_skirmish_layout_save(
 	SKIRMISH_TEXT("skirmish_layout %d\nmap %s\n", SKIRMISH_LAYOUT_VERSION, map);
 	if (forge_skirmish_bounds.set)
 	{
-		SKIRMISH_TEXT("bounds %.1f %.1f %.1f %.1f %.1f %.2f\n", forge_skirmish_bounds.x0, forge_skirmish_bounds.y0, forge_skirmish_bounds.x1,
-			forge_skirmish_bounds.y1, forge_skirmish_bounds.floor, forge_skirmish_grid_step());
+		SKIRMISH_TEXT("bounds %.1f %.1f %.1f %.1f %.1f %.2f %d\n", forge_skirmish_bounds.x0, forge_skirmish_bounds.y0,
+			forge_skirmish_bounds.x1, forge_skirmish_bounds.y1, forge_skirmish_bounds.floor, forge_skirmish_grid_step(),
+			forge_skirmish_bounds.under ? 1 : 0);
 	}
 	/* (points by letter, then the bases, rally points and blockers) */
 	for (letter = 0; letter < FORGE_SKIRMISH_MAXIMUM_POINTS; letter++)
@@ -4393,7 +4565,8 @@ static boolean forge_skirmish_layout_command(
 		return FALSE;
 	while (*text == ' ')
 		text++;
-	if (!forge_globals.game_active || forge_globals.playing)
+	/* (the tests' "grid" in a Skirmish game too: the navigation is made there) */
+	if (!forge_globals.game_active || (forge_globals.playing && strcmp(word, "grid") && strcmp(word, "probe")))
 	{
 		console_warning("forge skirmish layout: a Forge game of the map (forge start <map>)");
 		return FALSE;
@@ -4541,6 +4714,35 @@ static boolean forge_skirmish_layout_command(
 			(int)squad.route_count, (int)crossings);
 		return TRUE;
 	}
+	if (!strcmp(word, "probe"))
+	{
+		/* (the level's surfaces down a column, from its top: each one's
+		height and how it faces, for a cell the squads' map has wrong) */
+		struct structure_bsp *bsp = global_structure_bsp_get();
+		struct collision_result collision;
+		real_point3d from;
+		real_vector3d down;
+		float px, py;
+		short hits = 0;
+
+		if (!bsp || sscanf(text, "%f %f", &px, &py) != 2)
+			return FALSE;
+		from.x = px;
+		from.y = py;
+		from.z = bsp->world_bounds.z1 - 0.1f;
+		down.i = down.j = 0.f;
+		down.k = bsp->world_bounds.z0 - from.z;
+		while (hits++ < 12 && down.k < -0.1f && collision_test_vector(FLAG(_collision_test_structure_bit), &from, &down, NONE,
+			&collision))
+		{
+			platform_log("skirmish probe: %.1f %.1f: surface at z %.2f, normal %.2f %.2f %.2f", px, py, collision.point.z,
+				collision.plane.n.i, collision.plane.n.j, collision.plane.n.k);
+			from.z = collision.point.z - 0.05f;
+			down.k = bsp->world_bounds.z0 - from.z;
+		}
+		platform_log("skirmish probe: %.1f %.1f: %d surfaces", px, py, (int)hits - 1);
+		return TRUE;
+	}
 	if (!strcmp(word, "grid"))
 	{
 		/* (the squads' map into the log, a line a row, a letter a cell, for
@@ -4590,6 +4792,48 @@ static boolean forge_skirmish_layout_command(
 				row[x] = 0;
 				platform_log("skirmish grid %c %03d %s", "hpe"[layer], (int)y, row);
 			}
+		}
+		/* (the cells grown under what stands over them, and every cell's first
+		floor under its top) */
+		for (layer = 0; layer < 2; layer++)
+		{
+			for (y = 0; y < forge_skirmish_grid.height; y++)
+			{
+				for (x = 0; x < forge_skirmish_grid.width; x++)
+				{
+					float under = skirmish_grid_under[0][(long)y * SKIRMISH_GRID_SIDE + x];
+
+					cell = (long)y * SKIRMISH_GRID_SIDE + x;
+					row[x] = !layer ? (skirmish_grid_grown[cell] ? '#' : '.') : under == SKIRMISH_GRID_NONE ? '.' :
+						digits[PIN((long)((under - low) / MAX(high - low, 0.01f) * 61.f), 0, 61)];
+				}
+				row[x] = 0;
+				platform_log("skirmish grid %c %03d %s", "gv"[layer], (int)y, row);
+			}
+		}
+		/* (the navigation's region under each cell: what the engine's walkable
+		surfaces join, '.' none or not known yet) */
+		platform_log("skirmish nav: %s for the grid (phase %d, %ld hops)", ai_nav_map_ready() ? "ready" : "not ready", (int)ai_nav_phase(), ai_nav_hop_count());
+		for (y = 0; y < forge_skirmish_grid.height; y++)
+		{
+			for (x = 0; x < forge_skirmish_grid.width; x++)
+			{
+				real_point3d point, ground;
+				long surface_index, region = NONE;
+
+				cell = (long)y * SKIRMISH_GRID_SIDE + x;
+				row[x] = '.';
+				if (forge_skirmish_grid.heights[cell] == SKIRMISH_GRID_NONE)
+					continue;
+				forge_skirmish_grid_point(cell, &point);
+				surface_index = forge_ai_ground(&point, &ground);
+				if (surface_index != NONE && (real)fabs(ground.z - point.z) < 1.f)
+					region = ai_nav_region(surface_index);
+				if (region != NONE)
+					row[x] = digits[region % 62];
+			}
+			row[x] = 0;
+			platform_log("skirmish grid r %03d %s", (int)y, row);
 		}
 		/* (then the floors under a roof - a building's, a cave's -, which the
 		squads' map doesn't see: where blockers may be wanted; '.' none) */
@@ -4654,6 +4898,7 @@ static void forge_skirmish_map_loaded(
 	forge_skirmish.placed = FALSE;
 	forge_skirmish.squad_count = 0;
 	forge_skirmish.point_count = 0;
+	skirmish_reach_alone = FALSE;
 	forge_skirmish.reach_active = FALSE;
 	forge_skirmish.commander = FALSE;
 	forge_skirmish.map_overlay = FALSE;
@@ -4874,6 +5119,35 @@ static boolean forge_skirmish_command(
 				forge_skirmish.yaw += 1.5707963f;
 		}
 		forge_skirmish.distance = SKIRMISH_CAMERA_FAR;
+		/* (from the side the level leaves the camera its distance: Sidewinder's
+		ridge stands between its points' middle and a camera south of it; the
+		look turned half round first, then a quarter either way) */
+		{
+			static real const turns[4] = { 0.f, 3.14159265f, 1.5707963f, -1.5707963f };
+			real down = SKIRMISH_CAMERA_PITCH_FAR, best = -1.f, best_yaw = forge_skirmish.yaw;
+			short turn;
+
+			for (turn = 0; turn < 4 && best < 0.9f; turn++)
+			{
+				real yaw = forge_skirmish.yaw + turns[turn], clear = 1.f;
+				struct collision_result collision;
+				real_point3d from = forge_skirmish.focus;
+				real_vector3d reach;
+
+				from.z += 0.5f;
+				reach.i = -cosine(yaw) * cosine(down) * SKIRMISH_CAMERA_FAR;
+				reach.j = -sine(yaw) * cosine(down) * SKIRMISH_CAMERA_FAR;
+				reach.k = sine(down) * SKIRMISH_CAMERA_FAR;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit), &from, &reach, NONE, &collision))
+					clear = collision.t;
+				if (clear > best)
+				{
+					best = clear;
+					best_yaw = yaw;
+				}
+			}
+			forge_skirmish.yaw = best_yaw;
+		}
 		return TRUE;
 	}
 	if (!strcmp(word, "view"))
@@ -4974,11 +5248,15 @@ static boolean forge_skirmish_command(
 	{
 		short side, point_index;
 
+		short only = strstr(rest, "player") ? _skirmish_side_player : strstr(rest, "enemy") ? _skirmish_side_enemy : NONE;
+
 		forge_skirmish.reach_job_count = 0;
 		for (side = 0; side < NUMBER_OF_SKIRMISH_SIDES; side++)
 		{
 			short squad_index;
 
+			if (only != NONE && side != only)
+				continue;
 			for (squad_index = 0; squad_index < forge_skirmish.squad_count &&
 				(forge_skirmish.squads[squad_index].side != side || !forge_skirmish_squad_alive(&forge_skirmish.squads[squad_index]));
 				squad_index++)
@@ -4994,6 +5272,30 @@ static boolean forge_skirmish_command(
 		}
 		if (!forge_skirmish.reach_job_count)
 			return FALSE;
+		/* (a side alone: every other squad, and its vehicle, taken away) */
+		if (only != NONE)
+		{
+			short squad_index;
+
+			skirmish_reach_alone = TRUE;
+			for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+			{
+				struct skirmish_squad *squad = &forge_skirmish.squads[squad_index];
+				short member;
+
+				if (squad_index == forge_skirmish.reach_jobs[0].squad_index)
+					continue;
+				for (member = 0; member <= squad->member_count; member++)
+				{
+					long id = member < squad->member_count ? squad->member_ids[member] : squad->vehicle_id;
+					long unit_index = id != NONE ? forge_skirmish_member_unit(id) : NONE;
+
+					if (unit_index != NONE)
+						object_delete(unit_index);
+				}
+			}
+			platform_log("skirmish: reach: the %s's first squad alone, the others taken away", skirmish_side_names[only]);
+		}
 		forge_skirmish.reach_limit = (long)((atof(rest) > 0.0 ? atof(rest) : 90.0) * TICKS_PER_SECOND);
 		forge_skirmish.reach_job = 0;
 		forge_skirmish.reach_arrived = 0;

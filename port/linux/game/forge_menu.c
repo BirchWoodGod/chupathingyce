@@ -2480,9 +2480,14 @@ static void render_command(void)
 		ui_style_color(UI_COLOR_TITLE), "SKIRMISH");
 	if (view.point_count)
 	{
-		ui_overlay_text(UI_FONT_MENU, 9.0f, 186, 19, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "POINTS");
+		/* (four or five: nearer each other and further left, clear of the
+		armies' words) */
+		float step = view.point_count > 3 ? 17.0f : 20.0f;
+		float left = 192.0f - (view.point_count > 3 ? 9.0f * (float)(view.point_count - 3) : 0.0f);
+
+		ui_overlay_text(UI_FONT_MENU, 9.0f, left - 6.0f, 19, UI_ALIGN_RIGHT, ui_style_color(UI_COLOR_STATUS), "POINTS");
 		for (index = 0; index < view.point_count; index++)
-			skirmish_point_badge(&view.points[index], index, 192 + 20.0f * (float)index, 15, 15);
+			skirmish_point_badge(&view.points[index], index, left + step * (float)index, 15, 15);
 	}
 	snprintf(line, sizeof(line), "YOUR ARMY %d", (int)view.alive[0]);
 	ui_overlay_text(UI_FONT_MENU, 11.0f, 330, 18, UI_ALIGN_RIGHT, 0x6FB8FFFF, line);
