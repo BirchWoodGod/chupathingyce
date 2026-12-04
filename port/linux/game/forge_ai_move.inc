@@ -90,6 +90,8 @@ at when no way to it is found; standing this long it backs out, this long */
 /* a free vehicle looked for this near, this often (ticks) */
 #define FORGE_AI_BOARD_DISTANCE 30.f
 #define FORGE_AI_BOARD_TICKS 30
+/* (a boarding given up: the vehicle gone) before it looks again */
+#define FORGE_AI_BOARD_AGAIN_TICKS 300
 /* a route's flight: its height over a point, how near a point counts, how
 near the ground a landing is done, how long the riders get out */
 #define FORGE_AI_FLY_HEIGHT 7.f
@@ -863,6 +865,25 @@ static void forge_ai_board_update(
 	long best_vehicle = NONE;
 	real best = FORGE_AI_BOARD_DISTANCE;
 
+	/* (on its way to a vehicle that has gone - its driver left without it,
+	or it was wrecked -: the boarding given up, on foot with its goal again;
+	left to it, the character stood where the vehicle had been) */
+	if (actor->input.vehicle_index == NONE && actor->state.action == _actor_action_vehicle && mover->vehicle_index != NONE &&
+		!actor->meta.swarm)
+	{
+		struct object_datum *vehicle = object_try_and_get(mover->vehicle_index);
+
+		if (!vehicle || TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) ||
+			distance3d(&vehicle->object.position, &actor->input.position.body_position) > FORGE_AI_BOARD_DISTANCE)
+		{
+			actor_action_change(mover->actor_index, _actor_action_none, NULL);
+			mover->vehicle_index = NONE;
+			mover->board_tick = now + FORGE_AI_BOARD_AGAIN_TICKS;
+			mover->goal_kind = _forge_ai_goal_none;
+			platform_log("forge: ai move: #%ld gives up boarding (the vehicle has gone)", mover->placed_id);
+		}
+		return;
+	}
 	if (!(mover->settings.options & FORGE_FILE_AI_OPTION_VEHICLES) || actor->input.vehicle_index != NONE ||
 		actor->state.action == _actor_action_vehicle || actor->meta.swarm || now < mover->board_tick)
 	{
@@ -878,6 +899,9 @@ static void forge_ai_board_update(
 		boolean taken = FALSE;
 
 		if (TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) || forge_ai_vehicle_flyable(iterator.index, NULL))
+			continue;
+		/* (a Skirmish squad's: its own vehicle alone, forge_skirmish.inc) */
+		if (!forge_skirmish_boards(mover, iterator.index))
 			continue;
 		distance = distance3d(&vehicle->object.position, &actor->input.position.body_position);
 		if (distance >= best)

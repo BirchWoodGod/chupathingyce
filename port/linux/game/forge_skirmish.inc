@@ -1454,6 +1454,24 @@ static boolean forge_skirmish_member(
 	return forge_skirmish.active && forge_skirmish_squad_of_id(mover->placed_id, NULL) != NONE;
 }
 
+/* (forge_ai_board_update) whether a character may board a vehicle: a
+Skirmish squad's, its squad's own alone. Left to the nearest free seat, a
+Marine of a riding squad sat down in the map's own Warthog beside its base
+(Sidewinder, Blood Gulch) and stayed there, its squad gone without it */
+static boolean forge_skirmish_boards(
+	struct forge_ai_mover const *mover,
+	long vehicle_index)
+{
+	short squad_index;
+	struct forge_placed const *placed;
+
+	if (!forge_skirmish.active || (squad_index = forge_skirmish_squad_of_id(mover->placed_id, NULL)) == NONE)
+		return TRUE;
+	placed = forge_skirmish.squads[squad_index].vehicle_id != NONE ?
+		forge_skirmish_placed_of_id(forge_skirmish.squads[squad_index].vehicle_id) : NULL;
+	return placed && placed->object_index == vehicle_index;
+}
+
 /* a squad's members' goals chosen again at their next tick (an order given) */
 static void forge_skirmish_squad_replan(
 	struct skirmish_squad const *squad)
@@ -1762,7 +1780,15 @@ static boolean forge_skirmish_place_armies(
 		short roster_count = SKIRMISH_ROSTER_SIZE;
 		short spot_count = forge_skirmish_team_spots(base, other, spots, forge_skirmish.setup.squads);
 		real facing = arctangent(other->y - base->y, other->x - base->x);
+		struct forge_spawn const *rally = forge_skirmish_layout_side(_forge_spawn_skirmish_rally, side);
 		short squad_number;
+
+		/* (the layout's rally point, in front of the base toward the fight:
+		the army and its vehicles face that way, not the other base through a
+		wall - Sidewinder's arms, whose bases face each other across the ridge:
+		a Warthog put nose to the wall there never left) */
+		if (rally && forge_ai_distance2d(&rally->home.position, base) > 3.f)
+			facing = arctangent(rally->home.position.y - base->y, rally->home.position.x - base->x);
 
 		if (!spot_count)
 		{
@@ -2407,6 +2433,26 @@ static void forge_skirmish_reach_update(
 	}
 	else
 	{
+		/* (a squad riding is there when its vehicle is, driven: the way is
+		the vehicle's; one of its crew left behind on foot - the driver doesn't
+		wait - would keep the squad's middle out of the point) */
+		long vehicle_index = squad->vehicle_id != NONE ? forge_skirmish_member_unit(squad->vehicle_id) : NONE;
+
+		if (vehicle_index != NONE)
+		{
+			short member;
+
+			for (member = 0; member < squad->member_count; member++)
+			{
+				long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+
+				if (unit_index != NONE && object_get(unit_index)->object.parent_object_index == vehicle_index)
+				{
+					object_get_origin(vehicle_index, &center);
+					break;
+				}
+			}
+		}
 		there = forge_ai_distance2d(&center, &point->position) <= point->radius &&
 			(real)fabs(center.z - point->position.z) <= SKIRMISH_POINT_REACH;
 		if (!there && game_time_get() - forge_skirmish.reach_tick < forge_skirmish.reach_limit)
@@ -5353,6 +5399,27 @@ static boolean forge_skirmish_command(
 							mover->goal_surface_index, mover->moves, mover->moves_failed, mover->wait_until, mover->blocked_until,
 							game_time_get());
 					}
+				}
+			}
+			/* (each of its members: where, riding or not, what its AI does) */
+			{
+				short member;
+
+				for (member = 0; member < squad->member_count; member++)
+				{
+					long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+					long actor_index = unit_index != NONE ? forge_ai_actor(unit_index) : NONE;
+					struct forge_ai_mover const *mover = actor_index != NONE ? forge_ai_mover_of_actor(actor_index) : NULL;
+					real_point3d at;
+
+					if (unit_index == NONE)
+						continue;
+					object_get_origin(unit_index, &at);
+					platform_log("skirmish: %d's #%ld: at %.1f %.1f %.1f%s, action %d, destination %d, goal %s, sent to a vehicle %d", (int)index + 1,
+						squad->member_ids[member], at.x, at.y, at.z, object_get(unit_index)->object.parent_object_index != NONE ? " (riding)" : "",
+						actor_index != NONE ? (int)actor_get(actor_index)->state.action : -1,
+						actor_index != NONE ? (int)actor_get(actor_index)->orders.move.destination.destination_type : -1,
+						mover ? forge_ai_goal_log_names[mover->goal_kind] : "none", mover ? (int)(mover->vehicle_index != NONE) : 0);
 				}
 			}
 			platform_log("skirmish: %d %s %s%s: %d/%d alive at %.1f %.1f %.1f, %s at %.1f %.1f %.1f", (int)index + 1,
