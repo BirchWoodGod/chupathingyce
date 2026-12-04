@@ -6232,7 +6232,41 @@ static boolean forge_skirmish_command(
 		}
 		return TRUE;
 	}
-	/* "voices on|off": the squads' answers to a selection or an order */
+	/* "voices on|off": the squads' answers to a selection or an order;
+	"voices list": the lines each squad's characters' dialogues have (the
+	tests': what there is to answer with) */
+	if (!strcmp(word, "voices") && !_stricmp(rest, "list"))
+	{
+		short squad_index, member, type;
+
+		for (squad_index = 0; squad_index < forge_skirmish.squad_count; squad_index++)
+		{
+			struct skirmish_squad const *squad = &forge_skirmish.squads[squad_index];
+
+			for (member = 0; member < squad->member_count; member++)
+			{
+				long unit_index = forge_skirmish_member_unit(squad->member_ids[member]);
+				char lines[1024];
+				int used = 0;
+
+				if (unit_index == NONE || unit_get(unit_index)->unit.dialogue_index == NONE)
+					continue;
+				lines[0] = 0;
+				for (type = 0; type < NUMBER_OF_DIALOGUE_VOCALIZATION_TYPES && used < (int)sizeof(lines) - 40; type++)
+				{
+					short asked = type;
+					long sound_definition_index = NONE;
+
+					unit_test_speech(unit_index, _unit_speech_communicate, FALSE, FALSE, NULL, &asked, &sound_definition_index);
+					if (sound_definition_index != NONE)
+						used += snprintf(lines + used, sizeof(lines) - (size_t)used, "%s%s", used ? ", " : "", dialogue_get_vocalization_name(type, FALSE));
+				}
+				platform_log("skirmish: voice: %s %s #%ld (%s) has: %s", skirmish_side_names[squad->side], squad->name,
+					squad->member_ids[member], tag_get_name(unit_get(unit_index)->unit.dialogue_index), lines[0] ? lines : "nothing");
+			}
+		}
+		return TRUE;
+	}
 	if (!strcmp(word, "voices"))
 	{
 		forge_skirmish.setup.voices_off = !_stricmp(rest, "off") ? 1 : !_stricmp(rest, "on") ? 0 : !forge_skirmish.setup.voices_off;
