@@ -835,6 +835,11 @@ struct mpbots_bot
 	/* the goal must be stood on (a flag stand, a flag to return): the last
 	bit walked straight */
 	boolean goal_exact;
+	/* port (Halo 3 mode): the objective's own marker - a flag stand, a goal, a hill - when the goal is a
+	reachable spot beside it (mpbots_h3_marker_approach): the last bit walked straight onto the marker,
+	climbing onto the instanced stand it sits on */
+	boolean goal_marker_on;
+	real_point3d goal_marker;
 	short roam_index;
 	/* the roaming place is towards an enemy (looked at again sooner) */
 	boolean hunting;
@@ -1771,6 +1776,97 @@ static long mpbots_surface_below(real_point3d const *point, real_point3d *ground
 	return NONE;
 }
 
+#ifdef HALO_HALO2
+/* port (Halo 3 mode): whether a surface of the structure is on the map's walked floor: one from which the
+roaming place nearest it is reached. Halo 3's stands, hills and many floors are instanced geometry over
+holes of the structure, whose floors are regions of their own that lead nowhere (Construct's stands' 0.9
+below them): a bot found on one by the ray under it had no path anywhere */
+static boolean mpbots_h3_surface_main(long surface_index, real_point3d const *ground)
+{
+	long index, nearest = NONE;
+	real nearest_distance = REAL_MAX;
+
+	if (surface_index == NONE)
+		return FALSE;
+	for (index = 0; index < mpbots_globals.roam_point_count; index++)
+	{
+		real distance = mpbots_distance3d(&mpbots_globals.roam_points[index], ground);
+
+		if (distance < nearest_distance)
+		{
+			nearest_distance = distance;
+			nearest = index;
+		}
+	}
+	return nearest == NONE || ai_nav_reachable(surface_index, mpbots_globals.roam_surfaces[nearest], game_time_get());
+}
+#endif
+
+#ifdef HALO_HALO2
+/* port (Halo 3 mode): the surface of the level's structure a unit stands on. A biped's support surface is
+the structure's only when it stands on the structure: on a Halo 3 level much of the floor is instanced
+geometry (objects: h3_level.c), and there its support surface is the object's own index - read as a
+structure surface, a path started from somewhere else. And the structure under an instance may lie far
+below it: Construct's ledge above the middle at (0, -2.1, 10.6) is an instance over a strip of the lower
+floor at 6.4, where every path from the ledge started - the bots walked against the ledge's rail towards
+the lower floor's way all game (multiplayer playability pass: 41% of a game). The structure's ground under
+the unit when it is at the unit's feet (within a unit); else the nearest structure ground about it (rings
+out to 8 units) at about its height, which its path then starts from and it walks to; else as before. Kept a
+third of a second for a unit that has not moved half a unit */
+static long mpbots_h3_unit_surface(long unit_index, real_point3d const *position, real_point3d *point)
+{
+	static struct { long unit_index; long tick; real_point3d position, point; long surface_index; } memo[MPBOTS_MAXIMUM * 2];
+	static real const radii[] = { 0.6f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
+	long slot = (unit_index & 0xFFFF) % (long)NUMBEROF(memo), now = game_time_get(), ring, angle, surface;
+	real_point3d ground;
+
+	if (memo[slot].unit_index == unit_index && now >= memo[slot].tick && now - memo[slot].tick < TICKS_PER_SECOND / 3 &&
+		mpbots_distance3d(&memo[slot].position, position) < 0.5f)
+	{
+		*point = memo[slot].point;
+		return memo[slot].surface_index;
+	}
+	memo[slot].unit_index = unit_index;
+	memo[slot].tick = now;
+	memo[slot].position = *position;
+	surface = mpbots_surface_below(position, &ground);
+	if (surface != NONE && position->z - ground.z <= 1.0f && mpbots_h3_surface_main(surface, &ground))
+		ground = *position;
+	else
+	{
+		long found_surface = NONE;
+
+		for (ring = 0; ring < (long)NUMBEROF(radii) && found_surface == NONE; ring++)
+		{
+			for (angle = 0; angle < 12 && found_surface == NONE; angle++)
+			{
+				real_point3d probe = *position, found;
+				long probe_surface;
+
+				probe.x += radii[ring] * (real)cos(angle * (2.0 * 3.14159265358979 / 12.0));
+				probe.y += radii[ring] * (real)sin(angle * (2.0 * 3.14159265358979 / 12.0));
+				probe.z += 0.6f;
+				probe_surface = mpbots_surface_below(&probe, &found);
+				if (probe_surface != NONE && found.z >= position->z - 1.6f && found.z <= position->z + 1.2f &&
+					mpbots_h3_surface_main(probe_surface, &found))
+				{
+					found_surface = probe_surface;
+					ground = found;
+				}
+			}
+		}
+		if (found_surface != NONE)
+			surface = found_surface;
+		else if (surface == NONE)
+			ground = *position;
+	}
+	memo[slot].surface_index = surface;
+	memo[slot].point = surface != NONE ? ground : *position;
+	*point = memo[slot].point;
+	return surface;
+}
+#endif
+
 /* the surface a unit stands on (a biped's support surface), and its point */
 static long mpbots_unit_surface(long unit_index, real_point3d *point)
 {
@@ -1780,6 +1876,10 @@ static long mpbots_unit_surface(long unit_index, real_point3d *point)
 	*point = object->object.position;
 	if (object->object.parent_object_index != NONE)
 		return NONE;
+#ifdef HALO_HALO2
+	if (halo3_mode_active() && !(getenv("HALO_H3_BOT_MARKERS") && !atoi(getenv("HALO_H3_BOT_MARKERS"))))
+		return mpbots_h3_unit_surface(unit_index, &object->object.position, point);
+#endif
 	if (biped && biped->biped.support_surface_index != NONE)
 		return biped->biped.support_surface_index;
 	return mpbots_surface_below(&object->object.position, point);
@@ -4843,6 +4943,131 @@ static void mpbots_set_goal(struct mpbots_bot *bot, short kind, real_point3d con
 	bot->climb_until_tick = 0;
 }
 
+#ifdef HALO_HALO2
+/* port (Halo 3 mode): the objective goal at a game marker - a CTF stand, an Assault goal, a hill. Halo 3's
+stands and hills sit on instanced geometry (h3_level.c: objects, not the level's structure), in holes of
+the structure: the structure's floor under the marker is that hole's, a unit or more below it and walled
+in by the instance (Construct's stands 0.9, Isolation's hill 0 1.6 below), which the bots' paths reached
+by no way - they stood under or beside the stand, never on it, and never captured, planted or held the
+hill. The goal is then a spot of structure beside the marker, at about its height and reachable from the
+bot's surface (searched on rings out to 5 units), and the marker is kept: the bot's last bit is walked
+straight onto it (mpbots_bot_walk). FALSE: the marker's own ground is the goal (as before, and off Halo 3
+mode); HALO_H3_BOT_MARKERS=0: always */
+static boolean mpbots_h3_marker_approach(struct mpbots_bot *bot, long start_surface_index, real_point3d const *marker,
+	real_point3d *ground, long *surface_index)
+{
+	static real const radii[] = { 0.8f, 1.2f, 1.6f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 5.0f };
+	real_point3d direct_ground, best_ground = { 0 };
+	long direct, best = NONE, ring, angle;
+	real best_off = REAL_MAX;
+	char const *setting = getenv("HALO_H3_BOT_MARKERS");
+
+	if (!halo3_mode_active() || (setting && !atoi(setting)))
+		return FALSE;
+	direct = mpbots_surface_below(marker, &direct_ground);
+	if (direct != NONE && marker->z - direct_ground.z <= 0.6f &&
+		(start_surface_index == NONE || ai_nav_reachable(start_surface_index, direct, game_time_get())))
+	{
+		return FALSE;
+	}
+	for (ring = 0; ring < (long)NUMBEROF(radii) && best == NONE; ring++)
+	{
+		for (angle = 0; angle < 16; angle++)
+		{
+			real_point3d point = *marker, found;
+			real off;
+			long surface;
+
+			point.x += radii[ring] * (real)cos(angle * (2.0 * 3.14159265358979 / 16.0));
+			point.y += radii[ring] * (real)sin(angle * (2.0 * 3.14159265358979 / 16.0));
+			point.z += 0.3f;
+			surface = mpbots_surface_below(&point, &found);
+			if (surface == NONE || found.z < marker->z - 1.0f || found.z > marker->z + 0.6f)
+				continue;
+			if (start_surface_index != NONE && !ai_nav_reachable(start_surface_index, surface, game_time_get()))
+				continue;
+			off = (real)fabs(found.z - (marker->z - 0.1f));
+			if (off < best_off)
+			{
+				best_off = off;
+				best = surface;
+				best_ground = found;
+			}
+		}
+	}
+	/* (none: the roaming place nearest the marker that the bot reaches - nearer, by the walked floor) */
+	if (best == NONE && start_surface_index != NONE &&
+		(direct == NONE || !ai_nav_reachable(start_surface_index, direct, game_time_get())))
+	{
+		long index;
+		real nearest = REAL_MAX;
+
+		for (index = 0; index < mpbots_globals.roam_point_count; index++)
+		{
+			real distance = mpbots_distance3d(&mpbots_globals.roam_points[index], marker);
+
+			if (distance < nearest && ai_nav_reachable(start_surface_index, mpbots_globals.roam_surfaces[index], game_time_get()))
+			{
+				nearest = distance;
+				best = mpbots_globals.roam_surfaces[index];
+				best_ground = mpbots_globals.roam_points[index];
+			}
+		}
+	}
+	if (best == NONE)
+		return FALSE;
+	*ground = best_ground;
+	*surface_index = best;
+	(void)bot;
+	return TRUE;
+}
+
+/* (port, Halo 3 mode) the nearest spot of the level's walkable structure about a bot that has no path,
+from which its goal's surface is reached (rings of 1 to 6 units, at about its height): FALSE if none */
+static boolean mpbots_h3_escape_point(real_point3d const *position, long goal_surface_index, real_point3d *out)
+{
+	static real const radii[] = { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f };
+	long ring, angle;
+
+	for (ring = 0; ring < (long)NUMBEROF(radii); ring++)
+	{
+		for (angle = 0; angle < 16; angle++)
+		{
+			real_point3d point = *position, found;
+			long surface;
+
+			point.x += radii[ring] * (real)cos(angle * (2.0 * 3.14159265358979 / 16.0));
+			point.y += radii[ring] * (real)sin(angle * (2.0 * 3.14159265358979 / 16.0));
+			point.z += 1.0f;
+			surface = mpbots_surface_below(&point, &found);
+			if (surface == NONE || found.z < position->z - 2.0f || found.z > position->z + 1.0f)
+				continue;
+			if (!ai_nav_reachable(surface, goal_surface_index, game_time_get()))
+				continue;
+			*out = found;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (the same, set as the bot's objective goal: TRUE when it was) */
+static boolean mpbots_h3_marker_goal(struct mpbots_bot *bot, long unit_index, real_point3d const *marker)
+{
+	real_point3d here, ground;
+	long start = unit_index != NONE ? mpbots_unit_surface(unit_index, &here) : NONE;
+	long surface_index;
+
+	if (!mpbots_h3_marker_approach(bot, start, marker, &ground, &surface_index))
+		return FALSE;
+	mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+	bot->goal_exact = FALSE;
+	bot->goal_marker_on = TRUE;
+	bot->goal_marker = *marker;
+	return TRUE;
+}
+#endif
+
 /* port: whether a roaming place is one to go to: not by a goal given up a
 while ago, and one the bot can get to (ai_nav.c) */
 static boolean mpbots_roam_point_open(struct mpbots_bot const *bot, long index, long start_surface_index)
@@ -5079,6 +5304,11 @@ static boolean mpbots_ctf_goal(struct mpbots_bot *bot, struct player_datum *play
 				}
 			}
 		}
+#ifdef HALO_HALO2
+		/* (port, Halo 3 mode: the stand on instanced geometry - beside it, then onto it) */
+		if (mpbots_h3_marker_goal(bot, player->unit_index, &stand))
+			return TRUE;
+#endif
 		surface_index = mpbots_surface_below(&stand, &ground);
 		if (surface_index == NONE)
 			return FALSE;
@@ -5340,7 +5570,8 @@ static boolean mpbots_powerup_goal(struct mpbots_bot *bot, struct unit_datum *un
 			platform_log("mpbots: powerup bot %ld kind %d at (%.2f %.2f %.2f) item (%.2f %.2f %.2f) %.2f away, goal %d path %d %d/%d",
 				(long)(bot - mpbots_globals.bots) + 1, (int)bot->item_powerup, position->x, position->y, position->z,
 				item->object.position.x, item->object.position.y, item->object.position.z, distance, (int)bot->goal_kind,
-				(int)bot->path.valid, (int)bot->path.step_index, (int)bot->path.step_count);
+				(int)bot->path.valid, (int)bot->path.step_index, (int)bot->path.step_count,
+				(int)bot->goal_marker_on, bot->goal_marker.x, bot->goal_marker.y, bot->goal_marker.z);
 		if (distance < 0.8f && !bot->item_arrived_tick)
 			bot->item_arrived_tick = now;
 		if (now < bot->item_deadline_tick && (!bot->item_arrived_tick || now - bot->item_arrived_tick < TICKS_PER_SECOND * 2) &&
@@ -5724,6 +5955,20 @@ static boolean mpbots_spawn_goal(struct mpbots_bot *bot, struct unit_datum *unit
 	return TRUE;
 }
 
+#ifdef HALO_HALO2
+/* (port, Halo 3 mode) the Bomb carrier's goal: the enemy goal's marker stood on (goal_exact), its spot the
+marker's own place on the ground found under it */
+static void mpbots_bomb_goal(struct mpbots_bot *bot, real_point3d const *marker, real_point3d const *ground, long surface_index)
+{
+	(void)ground;
+	(void)surface_index;
+	if (bot->goal_marker_on)
+		return;
+	bot->goal_exact = TRUE;
+	(void)marker;
+}
+#endif
+
 /* where the bot goes: the game's nav points for it, the enemy last seen, or
 about the map (port: or a vehicle it goes for, or a powerup) */
 static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_point3d const *position, boolean fighting)
@@ -5733,6 +5978,7 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 	long now = game_time_get();
 
 	bot->goal_exact = FALSE;
+	bot->goal_marker_on = FALSE;
 	/* port: off its vantage point when it is time, whatever it goes for
 	(mpbots_tactics.h) */
 	mpbots_tactics_check((long)(bot - mpbots_globals.bots), player_index);
@@ -5749,7 +5995,14 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 		return;
 	}
 	/* (a while from the game's goals, which it found no way to) */
-	if (now < bot->objective_rest_until_tick)
+	if (now < bot->objective_rest_until_tick
+#ifdef HALO_HALO2
+		/* (port, Halo 3 mode: not the flag's or the bomb's carrier - its goal is the capture or the plant, a
+		way found nearer by the walked floor when none is to it: mpbots_h3_marker_approach. Resting, carriers
+		went for weapons and roamed with the flag until they died) */
+		&& !(halo3_mode_active() && bot->held_objective)
+#endif
+		)
 		goal_count = 0;
 	else
 	{
@@ -5806,6 +6059,17 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 			mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
 			return;
 		}
+#ifdef HALO_HALO2
+		/* (port, Halo 3 mode: a stand, a goal or a hill on instanced geometry - beside it, then onto it:
+		mpbots_h3_marker_approach) */
+		if ((game_engine_get_variant()->game_engine_index == game_engine_ctf ||
+			game_engine_get_variant()->game_engine_index == game_engine_king ||
+			game_engine_get_variant()->game_engine_index == game_engine_bomb) &&
+			mpbots_h3_marker_goal(bot, player_get(player_index)->unit_index, &goals[nearest]))
+		{
+			return;
+		}
+#endif
 		/* (a nav point floats above its place) */
 		surface_index = mpbots_surface_below(&goals[nearest], &ground);
 		if (surface_index != NONE)
@@ -5814,6 +6078,17 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 			/* (a hill is to be stood in, not beside: Chiron TL34's is a
 			metre across, and a bot a metre from its middle held nothing) */
 			bot->goal_exact = game_engine_get_variant()->game_engine_index == game_engine_king;
+#ifdef HALO_HALO2
+			/* (port, Halo 3 mode: Assault - this engine's Bomb, game_engine_bomb.c -: the carrier's goal, the
+			enemy goal's marker, is stood on until the bomb is armed there - within a unit of the marker, for
+			the variant's arm time; before, the bot stopped where its path ended, a unit or two off, and
+			never planted) */
+			if (halo3_mode_active() && game_engine_get_variant()->game_engine_index == game_engine_bomb &&
+				bot->held_objective)
+			{
+				mpbots_bomb_goal(bot, &goals[nearest], &ground, surface_index);
+			}
+#endif
 			return;
 		}
 	}
@@ -6874,6 +7149,24 @@ static void mpbots_bot_walk(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			tick->moving = TRUE;
 			tick->throttle_scale = 0.5f;
 		}
+#ifdef HALO_HALO2
+		/* (port, Halo 3 mode: beside an objective's marker on instanced geometry - mpbots_h3_marker_approach -:
+		straight onto it, jumping up onto its stand when the bot is still below it) */
+		if (bot->goal_kind == _mpbots_goal_objective && bot->goal_marker_on &&
+			mpbots_distance2d(&bot->goal_marker, &tick->position) > 0.2f &&
+			mpbots_distance2d(&bot->goal_marker, &tick->position) < 7.0f)
+		{
+			tick->move_direction = (real)atan2(bot->goal_marker.y - tick->position.y, bot->goal_marker.x - tick->position.x);
+			tick->moving = TRUE;
+			tick->throttle_scale = 0.6f;
+			bot->yaw = tick->move_direction;
+			if (tick->position.z < bot->goal_marker.z - 0.45f && mpbots_distance2d(&bot->goal_marker, &tick->position) < 2.5f &&
+				(tick->now % 15) == 0)
+			{
+				tick->flags |= FLAG(_unit_control_jump_bit);
+			}
+		}
+#endif
 		/* (at an item: on to it) */
 		if (bot->goal_kind == _mpbots_goal_item)
 		{
@@ -7196,7 +7489,8 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			!mpbots_globals.teleporters[bot->via_index].ladder && mpbots_distance2d(&bot->via_point, &tick->position) < 2.0f);
 	boolean hop = bot->hop_index != NONE && bot->hop_take_tick;
 #ifdef HALO_HALO2
-	boolean escape = FALSE;
+	boolean escape = FALSE, escape_jump = FALSE, pathless = FALSE;
+	long escape_ticks = 0;
 	real escape_direction = 0.0f;
 #endif
 	real speed = (real)sqrt(tick->object->object.translational_velocity.i * tick->object->object.translational_velocity.i +
@@ -7267,17 +7561,75 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 					(int)bot->path.step_index, (int)bot->path.step_count, bot->path_short ? " short" : "",
 					bot->via_teleporter ? " via" : "", bot->climb_until_tick ? " climbing" : "",
 					(int)obstacle, (int)bot->stuck_count);
+#ifdef HALO_HALO2
+			/* (debug: HALO_MPBOT_STUCK_LOG with HALO_MPBOT_OBJECTIVE_LOG - the structure's surface under the bot, its corners' extent, and the
+			step's) */
+			if (getenv("HALO_MPBOT_STUCK_LOG") && getenv("HALO_MPBOT_OBJECTIVE_LOG") && global_structure_bsp_get())
+			{
+				real_point3d ground, corners[MPBOTS_SURFACE_CORNERS], step_ground;
+				long under = mpbots_surface_below(&tick->position, &ground), count, k, step_surface = NONE;
+				real lo[3] = { REAL_MAX, REAL_MAX, REAL_MAX }, hi[3] = { -REAL_MAX, -REAL_MAX, -REAL_MAX };
+
+				count = under != NONE ? mpbots_surface_corners(TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->collision_bsp, 0, struct collision_bsp), under, corners) : 0;
+				for (k = 0; k < count; k++)
+				{
+					lo[0] = MIN(lo[0], corners[k].x), hi[0] = MAX(hi[0], corners[k].x);
+					lo[1] = MIN(lo[1], corners[k].y), hi[1] = MAX(hi[1], corners[k].y);
+					lo[2] = MIN(lo[2], corners[k].z), hi[2] = MAX(hi[2], corners[k].z);
+				}
+				if (bot->path.valid)
+					step_surface = mpbots_surface_below(&bot->path.steps[(long)bot->path.step_index].point, &step_ground);
+				platform_log("mpbots: stuck bot %ld: on surface %ld (ground z %.2f, %ld corners x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f "
+					"walkable %d), step's surface %ld", (long)(bot - mpbots_globals.bots) + 1, under, under != NONE ? ground.z : 0.0f,
+					count, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], under != NONE ? (int)ai_nav_walkable(under, FALSE) : -1, step_surface);
+				{
+					real_point3d start;
+					long start_surface = mpbots_unit_surface(tick->player->unit_index, &start), step;
+
+					platform_log("mpbots: stuck bot %ld: path start surface %ld at (%.1f %.1f %.1f) region %ld, goal region %ld",
+						(long)(bot - mpbots_globals.bots) + 1, start_surface, start.x, start.y, start.z, ai_nav_region(start_surface),
+						ai_nav_region(bot->goal_surface_index));
+					for (step = 0; bot->path.valid && step < bot->path.step_count; step++)
+						platform_log("mpbots: stuck bot %ld: path step %ld (%.1f %.1f %.1f)", (long)(bot - mpbots_globals.bots) + 1, step,
+							bot->path.steps[step].point.x, bot->path.steps[step].point.y, bot->path.steps[step].point.z);
+				}
+			}
+#endif
 			if (getenv("HALO_MPBOT_STUCK_LOG") && bot->path.valid)
 				platform_log("mpbots: stuck bot %ld: hop %ld (kind %d)%s, step (%.1f %.1f %.1f), path tick %ld ago, shortcut %d",
 					(long)(bot - mpbots_globals.bots) + 1, bot->hop_index,
 					bot->hop_index != NONE ? (int)ai_nav_hop_get(bot->hop_index)->kind : -1, bot->via_teleporter ? " via" : "",
 					bot->path.steps[(long)bot->path.step_index].point.x, bot->path.steps[(long)bot->path.step_index].point.y,
 					bot->path.steps[(long)bot->path.step_index].point.z, now - bot->path_tick, (int)bot->shortcut_phase);
+#ifdef HALO_HALO2
+			pathless = !bot->path.valid;
+#endif
 			bot->path.valid = FALSE;
 			bot->unstick_jump = FALSE;
 #ifdef HALO_HALO2
 			escape = FALSE;
+			escape_jump = FALSE;
 			escape_direction = 0.0f;
+			/* (port, Halo 3 mode: stuck with no path - on a floor no walkable surface joins to the goal's, as Epitaph's
+			slot beside the middle's pillars at (+-4.7, 1, -0.3), where the bots spawned walked into the walls
+			towards their goal -: towards the nearest spot of the level from which the goal is reached, jumping;
+			mpbots_h3_escape_point) */
+			if (halo3_mode_active() && pathless && bot->goal_surface_index != NONE)
+			{
+				real_point3d out;
+
+				if (mpbots_h3_escape_point(&tick->position, bot->goal_surface_index, &out))
+				{
+					escape_ticks = (long)(PIN(mpbots_distance2d(&out, &tick->position) / 2.0f, 1.5f, 4.0f) * TICKS_PER_SECOND);
+					escape = TRUE;
+					escape_jump = TRUE;
+					escape_direction = (real)atan2(out.y - tick->position.y, out.x - tick->position.x);
+					if (getenv("HALO_MPBOT_STUCK_LOG"))
+						platform_log("mpbots: stuck bot %ld: no path from (%.1f %.1f %.1f): out towards (%.1f %.1f %.1f)",
+							(long)(bot - mpbots_globals.bots) + 1, tick->position.x, tick->position.y, tick->position.z,
+							out.x, out.y, out.z);
+				}
+			}
 			/* (port, Halo 2/3 mode: stuck again and again going for the same goal - a second
 			free between, so stuck_count starts over each time -: given up all the same at the
 			fourth within 20 s of the one before. On the Halo 3 and Halo 2 levels a bot walked
@@ -7382,8 +7734,8 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			if (escape)
 			{
 				bot->unstick_direction = escape_direction;
-				bot->unstick_until_tick = now + TICKS_PER_SECOND * 3 / 2;
-				bot->unstick_jump = FALSE;
+				bot->unstick_until_tick = now + (escape_ticks ? escape_ticks : TICKS_PER_SECOND * 3 / 2);
+				bot->unstick_jump = escape_jump;
 			}
 #endif
 			bot->unstick_from_tick = now;
@@ -8758,6 +9110,16 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 				mpbots_globals.ball_grabs++;
 		}
 		bot->held_objective = held;
+		/* (debug: HALO_MPBOT_OBJECTIVE_LOG=1 - a carrier's place and goal every 2 s, the objective
+		games' trace) */
+		if (held && (tick.now % (2 * TICKS_PER_SECOND)) == bot_index && getenv("HALO_MPBOT_OBJECTIVE_LOG"))
+		{
+			platform_log("mpbots: carrier bot %ld team %d at (%.1f %.1f %.1f) goal %d (%.1f %.1f %.1f) surface %ld exact %d "
+				"path %d %d/%d marker %d (%.1f %.1f %.1f)", bot_index + 1, (int)tick.player->team_index, tick.position.x, tick.position.y, tick.position.z,
+				(int)bot->goal_kind, bot->goal_point.x, bot->goal_point.y, bot->goal_point.z, bot->goal_surface_index,
+				(int)bot->goal_exact, (int)bot->path.valid, (int)bot->path.step_index, (int)bot->path.step_count,
+				(int)bot->goal_marker_on, bot->goal_marker.x, bot->goal_marker.y, bot->goal_marker.z);
+		}
 	}
 	/* (CTF: at the other team's stand, once a visit; debug.txt's count) */
 	if (game_engine_get_variant()->game_engine_index == game_engine_ctf && (tick.now % 10) == (bot_index % 10))
