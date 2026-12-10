@@ -121,3 +121,63 @@ the same priorities; leaves we have not named should keep their slot (unused) un
 
 Evidence: see `evidence.md` (E-1 natural catwalk fights, E-2 status decay, E-3 squad knowledge, E-4 passive player,
 E-5 leader-death runs, E-9 03b/08b starts).
+
+# Round 2 additions (03a test range; evidence E-20..E-29)
+
+## 5. Starting status and status without a target (answers Q4)
+- R-AS6 **The status an actor has before any contact is level data, set per squad at placement: 1, 2 or 3.** Default 3
+  (01b: every actor, every character, on foot or seated, before and after combat; 03a: most squads). Squads placed at 1
+  (03a e1_cov_inf0_0 / _3, patrolling Grunts and Jackals) or 2 (e1_cov_inf0_1; 03b's marines on foot; 08b's Spec-Ops)
+  keep it until something happens. Measured (E-20, E-24).
+- R-AS7 Status-1 actors run composite 106 (asleep/idle at 1), status 2/3 run 104 (idle).
+- R-AS8 **After losing an unfound noise target**, an actor that was at 1 goes 4 -> **2** (27-125 ticks after hearing);
+  one that was at 3 goes 4 -> 3 (~330-440 ticks). An actor never returns to 1 by itself. (E-25)
+- R-AS9 A squad mate (within ~2 wu) of an actor that sees a target wakes 1 -> 3 in 1-4 ticks (no target yet); it gets
+  the target as 4 when the first shot is fired (R-TK1b), or sees it itself. (E-25, E-26)
+- R-AS10 An unseen (status 4) target that has died is dropped exactly 150 ticks after its death; a seen one at once
+  (5-11 ticks). Measured on marines (Q2, E-20).
+
+## 6. Threat (status 9) - refined (answers Q6)
+- R-AS3b Covenant: 8 -> 9 on the tick after **their target fires** (Elites 84/87, Grunts 232/245); marines/Johnson:
+  after **any enemy** fires (64/75). 9 -> 8 about **20 ticks after the last shot that counts** (Grunts 90/199 exactly 20,
+  32 at 25). Not every shot refreshes it (inferred: only shots toward the actor). Firing into the air (no target) did not
+  raise status 8 actors to 9 in the perception runs. (E-20, E-25)
+
+## 7. Shared target knowledge (answers Q7) - corrects R-TK1
+- R-TK1b **Target knowledge spreads by gunfire, not by squad:** the first round fired at a target gives every Covenant
+  actor within earshot that target at status 4 on the next tick, whatever its squad or squad group; with no shot
+  nothing spreads (a squad 28 wu away stayed asleep; a squad mate 15 wu away was told only by the first shot, 295 ticks
+  after its mates saw the player). A squad mate within ~2 wu of a spotter wakes 1 -> 3 within 4 ticks (no target).
+  Measured, runs `spec2-q7-*` (E-26); details answers.md Q7.
+
+## 8. Behaviour indices named in round 2 (measured)
+| Index | Kind | Name | Evidence |
+|---|---|---|---|
+| 56 | composite (root child, priority above self-preservation 42 and engage 14) | **flee / retreat** | Grunts on their squad leader's death (+1 tick), after damage, at close range of the player (E-21) |
+| 58 | leaf under 56 and 59 | **flee: run away** (status 8/9: sees the threat); no firing; may throw one grenade | E-21 |
+| 59 | composite under 56 (children 73i, 72i, 58, 71) | **cower** (status 4: threat not seen) | E-21 |
+| 71 | leaf under 59 | cower variant (~29-tick spells) | E-21 |
+| 70 | composite (child 2) | 1-tick step out of flee (70/2) before search/fight | E-21 |
+| 45 | leaf (root level) | **dive / evade** (`dive_left` animation, 24 ticks) | E-21 (grunt_major after the player's shots) |
+| 128 | leaf (root level, first in the root list) | short state after flee (8-40 ticks), inferred "recover" | E-21 |
+Not yet seen: berserk/charge, melee by AI (no unit melee request from any AI in round 2 either), vehicle exit.
+
+## 9. Perception
+New file `ai-perception.md` (hearing 22 wu for a battle-rifle burst, 3-5 tick reaction, sight times by distance).
+
+## 10. Accuracy against the player (measured, 03a range; E-30, tool s2acc.py)
+All AI shots in these runs target the player (allies erased); the player stands still and is kept alive. Hit share =
+plasma bolts that damaged the player / bolts fired. Firing distance = median distance of the actors holding the trigger.
+| Shooter (weapon) | Normal | Legendary |
+|---|---|---|
+| Jackals (plasma pistol), ~7 wu | 51-62 % (j07, j07c, j07d: 199 of 336) | - |
+| Jackals, ~1 wu | 81 % (j07b, 38 of 47) | - |
+| Grunts (+ grunt_major/ultra) (plasma pistol), 5-9 wu | 17-45 %, overall 31 % (9 runs, 270 of 873) | 39-42 % at 8 wu (41 of 103) |
+| Elites (plasma rifle), 6-7 wu | 39-72 % (e11b 78/109, e17a 25/64, g11a 44/84, gm11a 28/77) | - |
+| Elites (plasma rifle), ~8-9 wu | 55 % (g12a 33/60) | 62-75 % at 8 wu (31 of 46) |
+| Elites (plasma rifle), ~1 wu | 65-81 % | - |
+- R-AC1 Jackals are clearly more accurate than Grunts with the same weapon at the same range (~55 % vs ~30 % at 7 wu).
+  Tags agree in direction: accuracy bounds/time grunt 0-0.3 over 15 s, jackal 0-0.6 over 5 s (Normal) (E-28).
+- R-AC2 Legendary raises plasma-pistol hits from ~30 % to ~40 % and plasma-rifle hits from ~55 % to ~70 % at 8 wu
+  (2 runs each; inferred trend). Tags: rate of fire x1.5, burst separation x0.5, Legendary firing-pattern errors halved.
+- Distance dependence beyond 10 wu: not measured (the 03a fights stayed within 10 wu). Gap.

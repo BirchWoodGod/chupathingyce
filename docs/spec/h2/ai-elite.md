@@ -43,3 +43,32 @@ Read `ai-model.md` first. Evidence keys: `evidence.md`. Elite Major / Spec-Ops /
 ## Gaps
 Grenades, melee, charge/berserk (often tied to shield-break / ally death in Halo 2), dodging, Elite rank differences
 (Major/Ultra/Spec-Ops), Legendary.
+
+# Round 2 (03a test range, Normal; evidence E-20..E-30)
+
+## Vitality per rank
+| Character | Body / shield, Normal | Legendary (tag) | Shield recharge delay / time (tag, inferred names) | Seen in |
+|---|---|---|---|---|
+| elite (minor) | 30 / 70 (measured) | 45 / 105 | 15 s / 6 s | 01b, 03a |
+| elite_major | 45 / 105 (body measured in 03a; shield runtime 105 in 03b/08b) | 60 / 150 | 10 s / 4 s | 03a, 03b, 08b |
+| elite_ultra | (tag 90 / 200) | 120 / 300 | 5 s / 2 s | 03a on Legendary (one placement) |
+- E-V2b The minor Elite's measured refill rate 1/180 per tick (6 s, round 1) matches the tag's 6 s; the delay before
+  refill is longer than 155 ticks after damage (Q8, natural fights; no rise seen). The tag value 15 s (450 ticks) is
+  the best estimate; not measured (gap). Measured on the MP Elite body (elite_mp dummy, Coagulation, MP rules):
+  151 ticks delay, 1/60 per tick (see combat-damage.md D-18) - a different (player-style) vitality.
+- Rank upgrade is random per placement (03a squads gave elite or elite_major for the same slot; Legendary gave
+  elite_ultra) (E-21, E-24).
+
+## Rules
+- E-R9 **An Elite in a squad with Grunts is their leader**: its death makes the squad's Grunts roll their flee chance
+  (ai-grunt.md G-F1). An Elite of another squad is not (01b). (measured)
+- E-R10 **Elites do not wait in cover for the shield** (answers Q8): all 4 cover exits at shield 0.000, 9-41 ticks after
+  the last damage; cover bouts 6-88 ticks. (measured, small sample)
+- E-R11 Damage to the player from an Elite's plasma rifle on Normal: 10.5 shield points per bolt = 10 x 0.7 (Normal
+  enemy factor) x 1.5 (plasma on shields). Measured 40+ hits per run (spec2-frag-e1). (measured)
+- E-R12 Status-3 Elites placed 20-25 wu from a standing player: one saw him at 19.9 wu after 111 ticks (e25); none at
+  29-35 wu in 850-1 000 ticks; a battle-rifle burst within ~22 wu makes them search (status 4) (ai-perception.md).
+- Grenades, melee, berserk/charge by Elites: **not seen** in round 2 either (natural threat fights E-30: see the result
+  line in ai-jackal-brute.md / answers if any appeared). Tags: Elites carry 1-2 plasma grenades (census), grenade
+  chance 0.25 (generic), range 2-15 wu, minimum 1 enemy within 4 wu of the target point; charge block: melee range
+  1.15 wu, melee chance 0.5 (normal set), 0.25 (timid), 0.75 (aggressive). No berserk parameter found in the tags.

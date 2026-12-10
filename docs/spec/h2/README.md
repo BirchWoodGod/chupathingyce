@@ -6,18 +6,24 @@ addresses appear only in `evidence.md`. Local only - not committed anywhere yet.
 
 | File | Topic | Round |
 |---|---|---|
-| [ai-model.md](ai-model.md) | alert status scale and decay timings, target acquisition / squad knowledge, behaviour tree (table structure + observed names), switch rules | 1 |
-| [ai-grunt.md](ai-grunt.md) | Grunt: vitality, speed, behaviour use, cover when hit, no flee on leader death (01b, Normal), plasma-pistol bursts/accuracy | 1 |
-| [ai-elite.md](ai-elite.md) | Elite: vitality, shield recharge rate, shield-gone -> cover, search, plasma rifle/pistol bursts, accuracy | 1 |
+| [ai-model.md](ai-model.md) | alert status scale and decay timings, target acquisition / squad knowledge, behaviour tree (table structure + observed names), switch rules; round 2: starting status, threat rule, flee/dive indices | 1, 2 |
+| [ai-grunt.md](ai-grunt.md) | Grunt: vitality, speed, behaviour use, cover when hit, plasma-pistol bursts/accuracy; round 2: **flee on the squad leader's death** (per-rank chance), peer death, grenades, dive | 1, 2 |
+| [ai-elite.md](ai-elite.md) | Elite: vitality, shield recharge rate, shield-gone -> cover, search, plasma rifle/pistol bursts, accuracy; round 2: ranks, leader role, no waiting for shields | 1, 2 |
 | [ai-marine.md](ai-marine.md) | Marines and Johnson: cover as default stance, follow, weapon bursts, turret entry, seated damage factor | 1 |
-| [ai-jackal-brute.md](ai-jackal-brute.md) | Jackals/Brutes: not observed yet (what was checked) | 1 |
-| [combat-damage.md](combat-damage.md) | points per round, plasma x1.5 vs shields, x0.35 vs vehicles, spill-over, vitality table, death marks, headshot bounds | 1 |
-| [weapons.md](weapons.md) | AI fire cadence per weapon: rounds per burst, intervals, pauses | 1 |
-| [evidence.md](evidence.md) | traces, setups, tools, caveats, behaviour table dump, raw counts | 1 |
+| [ai-jackal-brute.md](ai-jackal-brute.md) | Jackals: round 2 (03a); Brutes: tag values only (not run) | 1, 2 |
+| [combat-damage.md](combat-damage.md) | points per round, material factors, spill-over, vitality; round 2: fixed upper-bound damage, **AI difficulty factor 0.7 / 1.5**, **area-damage formula** (frag/plasma), melee 20 / side-back kill, MP shield recharge 151 + 60 ticks, Legendary vitality | 1, 2 |
+| [weapons.md](weapons.md) | AI fire cadence per weapon; round 2: player BR reload 57 ticks, tag rate/heat/magazine values | 1, 2 |
+| [ai-perception.md](ai-perception.md) | hearing (BR burst heard to ~22 wu, 3-5 ticks, -> status 4), sight times by distance, status decay after noise | 2 |
+| [answers.md](answers.md) | the builder's questions Q1-Q9 answered with evidence | 2 |
+| [test-range.md](test-range.md) | how round-2 behaviours were provoked: 03a range (ai_place squads, armed player, allies erased, scripts frozen), Coagulation dummy range | 2 |
+| [evidence.md](evidence.md) | traces, setups, tools, caveats, behaviour table dump, raw counts (round 2 appended) | 1, 2 |
 
 Conventions: ticks (30 a second), world units, Normal difficulty unless stated. Each rule: condition -> behaviour/value,
 evidence key (E-n -> evidence.md), and "measured" (counted in traces) or "inferred". Rule IDs: R-AS/R-TK (model),
 G-* (grunt), E-* (elite), M-* (marine), D-* (damage), W-* (weapons).
+
+## Round 2 status
+See each file's "Round 2" section and answers.md. Remaining gaps are listed at the end of this file.
 
 ## Round 1 gaps (next spec round)
 1. Behaviours never seen in 01b on Normal: grenade throw, flee/cower, berserk/charge, melee, dodge/dive, retreat,
