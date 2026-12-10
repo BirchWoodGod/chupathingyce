@@ -1,3 +1,5 @@
+/* Provenance (birchwood-h2 round 10): see h2_tag_window.c. */
+
 /*
 H2_TAG_WINDOW.H
 

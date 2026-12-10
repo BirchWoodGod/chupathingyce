@@ -1,3 +1,7 @@
+/* Provenance (birchwood-h2 round 10): this file is the opt-in libh2d
+comparison build's (HALO_H2_DECOMP, off in every build); no rule of Halo
+2 mode comes from it. */
+
 /*
 H2_TAG_WINDOW.C
 
