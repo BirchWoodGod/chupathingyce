@@ -192,7 +192,7 @@ static struct king_globals king_globals = { 0 };
 #ifdef HALO_SERVER
 /* port: King of the Hill's scores (by team, a free-for-all's player its
 own) and its hill, as Custom Edition's clients are told them
-(server/src/server_ce.c) */
+(port/linux/host/server_ce.c) */
 long const *game_engine_king_get_state(
 	long *hill_id)
 {
@@ -1310,5 +1310,64 @@ void game_engine_king_set_scores(
 
 	for (index = 0; index < count && index < (long)NUMBEROF(king_globals.score); index++)
 		king_globals.score[index] = scores[index];
+}
+
+/* port: and its hill (0 to 15), found here as a client of the distributed
+netcode finds the host's; sound: the hill's move is heard */
+void game_engine_king_set_hill(
+	long hill_id,
+	boolean sound)
+{
+	if (hill_id == king_globals.hill_id)
+		return;
+	king_globals.hill_id = hill_id;
+	find_hill();
+	if (sound)
+		game_engine_play_multiplayer_sound(_multiplayer_sound_hill_move);
+}
+#endif
+
+#ifdef HALO_SERVER_BOTS
+/* port: a dedicated server's bots (server_bots_hooks.h): the hill's middle,
+how far it reaches from it (its farthest corner), and whether a player
+(absolute index) is on it, when a king of the hill game has a hill */
+extern struct game_engine *game_engine;
+
+boolean king_bot_hill(
+	real_point3d *center)
+{
+	if (game_engine != &king_engine || king_globals.hill_point_count <= 0)
+		return FALSE;
+	*center = king_globals.hill_center;
+	return TRUE;
+}
+
+boolean king_bot_hill_reach(
+	real *radius)
+{
+	long point_index;
+	real most = 0.f;
+
+	if (game_engine != &king_engine || king_globals.hill_point_count <= 0)
+		return FALSE;
+	for (point_index = 0; point_index < king_globals.hill_point_count; point_index++)
+	{
+		real dx = king_globals.hill_points[point_index].x - king_globals.hill_center.x;
+		real dy = king_globals.hill_points[point_index].y - king_globals.hill_center.y;
+		real reach = (real)sqrt(dx * dx + dy * dy);
+
+		if (reach > most)
+			most = reach;
+	}
+	*radius = most;
+	return TRUE;
+}
+
+boolean king_bot_player_on_hill(
+	long player_absolute_index)
+{
+	return game_engine == &king_engine && player_absolute_index >= 0 &&
+		player_absolute_index < (long)NUMBEROF(king_globals.on_the_hill) &&
+		king_globals.on_the_hill[player_absolute_index];
 }
 #endif

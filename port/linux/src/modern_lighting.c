@@ -69,11 +69,6 @@ void halo_ml_settings_summary_of(const char *ray_tracing, const char *glow, char
 		snprintf(text, (size_t)size, "%s", glowing ? "GLOW" : "OFF");
 }
 
-void halo_ml_settings_summary(char *text, int size)
-{
-	halo_ml_settings_summary_of(config_string("display.ray_tracing"), config_string("display.glow"), text, size);
-}
-
 int halo_ml_setting_is_lighting(const char *key)
 {
 	return !strcmp(key, "display.ray_tracing") || !strcmp(key, "display.ray_tracing_quality") ||
@@ -114,7 +109,10 @@ const char *halo_ml_setting_note(const char *key)
 	return note;
 }
 
-#if !defined(HALO_GL_ES) && !defined(__APPLE__)
+/* (the stubs below on the consoles whose OpenGL is the port's own layer,
+HALO_CONSOLE_GL_LAYER, too: no Vulkan for the rays, no glCopyImageSubData for
+the glow, and their settings are the desktop's alone) */
+#if !defined(HALO_GL_ES) && !defined(__APPLE__) && !defined(HALO_CONSOLE_GL_LAYER)
 
 #ifndef GL_DEVICE_UUID_EXT
 #define GL_DEVICE_UUID_EXT 0x9597

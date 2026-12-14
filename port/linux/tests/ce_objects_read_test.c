@@ -3,7 +3,7 @@ CE_OBJECTS_READ_TEST.C
 
 Tests of how our client reads a Custom Edition server's object and player
 deltas (port/linux/src/ce_objects_read.c): objects and actions written by
-our own dedicated server's writers (server/platform/ce_messages.c) read
+our own dedicated server's writers (port/linux/host/ce_messages.c) read
 back, and fields made hostile by hand refused or left out. Run by
 tools/test_ce_client.py.
 
@@ -300,7 +300,15 @@ static void test_player_create(void)
 	ce_payload_put_player_add(&payload, 3, 0xec700003u, 17, 1);
 	read_back(&payload, out);
 	CHECK(delta_count == 1 && deltas[0].type == CE_OBJECTS_PLAYER_CREATE);
-	CHECK(ce_player_create_read(&deltas[0], &read) == 1 && read.slot == 3 && read.number == 17 && read.team == 1);
+	CHECK(ce_player_create_read(&deltas[0], &read) == 1 && read.slot == 3 && read.number == 17 && read.team == 1 &&
+		read.handle == 0xec700003u);
+	/* (a handle with no salt, or none: no handle) */
+	hostile = deltas[0];
+	put_word(&hostile, 1, 3);
+	CHECK(ce_player_create_read(&hostile, &read) == 1 && read.handle == 0);
+	hostile = deltas[0];
+	put_word(&hostile, 1, 0xffffffffu);
+	CHECK(ce_player_create_read(&hostile, &read) == 1 && read.handle == 0);
 	/* (a slot past the roster's 16: refused; a team past 15: none) */
 	hostile = deltas[0];
 	put_word(&hostile, 0, 16);
