@@ -69,6 +69,7 @@ work/h3-ai1/tools/metrics.py. HALO_H3_AI1_LOG=1: events logged.
 void platform_log(char const *format, ...);
 boolean h3_level_direct_loaded(void);
 short h3_spec_ai_status(long actor_index);
+boolean h3_ai2_step(int step);
 
 /* ---------- switches */
 
@@ -1358,8 +1359,10 @@ static short t1_best(short const *list, short n, struct actor_datum const *actor
 			order[k] = order[k - 1];
 		order[k] = v;
 	}
-	/* (an exclusive task among the siblings that takes it: only those - INFERRED) */
-	for (i = 0; i < n; i++)
+	/* (an exclusive task among the siblings that takes it: only those - INFERRED; h3-ai4: not so - The Ark's 15 placed
+	actors all sit in before_combat (98), the Brutes and Jackals too, over the exclusive race tasks brutes (95) and jackals
+	(96): siblings go by priority alone, HALO_H3_AI4_PRIORITY) */
+	for (i = 0; i < n && !h3_ai2_step(23); i++)
 	{
 		struct t1_task const *task = &t1.tasks[order[i]];
 
