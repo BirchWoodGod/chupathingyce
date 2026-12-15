@@ -726,6 +726,9 @@ static struct
 	long actor_sent[MAXIMUM_ACTORS];         /* (step 3: when it was last sent to its task's positions) */
 	long search_next[MAXIMUM_ACTORS];        /* (h3-ai4, AIB-20c: its next search pick, 0 not searching) */
 	boolean search_rim[MAXIMUM_ACTORS];      /* (h3-ai4, AIB-22: it took a search move - its search position stays its own) */
+	long search_still_since[MAXIMUM_ACTORS]; /* (h3-ai4: held up short of its search position since, 0 moving) */
+	real_point3d search_last[MAXIMUM_ACTORS];
+	long search_lifts;
 	short search_dest[MAXIMUM_ACTORS];       /* (h3-ai4: the position its last pick sent it to, -1 none: walked to until reached -
 	a move order alone was undone by the engine's own search movement the next update) */
 	long search_moves, search_hops;
@@ -1948,6 +1951,32 @@ H2_ALIGN boolean h3_ai1_search_destination(long actor_index, real_point3d *point
 			t1.search_dest[absolute] = -1;
 		return FALSE;
 	}
+	/* (AIB-19: "the step up onto the rim is a one-update lift of 1.4 wu" - our path search does not climb it: the searcher
+	stops at the foot of the rim. Held up 0.5 s within 2.5 wu of a position 0.8-1.8 wu above its feet: lifted onto it) */
+	{
+		float mx = origin.x - t1.search_last[absolute].x, my = origin.y - t1.search_last[absolute].y;
+		float dz = p->position.z - origin.z;
+		float dh = (float)sqrt((origin.x - p->position.x) * (origin.x - p->position.x) + (origin.y - p->position.y) * (origin.y - p->position.y));
+		long tick = (long)game_time_get();
+
+		if (mx * mx + my * my > 0.05f * 0.05f || !t1.search_still_since[absolute])
+		{
+			t1.search_last[absolute] = origin;
+			t1.search_still_since[absolute] = tick;
+		}
+		else if (tick - t1.search_still_since[absolute] >= 15 && dh <= 2.5f && dz >= 0.8f && dz <= 1.8f)
+		{
+			real_point3d put = p->position;
+
+			put.z += 0.05f;
+			object_set_position(actor->meta.unit_index, &put, NULL, NULL);
+			t1.search_still_since[absolute] = 0;
+			t1.search_lifts++;
+			if (a1.log)
+				platform_log("h3 ai4: search %ld: actor %lx lifted onto the rim (%.1f wu up)", tick, (unsigned long)actor_index, dz);
+			return FALSE;
+		}
+	}
 	*point = p->position;
 	*surface = p->surface_index;
 	return TRUE;
@@ -2423,7 +2452,7 @@ static void t1_update(long tick)
 			"(evaluations), positions written %ld times, %ld actors sent to choose again (%ld walked there), %ld berserk by task", active, held,
 			t1.assignments, t1.handovers, t1.exhausted, t1.unknown_conditions, t1.writes, t1.cleared, t1.walked, t1.berserks);
 	if (a1.log && (t1.search_moves || t1.search_hops))
-		platform_log("h3 ai4: searchers: %ld search moves, %ld hops", t1.search_moves, t1.search_hops);
+		platform_log("h3 ai4: searchers: %ld search moves, %ld hops, %ld lifts onto the rim", t1.search_moves, t1.search_hops, t1.search_lifts);
 	}
 }
 
