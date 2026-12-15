@@ -142,7 +142,7 @@ enum
 	A4_PRIORITY,            /* AIB-18 reference: siblings by priority only - an "exclusive" race task does not pull its race out of a higher task */
 	A4_WAIT_PERIOD,         /* (h3_campaign.c) a sleep_until tests once per its period (30 ticks when none), not every update */
 	A4_HEAR_ALL,            /* P-3: a shot is heard by every actor within 22 wu (10 asleep), not only those holding a prop of the shooter */
-	A4_RIM_LIFT,            /* (AIB-19 stand-in) a searcher held up at the foot of the rim is put onto its position */
+	A4_RIM_LIFT,            /* (AIB-19 stand-in, off unless =1: hangs) a searcher held up at the foot of the rim is put onto its position */
 	A4_FORCE_GRACE,         /* (INFERRED, Q-AI4-2) a forced actor counts as 2, not 3, for ai_combat_status within 10 updates of the force */
 	NUMBER_OF_A2_STEPS,
 
@@ -184,6 +184,8 @@ static void a2_switches(void)
 		a2.steps[k] = (k < A3_MOVES ? a2.round : k < A4_VCONE ? a2.round3 : a2.round4) && !(getenv(names[k]) && !atoi(getenv(names[k])));
 	/* (the 30 s look is a test only: s-c4n showed no gain over 15 s - on with HALO_H3_AI4_LOOK30=1) */
 	a2.steps[A4_LOOK30] = a2.round4 && getenv(names[A4_LOOK30]) && atoi(getenv(names[A4_LOOK30]));
+	/* (the rim lift hung the game 0-8 updates after a lift in 3 of 4 bowl runs: off unless HALO_H3_AI4_RIM_LIFT=1) */
+	a2.steps[A4_RIM_LIFT] = a2.round4 && getenv(names[A4_RIM_LIFT]) && atoi(getenv(names[A4_RIM_LIFT]));
 	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d, patrol free %d",
 		a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30],
 		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
