@@ -1968,6 +1968,13 @@ static void t3_position_check(long actor_index, long absolute)
 
 	if (actor->meta.encounter_index == NONE)
 		return;
+	{
+		extern boolean h3_ai4_patrolling(long actor_index);
+
+		/* (h3-ai4, AIB-14b: a patroller is not pulled back to its task's positions while it walks its points) */
+		if (h3_ai4_patrolling(actor_index))
+			return;
+	}
 	guard_position = actor->state.action == _actor_action_guard && actor->state.action_data.guard.guard_location_type == 3;
 	index = guard_position ? actor->state.action_data.guard.guard_firing_position_index : actor->firing_positions.current_position_index;
 	definition = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index),

@@ -137,6 +137,7 @@ enum
 	A4_SEARCH,              /* AIB-1e/ACC-13: a searcher (an enemy known, no target) stands in its task's search areas */
 	A4_LOOK30,              /* (test, INFERRED) the look toward a heard shot held 30 s, not 15 */
 	A4_PATROL_STALL,        /* AIB-14b (INFERRED): a patroller held up within 3 wu of its point (another actor on it) has arrived */
+	A4_PATROL_FREE,         /* AIB-14b: a patroller walks its points; its task's positions do not pull it back while it does */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -165,7 +166,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE" };
 	int k;
 
 	if (a2.round >= 0)
@@ -175,8 +176,9 @@ static void a2_switches(void)
 	a2.round4 = a2.round3 && !(getenv("HALO_H3_AI_ROUND4") && !atoi(getenv("HALO_H3_AI_ROUND4")));
 	for (k = 0; k < NUMBER_OF_A2_STEPS; k++)
 		a2.steps[k] = (k < A3_MOVES ? a2.round : k < A4_VCONE ? a2.round3 : a2.round4) && !(getenv(names[k]) && !atoi(getenv(names[k])));
-	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d", a2.round4 ? "on" : "off (h3-ai3)",
-		a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30], a2.steps[A4_PATROL_STALL]);
+	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d, patrol free %d",
+		a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30],
+		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -1768,6 +1770,9 @@ static void a3_patrol_update(long actor_index, struct actor_datum *actor, struct
 	object_get_origin(actor->meta.unit_index, &origin);
 	dx = point.x - origin.x;
 	dy = point.y - origin.y;
+	if (a2.log >= 2 && tick % 150 == 0)
+		platform_log("h3 ai4: patrol %ld: actor %lx to point %d (%.2f %.2f %.2f) from (%.2f %.2f %.2f) running %d moving %d", tick,
+			(unsigned long)actor_index, (int)a->patrol_point, point.x, point.y, point.z, origin.x, origin.y, origin.z, (int)a->running, (int)a->moving);
 	if (dx * dx + dy * dy > 1.2f * 1.2f)
 	{
 		/* (round 4, INFERRED: the Ark captain's point 1 has a Brute standing on it; he stops ~1.3 wu short and never
@@ -1796,6 +1801,17 @@ static void a3_patrol_update(long actor_index, struct actor_datum *actor, struct
 			platform_log("h3 ai3: patrol %ld: actor %lx (%s) at its point %d (%s)", tick, (unsigned long)actor_index, a2_short_name(actor),
 				(int)a->patrol_point, script != NONE ? h3_campaign_script_name(script) : "no script");
 	}
+}
+
+/* (h3_ai_round1.c, round 4) the actor walks its patrol points now - not alerted, its patrol not ended */
+H2_ALIGN boolean h3_ai4_patrolling(long actor_index)
+{
+	struct a2_actor *a;
+
+	if (!h3_ai2_step(A4_PATROL_FREE) || !actor_try_and_get(actor_index))
+		return FALSE;
+	a = a2_actor(actor_index);
+	return a && a->patrol_location != NONE && !a->patrol_done && !a2_alerted(actor_get(actor_index));
 }
 
 /* (h3_campaign_vehicles.inc, AL-14) an actor set down from a dropship */
@@ -2099,6 +2115,7 @@ boolean h3_ai2_step(int step) { (void)step; return FALSE; }
 boolean h3_ai2_task_entered(long actor_index, short script, boolean inhibit_berserk) { (void)actor_index; (void)script; (void)inhibit_berserk; return FALSE; }
 boolean h3_ai2_runs_task_scripts(void) { return FALSE; }
 void h3_ai2_actor_orders(long actor_index) { (void)actor_index; }
+boolean h3_ai4_patrolling(long actor_index) { (void)actor_index; return FALSE; }
 boolean h3_ai2_alarm_by_distance(void) { return FALSE; }
 boolean h3_ai2_no_friend_knowledge(long actor_index, long source_actor_index) { (void)actor_index; (void)source_actor_index; return FALSE; }
 boolean h3_ai2_full_sight(long actor_index) { (void)actor_index; return FALSE; }
