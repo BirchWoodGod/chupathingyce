@@ -240,6 +240,7 @@ struct a2_actor
 	boolean forever;
 	boolean moving, looking, targeting, shoot, abort_alert, abort_damage, no_berserk;
 	short force_status;         /* (cs_force_combat_status: NONE none, else Halo 3's value) */
+	long force_tick;            /* (round 4: when it was forced) */
 	long squad;                 /* (Halo 3's squad: ai_current_actor's) */
 	float vitality;             /* (its shield + body when the script began or last looked: a hit aborts) */
 	/* (step 2) */
@@ -687,6 +688,7 @@ static boolean a2_cs_statement(long actor_index, struct a2_actor *a, unsigned lo
 		if (a2_value(a, argument, &value))
 		{
 			a->force_status = (short)value;
+			a->force_tick = tick;
 			a2s.forced++;
 			/* (round 3, AIB-16: status 3 in the next update - an asleep actor straight from 0 -, 2 (alert, no target, no
 			search) the update after; the actor is its task's again. Here: woken, this engine's wary for one update, "been
@@ -1913,6 +1915,19 @@ H2_ALIGN short h3_ai4_encounter_status(long encounter_absolute)
 			continue;
 		}
 		status = h3_spec_ai_status(iterator.datum_index);
+		/* (INFERRED, Q-AI4-2: the force's one-update 3 is not what ai_combat_status reports - retail's bowl script, polling
+		every 15 updates, never left before_combat at the wake's six forced 3s (2806-2829) but did 8 updates after the
+		nine real 3s of 3311; ours caught one of the six about half the time. A forced actor with nothing known counts as 2) */
+		if (status == 3)
+		{
+			struct a2_actor const *b = a2_actor(iterator.datum_index);
+
+			if (b && b->force_status >= 2 && (long)game_time_get() - b->force_tick <= 10 && actor->target.target_prop_index == NONE && actor->state.combat_status <= A2_STATUS_WARY &&
+				actor->state.suspicion_combat_status <= A2_STATUS_WARY)
+			{
+				status = 2;
+			}
+		}
 		if (status > best)
 			best = status;
 	}
