@@ -1243,6 +1243,10 @@ H2_ALIGN boolean h3_ai2_awareness(long actor_index, long prop_index, short knowl
 				search = d >= 30.0f ? 0.0f : 1.0f / (a2_search_seconds_measured(actor, actor_index) * TICKS_PER_SECOND);
 			/* (M3: never slower than the idle sight - P-4: 1 s at 5 wu) */
 			*delta = MAX(search, idle);
+			/* (round 4: an ally searching toward a heard enemy shot keeps its alert sight, P-9 - with every shot in range heard
+			(A4_HEAR_ALL) the ODSTs searched toward the camp's rounds and, at the slow search rate, never saw it) */
+			if (alert && h3_ai2_step(A4_HEAR_ALL))
+				*delta = MAX(*delta, 1.0f / (2.0f * TICKS_PER_SECOND));
 		}
 		else if (alert)
 		{
