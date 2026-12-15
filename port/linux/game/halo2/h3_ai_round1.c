@@ -1964,7 +1964,7 @@ H2_ALIGN boolean h3_ai1_search_destination(long actor_index, real_point3d *point
 			t1.search_last[absolute] = origin;
 			t1.search_still_since[absolute] = tick;
 		}
-		else if (tick - t1.search_still_since[absolute] >= 15 && dh <= 2.5f && dz >= 0.8f && dz <= 1.8f)
+		else if (tick - t1.search_still_since[absolute] >= 15 && dh <= 2.5f && dz >= 0.8f && dz <= 1.8f && h3_ai2_step(26))
 		{
 			real_point3d put = p->position;
 

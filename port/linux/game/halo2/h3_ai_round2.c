@@ -142,6 +142,8 @@ enum
 	A4_PRIORITY,            /* AIB-18 reference: siblings by priority only - an "exclusive" race task does not pull its race out of a higher task */
 	A4_WAIT_PERIOD,         /* (h3_campaign.c) a sleep_until tests once per its period (30 ticks when none), not every update */
 	A4_HEAR_ALL,            /* P-3: a shot is heard by every actor within 22 wu (10 asleep), not only those holding a prop of the shooter */
+	A4_RIM_LIFT,            /* (AIB-19 stand-in) a searcher held up at the foot of the rim is put onto its position */
+	A4_FORCE_GRACE,         /* (INFERRED, Q-AI4-2) a forced actor counts as 2, not 3, for ai_combat_status within 10 updates of the force */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -170,7 +172,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE", "HALO_H3_AI4_SQUAD_STATUS", "HALO_H3_AI4_PRIORITY", "HALO_H3_AI4_WAIT_PERIOD", "HALO_H3_AI4_HEAR_ALL" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE", "HALO_H3_AI4_SQUAD_STATUS", "HALO_H3_AI4_PRIORITY", "HALO_H3_AI4_WAIT_PERIOD", "HALO_H3_AI4_HEAR_ALL", "HALO_H3_AI4_RIM_LIFT", "HALO_H3_AI4_FORCE_GRACE" };
 	int k;
 
 	if (a2.round >= 0)
@@ -187,7 +189,8 @@ static void a2_switches(void)
 		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
 	platform_log("h3 ai4: squad status from Halo 3 statuses %d, tasks by priority only %d, waits by period %d", a2.steps[A4_SQUAD_STATUS], a2.steps[A4_PRIORITY],
 		a2.steps[A4_WAIT_PERIOD]);
-	platform_log("h3 ai4: shots heard by every actor in range %d", a2.steps[A4_HEAR_ALL]);
+	platform_log("h3 ai4: shots heard by every actor in range %d, rim lift %d, force grace %d", a2.steps[A4_HEAR_ALL], a2.steps[A4_RIM_LIFT],
+		a2.steps[A4_FORCE_GRACE]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -1918,7 +1921,7 @@ H2_ALIGN short h3_ai4_encounter_status(long encounter_absolute)
 		/* (INFERRED, Q-AI4-2: the force's one-update 3 is not what ai_combat_status reports - retail's bowl script, polling
 		every 15 updates, never left before_combat at the wake's six forced 3s (2806-2829) but did 8 updates after the
 		nine real 3s of 3311; ours caught one of the six about half the time. A forced actor with nothing known counts as 2) */
-		if (status == 3)
+		if (status == 3 && h3_ai2_step(A4_FORCE_GRACE))
 		{
 			struct a2_actor const *b = a2_actor(iterator.datum_index);
 
