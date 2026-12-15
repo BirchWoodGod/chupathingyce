@@ -375,6 +375,8 @@ static char const *const h3s_noop_names[] =
 	NULL
 };
 
+boolean h3_ai2_step(int step);
+
 /* a script's steps */
 enum
 {
@@ -431,6 +433,7 @@ struct h3s_step
 {
 	short kind;
 	long a, b;
+	long c;                 /* (h3-ai4: a wait's period expression, 0xFFFFFFFF none) */
 };
 
 struct h3s_script
@@ -3451,6 +3454,7 @@ static long step_add(short kind, long a, long b)
 	h3s.steps[h3s.step_count].kind = kind;
 	h3s.steps[h3s.step_count].a = a;
 	h3s.steps[h3s.step_count].b = b;
+	h3s.steps[h3s.step_count].c = (long)0xFFFFFFFFUL;
 	return h3s.step_count++;
 }
 
@@ -3512,6 +3516,7 @@ static void flatten(unsigned long datum, int depth)
 		/* (its period, then its timeout: ticks after which it passes anyway) */
 		unsigned char const *period = condition ? expression_at(expression_next(condition)) : NULL;
 		unsigned long timeout = period ? expression_next(period) : 0xFFFFFFFFUL;
+		unsigned long period_datum = period ? expression_next(condition) : 0xFFFFFFFFUL;
 
 		if (!condition)
 			break;
@@ -3567,7 +3572,11 @@ static void flatten(unsigned long datum, int depth)
 			argument = last;
 			condition = expression_at(argument);
 		}
-		step_add(_step_wait, (long)argument, (long)timeout);
+		{
+			long wait = step_add(_step_wait, (long)argument, (long)timeout);
+
+			h3s.steps[wait].c = (long)period_datum;
+		}
 		break;
 	}
 	case _h3s_game_won:
@@ -4758,7 +4767,21 @@ static void script_run_steps(long script, long tick)
 			return;
 		case _step_wait:
 		{
-			boolean known = evaluate((unsigned long)step->a, &value, 0);
+			boolean known;
+
+			/* (h3-ai4, HALO_H3_AI4_WAIT_PERIOD: a sleep_until tests its condition once per period - its own number of
+			ticks, 30 when none -, not every update: The Ark's bowl script polls the squads' combat status every 15 and
+			so misses the wake's one-update "active" (AIB-16), as retail does) */
+			if (s->waiting_since != NONE && h3_ai2_step(24))
+			{
+				float every = 30.0f;
+
+				if ((unsigned long)step->c != 0xFFFFFFFFUL && !(evaluate((unsigned long)step->c, &every, 0) && every >= 1.0f))
+					every = 30.0f;
+				if ((tick - s->waiting_since) % (long)every != 0 && !(s->wait_deadline && tick >= s->wait_deadline))
+					return;
+			}
+			known = evaluate((unsigned long)step->a, &value, 0);
 
 			/* (the harness: a wait on what is not known here - the player in a
 			vehicle's seat, a door's position, a global a command script sets -
