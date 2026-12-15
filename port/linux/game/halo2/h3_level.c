@@ -589,6 +589,9 @@ struct prop_nodes
 		unsigned long frames_size, defaults_size;
 	} animations[PROP_ANIMATIONS_MOST];
 	long graph;                 /* its graph's index among the level's graphs (NONE: none) */
+	/* (vehphys3: a giant's - the Scarab's - model of its own nodes with no graph of this engine's: h3_campaign.c poses
+	them each update from Halo 3's own animations (h3_giant_rig.inc), prop_giant_nodes) */
+	boolean nodes_only;
 	/* (round 16: the bubble shield's dome - its render model's "physical" region's meshes - on a
 	node of its own, made here, that the animations scale: NONE none) */
 	short dome, dome_mesh_first, dome_mesh_count;
@@ -1445,6 +1448,8 @@ static float (*section_skin)[7];
 static long section_skin_count;
 /* (h3-camp10: a giant prop's render model nodes - its rigid meshes put at their nodes' default places) */
 static unsigned long section_rigid_nodes;
+/* (vehphys3: a giant of nodes - its rigid meshes put in the model's space AND kept on their nodes, prop_giant_nodes) */
+static boolean section_rigid_skinned;
 static long section_rigid_node_count, section_rigid_moved;
 H3_ALIGN static boolean node_place(struct h3_cache *cache, unsigned long nodes, short node, float turn[3][3], float offset[3], boolean *turned);
 
@@ -1649,7 +1654,7 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 	the model's at the node's default place, as its collision BSPs are (node_place). Before, every rigid piece was drawn at
 	the model's origin: the hull lay on the ground turned 90 degrees beside its legs (s1-040). HALO_H3_GIANT_RIGID_NODES=0:
 	as before) */
-	if (section_rigid_nodes && !section_skin && vb->declaration == 2)
+	if (section_rigid_nodes && (!section_skin || section_rigid_skinned) && vb->declaration == 2)
 	{
 		long node = (long)(signed char)mesh[0x2D];
 		float turn[3][3], offset[3];
@@ -16866,6 +16871,9 @@ H3_ALIGN static boolean collision_turn(struct collision_bsp *bsp, float const T[
 }
 
 static boolean prop_collision_turned_wanted;
+/* (vehphys3: a giant of nodes - its collision BSPs in its ROOT node's space (the hull's), not the model's: they go
+with the hull as it bobs and kneels. A stand-in for the legs' and the turret's, which should go with their own nodes) */
+static boolean prop_collision_root_relative;
 /* (h3-camp3) a machine's collision being read: a turned node's BSP is taken too (its door panel's node is turned at its
 default pose) - HALO_H3_MACHINE_TURNED=0: not, as before; HALO_H3_PROP_COLLISION_LOG=1: every prop's BSPs logged */
 static __thread boolean prop_collision_machine;
@@ -16903,6 +16911,35 @@ H3_ALIGN static boolean node_place(struct h3_cache *cache, unsigned long nodes, 
 	return TRUE;
 }
 
+/* (vehphys3) a node's place in the model (node_place's turn and offset) made its place in the root node's space */
+H3_ALIGN static void node_place_root_relative(struct h3_cache *cache, unsigned long nodes, float turn[3][3], float offset[3], boolean *turned)
+{
+	unsigned char const *n = h3_cache_at(cache, nodes, 0x60);
+	float f[3], l[3], u[3], q[3], t[3][3], o[3];
+	int j, k;
+
+	if (!n)
+		return;
+	for (k = 0; k < 3; k++)
+	{
+		f[k] = readf(n + 0x2C + 4 * k);
+		l[k] = readf(n + 0x38 + 4 * k);
+		u[k] = readf(n + 0x44 + 4 * k);
+		q[k] = readf(n + 0x50 + 4 * k);
+	}
+	/* (the root's inverse: x' = f x + l y + u z + q) */
+	for (j = 0; j < 3; j++)
+	{
+		for (k = 0; k < 3; k++)
+			t[j][k] = f[j] * turn[0][k] + l[j] * turn[1][k] + u[j] * turn[2][k];
+		o[j] = f[j] * offset[0] + l[j] * offset[1] + u[j] * offset[2] + q[j];
+	}
+	memcpy(turn, t, sizeof(t));
+	memcpy(offset, o, sizeof(o));
+	*turned = fabsf(t[0][0] - 1.0f) > 0.001f || fabsf(t[1][1] - 1.0f) > 0.001f || fabsf(t[2][2] - 1.0f) > 0.001f ||
+		fabsf(o[0]) > 0.001f || fabsf(o[1]) > 0.001f || fabsf(o[2]) > 0.001f;
+}
+
 H3_ALIGN static void prop_collision(struct build *build, struct prop *prop, long collision_tag, long model)
 {
 	struct h3_cache *cache = build->cache;
@@ -16938,6 +16975,8 @@ H3_ALIGN static void prop_collision(struct build *build, struct prop *prop, long
 			considered++;
 			if (node >= 0 && node < node_count && !node_place(cache, nodes, node, turn, offset, &turned))
 				continue;
+			if (prop_collision_root_relative && node_count > 0)
+				node_place_root_relative(cache, nodes, turn, offset, &turned);
 			if (getenv("HALO_H3_PROP_COLLISION_LOG") && atoi(getenv("HALO_H3_PROP_COLLISION_LOG")))
 				platform_log("h3 level: %s%s: collision region %ld BSP %ld: node %d, %ld surfaces, turned %d", prop->name,
 					prop_collision_machine ? " (machine)" : "", r, b, (int)node, surfaces, (int)turned);
@@ -17000,6 +17039,8 @@ H3_ALIGN static void prop_collision(struct build *build, struct prop *prop, long
 				if (base == best || surfaces < 4 || node < 0 || node >= node_count)
 					continue;
 				node_place(cache, nodes, node, turn, offset, &turned);
+				if (prop_collision_root_relative)
+					node_place_root_relative(cache, nodes, turn, offset, &turned);
 				grown = realloc(prop->more_collision, (size_t)(prop->more_collision_count + 1) * sizeof(*grown));
 				if (!grown)
 					break;
@@ -17974,6 +18015,66 @@ done:
 	h3_animation_source_close(opened);
 }
 
+/* (vehphys3, spec campaign-giants.md GI-17) a giant's model made of its own nodes - the Scarab's 33: hull, head, four legs
+of thigh hinge / thigh / shin / toe hinge / toe -, each at its default place, with no graph of this engine's: h3_campaign.c
+poses them each update from Halo 3's own animations (h3_giant_rig.inc, through h2_cinematics.c's node matrices hook).
+HALO_H3_GIANT_NODES=0: one rigid piece, as before. FALSE: not made (one piece) */
+H3_ALIGN static boolean prop_giant_nodes(struct build *build, struct prop *prop, long model)
+{
+	struct h3_cache *cache = build->cache;
+	struct h3_cache_tag t;
+	struct prop_nodes *p;
+	long node_count = 0, n;
+	unsigned long nodes = 0;
+
+	if (prop->animated || (getenv("HALO_H3_GIANT_NODES") && !atoi(getenv("HALO_H3_GIANT_NODES"))) || !h3_cache_tag_get(cache, model, &t) ||
+		!h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes) || node_count < 2 || node_count > PROP_NODES_MOST ||
+		!(p = calloc(1, sizeof(*p))))
+	{
+		return FALSE;
+	}
+	p->graph = NONE;
+	p->dome = NONE;
+	p->nodes_only = TRUE;
+	p->node_count = (short)node_count;
+	for (n = 0; n < node_count; n++)
+	{
+		unsigned char const *node = h3_cache_at(cache, nodes + 0x60 * (unsigned long)n, 0x60);
+		unsigned char *o = p->model_nodes[n];
+		unsigned char copy[0x60];
+		char const *name;
+		short links[3];
+		int c;
+
+		if (!node)
+		{
+			free(p);
+			return FALSE;
+		}
+		memcpy(copy, node, sizeof(copy));
+		name = h3_cache_string(cache, read32(copy));
+		snprintf((char *)o, 32, "%s", name ? name : "node");
+		/* (parent, first child, next sibling: Halo 3's 4, 6, 8; this engine's next sibling 0x20, first child 0x22, parent 0x24) */
+		for (c = 0; c < 3; c++)
+		{
+			links[c] = read16(copy + 4 + 2 * c);
+			if (links[c] < -1 || links[c] >= node_count)
+				links[c] = -1;
+		}
+		write16(o + 0x20, links[2]);
+		write16(o + 0x22, links[1]);
+		write16(o + 0x24, links[0]);
+		memcpy(o + 0x28, copy + 0xC, 12);
+		for (c = 0; c < 4; c++)
+			writef(o + 0x34 + 4 * c, c < 3 ? -readf(copy + 0x18 + 4 * c) : readf(copy + 0x18 + 4 * c));
+		writef(o + 0x44, readf(copy + 0x5C));
+		memcpy(o + 0x68, copy + 0x28, 52);
+	}
+	prop->animated = p;
+	platform_log("h3 level: giant %s: its model made of its own %ld nodes (root %s)", prop->name, node_count, (char const *)p->model_nodes[0]);
+	return TRUE;
+}
+
 /* a posed prop's marker's place in its model's space (its node's in the pose, then the marker's
 own): FALSE if it has none of the name */
 /* (the marker prop_marker found last: its node and its own place on it - a held weapon follows
@@ -18687,6 +18788,8 @@ H3_ALIGN static void props_find(struct build *build)
 				prop->object_tag = unit;
 				snprintf(prop->name, sizeof(prop->name), "%s", tag_short_name(h3_cache_tag_name(cache, unit)));
 				prop->dropship_palette = (short)(1000 + i + 1);
+				/* (vehphys3: its own nodes, GI-17 - before its collision, which then goes with its root node) */
+				prop_collision_root_relative = prop_giant_nodes(build, prop, model);
 				/* (round 4: its collision - the Scarab's hull, its model's
 				biggest unturned BSP: a deck the player can stand on, shots stop
 				at it. HALO_H3_GIANT_COLLISION=0: none, as before) */
@@ -18698,6 +18801,7 @@ H3_ALIGN static void props_find(struct build *build)
 					prop_collision(build, prop, h3_cache_reference(cache, h.address + 0x10), model);
 					prop_collision_turned_wanted = FALSE;
 				}
+				prop_collision_root_relative = FALSE;
 				prop_shaders_ask(build, model);
 				platform_log("h3 level: giant %s (character %ld) made a scenery kind for the scripts (collision: %ld surfaces)", prop->name, i,
 					prop->collision.counts[5]);
@@ -18932,6 +19036,8 @@ H3_ALIGN static boolean prop_model(struct build *build, struct prop *prop, float
 		section_skin_count = prop->animated->node_count;
 		model_nodes_wanted = TRUE;
 		model->nodes = prop->animated;
+		/* (vehphys3: a giant's rigid meshes - in their nodes' spaces - put in the model's and kept on their nodes) */
+		section_rigid_skinned = prop->animated->nodes_only && section_rigid_nodes != 0;
 	}
 	/* (the main menu's storm: its meshes' vertices kept with their nodes - each ring a rigid mesh
 	of its own node - for h3_menu_scene.c, which turns each ring at its own rate and draws them) */
@@ -19285,6 +19391,7 @@ theirs, found by a first pass) */
 	if (section_rigid_nodes)
 		platform_log("h3 level: giant %s: %ld rigid meshes put at their nodes' default places", prop->name, section_rigid_moved);
 	section_rigid_nodes = 0, section_rigid_node_count = 0;
+	section_rigid_skinned = FALSE;
 	section_skin = NULL;
 	section_skin_count = 0;
 	model_nodes_wanted = FALSE;
@@ -23913,6 +24020,18 @@ models:
 			writef(region_at(tags, root + 0x30), model->scale);
 			writef(region_at(tags, root + 0x34), model->scale);
 			/* (round 15: a model of nodes, prop_animate's: its nodes, and its graph) */
+			/* (vehphys3: a giant's nodes with no graph - nodes_only: the model's nodes alone) */
+			if (model->nodes && model->nodes->nodes_only)
+			{
+				struct prop_nodes const *pn = model->nodes;
+
+				node = region_block(tags, root + 0xB8, pn->node_count, 0x9C);
+				if (tags->b.failed)
+					return;
+				for (k = 0; k < pn->node_count; k++)
+					memcpy(region_at(tags, node + 0x9C * k), pn->model_nodes[k], 0x9C);
+				goto model_nodes_done;
+			}
 			if (model->nodes && model->nodes->graph != NONE && layout->graph_first != NONE)
 			{
 				struct prop_nodes const *pn = model->nodes;
@@ -26938,7 +27057,7 @@ part_things_done:
 		struct prop_nodes *pn = (struct prop_nodes *)build->models[i].nodes;
 
 		if (pn)
-			pn->graph = parts_mode ? NONE : layout.graph_count++;
+			pn->graph = parts_mode || pn->nodes_only ? NONE : layout.graph_count++;
 	}
 	if (layout.graph_count)
 	{

@@ -1668,6 +1668,29 @@ boolean h2_vehicle_physics_update(
 	if (object_definition->object.physics.index == NONE)
 		return FALSE;
 	physics = physics_definition_get(object_definition->object.physics.index);
+	/* (vehphys3, VP-7: the hull's spheres no lower than the wheels' travel lets the body sink - vp1_drop3; the same every
+	update: a sphere already that high is left) */
+	if (vp1 != VP1_NONE && vp1_drop3(h2vp.halo3, vp1) && d->friction_count > 0 && physics->mass_points.count <= 32)
+	{
+		real wheel_bottom = 1e9f, floor_height;
+		long k;
+
+		for (k = 0; k < d->friction_count; k++)
+			wheel_bottom = MIN(wheel_bottom, d->friction[k].position[2] - d->friction[k].radius);
+		floor_height = wheel_bottom + vp1_travel(h2vp.halo3, vp1) + 0.03f;
+		for (k = 0; k < physics->mass_points.count; k++)
+		{
+			struct mass_point_definition *m = TAG_BLOCK_GET_ELEMENT(&physics->mass_points, k, struct mass_point_definition);
+
+			if (m->powered_mass_point_index == NONE && m->position.z - m->radius < floor_height - 0.001f)
+			{
+				if (vp1_log_level())
+					platform_log("vehphys3: %s hull point %ld '%s' raised %.3f -> %.3f (radius %.3f; wheels' bottoms %.3f)",
+						tag_get_name(vehicle->definition_index), k, m->name, m->position.z, floor_height + m->radius, m->radius, wheel_bottom);
+				m->position.z = floor_height + m->radius;
+			}
+		}
+	}
 	if (physics->mass <= 0.0f || physics->inertial_matrix.count < 2 || physics->mass_points.count > 32)
 		return FALSE;
 	s = h2vp_vehicle_get(vehicle_index, d, TRUE);

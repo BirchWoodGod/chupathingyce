@@ -3458,6 +3458,14 @@ first, without the call into its 7 KB (I-cache) and its large frame */
 void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count,
 	struct h2_render_nodes_compute *render_nodes)
 {
+	/* (vehphys3: a Halo 3 giant posed on its own nodes - h3_campaign.c's h3_giant_rig.inc) */
+	{
+		extern boolean h3_giant_pose_wanted;
+		extern void h3_giant_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count);
+
+		if (h3_giant_pose_wanted)
+			h3_giant_node_matrices(object_index, matrices, matrix_count);
+	}
 	if (!h2_cine.object_count && !h2_faces.count && !h2_emotions.count)
 		return;
 	h2_cinematics_node_matrices_pose(object_index, matrices, matrix_count, render_nodes);

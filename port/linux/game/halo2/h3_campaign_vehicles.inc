@@ -77,6 +77,14 @@ static float giant_kneel_depth(void)
 	return depth;
 }
 
+/* (vehphys3) 1 while the giants are posed on their own nodes (h3_giant_rig.inc): the kneel then lowers the hull NODE, not
+the object - giant_object_drop is 0 */
+static boolean giant_rigged_level;
+static float giant_object_drop(float buckle)
+{
+	return giant_rigged_level ? 0.0f : giant_kneel_depth() * buckle;
+}
+
 struct h3sv_giant_state
 {
 	boolean destroyed;              /* (its core destroyed: object_model_target_destroyed X indirect_engine, GI-9) */
@@ -92,6 +100,15 @@ struct h3sv_giant_state
 	float buckle_at_death;
 	boolean leg_broken_ever;        /* (a leg has broken: the walker's deck assist after 15 s by it) */
 	float damage_total;
+	/* (vehphys3, h3_giant_rig.inc: its cycle (a GR_* use; 0 the idle), the cycle's frame, its speed scale (GI-19), the idle's
+	and the wobble's frames, each toe's ground point while it is down and its lift over uneven ground walking, its head
+	turret's aim) */
+	short cycle;
+	float cycle_frame, rate, idle_frame, wobble_frame;
+	boolean planted;
+	float plant[4][3];
+	float lift[4];
+	float aim[2];
 };
 
 /* a starting location that rides a vehicle */
@@ -257,8 +274,11 @@ static struct
 		/* (its render model's nodes in the model's frame at rest - the place and turn (x y z, i j k w) -, by name: the hull is
 		turned 90 degrees about x there, which the stand-in object's node matrices do not carry) */
 		long node_count;
-		char node_names[32][32];
-		float node_frame[32][7];
+		char node_names[48][32];
+		float node_frame[48][7];
+		/* (vehphys3: each target's node and its place on it - its place now is its posed node's, giant_target_point) */
+		short target_node[H3SV_GIANT_TARGETS];
+		float target_local[H3SV_GIANT_TARGETS][3];
 	} giants[H3SV_MAXIMUM_GIANTS];
 	long giant_count;
 	long boarded_since;             /* (the player near a giant's back since, NONE not) */
@@ -359,6 +379,9 @@ static void h3sv_quaternion_rotate(float const *q, float const *v, float *out)
 
 enum { H3SV_PART_OTHER, H3SV_PART_LEG, H3SV_PART_SHIELD, H3SV_PART_ENGINE, H3SV_PART_MAIN };
 
+/* (vehphys3: a giant's own nodes and animations, GI-17..GI-22) */
+#include "h3_giant_rig.inc"
+
 /* (h3-camp9, spec campaign-giants.md GI-4) a giant kind's parts: its model (the gint's 0x34) - its damage info's sections
 (0x88 [0] + 0x68, 0x2C each: the name 0, the vitality share 8) and its targets (0x94, 0x20 each: the marker's name 0, the
 sphere's size 4, the section 0xC) - and its render model's markers of those names (0x3C: 0x10 each, the name, its markers 4 -
@@ -406,7 +429,19 @@ static void giant_core_read(struct h3_cache *cache, unsigned long unit_address, 
 		group_count = 0;
 	if (render != NONE && r.address && !h3_cache_block(cache, r.address + 0x30, 0x60, &node_count, &nodes))
 		node_count = 0;
-	h3sv.giants[g].node_count = node_count < 32 ? node_count : 32;
+	h3sv.giants[g].node_count = node_count < 48 ? node_count : 48;
+	/* (vehphys3: its rig - the nodes and the graph's animations) */
+	giant_rig_read(cache, g, render, h3_cache_reference(cache, h.address + 0x20));
+	if (g == 0)
+		giant_rigged_level = FALSE, memset(giants_posed, 0, sizeof(giants_posed));
+	if (giant_rigs[g].made && giant_rigs[g].node_count >= 2)
+	{
+		extern boolean h2_cinematics_ever;
+
+		giant_rigged_level = TRUE;
+		h3_giant_pose_wanted = TRUE;
+		h2_cinematics_ever = TRUE;      /* (objects.c asks h2_cinematics.c's node matrices hook from now on) */
+	}
 	for (i = 0; i < h3sv.giants[g].node_count; i++)
 	{
 		unsigned long node = nodes + 0x60 * (unsigned long)i;
@@ -465,6 +500,8 @@ static void giant_core_read(struct h3_cache *cache, unsigned long unit_address, 
 
 				for (d = 0; d < 3; d++)
 					local[d] = h3_cache_readf(cache, markers + 0x24 * (unsigned long)n + 4 + 4 * (unsigned long)d);
+				h3sv.giants[g].target_node[t] = (short)(node < h3sv.giants[g].node_count ? node : NONE);
+				memcpy(h3sv.giants[g].target_local[t], local, sizeof(local));
 				if (node < h3sv.giants[g].node_count)
 				{
 					float const *w = h3sv.giants[g].node_frame[node];
@@ -1200,7 +1237,7 @@ static long vehicle_object_make(struct h3sv_vehicle *v)
 	placement.position.z = v->position[2] + (v->dropship ? 0.0f : 0.25f);
 	/* (the camp9 audit L-3: a kneeling or dead giant made again stays down) */
 	if (v->palette >= H3SV_GIANT_FIRST)
-		placement.position.z -= giant_kneel_depth() * v->gs.buckle;
+		placement.position.z -= giant_object_drop(v->gs.buckle);
 	placement.forward.i = (float)cos(v->facing);
 	placement.forward.j = (float)sin(v->facing);
 	placement.forward.k = 0.0f;
@@ -2552,6 +2589,17 @@ static void vehicles_update(void)
 		}
 		if (v->path_plus)
 			vehicle_path_step(v);
+		else if (giant_rig_of(v))
+		{
+			/* (vehphys3, GI-19: a giant of nodes walks by its cycles - giant_rig_step -, not at the dropships' glide) */
+			real_point3d p;
+			real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
+
+			giant_rig_step(v, giant_rig_of(v));
+			p.x = v->position[0], p.y = v->position[1], p.z = v->position[2];
+			forward.i = (float)cos(v->facing), forward.j = (float)sin(v->facing), forward.k = 0.0f;
+			object_set_position(v->object, &p, &forward, &up);
+		}
 		else if (v->flying)
 		{
 			float d[3], distance, step = (float)(v->palette >= H3SV_GIANT_FIRST ? H3SV_GIANT_SPEED : H3SV_DROPSHIP_SPEED) *
@@ -3072,6 +3120,21 @@ static boolean giant_target_point(struct h3sv_vehicle const *v, long g, long t, 
 {
 	if (!vehicle_there(v) || g == NONE || t < 0 || t >= h3sv.giants[g].target_count)
 		return FALSE;
+	/* (vehphys3: on its posed node - a leg's knee where the leg is now, the core where the hull is) */
+	{
+		struct giant_posed const *posed = giant_posed_of(v->object);
+		short node = h3sv.giants[g].target_node[t];
+
+		if (posed && node != NONE && node < posed->node_count)
+		{
+			float moved[3], model[3];
+
+			h3sv_quaternion_rotate(posed->frames[node] + 3, h3sv.giants[g].target_local[t], moved);
+			model[0] = posed->frames[node][0] + moved[0], model[1] = posed->frames[node][1] + moved[1], model[2] = posed->frames[node][2] + moved[2];
+			dropship_point(v, model, point);
+			return TRUE;
+		}
+	}
 	/* (the object's own place: lowered already while it buckles) */
 	dropship_point(v, h3sv.giants[g].target_model[t], point);
 	return TRUE;
@@ -3132,6 +3195,13 @@ static boolean giant_node_frame(long object, char const *node, real_matrix4x3 *f
 	if (!h3sv.giants[g].node_count)
 		return FALSE;
 	w = h3sv.giants[g].node_frame[n];
+	/* (vehphys3: the node as it is posed now - the hull bobbing, kneeling) */
+	{
+		struct giant_posed const *posed = giant_posed_of(v->object);
+
+		if (posed && n < posed->node_count)
+			w = posed->frames[n];
+	}
 	o = object_get(v->object);
 	f = &o->object.forward, u = &o->object.up;
 	left.i = u->j * f->k - u->k * f->j;
@@ -3325,7 +3395,10 @@ static void giant_hit(struct h3sv_vehicle *v, long g, long t, float damage, bool
 		v->gs.leg_broken_ever = TRUE;
 		/* (h3-camp10, spec GI-20: walking, the current walk cycle plays to its end first (60 frames, a frame an update here), then
 		the kneel. HALO_H3_GIANT_FINISH_CYCLE=0: at once, as round 9) */
-		if (v->gs.buckle_phase == 0 && v->flying && !(getenv("HALO_H3_GIANT_FINISH_CYCLE") && !atoi(getenv("HALO_H3_GIANT_FINISH_CYCLE"))))
+		/* (vehphys3: a giant of nodes - its own cycle's end, walking or turning: giant_rig_step sets the time) */
+		if (v->gs.buckle_phase == 0 && giant_rig_of(v) && v->gs.cycle != 0)
+			v->gs.buckle_phase = 5, v->gs.buckle_since = h3s.clock + 100000;
+		else if (v->gs.buckle_phase == 0 && v->flying && !(getenv("HALO_H3_GIANT_FINISH_CYCLE") && !atoi(getenv("HALO_H3_GIANT_FINISH_CYCLE"))))
 			v->gs.buckle_phase = 5, v->gs.buckle_since = h3s.clock + (long)(60.0f - v->gs.walk_frame);
 		else
 			v->flying = FALSE;
@@ -3445,7 +3518,7 @@ static void giants_checkpoint(boolean restore)
 			real_point3d p;
 			real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
 
-			p.x = v->position[0], p.y = v->position[1], p.z = v->position[2] - v->gs.buckle * giant_kneel_depth();
+			p.x = v->position[0], p.y = v->position[1], p.z = v->position[2] - giant_object_drop(v->gs.buckle);
 			forward.i = (float)cos(v->facing), forward.j = (float)sin(v->facing), forward.k = 0.0f;
 			object_set_position(v->object, &p, &forward, &up);
 		}
@@ -3653,12 +3726,18 @@ static void giants_update(void)
 			}
 			break;
 		}
+		/* (vehphys3: its pose of this update on its own nodes; the object placed again so its node matrices are made again) */
+		if (giant_rig_of(v) && vehicle_there(v))
+		{
+			giant_rig_pose(v, giant_rig_of(v), i);
+			was = -1.0f;
+		}
 		if (v->gs.buckle != was && vehicle_there(v))
 		{
 			real_point3d p;
 			real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
 
-			p.x = v->position[0], p.y = v->position[1], p.z = v->position[2] - v->gs.buckle * giant_kneel_depth();
+			p.x = v->position[0], p.y = v->position[1], p.z = v->position[2] - giant_object_drop(v->gs.buckle);
 			forward.i = (float)cos(v->facing), forward.j = (float)sin(v->facing), forward.k = 0.0f;
 			object_set_position(v->object, &p, &forward, &up);
 		}

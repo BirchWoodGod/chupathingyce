@@ -801,6 +801,56 @@ static struct
 
 void test_input_hold_pad(float lx, float ly, float rx, float ry, int trigger, int reads);
 
+/* (vehphys3, tests: "view X Y Z YAW PITCH [FOV]" - the scripted camera held there, as HALO_H3_VIEW's, changed mid-run;
+"viewveh DIST HEIGHT ANGLE [UP]" - held DIST across and HEIGHT over the vehicle "vehicle" made last, ANGLE degrees round from
+its facing, looking at its origin + UP (0.6): the same object from the same spot in a before and an after run; "viewoff") */
+static struct
+{
+	int mode;                   /* (0 off, 1 a place, 2 round the vehicle) */
+	float v[6];
+	long vehicle;
+} gpv = { 0, { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, NONE };
+
+static void gpv_update(void)
+{
+	void director_script_camera(boolean scripted);
+	void scripted_camera_set_camera_point_absolute(real_point3d const *position, real_vector3d const *forward,
+		real_vector3d const *up, real field_of_view, word transition_time);
+	real_point3d at;
+	real_vector3d forward, up;
+	float a, p, fov = 55.4f;
+
+	if (!gpv.mode)
+		return;
+	if (gpv.mode == 1)
+	{
+		at.x = gpv.v[0], at.y = gpv.v[1], at.z = gpv.v[2];
+		a = gpv.v[3] * 0.01745329f, p = gpv.v[4] * 0.01745329f;
+		if (gpv.v[5] > 1.0f)
+			fov = gpv.v[5];
+	}
+	else
+	{
+		struct object_datum *vehicle = gpv.vehicle != NONE ? object_try_and_get(gpv.vehicle) : NULL;
+		real_point3d origin;
+		float facing, b, dx, dy, dz;
+
+		if (!vehicle)
+			return;
+		object_get_origin(gpv.vehicle, &origin);
+		facing = atan2f(vehicle->object.forward.j, vehicle->object.forward.i);
+		b = facing + gpv.v[2] * 0.01745329f;
+		at.x = origin.x + gpv.v[0] * cosf(b), at.y = origin.y + gpv.v[0] * sinf(b), at.z = origin.z + gpv.v[1];
+		dx = origin.x - at.x, dy = origin.y - at.y, dz = origin.z + gpv.v[3] - at.z;
+		a = atan2f(dy, dx);
+		p = atan2f(dz, sqrtf(dx * dx + dy * dy));
+	}
+	forward.i = cosf(a) * cosf(p), forward.j = sinf(a) * cosf(p), forward.k = sinf(p);
+	up.i = -cosf(a) * sinf(p), up.j = -sinf(a) * sinf(p), up.k = cosf(p);
+	director_script_camera(TRUE);
+	scripted_camera_set_camera_point_absolute(&at, &forward, &up, fov * 0.01745329f, 0);
+}
+
 /* (build round 1) a script's "@equip gp" lines run by the game tick, here:
 main.c's test commands run in passes ~30 ticks apart, too coarse for a
 press and a hold some ticks later. HALO_GP_SCRIPT_COARSE=1: as before */
@@ -2017,6 +2067,11 @@ static boolean gp_test_command(char const *command)
 						seat = k;
 				}
 			}
+			/* (vehphys3: a vehicle with no driver's seat - a Shade, a plasma cannon - its first seat) */
+			if (vehicle_index != NONE && seat == NONE && unit_definition_get(found)->unit.seats.count > 0)
+				seat = 0;
+			if (vehicle_index != NONE)
+				gpv.vehicle = vehicle_index;
 			if (vehicle_index != NONE && strchr(command + 8, ' '))
 				seat = (short)atoi(strchr(command + 8, ' ') + 1);
 			if (vehicle_index != NONE && seat != NONE)
@@ -2332,6 +2387,25 @@ static boolean gp_test_command(char const *command)
 			gp_board(unit_index, unit, k, (short)seat, buttons);
 		else
 			platform_log("gp wallboard: no parked vehicle");
+	}
+	else if (!strncmp(command, "view ", 5))
+	{
+		gpv.v[5] = 0.0f;
+		if (sscanf(command + 5, "%f %f %f %f %f %f", &gpv.v[0], &gpv.v[1], &gpv.v[2], &gpv.v[3], &gpv.v[4], &gpv.v[5]) >= 5)
+			gpv.mode = 1;
+	}
+	else if (!strncmp(command, "viewveh ", 8))
+	{
+		gpv.v[3] = 0.6f;
+		if (sscanf(command + 8, "%f %f %f %f", &gpv.v[0], &gpv.v[1], &gpv.v[2], &gpv.v[3]) >= 3)
+			gpv.mode = 2;
+	}
+	else if (!strcmp(command, "viewoff"))
+	{
+		void director_script_camera(boolean scripted);
+
+		gpv.mode = 0;
+		director_script_camera(FALSE);
 	}
 	else if (!strcmp(command, "shot"))
 	{
@@ -3065,6 +3139,7 @@ void h3_gameplay_update(void)
 	}
 	pk_update();
 	gp_update();
+	gpv_update();
 	{
 		/* (build round 7: h3_spec_physics.c's probe trace) */
 		void h3_phys_probe_update(void);

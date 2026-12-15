@@ -251,8 +251,8 @@ grip3w, grip3m, grip2w, letgo, regrip, rollarm - for fitting runs; the defaults 
 static real vp1_tuned(int which, real value)
 {
 	static char const *const keys[] = { "lateral", "slide", "grip3w", "grip3m", "grip2w", "letgo", "regrip", "rollarm", "drivekeep", "mslide",
-		"oversteer", "mrebound", "rest", "mrest", "h2slide", "mroll", "h2scaled" };
-	static real values[17];
+		"oversteer", "mrebound", "rest", "mrest", "h2slide", "mroll", "h2scaled", "travel", "mtravel", "ghover", "h2ghover" };
+	static real values[21];
 	static int read = 0;
 	static unsigned int have = 0;
 
@@ -262,7 +262,7 @@ static real vp1_tuned(int which, real value)
 		int k;
 
 		read = 1;
-		for (k = 0; text && k < 17; k++)
+		for (k = 0; text && k < 21; k++)
 		{
 			char const *at = strstr(text, keys[k]);
 
@@ -277,7 +277,7 @@ static real vp1_tuned(int which, real value)
 			}
 		}
 	}
-	return which >= 0 && which < 17 && (have & (1u << which)) ? values[which] : value;
+	return which >= 0 && which < 21 && (have & (1u << which)) ? values[which] : value;
 }
 
 static int vp1_switch(boolean halo3)
@@ -303,6 +303,27 @@ static int vp1_part(char const *name)
 	char const *value = getenv(name);
 
 	return !(value && !atoi(value));
+}
+
+/* vehphys3 (VP-7, the review's "drops settle too fast"): a Halo 3 Warthog's / Mongoose's wheels travel this much further
+past the ground depth before the body's stop - its hull's spheres (the stand-in's, 0.03 under the resting wheels) had caught
+every bounce after the first: at rest in 56-70 updates against 84-114. The 1 wu drop no longer bottoms (VP-7b: "the wheels
+bottom out on drops over ~2 wu"; a free spring at the disc's damping returns 0.5-0.57 of it, VP-7a); the stop itself keeps
+nothing (the spring's push from there is the rebound, near constant from 2 to 4 wu, VP-7's 1.65 / 1.04-2.1). The travel is
+INFERRED from VP-7's table by a 1-D fit (work/vehphys3/sim/drop1d.py: 0.5 of compression with the disc's 2.2 normal force
+cap gives 1.26 / 1.19 / 1.21 wu/s back and 113 / 95 / 94 updates to rest), Q-VP3-1. HALO_VEHPHYS3_DROP=0: vehphys2's stop */
+static boolean vp1_drop3(boolean halo3, int kind)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = vp1_part("HALO_VEHPHYS3_DROP");
+	return on && halo3 && (kind == VP1_WARTHOG || kind == VP1_MONGOOSE);
+}
+
+static real vp1_travel(boolean halo3, int kind)
+{
+	return !vp1_drop3(halo3, kind) ? VP1_TRAVEL : kind == VP1_MONGOOSE ? vp1_tuned(18, 0.375f) : vp1_tuned(17, 0.375f);
 }
 
 static int vp1_log_level(void)
@@ -509,7 +530,7 @@ static boolean vp1_jeep(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, s
 	real forward_speed, angle, target, maximum, rate, cosine, sine, total_share = 0.0f, powered_share = 0.0f;
 	real grip, slide_grip, damping, omega, drive_acceleration = 0.0f, brake_acceleration = 0.0f, coast_acceleration = 0.0f;
 	real front_x = 0.0f, rear_x = 0.0f, front_n = 0.0f, rear_n = 0.0f, wheelbase, steer_grip, grip_lock;
-	real compression_sum = 0.0f, last_compression = 0.0f, depth, normal_cap;
+	real compression_sum = 0.0f, last_compression = 0.0f, depth, normal_cap, travel = vp1_travel(halo3, kind);
 	/* (each wheel past its bump stop: where, its ground's normal, its compression, its speed into the ground, its share) */
 	struct { real_vector3d radius, n; real compression, into, share; } stops[H2VP_MAXIMUM_POINTS];
 	long stop_count = 0;
@@ -672,7 +693,7 @@ static boolean vp1_jeep(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, s
 			/* (the cap on the spring's push alone: capping the damper too let a landing keep its speed - the drops came back
 			livelier, 0.70 of a 1 wu drop's impact against 0.57) */
 			normal = share * (MIN(gravity * compression / depth, normal_cap) - damp);
-			if (compression > depth + VP1_TRAVEL && stop_count < H2VP_MAXIMUM_POINTS)
+			if (compression > depth + travel && stop_count < H2VP_MAXIMUM_POINTS)
 			{
 				stops[stop_count].radius = radius;
 				stops[stop_count].n = *n;
@@ -785,7 +806,7 @@ static boolean vp1_jeep(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, s
 		real into = h2vp_dot(&step->velocity, &step->up);
 
 		/* (by where this update takes it: the stand-in's hull points are 0.16 under the wheels' spheres' bottoms) */
-		if (into < 0.0f && compression_sum / compressed - into * H2VP_DT > depth + VP1_TRAVEL)
+		if (into < 0.0f && compression_sum / compressed - into * H2VP_DT > depth + travel)
 		{
 			stop_count = 0;
 			/* (vehphys2: the Mongoose its own - VP-15f's rebound 1.19 / 1.35 / 1.44 wu/s from 1 / 2 / 4 wu, below the
@@ -795,16 +816,20 @@ static boolean vp1_jeep(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, s
 			real rebound = !halo3 ? VP1_H2_BOTTOM_REBOUND : kind == VP1_MONGOOSE ? vp1_tuned(11, VP1_MONGOOSE_BOTTOM_REBOUND) : VP1_H3_BOTTOM_REBOUND;
 			real back = MIN(-into * restitution, rebound);
 
+			/* (vehphys3: the stop keeps nothing - the spring's push from there is the rebound) */
+			if (vp1_drop3(halo3, kind))
+				back = MIN(-into * vp1_tuned(kind == VP1_MONGOOSE ? 13 : 12, 0.0f), rebound);
+
 			h2vp_add_scaled(&step->force, &step->up, (back - into) * TICKS_PER_SECOND);
 		}
 	}
 	/* (the wheels' own bump stops, while the body's did not act and the wheels' mean is short of the stop: one side
 	sinking, not a level landing) */
-	if (compressed > 0 && compression_sum / compressed > depth + VP1_TRAVEL)
+	if (compressed > 0 && compression_sum / compressed > depth + travel)
 		stop_count = 0;
 	for (i = 0; i < stop_count; i++)
 	{
-		real stop = gravity * VP1_BUMP_STOP * (stops[i].compression - depth - VP1_TRAVEL) / depth;
+		real stop = gravity * VP1_BUMP_STOP * (stops[i].compression - depth - travel) / depth;
 		real_vector3d push = stops[i].n;
 
 		if (stops[i].into < 0.0f)
@@ -953,7 +978,7 @@ static void vp1_ghost(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, str
 	}
 	h2vp_add_scaled(&step->force, &step->forward, a_forward * ground * power);
 	h2vp_add_scaled(&step->force, &step->left, a_left * ground * power);
-	h2vp_add_scaled(&step->force, &step->up, -h2vp_dot(&step->velocity, &step->up) * (halo3 ? VP1_GHOST_HOVER_DAMPING : 2.0f) * ground);
+	h2vp_add_scaled(&step->force, &step->up, -h2vp_dot(&step->velocity, &step->up) * (halo3 ? vp1_tuned(19, VP1_GHOST_HOVER_DAMPING) : vp1_tuned(20, 2.0f)) * ground);
 }
 
 /* VP-12a (INFERRED stand-in): after the physics' step, a hull impact keeps no rebound and gains no tumbling spin */
