@@ -136,6 +136,7 @@ enum
 	A4_RELEASE,             /* AL-16: a weapon fired in the encounter releases the whole allied squad from suppress combat */
 	A4_SEARCH,              /* AIB-1e/ACC-13: a searcher (an enemy known, no target) stands in its task's search areas */
 	A4_LOOK30,              /* (test, INFERRED) the look toward a heard shot held 30 s, not 15 */
+	A4_PATROL_STALL,        /* AIB-14b (INFERRED): a patroller held up within 3 wu of its point (another actor on it) has arrived */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -164,7 +165,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL" };
 	int k;
 
 	if (a2.round >= 0)
@@ -174,7 +175,8 @@ static void a2_switches(void)
 	a2.round4 = a2.round3 && !(getenv("HALO_H3_AI_ROUND4") && !atoi(getenv("HALO_H3_AI_ROUND4")));
 	for (k = 0; k < NUMBER_OF_A2_STEPS; k++)
 		a2.steps[k] = (k < A3_MOVES ? a2.round : k < A4_VCONE ? a2.round3 : a2.round4) && !(getenv(names[k]) && !atoi(getenv(names[k])));
-	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d", a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE]);
+	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d", a2.round4 ? "on" : "off (h3-ai3)",
+		a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30], a2.steps[A4_PATROL_STALL]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -242,6 +244,8 @@ struct a2_actor
 	short patrol_point;
 	long patrol_wait_until;     /* (0 walking to the point) */
 	boolean patrol_done;
+	real_point3d patrol_last;   /* (round 4: where it stood when last checked, and since when) */
+	long patrol_still_since;
 	boolean unloaded;           /* (round 3, AL-14: set down from a dropship) */
 	long attention_unit;        /* (round 3, P-7: the enemy unit it looks at, NONE none, 0 not chosen yet) */
 	real_point3d stuck_at;      /* (round 3, P-9: an ally's walk to its task's area that does not get there) */
@@ -1765,7 +1769,21 @@ static void a3_patrol_update(long actor_index, struct actor_datum *actor, struct
 	dx = point.x - origin.x;
 	dy = point.y - origin.y;
 	if (dx * dx + dy * dy > 1.2f * 1.2f)
-		return;
+	{
+		/* (round 4, INFERRED: the Ark captain's point 1 has a Brute standing on it; he stops ~1.3 wu short and never
+		arrives, so the camp never wakes - held up 1 s within 3 wu of the point counts as arrived) */
+		float mx = origin.x - a->patrol_last.x, my = origin.y - a->patrol_last.y;
+
+		if (mx * mx + my * my > 0.05f * 0.05f || !a->patrol_still_since)
+		{
+			a->patrol_last = origin;
+			a->patrol_still_since = tick;
+			return;
+		}
+		if (!h3_ai2_step(A4_PATROL_STALL) || dx * dx + dy * dy > 3.0f * 3.0f || tick - a->patrol_still_since < TICKS_PER_SECOND)
+			return;
+	}
+	a->patrol_still_since = 0;
 	/* arrived: the point's script, its delay */
 	{
 		short script = a2_locations[a->patrol_location].patrol[a->patrol_point].script;
