@@ -3075,8 +3075,17 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 
 			if (!ai_value_names(get32(ai + 0x10), squad) || !q->placed || q->encounter == NONE || squad_living(squad) < 1)
 				continue;
-			status = ai_scripting_status((long)q->encounter);
-			status = status_of[status < 0 ? 0 : status > 6 ? 6 : status];
+			{
+				extern short h3_ai4_encounter_status(long encounter_absolute);
+
+				/* (h3-ai4: the actors' own Halo 3 statuses) */
+				status = h3_ai4_encounter_status((long)q->encounter);
+			}
+			if (status < 0)
+			{
+				status = ai_scripting_status((long)q->encounter);
+				status = status_of[status < 0 ? 0 : status > 6 ? 6 : status];
+			}
 			if (status > best)
 				best = status;
 		}

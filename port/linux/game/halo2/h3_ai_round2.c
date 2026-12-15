@@ -138,6 +138,7 @@ enum
 	A4_LOOK30,              /* (test, INFERRED) the look toward a heard shot held 30 s, not 15 */
 	A4_PATROL_STALL,        /* AIB-14b (INFERRED): a patroller held up within 3 wu of its point (another actor on it) has arrived */
 	A4_PATROL_FREE,         /* AIB-14b: a patroller walks its points; its task's positions do not pull it back while it does */
+	A4_SQUAD_STATUS,        /* AIB-16/P-11: ai_combat_status is the squad's highest Halo 3 status (the force's 3 lasts one update) */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -166,7 +167,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE", "HALO_H3_AI4_SQUAD_STATUS" };
 	int k;
 
 	if (a2.round >= 0)
@@ -179,6 +180,7 @@ static void a2_switches(void)
 	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d, patrol free %d",
 		a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30],
 		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
+	platform_log("h3 ai4: squad status from Halo 3 statuses %d", a2.steps[A4_SQUAD_STATUS]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -1814,6 +1816,35 @@ H2_ALIGN boolean h3_ai4_patrolling(long actor_index)
 	return a && a->patrol_location != NONE && !a->patrol_done && !a2_alerted(actor_get(actor_index));
 }
 
+/* (h3_campaign.c, round 4) ai_combat_status of an encounter: its living actors' highest Halo 3 status (-1: the switch off -
+the engine's ai status as before). Our forced actors stay in this engine's combat mode, which the engine reports as
+searching (3) for good: The Ark's bowl script then saw "active" at the wake and started the fight at once (retail: the
+force's 3 lasts one update and the camp stays in before_combat until it notices someone, 3310) */
+H2_ALIGN short h3_ai4_encounter_status(long encounter_absolute)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	short best = 0;
+
+	if (!h3_ai2_step(A4_SQUAD_STATUS))
+		return -1;
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		short status;
+
+		if (actor->meta.encounter_index == NONE || DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index) != encounter_absolute ||
+			actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index))
+		{
+			continue;
+		}
+		status = h3_spec_ai_status(iterator.datum_index);
+		if (status > best)
+			best = status;
+	}
+	return best;
+}
+
 /* (h3_campaign_vehicles.inc, AL-14) an actor set down from a dropship */
 H2_ALIGN void h3_ai3_mark_unloaded(long actor_index)
 {
@@ -2116,6 +2147,7 @@ boolean h3_ai2_task_entered(long actor_index, short script, boolean inhibit_bers
 boolean h3_ai2_runs_task_scripts(void) { return FALSE; }
 void h3_ai2_actor_orders(long actor_index) { (void)actor_index; }
 boolean h3_ai4_patrolling(long actor_index) { (void)actor_index; return FALSE; }
+short h3_ai4_encounter_status(long encounter_absolute) { (void)encounter_absolute; return -1; }
 boolean h3_ai2_alarm_by_distance(void) { return FALSE; }
 boolean h3_ai2_no_friend_knowledge(long actor_index, long source_actor_index) { (void)actor_index; (void)source_actor_index; return FALSE; }
 boolean h3_ai2_full_sight(long actor_index) { (void)actor_index; return FALSE; }
