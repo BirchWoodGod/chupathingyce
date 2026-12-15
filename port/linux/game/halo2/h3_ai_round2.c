@@ -135,7 +135,7 @@ enum
 	A4_VCONE,               /* P-10: idle sight +15 / -30 deg of the horizon, around the body's facing (not the look) */
 	A4_RELEASE,             /* AL-16: a weapon fired in the encounter releases the whole allied squad from suppress combat */
 	A4_SEARCH,              /* AIB-1e/ACC-13: a searcher (an enemy known, no target) stands in its task's search areas */
-	A4_LOOK30,              /* (test, INFERRED) the look toward a heard shot held 30 s, not 15 */
+	A4_LOOK30,              /* (test only, off unless =1; INFERRED) the look toward a heard shot held 30 s, not 15 */
 	A4_PATROL_STALL,        /* AIB-14b (INFERRED): a patroller held up within 3 wu of its point (another actor on it) has arrived */
 	A4_PATROL_FREE,         /* AIB-14b: a patroller walks its points; its task's positions do not pull it back while it does */
 	A4_SQUAD_STATUS,        /* AIB-16/P-11: ai_combat_status is the squad's highest Halo 3 status (the force's 3 lasts one update) */
@@ -177,6 +177,8 @@ static void a2_switches(void)
 	a2.round4 = a2.round3 && !(getenv("HALO_H3_AI_ROUND4") && !atoi(getenv("HALO_H3_AI_ROUND4")));
 	for (k = 0; k < NUMBER_OF_A2_STEPS; k++)
 		a2.steps[k] = (k < A3_MOVES ? a2.round : k < A4_VCONE ? a2.round3 : a2.round4) && !(getenv(names[k]) && !atoi(getenv(names[k])));
+	/* (the 30 s look is a test only: s-c4n showed no gain over 15 s - on with HALO_H3_AI4_LOOK30=1) */
+	a2.steps[A4_LOOK30] = a2.round4 && getenv(names[A4_LOOK30]) && atoi(getenv(names[A4_LOOK30]));
 	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d, search areas %d, look 30 s %d, patrol stall %d, patrol free %d",
 		a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE], a2.steps[A4_SEARCH], a2.steps[A4_LOOK30],
 		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
