@@ -854,6 +854,11 @@ static void t1_state_copy(boolean restore, struct t1_keep *keep)
 	}
 	memcpy(t1.actor_task, keep->actor_task, sizeof(t1.actor_task));
 	memcpy(t1.actor_of, keep->actor_of, sizeof(t1.actor_of));
+	/* (h3-ai4: the searchers' picks are not kept - after a revert each starts searching afresh) */
+	memset(t1.search_next, 0, sizeof(t1.search_next));
+	memset(t1.search_rim, 0, sizeof(t1.search_rim));
+	memset(t1.search_still_since, 0, sizeof(t1.search_still_since));
+	memset(t1.search_dest, -1, sizeof(t1.search_dest));
 	memcpy(t1.actor_entered, keep->actor_entered, sizeof(t1.actor_entered));
 	memcpy(t1.actor_unit, keep->actor_unit, sizeof(t1.actor_unit));
 	memcpy(t1.slot_area, keep->slot_area, sizeof(t1.slot_area));
@@ -885,6 +890,11 @@ H2_ALIGN void h3_ai1_objectives_load(struct h3_cache *cache, unsigned long scena
 		t1_state_copy(FALSE, &t1keep);
 	t1_free();
 	memset(t1.slots_written, 0, sizeof(t1.slots_written));
+	/* (h3-ai4: no search pick carried into a new level) */
+	memset(t1.search_next, 0, sizeof(t1.search_next));
+	memset(t1.search_rim, 0, sizeof(t1.search_rim));
+	memset(t1.search_still_since, 0, sizeof(t1.search_still_since));
+	memset(t1.search_dest, -1, sizeof(t1.search_dest));
 	t1.made_for = NULL;
 	if (!a1_switch(1))
 		return;
@@ -1509,6 +1519,7 @@ static void t1_run(long tick)
 			t1.search_next[absolute] = 0;
 			t1.search_rim[absolute] = FALSE;
 			t1.search_dest[absolute] = -1;
+			t1.search_still_since[absolute] = 0;
 		}
 		t1.actor_unit[absolute] = actor->meta.unit_index;
 		t1.actor_squad[absolute] = e >= 0 && e < T1_ENCOUNTERS ? encounter_squad[e] : (short)NONE;
