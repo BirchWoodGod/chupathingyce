@@ -723,6 +723,9 @@ static struct
 	unsigned long actor_search_mask[MAXIMUM_ACTORS];
 	long actor_entered[MAXIMUM_ACTORS];
 	long actor_sent[MAXIMUM_ACTORS];         /* (step 3: when it was last sent to its task's positions) */
+	long search_next[MAXIMUM_ACTORS];        /* (h3-ai4, AIB-20c: its next search pick, 0 not searching) */
+	boolean search_rim[MAXIMUM_ACTORS];      /* (h3-ai4, AIB-22: it took a search move - its search position stays its own) */
+	long search_moves, search_hops;
 	long actor_unit[MAXIMUM_ACTORS];         /* (its unit, for the body count: M7) */
 	short encounter_objective[T1_ENCOUNTERS];
 	long erased_not_bodies;
@@ -1616,6 +1619,8 @@ static void t1_run(long tick)
 							m1_short_name(actor->meta.variant_definition_index), was != NONE ? t1.tasks[was].name : "-",
 							t1.objectives[objective].name, best != NONE ? t1.tasks[best].name : "-");
 				}
+				if (best != was)
+					t1.search_rim[absolute] = FALSE;
 				t1.actor_task[absolute] = best;
 				/* (h3-ai2 step 1, AIB-5: the task's command script run for the actor entering it - h3_ai_round2.c) */
 				if (best != NONE && best != was && t1.tasks[best].command_script >= 0)
@@ -1732,17 +1737,170 @@ H2_ALIGN boolean h3_ai1_task_value(unsigned long ai_value, int what, float *valu
 	return TRUE;
 }
 
-/* (h3-ai4, spec AIB-1e/AIB-13, ACC-13) whether an actor stands only in its task's search areas: it knows of an enemy
-(a heard shot, an alarm - this engine's investigate status or suspicion) but has no target, and its task has search
-areas. The Ark: front_pack's search areas are at the bowl edge's level (z 19.4, 7 wu from the player's spot), its core
-and normal ones on the bowl floor - retail's searchers came up to his level at 7-9 wu (INFERRED reading of "search" =
-where they look while the target is lost). HALO_H3_AI4_SEARCH=0: as h3-ai3 */
+/* (h3-ai4, AIB-20) a searcher: it knows of an enemy (a heard shot, an alarm - this engine's investigate status or
+suspicion) but has no target, and its task has search areas. HALO_H3_AI4_SEARCH=0: as h3-ai3 */
 static boolean t1_search_only(struct actor_datum const *actor, long absolute)
 {
 	boolean h3_ai2_step(int step);
 
 	return t1.actor_search_mask[absolute] != 0 && actor->target.target_prop_index == NONE &&
 		(actor->state.combat_status >= 2 || actor->state.suspicion_combat_status >= 2) && h3_ai2_step(18);
+}
+
+/* (h3-ai4, AIB-21) where the searcher's enemy was last known: the latest perceived enemy prop's body (FALSE: none) */
+static boolean t4_last_known(struct actor_datum const *actor, real_point3d *point)
+{
+	long prop_index = actor->meta.first_prop_index, best_time = -1;
+
+	while (prop_index != NONE)
+	{
+		struct prop_datum *prop = prop_try_and_get(prop_index);
+
+		if (!prop)
+			break;
+		if (prop->enemy && prop->last_perceived_time > best_time)
+		{
+			best_time = prop->last_perceived_time;
+			*point = prop->last_perceived_time > 0 ? prop->last_perceived_body_position : prop->body_position;
+		}
+		prop_index = prop->next_prop_index;
+	}
+	return best_time >= 0;
+}
+
+/* (h3-ai4) whether another actor of the encounter holds this firing position */
+static boolean t4_position_taken(long actor_index, long encounter_index, short index)
+{
+	struct data_iterator iterator;
+	struct actor_datum *other;
+
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (iterator.datum_index != actor_index && other->meta.encounter_index == encounter_index &&
+			other->firing_positions.current_position_index == index)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (h3-ai4, AIB-20/21) a searcher's pick, every 5-10 s (the first 4-9 s after it starts searching): 1 in 4 a search move -
+a free search-area position among the ~5 % of its task's positions nearest where its enemy was last known (random among
+them); else a short hop to a free core/normal position 2.6-5.7 wu from itself. INFERRED timing (AIB-20c), MEASURED where */
+static void t4_search_pick(long actor_index, long absolute, long tick)
+{
+	struct actor_datum *actor = actor_get(actor_index);
+	struct encounter_definition *definition;
+	real_point3d origin, known;
+	boolean searching = t1_search_only(actor, absolute);
+	short choice = NONE;
+	long k;
+
+	if (!searching)
+	{
+		if (actor->state.combat_status < 2 && actor->state.suspicion_combat_status < 2)
+			t1.search_next[absolute] = 0;
+		return;
+	}
+	if (!t1.search_next[absolute])
+	{
+		t1.search_next[absolute] = tick + 120 + (long)(real_seed_random(get_global_random_seed_address()) * 150.0f);
+		return;
+	}
+	if (tick < t1.search_next[absolute] || actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index) ||
+		actor->meta.encounter_index == NONE)
+	{
+		return;
+	}
+	t1.search_next[absolute] = tick + 150 + (long)(real_seed_random(get_global_random_seed_address()) * 150.0f);
+	definition = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index),
+		struct encounter_definition);
+	object_get_origin(actor->meta.unit_index, &origin);
+	if (real_seed_random(get_global_random_seed_address()) < 0.25f && t4_last_known(actor, &known))
+	{
+		/* the task's positions by distance to the known point: the nearest ~5 % (at least 3, at most 8), the free search
+		ones of them */
+		short all[256], near[8];
+		float all_d[256];
+		long total = 0, count, keep, j, m;
+
+		for (k = 0; k < definition->firing_positions.count && total < 256; k++)
+		{
+			struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, k, struct firing_position_definition);
+
+			if (!TEST_FLAG(t1.actor_mask[absolute] | t1.actor_search_mask[absolute], p->group_index) || p->surface_index == NONE)
+				continue;
+			all[total] = (short)k;
+			all_d[total++] = distance_squared3d(&p->position, &known);
+		}
+		keep = MIN(8, MAX(3, (total + 19) / 20));
+		for (count = 0; count < keep && count < total; count++)
+		{
+			for (m = count, j = count + 1; j < total; j++)
+				if (all_d[j] < all_d[m])
+					m = j;
+			near[count] = all[m];
+			all[m] = all[count];
+			all_d[m] = all_d[count];
+		}
+		{
+			short free_search[8];
+			long free_count = 0;
+
+			for (j = 0; j < count; j++)
+			{
+				struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, near[j], struct firing_position_definition);
+
+				if (TEST_FLAG(t1.actor_search_mask[absolute], p->group_index) && !t4_position_taken(actor_index, actor->meta.encounter_index, near[j]))
+					free_search[free_count++] = near[j];
+			}
+			if (free_count)
+			{
+				choice = free_search[MIN(free_count - 1, (long)(real_seed_random(get_global_random_seed_address()) * free_count))];
+				t1.search_rim[absolute] = TRUE;
+				t1.search_moves++;
+			}
+		}
+	}
+	if (choice == NONE && !t1.search_rim[absolute])
+	{
+		/* a short hop: a free core/normal position 2.6-5.7 wu away, random */
+		short hops[32];
+		long hop_count = 0;
+
+		for (k = 0; k < definition->firing_positions.count && hop_count < 32; k++)
+		{
+			struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, k, struct firing_position_definition);
+			float d;
+
+			if (!TEST_FLAG(t1.actor_mask[absolute], p->group_index) || TEST_FLAG(t1.actor_search_mask[absolute], p->group_index) ||
+				p->surface_index == NONE)
+			{
+				continue;
+			}
+			d = distance3d(&p->position, &origin);
+			if (d >= 2.6f && d <= 5.7f && !t4_position_taken(actor_index, actor->meta.encounter_index, (short)k))
+				hops[hop_count++] = (short)k;
+		}
+		if (hop_count)
+		{
+			choice = hops[MIN(hop_count - 1, (long)(real_seed_random(get_global_random_seed_address()) * hop_count))];
+			t1.search_hops++;
+		}
+	}
+	if (choice != NONE)
+	{
+		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, choice, struct firing_position_definition);
+
+		actor->firing_positions.current_position_index = choice;
+		actor_move_to_point(actor_index, &p->position, p->surface_index, NONE);
+		if (a1.log)
+			platform_log("h3 ai4: search %ld: actor %lx %s to position %d (%.1f %.1f %.1f)", tick, (unsigned long)actor_index,
+				t1.search_rim[absolute] && TEST_FLAG(t1.actor_search_mask[absolute], p->group_index) ? "search move" : "hop", (int)choice,
+				p->position.x, p->position.y, p->position.z);
+	}
 }
 
 /* (h3-ai3, h3_ai_round2.c) the mean point of the held task's area nearest a point (FALSE: no task with areas) */
@@ -1983,20 +2141,8 @@ static void t3_position_check(long actor_index, long absolute)
 	{
 		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, index, struct firing_position_definition);
 
-		if (TEST_FLAG(t1.actor_mask[absolute] | t1.actor_search_mask[absolute], p->group_index) && !t1_search_only(actor, absolute))
+		if (TEST_FLAG(t1.actor_mask[absolute] | t1.actor_search_mask[absolute], p->group_index))
 			return;
-		/* (h3-ai4: a searcher stands in its task's search areas - away from them it chooses again) */
-		if (t1_search_only(actor, absolute))
-		{
-			if (TEST_FLAG(t1.actor_search_mask[absolute], p->group_index))
-				return;
-			if (!guard_position)
-			{
-				actor->firing_positions.current_position_index = NONE;
-				t1.cleared++;
-				return;
-			}
-		}
 	}
 	else if (actor->state.action == _actor_action_guard && !guard_position && actor->meta.unit_index != NONE &&
 		object_try_and_get(actor->meta.unit_index))
@@ -2160,7 +2306,10 @@ static void t3_update(long tick)
 		t1.actor_mask[absolute] = mask;
 		t1.actor_search_mask[absolute] = search;
 		if (mask)
+		{
 			t3_position_check(iterator.datum_index, absolute);
+			t4_search_pick(iterator.datum_index, absolute, tick);
+		}
 	}
 }
 
@@ -2175,8 +2324,10 @@ H2_ALIGN long h3_ai1_position_groups(long actor_index, boolean searching, long e
 	{
 		return engine_groups;
 	}
+	/* (h3-ai4, AIB-20/22: a searcher's own picks are t4_search_pick's - the core/normal areas, and the search areas once
+	it took a search move) */
 	if (t1_search_only(actor_get(actor_index), absolute))
-		return (long)t1.actor_search_mask[absolute];
+		return (long)(t1.actor_mask[absolute] | (t1.search_rim[absolute] ? t1.actor_search_mask[absolute] : 0));
 	return (long)(t1.actor_mask[absolute] | (searching ? t1.actor_search_mask[absolute] : 0));
 }
 
@@ -2221,6 +2372,8 @@ static void t1_update(long tick)
 		platform_log("h3 ai1: tasks: %ld active, %ld holding actors; %ld assignments, %ld hand-overs, %ld exhausted, %ld conditions not known "
 			"(evaluations), positions written %ld times, %ld actors sent to choose again (%ld walked there), %ld berserk by task", active, held,
 			t1.assignments, t1.handovers, t1.exhausted, t1.unknown_conditions, t1.writes, t1.cleared, t1.walked, t1.berserks);
+	if (a1.log && (t1.search_moves || t1.search_hops))
+		platform_log("h3 ai4: searchers: %ld search moves, %ld hops", t1.search_moves, t1.search_hops);
 	}
 }
 
