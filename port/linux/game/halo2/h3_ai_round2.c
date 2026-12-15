@@ -131,6 +131,9 @@ enum
 	A3_SUPPRESS,            /* AL-15/P-9: a suppress-combat task holds fire until a shot is fired */
 	A3_FORCE,               /* AIB-16: cs_force_combat_status active: 3 one update, then 2, released */
 	A3_FILTERS,             /* AIB-17: race filters by the squad as a whole */
+	/* (round 4, h3-ai4: HALO_H3_AI_ROUND4=0 - none of these - is h3-ai3 exactly) */
+	A4_VCONE,               /* P-10: idle sight +15 / -30 deg of the horizon, around the body's facing (not the look) */
+	A4_RELEASE,             /* AL-16: a weapon fired in the encounter releases the whole allied squad from suppress combat */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -149,7 +152,7 @@ enum
 
 static struct
 {
-	int round, round3;
+	int round, round3, round4;
 	int steps[NUMBER_OF_A2_STEPS];
 	int log;
 } a2 = { .round = -1 };
@@ -159,15 +162,17 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE" };
 	int k;
 
 	if (a2.round >= 0)
 		return;
 	a2.round = !(getenv("HALO_H3_AI_ROUND2") && !atoi(getenv("HALO_H3_AI_ROUND2")));
 	a2.round3 = a2.round && !(getenv("HALO_H3_AI_ROUND3") && !atoi(getenv("HALO_H3_AI_ROUND3")));
+	a2.round4 = a2.round3 && !(getenv("HALO_H3_AI_ROUND4") && !atoi(getenv("HALO_H3_AI_ROUND4")));
 	for (k = 0; k < NUMBER_OF_A2_STEPS; k++)
-		a2.steps[k] = (k < A3_MOVES ? a2.round : a2.round3) && !(getenv(names[k]) && !atoi(getenv(names[k])));
+		a2.steps[k] = (k < A3_MOVES ? a2.round : k < A4_VCONE ? a2.round3 : a2.round4) && !(getenv(names[k]) && !atoi(getenv(names[k])));
+	platform_log("h3 ai4: round 4 %s: vertical cone %d, squad release %d", a2.round4 ? "on" : "off (h3-ai3)", a2.steps[A4_VCONE], a2.steps[A4_RELEASE]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -1171,6 +1176,19 @@ H2_ALIGN boolean h3_ai2_awareness(long actor_index, long prop_index, short knowl
 		char const *variant = actor->meta.variant_definition_index != NONE ? tag_get_name(actor->meta.variant_definition_index) : "";
 		float scale = strstr(variant, "sniper") ? 1.5f : 1.0f;     /* (a sniper's sight block 45 wu, the others' 30: INFERRED) */
 		float idle = a2_idle_rate(d / scale, angle);
+
+		/* (round 4, P-10: the idle cone is the body's - P-2's horizontal angles from its facing, not from where its attention
+		looks - and reaches +15 deg up, -30 deg down from the horizon (no +30/-45 window)) */
+		if (h3_ai2_step(A4_VCONE))
+		{
+			float horizontal = (float)sqrt(to.i * to.i + to.j * to.j);
+			float elevation = (float)atan2(to.k, horizontal) * 57.29578f;
+			float fi = actor->input.facing_vector.i, fj = actor->input.facing_vector.j, fl = (float)sqrt(fi * fi + fj * fj);
+			float flat = horizontal > 0.001f && fl > 0.001f ? (to.i * fi + to.j * fj) / (horizontal * fl) : 1.0f;
+
+			flat = (float)acos(PIN(flat, -1.0f, 1.0f)) * 57.29578f;
+			idle = elevation > 15.0f || elevation < -30.0f ? 0.0f : a2_idle_rate(d / scale, flat);
+		}
 		short player_team = a2_player_team();
 		boolean ally = player_team != NONE && !game_team_is_enemy(actor->meta.team_index, player_team);
 		boolean searching = knowledge_type == 2 || actor->state.combat_status >= A2_STATUS_INVESTIGATE ||
@@ -1245,6 +1263,25 @@ static long a2_fired_tick(long unit_index)
 	return a2_units[slot].unit_index == unit_index ? a2_units[slot].fired_tick : NONE;
 }
 
+/* (round 4, AL-16) every actor of an actor's squad (its encounter) marked as having heard a shot */
+static void a4_release_squad(struct actor_datum const *hearer)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	long tick = (long)game_time_get();
+
+	if (hearer->meta.encounter_index == NONE)
+		return;
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct a2_actor *a;
+
+		if (actor->meta.encounter_index == hearer->meta.encounter_index && (a = a2_actor(iterator.datum_index)) != NULL && !a->shot_heard_tick)
+			a->shot_heard_tick = tick;
+	}
+}
+
 /* (h2_ai_spec.inc h2_ai_spec_deaf_to on a Halo 3 level: a unit's effect on an actor) TRUE: deaf to it - this file's
 hearing (P-3) takes it instead */
 H2_ALIGN boolean h3_ai2_deaf_to(long actor_index, long prop_index, short effect_type)
@@ -1266,7 +1303,12 @@ H2_ALIGN boolean h3_ai2_deaf_to(long actor_index, long prop_index, short effect_
 		a2_units[slot].fired_tick = tick;
 	}
 	if (h3_ai2_step(A3_SUPPRESS) && (a = a2_actor(actor_index)) != NULL)
+	{
 		a->shot_heard_tick = tick;
+		/* (round 4, AL-16: the whole allied squad is released - here every actor of the hearer's squad) */
+		if (h3_ai2_step(A4_RELEASE))
+			a4_release_squad(actor);
+	}
 	if (!h3_ai2_step(A2_PERCEPTION) || actor->meta.swarm)
 		return FALSE;
 	if (a2.log >= 2)
@@ -1556,8 +1598,8 @@ static void a3_burst_aim(long actor_index, struct actor_datum *actor, float cons
 /* (weapons.c, an AI's round made) round 3: whether the round flies without homing on its target. The traced rounds of
 ACC-10/ACC-11 leave on their aim and miss a strafing player by the lead they lack; ours were all made guided at
 0.5 rad/s (x0.5 against the player on Normal) - the plasma bolt and the spike alike - which put them on the player
-whatever their aim error (the h3-ai2 finding: Brute hits 0.57-0.77 per round at 2-8 deg). INFERRED: the read
-guidance field is not retail's (Q-AI3-1) */
+whatever their aim error (the h3-ai2 finding: Brute hits 0.57-0.77 per round at 2-8 deg). Spec ACC-14 (answers Q-AI3-1,
+measured): AI rounds are not guided; only an overcharged plasma pistol bolt homes - not built here (it stays unguided too) */
 H2_ALIGN boolean h3_ai3_round_unguided(long actor_index)
 {
 	return h3_ai2_step(A3_AIM) && actor_try_and_get(actor_index) != NULL;
