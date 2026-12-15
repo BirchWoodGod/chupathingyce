@@ -1095,6 +1095,28 @@ H2_ALIGN void h3_ai1_objectives_load(struct h3_cache *cache, unsigned long scena
 						(int)task->group_filter, (int)task->capacity_min, (int)task->capacity_max, (int)task->maximum_bodies, (int)task->style,
 						(int)task->movement, (int)task->follow, (long)(task->follow_radius * 10.0f), (int)task->condition,
 						(int)task->area_count, (int)task->command_script);
+					/* (h3-ai4, tests: each area - its type, its mean, its positions' height range) */
+					{
+						long k2;
+
+						for (k2 = 0; k2 < task->area_count; k2++)
+						{
+							struct t1_task_area const *ta = &t1.task_areas[task->area_first + k2];
+							struct t1_area const *ar = ta->area != NONE ? &t1.areas[ta->area] : NULL;
+							float lo = 1e9f, hi = -1e9f;
+							long f;
+
+							if (!ar)
+								continue;
+							for (f = ar->first_position; f < ar->first_position + ar->position_count; f++)
+							{
+								lo = MIN(lo, t1.positions[f][2]);
+								hi = MAX(hi, t1.positions[f][2]);
+							}
+							fprintf(file, "    area %s type %d flags %d mean %.1f %.1f %.1f positions %ld z %.1f..%.1f\n", ar->name, (int)ta->type,
+								(int)ta->flags, ar->mean[0], ar->mean[1], ar->mean[2], ar->position_count, lo, hi);
+						}
+					}
 				}
 			}
 			fclose(file);
@@ -1160,6 +1182,7 @@ static char t1_char_now[48];
 static boolean t1_filter_member(struct t1_task const *task, struct actor_datum const *actor, boolean squad_has_leader, long player_unit);
 /* (h3-ai3, AIB-17) each squad's race filters that one of its living members fails, and the squad of the actor filtered now */
 static unsigned long t1_squad_race_fail[T1_MAXIMUM_SQUADS];
+static boolean t1_search_only(struct actor_datum const *actor, long absolute);
 static short t1_squad_now = NONE;
 
 /* (section 1b's filter list) whether an actor passes a task's filter; h3-ai3, spec AIB-17 (INFERRED from the task counts):
@@ -1709,6 +1732,19 @@ H2_ALIGN boolean h3_ai1_task_value(unsigned long ai_value, int what, float *valu
 	return TRUE;
 }
 
+/* (h3-ai4, spec AIB-1e/AIB-13, ACC-13) whether an actor stands only in its task's search areas: it knows of an enemy
+(a heard shot, an alarm - this engine's investigate status or suspicion) but has no target, and its task has search
+areas. The Ark: front_pack's search areas are at the bowl edge's level (z 19.4, 7 wu from the player's spot), its core
+and normal ones on the bowl floor - retail's searchers came up to his level at 7-9 wu (INFERRED reading of "search" =
+where they look while the target is lost). HALO_H3_AI4_SEARCH=0: as h3-ai3 */
+static boolean t1_search_only(struct actor_datum const *actor, long absolute)
+{
+	boolean h3_ai2_step(int step);
+
+	return t1.actor_search_mask[absolute] != 0 && actor->target.target_prop_index == NONE &&
+		(actor->state.combat_status >= 2 || actor->state.suspicion_combat_status >= 2) && h3_ai2_step(18);
+}
+
 /* (h3-ai3, h3_ai_round2.c) the mean point of the held task's area nearest a point (FALSE: no task with areas) */
 H2_ALIGN boolean h3_ai1_actor_area_point(long actor_index, real_point3d const *near, real_point3d *point)
 {
@@ -1940,8 +1976,20 @@ static void t3_position_check(long actor_index, long absolute)
 	{
 		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, index, struct firing_position_definition);
 
-		if (TEST_FLAG(t1.actor_mask[absolute] | t1.actor_search_mask[absolute], p->group_index))
+		if (TEST_FLAG(t1.actor_mask[absolute] | t1.actor_search_mask[absolute], p->group_index) && !t1_search_only(actor, absolute))
 			return;
+		/* (h3-ai4: a searcher stands in its task's search areas - away from them it chooses again) */
+		if (t1_search_only(actor, absolute))
+		{
+			if (TEST_FLAG(t1.actor_search_mask[absolute], p->group_index))
+				return;
+			if (!guard_position)
+			{
+				actor->firing_positions.current_position_index = NONE;
+				t1.cleared++;
+				return;
+			}
+		}
 	}
 	else if (actor->state.action == _actor_action_guard && !guard_position && actor->meta.unit_index != NONE &&
 		object_try_and_get(actor->meta.unit_index))
@@ -2120,6 +2168,8 @@ H2_ALIGN long h3_ai1_position_groups(long actor_index, boolean searching, long e
 	{
 		return engine_groups;
 	}
+	if (t1_search_only(actor_get(actor_index), absolute))
+		return (long)t1.actor_search_mask[absolute];
 	return (long)(t1.actor_mask[absolute] | (searching ? t1.actor_search_mask[absolute] : 0));
 }
 

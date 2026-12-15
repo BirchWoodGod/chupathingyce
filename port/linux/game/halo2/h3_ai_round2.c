@@ -134,6 +134,8 @@ enum
 	/* (round 4, h3-ai4: HALO_H3_AI_ROUND4=0 - none of these - is h3-ai3 exactly) */
 	A4_VCONE,               /* P-10: idle sight +15 / -30 deg of the horizon, around the body's facing (not the look) */
 	A4_RELEASE,             /* AL-16: a weapon fired in the encounter releases the whole allied squad from suppress combat */
+	A4_SEARCH,              /* AIB-1e/ACC-13: a searcher (an enemy known, no target) stands in its task's search areas */
+	A4_LOOK30,              /* (test, INFERRED) the look toward a heard shot held 30 s, not 15 */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -162,7 +164,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30" };
 	int k;
 
 	if (a2.round >= 0)
@@ -1378,7 +1380,9 @@ static void a2_hearing_update(long tick)
 
 			actor_stimulus_suspicion(iterator.datum_index, A2_STATUS_INVESTIGATE, A2_SEARCH_TICKS);
 			a2s.heard_search++;
-			a->search_until = tick + A2_SEARCH_LOOK_TICKS;
+			/* (round 4: the look toward the shot held for the search's whole 30 s - at The Ark's spot the camp's view of him
+			over the lip is partial and P-4's Grunt time (11.8-13.6 s in view) did not fit in 15 s; INFERRED) */
+			a->search_until = tick + (h3_ai2_step(A4_LOOK30) ? A2_SEARCH_TICKS : A2_SEARCH_LOOK_TICKS);
 			/* (its head toward the sound, as the engine's own hearing turns it) */
 			memset(&direction, 0, sizeof(direction));
 			direction.type = _direction_specification_point;
