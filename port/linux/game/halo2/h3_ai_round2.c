@@ -141,6 +141,7 @@ enum
 	A4_SQUAD_STATUS,        /* AIB-16/P-11: ai_combat_status is the squad's highest Halo 3 status (the force's 3 lasts one update) */
 	A4_PRIORITY,            /* AIB-18 reference: siblings by priority only - an "exclusive" race task does not pull its race out of a higher task */
 	A4_WAIT_PERIOD,         /* (h3_campaign.c) a sleep_until tests once per its period (30 ticks when none), not every update */
+	A4_HEAR_ALL,            /* P-3: a shot is heard by every actor within 22 wu (10 asleep), not only those holding a prop of the shooter */
 	NUMBER_OF_A2_STEPS,
 
 	A2_MODE_ASLEEP = 1,
@@ -169,7 +170,7 @@ static void a2_switches(void)
 	static char const *const names[NUMBER_OF_A2_STEPS] = { "HALO_H3_AI2_SCRIPTS", "HALO_H3_AI2_ALARM", "HALO_H3_AI2_PERCEPTION",
 		"HALO_H3_AI2_ACCURACY", "HALO_H3_AI2_TARGETS", "HALO_H3_AI2_UNLOAD", "HALO_H3_AI2_TASK_STATUS", "HALO_H3_AI3_MOVES",
 		"HALO_H3_AI3_SIGHT", "HALO_H3_AI3_AIM", "HALO_H3_AI3_PATROL", "HALO_H3_AI3_ASLEEP", "HALO_H3_AI3_EXIT", "HALO_H3_AI3_SUPPRESS",
-		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE", "HALO_H3_AI4_SQUAD_STATUS", "HALO_H3_AI4_PRIORITY", "HALO_H3_AI4_WAIT_PERIOD" };
+		"HALO_H3_AI3_FORCE", "HALO_H3_AI3_FILTERS", "HALO_H3_AI4_VCONE", "HALO_H3_AI4_RELEASE", "HALO_H3_AI4_SEARCH", "HALO_H3_AI4_LOOK30", "HALO_H3_AI4_PATROL_STALL", "HALO_H3_AI4_PATROL_FREE", "HALO_H3_AI4_SQUAD_STATUS", "HALO_H3_AI4_PRIORITY", "HALO_H3_AI4_WAIT_PERIOD", "HALO_H3_AI4_HEAR_ALL" };
 	int k;
 
 	if (a2.round >= 0)
@@ -186,6 +187,7 @@ static void a2_switches(void)
 		a2.steps[A4_PATROL_STALL], a2.steps[A4_PATROL_FREE]);
 	platform_log("h3 ai4: squad status from Halo 3 statuses %d, tasks by priority only %d, waits by period %d", a2.steps[A4_SQUAD_STATUS], a2.steps[A4_PRIORITY],
 		a2.steps[A4_WAIT_PERIOD]);
+	platform_log("h3 ai4: shots heard by every actor in range %d", a2.steps[A4_HEAR_ALL]);
 	a2.log = getenv("HALO_H3_AI2_LOG") ? atoi(getenv("HALO_H3_AI2_LOG")) : 0;
 	platform_log("h3 ai3: round 3 %s: moves %d, sight %d, aim %d, patrol %d, asleep %d, exit %d, suppress %d, force %d, filters %d",
 		a2.round3 ? "on" : "off (h3-ai2)", a2.steps[A3_MOVES], a2.steps[A3_SIGHT], a2.steps[A3_AIM], a2.steps[A3_PATROL], a2.steps[A3_ASLEEP],
@@ -274,7 +276,7 @@ static struct
 	void const *scenario;
 	/* (counts, the log) */
 	long scripts_started, scripts_aborted, scripts_ended, task_scripts, statements_skipped, berserks, forced, moves_ended, suppressed, placed_asleep, patrol_arrivals, allies_placed;
-	long alarms, alarmed, heard_search, heard_wake, footsteps;
+	long alarms, alarmed, heard_search, heard_wake, footsteps, heard_broadcast;
 	long last_logged;
 } a2s;
 
@@ -847,6 +849,17 @@ H2_ALIGN void h3_ai2_actor_orders(long actor_index)
 			actor->orders.look.primary_direction.point = at;
 		}
 	}
+	/* (round 4, AIB-20/22: walking to its search pick's position - h3_ai_round1.c) */
+	if (!a->running && h3_ai2_step(A4_SEARCH))
+	{
+		extern boolean h3_ai1_search_destination(long actor_index, real_point3d *point, long *surface);
+		extern boolean actor_move_to_point(long actor_index, real_point3d const *destination, long surface_index, long ignore_target_object_index);
+		real_point3d point;
+		long surface;
+
+		if (h3_ai1_search_destination(actor_index, &point, &surface))
+			actor_move_to_point(actor_index, &point, surface, NONE);
+	}
 	/* (round 3, AIB-14b: walking to its patrol point - not while a script holds it still) */
 	if (a->patrol_location != NONE && !a->patrol_done && !a->patrol_wait_until && (!a->running || a->moving) && h3_ai2_step(A3_PATROL))
 	{
@@ -1297,6 +1310,53 @@ static void a4_release_squad(struct actor_datum const *hearer)
 	}
 }
 
+/* (round 4, P-3) a shot of a unit told to every actor in hearing range that has not heard it - as h3_ai2_deaf_to's own */
+static void a4_hear_all(long unit_index, real_point3d const *at, long tick)
+{
+	static long last_unit = NONE, last_tick = NONE;
+	struct data_iterator iterator;
+	struct actor_datum *other;
+	struct object_datum *shooter = object_try_and_get(unit_index);
+
+	if (!shooter || (unit_index == last_unit && tick == last_tick))
+		return;
+	last_unit = unit_index;
+	last_tick = tick;
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct a2_actor *b;
+		float d;
+		boolean enemy;
+
+		if (other->meta.swarm || other->meta.unit_index == NONE || other->meta.unit_index == unit_index ||
+			!object_try_and_get(other->meta.unit_index) || !(b = a2_actor(iterator.datum_index)))
+		{
+			continue;
+		}
+		d = (float)sqrt(distance_squared3d(&other->input.position.head_position, at));
+		if (other->state.mode == A2_MODE_ASLEEP ? d > A2_HEAR_ASLEEP : d > A2_HEAR_AWAKE)
+			continue;
+		enemy = game_team_is_enemy(other->meta.team_index, shooter->object.owner_team_index);
+		if (h3_ai2_step(A3_SUPPRESS))
+			b->shot_heard_tick = tick;
+		if (enemy && other->state.combat_status >= A2_STATUS_DEFINITE)
+			continue;
+		if (b->hear_tick == NONE || b->hear_tick < tick)
+		{
+			b->hear_tick = tick + 2;
+			b->heard_at = *at;
+			b->heard_enemy = enemy;
+			a2s.heard_broadcast++;
+		}
+		else if (enemy && !b->heard_enemy)
+		{
+			b->heard_at = *at;
+			b->heard_enemy = TRUE;
+		}
+	}
+}
+
 /* (h2_ai_spec.inc h2_ai_spec_deaf_to on a Halo 3 level: a unit's effect on an actor) TRUE: deaf to it - this file's
 hearing (P-3) takes it instead */
 H2_ALIGN boolean h3_ai2_deaf_to(long actor_index, long prop_index, short effect_type)
@@ -1339,6 +1399,11 @@ H2_ALIGN boolean h3_ai2_deaf_to(long actor_index, long prop_index, short effect_
 	if (!(a = a2_actor(actor_index)) || actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index))
 		return TRUE;
 	d = (float)sqrt(distance_squared3d(&actor->input.position.head_position, &prop->body_position));
+	/* (round 4, P-3: the engine gives a shot only to actors that hold a prop of the shooter - at The Ark 4 of the ~12
+	camp actors within 18 wu searched after the player's round, retail all of them: the shot told to every actor in
+	range, once per shooter and update) */
+	if (h3_ai2_step(A4_HEAR_ALL) && prop->unit_index != NONE)
+		a4_hear_all(prop->unit_index, &prop->body_position, tick);
 	if (actor->state.mode == A2_MODE_ASLEEP ? d <= A2_HEAR_ASLEEP : d <= A2_HEAR_AWAKE)
 	{
 		if (a->hear_tick == NONE || a->hear_tick < tick)
@@ -2128,8 +2193,8 @@ H2_ALIGN void h3_ai2_update(void)
 		platform_log("h3 ai3: %ld threads ended at a move, %ld updates held by suppress combat, %ld placed asleep, %ld patrol point arrivals",
 			a2s.moves_ended, a2s.suppressed, a2s.placed_asleep, a2s.patrol_arrivals);
 		platform_log("h3 ai2: scripts: %ld begun (%ld by tasks), %ld ended, %ld cut short (alert, damage), %ld statements passed over, %ld berserk, %ld forced; "
-			"alarms: %ld actors into combat alerted %ld; hearing: %ld searched, %ld woken", a2s.scripts_started, a2s.task_scripts, a2s.scripts_ended,
-			a2s.scripts_aborted, a2s.statements_skipped, a2s.berserks, a2s.forced, a2s.alarms, a2s.alarmed, a2s.heard_search, a2s.heard_wake);
+			"alarms: %ld actors into combat alerted %ld; hearing: %ld searched, %ld woken (%ld told by range)", a2s.scripts_started, a2s.task_scripts, a2s.scripts_ended,
+			a2s.scripts_aborted, a2s.statements_skipped, a2s.berserks, a2s.forced, a2s.alarms, a2s.alarmed, a2s.heard_search, a2s.heard_wake, a2s.heard_broadcast);
 	}
 }
 

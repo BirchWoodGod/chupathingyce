@@ -726,6 +726,8 @@ static struct
 	long actor_sent[MAXIMUM_ACTORS];         /* (step 3: when it was last sent to its task's positions) */
 	long search_next[MAXIMUM_ACTORS];        /* (h3-ai4, AIB-20c: its next search pick, 0 not searching) */
 	boolean search_rim[MAXIMUM_ACTORS];      /* (h3-ai4, AIB-22: it took a search move - its search position stays its own) */
+	short search_dest[MAXIMUM_ACTORS];       /* (h3-ai4: the position its last pick sent it to, -1 none: walked to until reached -
+	a move order alone was undone by the engine's own search movement the next update) */
 	long search_moves, search_hops;
 	long actor_unit[MAXIMUM_ACTORS];         /* (its unit, for the body count: M7) */
 	short encounter_objective[T1_ENCOUNTERS];
@@ -1501,6 +1503,9 @@ static void t1_run(long tick)
 			t1.actor_task[absolute] = NONE;
 			t1.actor_mask[absolute] = t1.actor_search_mask[absolute] = 0;
 			t1.actor_sent[absolute] = -1000;
+			t1.search_next[absolute] = 0;
+			t1.search_rim[absolute] = FALSE;
+			t1.search_dest[absolute] = -1;
 		}
 		t1.actor_unit[absolute] = actor->meta.unit_index;
 		t1.actor_squad[absolute] = e >= 0 && e < T1_ENCOUNTERS ? encounter_squad[e] : (short)NONE;
@@ -1623,7 +1628,10 @@ static void t1_run(long tick)
 							t1.objectives[objective].name, best != NONE ? t1.tasks[best].name : "-");
 				}
 				if (best != was)
+				{
 					t1.search_rim[absolute] = FALSE;
+					t1.search_dest[absolute] = -1;
+				}
 				t1.actor_task[absolute] = best;
 				/* (h3-ai2 step 1, AIB-5: the task's command script run for the actor entering it - h3_ai_round2.c) */
 				if (best != NONE && best != was && t1.tasks[best].command_script >= 0)
@@ -1898,12 +1906,51 @@ static void t4_search_pick(long actor_index, long absolute, long tick)
 		struct firing_position_definition const *p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, choice, struct firing_position_definition);
 
 		actor->firing_positions.current_position_index = choice;
+		t1.search_dest[absolute] = choice;
 		actor_move_to_point(actor_index, &p->position, p->surface_index, NONE);
 		if (a1.log)
 			platform_log("h3 ai4: search %ld: actor %lx %s to position %d (%.1f %.1f %.1f)", tick, (unsigned long)actor_index,
 				t1.search_rim[absolute] && TEST_FLAG(t1.actor_search_mask[absolute], p->group_index) ? "search move" : "hop", (int)choice,
 				p->position.x, p->position.y, p->position.z);
 	}
+}
+
+/* (h3-ai4, h3_ai_round2.c's orders) where the actor's search pick sent it, while it is not there yet - a search move's
+rim position for as long as it holds that task (AIB-22) -; FALSE none */
+H2_ALIGN boolean h3_ai1_search_destination(long actor_index, real_point3d *point, long *surface)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+	struct actor_datum *actor;
+	struct encounter_definition *definition;
+	struct firing_position_definition const *p;
+	real_point3d origin;
+
+	if (absolute < 0 || absolute >= MAXIMUM_ACTORS || t1.actor_of[absolute] != actor_index || t1.search_dest[absolute] < 0 ||
+		!h3_ai2_step(18) || !(actor = actor_try_and_get(actor_index)) || actor->meta.encounter_index == NONE ||
+		actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index))
+	{
+		return FALSE;
+	}
+	definition = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->ai_encounters, DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index),
+		struct encounter_definition);
+	if (t1.search_dest[absolute] >= definition->firing_positions.count)
+	{
+		t1.search_dest[absolute] = -1;
+		return FALSE;
+	}
+	p = TAG_BLOCK_GET_ELEMENT(&definition->firing_positions, t1.search_dest[absolute], struct firing_position_definition);
+	object_get_origin(actor->meta.unit_index, &origin);
+	if ((origin.x - p->position.x) * (origin.x - p->position.x) + (origin.y - p->position.y) * (origin.y - p->position.y) < 0.8f * 0.8f)
+	{
+		/* (there: a hop is done; a search move's rim position stays its own - AIB-22 -, held by its firing position) */
+		actor->firing_positions.current_position_index = t1.search_dest[absolute];
+		if (!t1.search_rim[absolute])
+			t1.search_dest[absolute] = -1;
+		return FALSE;
+	}
+	*point = p->position;
+	*surface = p->surface_index;
+	return TRUE;
 }
 
 /* (h3-ai3, h3_ai_round2.c) the mean point of the held task's area nearest a point (FALSE: no task with areas) */
