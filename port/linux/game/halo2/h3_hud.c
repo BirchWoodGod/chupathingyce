@@ -54,8 +54,13 @@ font (h2_hud_font.inc): Halo 3's fonts are not in the maps.
 The helmet's curve is spec h3/render-hud.md PV-6 (h3_hud_warp).
 
 Not Halo 3's (stated): the widgets' animations (flashes, the sensor's ping,
-the dimming); scopes; the scoreboard, medals, messages, waypoints; the numbers'
-font; the blips are this engine's.
+the dimming); the scoreboard, medals, messages, waypoints, damage arrows, pickup
+prompts, objective text, vehicle HUDs; the numbers' font; the blips are this
+engine's. None of these has a measured rule yet (spec h3/questions.md Q-HUD2-n).
+
+hud2 (h3_hud2_enabled, four switches): the crosshair's friendly colour, the scope
+masks' darkening fit, the assault rifle screen's lift (h3_spartan.c), and the meter
+parts no rule measures drawn as plain stand-ins.
 
 PC only (HALO_H3_HUD=0: this engine's HUD as before).
 */
@@ -70,6 +75,7 @@ PC only (HALO_H3_HUD=0: this engine's HUD as before).
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/game_globals.h"
+#include "game/game_allegiance.h"
 #include "game/players.h"
 #include "game/player_control.h"
 #include "interface/hud_definitions.h"
@@ -98,6 +104,8 @@ PC only (HALO_H3_HUD=0: this engine's HUD as before).
 #include <string.h>
 
 int h3_hud_draw(short local_player_index, long unit_index);
+enum { H3_HUD2_CROSSHAIR = 0, H3_HUD2_MASK, H3_HUD2_ARSCREEN, H3_HUD2_PLAIN, H3_HUD2_COUNT };
+boolean h3_hud2_enabled(int which);
 
 /* (hud1, spec h3/hud-zoom.md HZ-1..8 and hud-weapon-screens.md HW-1..7: the scopes, the zoom's view and timing, the
 assault rifle's screen; HALO_H3_HUD1=0 leaves all of it as before) */
@@ -133,6 +141,35 @@ boolean h3_pv1_enabled(void)
 		on = !(value && *value && atoi(value) == 0);
 	}
 	return on;
+}
+
+/* (hud2: this round's changes, each behind its own switch, on by default, Halo 3 only (ODST as before); 0 = as pv1.
+HALO_H3_HUD2_CROSSHAIR  the crosshair's friendly / hostile colour from who is aimed at (PV-5; who sets which INFERRED)
+HALO_H3_HUD2_MASK       a scope mask's darkening fitted to HZ-3's two measured points (STAND-IN curve)
+HALO_H3_HUD2_ARSCREEN   the assault rifle's screen lifted into HW-2's measured band (STAND-IN scale; needs a level reload)
+HALO_H3_HUD2_PLAIN      the meter parts no rule measures drawn as plain stand-ins (needs nothing: remade on the switch)) */
+boolean h3_hud2_enabled(int which)
+{
+	static char const *const names[H3_HUD2_COUNT] = { "HALO_H3_HUD2_CROSSHAIR", "HALO_H3_HUD2_MASK", "HALO_H3_HUD2_ARSCREEN", "HALO_H3_HUD2_PLAIN" };
+	static unsigned long seen = ~0UL;
+	static boolean on[H3_HUD2_COUNT];
+	extern volatile unsigned long halo_settings_generation;
+
+	if (which < 0 || which >= H3_HUD2_COUNT)
+		return FALSE;
+	if (seen != halo_settings_generation)
+	{
+		int k;
+
+		seen = halo_settings_generation;
+		for (k = 0; k < H3_HUD2_COUNT; k++)
+		{
+			char const *value = getenv(names[k]);
+
+			on[k] = !(value && *value && atoi(value) == 0);
+		}
+	}
+	return on[which];
 }
 
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
@@ -363,8 +400,7 @@ static struct
 	float grenade_spacing;
 	/* Halo 3: ODST's (h3_level_direct_odst(); HALO_ODST_HUD=0: its HUD read
 	as Halo 3's, as before - no HUD of its own is found and this engine's is
-	drawn). Its chud tags' layouts, from the ODST kit's own tags (the layout
-	a kit tag file carries) and checked in the MCC maps (sc100, h100): state
+	drawn). Its chud tags' layouts, as found in the owner's ODST maps (sc100, h100; a data layout only): state
 	data 0x38 (Halo 3's first eleven words, then skull, survival round, wave
 	and lives, difficulty, the PDA's - 0x20: bit 0 PDA open, 1 closed, 2 first
 	person - and two more, then Halo 3's from the zoom on, 0x10 later), render
@@ -1278,10 +1314,8 @@ static boolean anchor_point(short anchor, float *x, float *y)
 		break;
 	case CHUD_ANCHOR_MIDDLE: *x = 0.5f * w, *y = 0.5f * h; break;
 	case CHUD_ANCHOR_TOP_EDGE: *x = 0.5f * w, *y = 0.0f; break;
-	/* (the equipment's point: the grenades' row, its x not in the globals
-	read - fitted to the tag test's bubble shield icon at 1280x720: its left
-	edge 14 px right of the frag grenade's frame, its middle 60 px under
-	the frame's top) */
+	/* (the equipment's point: STAND-IN, no rule measured - Q-PV-11: on the grenades' row, its x not in the
+	globals read, a fixed 37 units in from the corner) */
 	case CHUD_ANCHOR_EQUIPMENT: *x = 37.0f, *y = 0.0f; break;
 	/* (the scoreboard's places - S.B. Friendly 10, S.B. Enemy 11 -: score_meter_draw's two bars' right
 	ends, the friendly over the enemy. Forge's budget bar hangs from the friendly's) */
@@ -1292,9 +1326,8 @@ static boolean anchor_point(short anchor, float *x, float *y)
 		{
 			*x = h3_hud.grenade_spacing * (float)(anchor - CHUD_ANCHOR_GRENADE_A);
 			*y = 0.0f;
-			/* (ODST's globals also hold a "grenade anchor position", 30 -38: the
-			tag test's frame has the grenades where the canvas's corner alone
-			puts them - within 2 pixels -, so it is not added) */
+			/* (ODST's globals also hold a "grenade anchor position", 30 -38: not added - INFERRED, the
+			grenades' row not measured, Q-PV-11) */
 			break;
 		}
 		return FALSE;
@@ -1432,6 +1465,12 @@ static pixel32 hud_vertex_color(float alpha, boolean premultiplied)
 	return premultiplied ? (a << 24) | (a << 16) | (a << 8) | a : (a << 24) | 0xFFFFFFUL;
 }
 
+/* (hud2) the meters' unmeasured parts as plain stand-ins: Halo 3 only */
+static boolean hud2_plain(void)
+{
+	return h3_hud2_enabled(H3_HUD2_PLAIN) && !h3_hud.odst;
+}
+
 /* a texel through the item's shader (spec h3/render-hud.md PV-2..PV-5 where measured, INFERRED where a case says so): t the sprite's
 RGBA (0..1), u its place across the sprite; out its colour and alpha (premultiplied: not encoded - item_bake encodes) */
 static void shade(struct chud_render const *render, float const scalar[6], float const *t, float u, float out[4])
@@ -1450,7 +1489,8 @@ static void shade(struct chud_render const *render, float const scalar[6], float
 		{
 			for (k = 0; k < 3; k++)
 				out[k] = a[k] * t[1] + b[k] * (1.0f - t[1]);
-			out[3] = t[3] * scalar[2];
+			/* (hud2, STAND-IN: PV-3 gives the filled part no alpha rule - the texel's own, plain; Q-PV-8) */
+			out[3] = hud2_plain() ? t[3] : t[3] * scalar[2];
 		}
 		else
 		{
@@ -1473,7 +1513,16 @@ static void shade(struct chud_render const *render, float const scalar[6], float
 
 		if (value > regular)
 			flash = radius > 0.0f && value < regular + radius ? (value - regular) / radius : 1.0f;
-		if (value <= previous)
+		if (hud2_plain())
+		{
+			/* (hud2: PV-4's colours as measured - fill, the quarter ramp to the flash colour, the empty colour D.
+			STAND-IN for what PV-4 did not separate: the texel's own alpha on the filled and flash parts, the empty
+			part's x scalar D as PV-3's empty part (by likeness, not measured); no second empty colour. Q-PV-8) */
+			for (k = 0; k < 3; k++)
+				out[k] = value <= previous ? (a[k] * (1.0f - t[1]) + b[k] * t[1]) * (1.0f - flash) + c[k] * flash : d[k];
+			out[3] = value <= previous ? t[3] : t[3] * scalar[3];
+		}
+		else if (value <= previous)
 		{
 			for (k = 0; k < 3; k++)
 				out[k] = (a[k] * (1.0f - t[1]) + b[k] * t[1]) * (1.0f - flash) + c[k] * flash;
@@ -1500,7 +1549,15 @@ static void shade(struct chud_render const *render, float const scalar[6], float
 		if (value > low)
 			flash = value <= high && high > low ? (value - low) / (high - low) : 1.0f;
 		flash = flash * flash * flash * flash;
-		if (value <= edge)
+		if (hud2_plain())
+		{
+			/* (hud2, STAND-IN, no rule measured - Q-PV-6: a plain fill, PV-4's fill colours up to the amount, the empty
+			colour D past it at the texel's alpha x scalar D; no gradient band) */
+			for (k = 0; k < 3; k++)
+				out[k] = value <= edge ? a[k] * (1.0f - t[1]) + b[k] * t[1] : d[k];
+			out[3] = value <= edge ? t[3] : t[3] * scalar[3];
+		}
+		else if (value <= edge)
 		{
 			for (k = 0; k < 3; k++)
 				out[k] = a[k] * (1.0f - t[1]) + b[k] * t[1] + c[k] * flash;
@@ -1516,11 +1573,18 @@ static void shade(struct chud_render const *render, float const scalar[6], float
 	}
 	case CHUD_SHADER_METER_SINGLE:
 		/* (Forge's budget meter: its value - the first scalar, the input: the money's share spent -
-		across the sprite. Round 14, as Halo 3's own budget meter shows (MCC's Halo 3 Forge, public
-		pictures: an opaque bar in the primary colour, the spent share at its left lightened towards
-		white): the whole sprite in the primary colour at its own alpha, the spent part lightened.
-		INFERRED, no rule measured yet - to measure on the 360 referee) */
-		if (255.0f * u <= scalar[0])
+		across the sprite. No rule measured yet - Q-PV-7. hud2: the plain stand-in below; HALO_H3_HUD2_PLAIN=0
+		the round 14 guess - the whole sprite in the primary colour at its own alpha, the spent part lightened
+		towards white, INFERRED) */
+		if (hud2_plain())
+		{
+			/* (hud2, STAND-IN, no rule measured - Q-PV-7: the bar in the primary colour, the part not spent at
+			half the texel's alpha) */
+			for (k = 0; k < 3; k++)
+				out[k] = a[k];
+			out[3] = 255.0f * u <= scalar[0] ? t[3] : 0.5f * t[3];
+		}
+		else if (255.0f * u <= scalar[0])
 		{
 			for (k = 0; k < 3; k++)
 				out[k] = 0.45f * a[k] + 0.55f;
@@ -1584,7 +1648,8 @@ static boolean item_bake(struct chud_item *item, struct chud_values const *value
 	key[0] = dynamic ? floorf(scalar[0] + 0.5f) : 0.0f;
 	key[1] = dynamic ? floorf(scalar[1] + 0.5f) : 0.0f;
 	key[2] = dynamic ? floorf(scalar[4] * 16.0f + 0.5f) : 0.0f;
-	key[3] = 0.0f;
+	/* (hud2: remade when its switches change) */
+	key[3] = (float)((hud2_plain() ? 1 : 0) | (h3_hud2_enabled(H3_HUD2_MASK) ? 2 : 0) | (h3_hud1_enabled() ? 4 : 0));
 	if (item->made && item->made_width == width && item->made_height == height && !memcmp(key, item->made_key, sizeof(key)) &&
 		item->premultiplied == premultiplied)
 		return item->texture != NULL;
@@ -1661,7 +1726,22 @@ static boolean item_bake(struct chud_item *item, struct chud_values const *value
 				1 - (1 - a)^(1/2) for the 360's gamma ramp taken as 2.0 (INFERRED; the masks' alphas 0.52 / 0.88 give
 				x0.69 battle rifle / x0.35 sniper outside, measured x0.70 / x0.28-0.29)) */
 				if (h3_hud1_enabled() && (item->flags & 7) == 7)
-					o[3] = (unsigned char)(255.0f * (1.0f - sqrtf(1.0f - (float)o[3] / 255.0f)) + 0.5f);
+				{
+					float raw = (float)o[3] / 255.0f, kept = sqrtf(1.0f - raw);
+
+					/* (hud2, STAND-IN curve through HZ-3's two measured darkenings - the battle rifle's mask, alpha 0.52,
+					x0.70 and the sniper's, 0.88, x0.28-0.29 (0.285 taken): what is kept = (1 - a)^p, p = 0.486 at 0.52
+					and 0.592 at 0.88, straight between and held to 0.40..0.65 outside. Which space the 360 blends the
+					mask over the world in is not known - Q-PV-5 -, so this is a fit, not the rule) */
+					if (h3_hud2_enabled(H3_HUD2_MASK) && !h3_hud.odst)
+					{
+						float power = 0.486f + (raw - 0.52f) * (0.592f - 0.486f) / (0.88f - 0.52f);
+
+						power = power < 0.40f ? 0.40f : power > 0.65f ? 0.65f : power;
+						kept = raw >= 1.0f ? 0.0f : powf(1.0f - raw, power);
+					}
+					o[3] = (unsigned char)(255.0f * (1.0f - kept) + 0.5f);
+				}
 			}
 		}
 	}
@@ -2346,8 +2426,8 @@ int h3_hud_draw(
 	boolean campaign = !game_engine_running();
 
 	h3_hud_load();
-	/* (ODST: VISR follows the player's flashlight - the PC's flashlight key,
-	as MCC binds VISR to it - h3_frame.c draws it) */
+	/* (ODST: VISR follows the player's flashlight - the PC's flashlight key, this port's choice -
+	h3_frame.c draws it) */
 	{
 		extern void h3_frame_visr_set(int on);
 
@@ -2385,6 +2465,23 @@ int h3_hud_draw(
 	}
 	values.autoaim = player_control_get_target_object_index(local_player_index) != NONE &&
 		player_control_get_autoaim_level(local_player_index) > 0.0f ? 1.0f : 0.0f;
+	/* (hud2, PV-5: the crosshair has a normal, a friendly and a hostile colour, chosen by the auto-aim state. INFERRED:
+	who sets which - an ally aimed at the friendly colour (state -1 here), an enemy within auto-aim the hostile (1), as
+	before; PV-5 did not reach the hostile pattern, Q-PV-10, nor when the game sets either, Q-HUD2-6) */
+	if (h3_hud2_enabled(H3_HUD2_CROSSHAIR) && !h3_hud.odst)
+	{
+		long target_index = player_control_get_target_object_index(local_player_index);
+		struct object_datum *target = target_index != NONE && target_index != unit_index ? object_try_and_get(target_index) : NULL;
+
+		if (target && (target->object.type == _object_type_biped || target->object.type == _object_type_vehicle))
+		{
+			boolean hostile = game_engine_running() && !global_variant.universal_variant.teams ? TRUE :
+				game_team_is_enemy(unit->object.owner_team_index, target->object.owner_team_index);
+
+			if (!hostile)
+				values.autoaim = -1.0f;
+		}
+	}
 	left_weapon_index = dual_wield_left_weapon(unit_index);
 	if (unit->unit.current_weapon_index != NONE)
 		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
@@ -2421,14 +2518,14 @@ int h3_hud_draw(
 	/* (bit 0 no weapon in hand - the unarmed crosshair -, bit 1 one) */
 	values.state[CHUD_STATE_HANDS] = (unsigned short)(weapon_index != NONE ? 2 : 1);
 	/* (the unit: the sensor, the grenade chosen, shields; bit 7 is set of
-	everything the Spartan's HUD shows in play; bit 8 the helmet's edges, which
-	the tag test shows in the campaign and not in a multiplayer game) */
+	everything the Spartan's HUD shows in play; bit 8 the helmet's edges, set
+	in the campaign and not in a multiplayer game - INFERRED, which states the game sets when is not measured, Q-HUD2-8) */
 	values.state[CHUD_STATE_UNIT] = (unsigned short)(0x0001 | 0x0080 | 0x8000 | (campaign ? 0x0100 : 0) |
 		(unit->unit.current_grenade_index >= 0 && unit->unit.current_grenade_index < 4 ? 0x0004 << unit->unit.current_grenade_index : 0));
 	values.state[CHUD_STATE_AUTOAIM] = 0x0001;
 	values.state[CHUD_STATE_LOCK] = 0x0001;
 	/* (the grenade kinds' places: all four in a multiplayer game, the frag's
-	and the plasma's in the campaign's first missions - the tag test's frames -;
+	and the plasma's in the campaign - INFERRED, Q-HUD2-8 -;
 	and the bit the shield's parts ask) */
 	values.state[CHUD_STATE_GRENADES] = (unsigned short)(campaign ? 0x0302 : 0x0F02);
 	/* (the 360's grenade kinds: bits 2..5) */

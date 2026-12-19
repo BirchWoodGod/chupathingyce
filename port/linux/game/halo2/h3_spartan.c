@@ -740,7 +740,7 @@ A8R8G8B8 up to 1024 a side its 17-21 weapons' and vehicles' maps were
 texture cache by themselves (physical_memory_map.h) - the cache thrashed
 (a level map read again 100-200 times a minute) and the world drew through
 the weapons' bump maps, red/green, on 11 of the 27 multiplayer maps once
-the bots' weapons loaded (~/halo-test-out/h3pc-out/NOTES.md); encoded, 38-86
+the bots' weapons loaded; encoded, 38-86
 MB and no bands. Halo 3 holds these maps block-compressed itself (DXT
 bases, DXN bumps). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
 either way on either tier (0 and 0: the desktop's A8R8G8B8 as before) */
@@ -1378,6 +1378,10 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 material's colour (its intensity in it), times their alpha where the material
 says so (specular_type, kept there by material_for), opaque; NONE if its sides
 are not one power of two */
+/* (hud2) the model being made carries a compass material - the assault rifle's first-person model */
+static boolean illum_screen_compass;
+#define HUD2_SCREEN_LIFT 1.28f
+
 H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image_wanted const *image, struct h3_spartan_material const *m,
 	char const *name)
 {
@@ -1404,6 +1408,22 @@ H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image
 		boolean screen = h3_hud1_enabled() && m->illum_only &&
 			(m->digit || !strcmp(m->name, "display") || !strcmp(m->name, "compass"));
 		float bake = 3.78f;   /* (STAND-IN scale: see above) */
+
+		/* (hud2, HW-2's measured band - digit strokes R 90-106 / G 214-234 / B 234-246 -: the 3.78 left them 8-10 % under
+		it on every channel (80-81 / 197-198 / 211-214). STAND-IN scale again, x HUD2_SCREEN_LIFT in light, and only on
+		the model that carries a compass - the assault rifle, the one screen HW measured (HW-6: the others not);
+		HALO_H3_HUD2_ARSCREEN=0: 3.78) */
+		{
+			boolean h3_hud2_enabled(int which);
+			boolean h3_level_direct_odst(void);
+
+			if (screen && illum_screen_compass && h3_hud2_enabled(2 /* H3_HUD2_ARSCREEN */) && !h3_level_direct_odst())
+			{
+				char const *lift = getenv("HALO_H3_HUD2_ARSCREEN_LIFT");   /* (tests: the scale tried) */
+
+				bake *= lift && atof(lift) > 0.0 ? (float)atof(lift) : HUD2_SCREEN_LIFT;
+			}
+		}
 
 		for (i = 0; i < w * h; i++)
 		{
@@ -2265,7 +2285,7 @@ H3_ALIGN static void hand_read(struct h3_cache *cache, struct h3_spartan *sparta
 
 /* classic Halo 3's multiplayer armour, by permutation name; each model's own
 "base" is the rows' DEFAULT. From the mp_ selections of the customized characters
-of Halo 3's multiplayer_globals tag (H3EK): helmets CQB to Security, shoulders,
+of Halo 3's multiplayer_globals tag (the map's own): helmets CQB to Security, shoulders,
 chests with Katana and Bungie; the Elite's four sets. MCC's additions in the same
 models - legacy_ (the same armour cut for the old one-piece body), el_, belos_,
 blackguard_, drengr_, raven_, spi, xbox - are left out. That tag's mp_chest_security
@@ -2382,6 +2402,7 @@ H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, 
 	long image_count = 0;
 	short digit_images[10] = { NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE }, digit_material = NONE;
 	short compass_images[8] = { NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE }, compass_material = NONE;
+	boolean illum_screen_reset __attribute__((unused)) = (illum_screen_compass = FALSE);   /* (hud2: none found yet) */
 	float bounds[10];
 	long i, j, wanted = 0;
 	boolean ok = FALSE;
@@ -2737,6 +2758,7 @@ mesh's subparts 0xC, 8 each: index start, count, part) on its node */
 					}
 				}
 				compass_material = before;
+				illum_screen_compass = TRUE;
 			}
 			/* (no base map to be had, a tag's one-texel default: not drawn - but a
 			material of its illumination alone, by that map) */
