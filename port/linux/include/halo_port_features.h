@@ -323,7 +323,7 @@ GulchCE by chestahh (granted 2026-11-26) */
 #if !(defined(HALO_CONSOLE) || defined(HALO_SWITCH_CONSOLE) || defined(HALO_WIIU_CONSOLE) || \
 	defined(HALO_XBOX_CONSOLE) || defined(HALO_XBOX360_CONSOLE) || defined(HALO_CONSOLE_GL_LAYER)) && \
 	!defined(HALO_PORT_CLUSTER_OBJECT_LISTS)
-#define HALO_PORT_CLUSTER_OBJECT_LISTS 1
+/* (TEST ONLY, not committed: off, as on a console) */
 #endif
 
 /* a map's navigation for computer-controlled characters (port/linux/game/

@@ -668,7 +668,7 @@ void collision_caches_verify_count(
 		error(_error_silent, "collision caches: a kept %s differs from the one read now",
 			cache ? "table of a cluster's objects" : "list of a cluster's datums");
 	}
-	if (!(collision_caches_counts[cache].asked & 0xFFFF))
+	if (!(collision_caches_counts[cache].asked & 0x3FFF)) /* TEST ONLY */
 	{
 		error(_error_silent, "collision caches: %s %lu asked for, %lu found kept and read again, %lu differed",
 			cache ? "tables" : "lists", collision_caches_counts[cache].asked, collision_caches_counts[cache].found,

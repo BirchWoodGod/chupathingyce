@@ -129,6 +129,10 @@ def copy_environment(folder, maps, address):
     }
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+    # TEST ONLY (not committed): the collision caches' check passed through
+    for name in ("HALO_COLLISION_CACHES_VERIFY",):
+        if name in os.environ:
+            env[name] = os.environ[name]
     return env
 
 
