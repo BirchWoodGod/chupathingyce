@@ -13,7 +13,8 @@ on the upper reach's one with two surface planes, its rapid, angle 0.355),
 from z -3 to the surface at 0.758 upstream and -0.369 below the rapid.
 
 How it acts here: a point is in a volume's footprint when it is inside
-every plane that does not face up (its sides, its bottom); its depth is the
+every plane that faces neither up nor down (its sides; down to 10 under its
+bottom, h3_water_side_distance); its depth is the
 least vertical distance under the planes that face up (k > 0.3). That is
 the engine's water depth (positive under, negative above), so Halo CE's
 mass point water (physics.c: a vehicle's hull points' buoyancy, water
@@ -68,6 +69,7 @@ void player_control_set_facing(short local_player_index, real_vector3d const *fa
 
 /* (a plane facing up at least this much is a surface) */
 #define H3_WATER_SURFACE_K 0.3f
+#define H3_WATER_BELOW 10.0f
 
 /* ---------- structures */
 
@@ -804,6 +806,11 @@ unsigned char const *h3_water_ripple_buffer(
 	return image;
 }
 
+/* (how far p is outside v's sides: its planes that face neither up nor
+down. Its bottom is left out: Valhalla's boxes stop at z -3.05, but the
+outflow pool under the rapid is 2.5-5.5 deep - a grenade thrown there sank
+out of the box's bottom at -3 and went off "out of the water" (i_under). The
+water goes down to the bed; H3_WATER_BELOW (10) under its box at most) */
 static float h3_water_side_distance(struct h3_water_volume const *v, float const p[3])
 {
 	float worst = -1e30f;
@@ -813,7 +820,7 @@ static float h3_water_side_distance(struct h3_water_volume const *v, float const
 	{
 		float const *n = v->planes[i];
 
-		if (n[2] <= H3_WATER_SURFACE_K)
+		if (n[2] <= H3_WATER_SURFACE_K && n[2] >= -H3_WATER_SURFACE_K)
 		{
 			float distance = n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - n[3];
 
@@ -849,7 +856,7 @@ static boolean h3_water_in_bounds(struct h3_water_volume const *v, float const p
 {
 	if (v->lo[0] > v->hi[0])
 		return TRUE;
-	return p[0] >= v->lo[0] && p[0] <= v->hi[0] && p[1] >= v->lo[1] && p[1] <= v->hi[1] && p[2] >= v->lo[2] &&
+	return p[0] >= v->lo[0] && p[0] <= v->hi[0] && p[1] >= v->lo[1] && p[1] <= v->hi[1] && p[2] >= v->lo[2] - H3_WATER_BELOW &&
 		p[2] <= v->hi[2] + above;
 }
 
