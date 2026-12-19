@@ -46,6 +46,7 @@ the setting is on. From Lord BirchWood's Vita port, with his permission.
 */
 
 #include "draw_hash.h"
+static int halo_test_after_sky_draw_pending; /* TEST ONLY */
 
 /* (the game's: the log line's tick) */
 unsigned char game_time_initialized(void);
@@ -323,6 +324,10 @@ immediate (device.immediate_vertices) */
 static void draw_hash_draw(int kind, D3DPRIMITIVETYPE primitive_type, unsigned long first, unsigned long count,
 	const WORD *indices)
 {
+	{ void halo_d3d_sky_probe(const char *); extern int halo_test_every_draw; static char what[160];
+	 if (halo_test_after_sky_draw_pending || halo_test_every_draw) { halo_test_after_sky_draw_pending = 0; halo_d3d_sky_probe(what); }
+	 if (halo_test_every_draw && draw_hash.tracing > 0 && D3D__RenderState[D3DRS_ALPHABLENDENABLE] && !D3D__RenderState[D3DRS_ZENABLE]) { void *bt[24]; extern int backtrace(void **, int); extern void backtrace_symbols_fd(void *const *, int, int); int n = backtrace(bt, 24); int k; for (k = 0; k < n; k++) platform_log("skybt op %lu %p", draw_hash.operations, bt[k]); }
+	 snprintf(what, sizeof(what), "before-op %lu blend %lu src %lu dst %lu zen %lu zwr %lu zfunc %lx cw %lx sten %lu", draw_hash.operations, (unsigned long)D3D__RenderState[D3DRS_ALPHABLENDENABLE], (unsigned long)D3D__RenderState[D3DRS_SRCBLEND], (unsigned long)D3D__RenderState[D3DRS_DESTBLEND], (unsigned long)D3D__RenderState[D3DRS_ZENABLE], (unsigned long)D3D__RenderState[D3DRS_ZWRITEENABLE], (unsigned long)D3D__RenderState[D3DRS_ZFUNC], (unsigned long)D3D__RenderState[D3DRS_COLORWRITEENABLE], (unsigned long)D3D__RenderState[D3DRS_STENCILENABLE]); } /* TEST ONLY: what= the previous draw */
 	static const char *const kinds[] = { "draw", "indexed", "immediate" };
 	const struct vertex_shader_object *program = current_program();
 	const struct vertex_shader_object *declaration = device.vertex_shader;
@@ -370,7 +375,22 @@ static void draw_hash_draw(int kind, D3DPRIMITIVETYPE primitive_type, unsigned l
 		}
 	}
 	parts[_draw_hash_part_constants] = hash;
+	/* TEST ONLY: the sky's draws' read constants and states */
+	{
+		extern int halo_test_sky_draw;
+		if (halo_test_sky_draw && draw_hash.tracing > 0)
+		{
+			int i;
+			for (index = 0; index < DRAW_HASH_CONSTANT_COUNT; index++)
+				if (reads.constants[index / 32] & (1u << (index % 32)))
+					platform_log("skytest op %lu c%lu %.9g %.9g %.9g %.9g", draw_hash.operations, index,
+						device.constants[index][0], device.constants[index][1], device.constants[index][2], device.constants[index][3]);
+			for (i = 0; i < D3DRS_MAX; i++)
+				platform_log("skytest op %lu rs%d %08lx", draw_hash.operations, i, (unsigned long)D3D__RenderState[i]);
+		}
+	}
 	parts[_draw_hash_part_states] = draw_hash_states();
+	{ extern int halo_test_sky_draw; if (halo_test_sky_draw) halo_test_after_sky_draw_pending = 1; } /* TEST ONLY */
 	parts[_draw_hash_part_textures] = draw_hash_textures();
 
 	hash = DRAW_HASH_SEED;

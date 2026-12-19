@@ -953,6 +953,7 @@ void rasterizer_lights_begin_for_new_frame(
 				latest_visibility= 0;
 			}
 
+			{ long game_time_get(void); unsigned char game_time_initialized(void); long t = game_time_initialized() ? game_time_get() : -1; if (t >= -1 && t <= 4) { void platform_log(const char *, ...); platform_log("flaretest t %ld i %d li %d lfi %d occ %ld slot %d counted %d latest %d prev %d pos %.3f %.3f %.3f", t, lens_flare_index, lens_flare_parameters->light_index, lens_flare_parameters->lens_flare_index, (long)lens_flare_parameters->internal__occlusion_pixels, local_lens_flare_test_slots[lens_flare_index], counted, latest_visibility, *occlusion_test_result, lens_flare_parameters->position.x, lens_flare_parameters->position.y, lens_flare_parameters->position.z); } } /* TEST ONLY */
 			if (!counted)
 			{
 				/* port: (left as it was) */
@@ -1301,6 +1302,7 @@ void rasterizer_lens_flares_draw(
 			{
 				struct lens_flare_definition *definition = lens_flare_parameters->definition;
 
+				{ long game_time_get(void); unsigned char game_time_initialized(void); long t = game_time_initialized() ? game_time_get() : -1; if (t >= 0 && t <= 4) { void platform_log(const char *, ...); platform_log("flaredraw t %ld i %d lfi %d occ %ld result %d", t, lens_flare_index, lens_flare_parameters->lens_flare_index, (long)lens_flare_parameters->internal__occlusion_pixels, *occlusion_test_result); } } /* TEST ONLY */
 				if (lens_flare_parameters->internal__occlusion_pixels > 0 &&
 					LENS_FLARE_LIGHT_COLOR_ALPHA(lens_flare_parameters->compressed_light_color) > 0 &&
 					definition->reflections.count > 0)
