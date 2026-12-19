@@ -234,10 +234,16 @@ long point_leaf_cache_leaf_from_point(
 	real_point3d const *point)
 {
 	struct point_leaf_cell *cell;
+	static unsigned long calls;   /* TEST ONLY, not committed */
 
+	if (++calls == 1 || calls % 20000 == 0)
+		platform_log("point-leaf-cache: call %lu usable=%d ready=%d cell=%d key=%lx", calls,
+			(int)point_leaf_cache_usable(), (int)point_leaf_cache_ready(), point_leaf_cell_get(key) != NULL, (unsigned long)key);
 	if (!point_leaf_cache_usable() || !point_leaf_cache_ready() || !(cell = point_leaf_cell_get(key)))
 		return bsp3d_test_point(global_bsp3d_get(), 0, point);
 	point_leaf_cache_points++;
+	if (point_leaf_cache_points == 1 || point_leaf_cache_points % 10000 == 0)   /* TEST ONLY, not committed */
+		platform_log("point-leaf-cache: %lu lookups, %lu answered from cells", point_leaf_cache_points, point_leaf_cache_point_hits);
 	/* (the particles move in the order of their indices: the next one's cell
 	read in the meantime, a line the frame has not touched yet) */
 	__builtin_prefetch(cell + 1);
@@ -261,6 +267,9 @@ long point_leaf_cache_seed(
 	real_point3d const *point,
 	struct point_leaf_cell *seed)
 {
+	static unsigned long seeds;   /* TEST ONLY */
+	if (++seeds == 1 || seeds % 2000 == 0)
+		platform_log("point-leaf-cache: seed %lu", seeds);
 	if (!point_leaf_cache_usable() || !point_leaf_cache_ready())
 	{
 		seed->reach = 0.0f;

@@ -94,6 +94,10 @@ unsigned long point_physics_update(
 #endif
 {
 	unsigned long result = 0;
+#ifdef HALO_CONSOLE_COLLISION_CACHES
+	{ static unsigned long n; void platform_log(const char *, ...); /* TEST ONLY */
+	  if (++n == 1 || n % 20000 == 0) platform_log("point-physics: %lu updates, key %lx dt %f", n, (unsigned long)key, (double)dt); }
+#endif
 
 	match_assert_valid_real_point3d("c:\\halo\\SOURCE\\physics\\point_physics.c", 185, position);
 	match_assert_valid_real_vector3d("c:\\halo\\SOURCE\\physics\\point_physics.c", 186, translational_velocity);
