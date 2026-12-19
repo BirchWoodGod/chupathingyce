@@ -2862,19 +2862,35 @@ H2_ALIGN void h3_ai1_update(void)
 	if (!h3_level_direct_loaded() || !actor_data)
 		return;
 	tick = (long)game_time_get();
-	if (tick != m1.throws_tick)
 	{
-		m1.throws_tick = tick;
-		a1_throws(tick);
+		/* (h3-ai4: each step timed - HALO_H3_AI_PROF, h3_ai.c) */
+		unsigned long long h3_prof_now(void);
+		void h3_prof_add(int slot, unsigned long long began);
+		unsigned long long began = h3_prof_now();
+
+		if (tick != m1.throws_tick)
+		{
+			m1.throws_tick = tick;
+			a1_throws(tick);
+		}
+		h3_prof_add(2, began);
+		began = h3_prof_now();
+		if (h3_ai1_step(0))
+			w0_update(tick);
+		h3_prof_add(3, began);
+		began = h3_prof_now();
+		if (h3_ai1_step(2))
+			t1_update(tick);
+		h3_prof_add(4, began);
+		began = h3_prof_now();
+		if (h3_ai1_step(4))
+			s4_update(tick);
+		h3_prof_add(5, began);
+		began = h3_prof_now();
+		if (h3_ai1_step(5))
+			g5_update(tick);
+		h3_prof_add(6, began);
 	}
-	if (h3_ai1_step(0))
-		w0_update(tick);
-	if (h3_ai1_step(2))
-		t1_update(tick);
-	if (h3_ai1_step(4))
-		s4_update(tick);
-	if (h3_ai1_step(5))
-		g5_update(tick);
 	m1_sample(tick);
 	if (m1.file && tick % 300 == 0)
 		fflush(m1.file);

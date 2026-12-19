@@ -1165,7 +1165,21 @@ static void a2_notice_keep(long actor_index, struct prop_datum const *prop, real
 }
 
 /* (actor_perception.c, an acknowledging prop's awareness each update) the delta to add; FALSE the engine's */
+static boolean a2_awareness(long actor_index, long prop_index, short knowledge_type, real *delta);
+
+/* (h3-ai4: timed - HALO_H3_AI_PROF, h3_ai.c) */
 H2_ALIGN boolean h3_ai2_awareness(long actor_index, long prop_index, short knowledge_type, real *delta)
+{
+	unsigned long long h3_prof_now(void);
+	void h3_prof_add(int slot, unsigned long long began);
+	unsigned long long began = h3_prof_now();
+	boolean result = a2_awareness(actor_index, prop_index, knowledge_type, delta);
+
+	h3_prof_add(11, began);
+	return result;
+}
+
+static boolean a2_awareness(long actor_index, long prop_index, short knowledge_type, real *delta)
 {
 	struct actor_datum *actor;
 	struct prop_datum *prop;
@@ -2118,6 +2132,8 @@ static void a3_hit_width_probe(long tick)
 
 /* ---------- each tick (h3_ai.c h3_ai_update) */
 
+static unsigned long long a2_prof_began;
+
 H2_ALIGN void h3_ai2_update(void)
 {
 	struct data_iterator iterator;
@@ -2130,6 +2146,11 @@ H2_ALIGN void h3_ai2_update(void)
 	if (!a2.round)
 		return;
 	tick = (long)game_time_get();
+	{
+		unsigned long long h3_prof_now(void);
+
+		a2_prof_began = h3_prof_now();
+	}
 	if (a2s.scenario != (void const *)global_scenario_get())
 	{
 		a2s.scenario = global_scenario_get();
@@ -2207,10 +2228,20 @@ H2_ALIGN void h3_ai2_update(void)
 		}
 	}
 	a3_hit_width_probe(tick);
-	if (h3_ai2_step(A2_PERCEPTION))
-		a2_hearing_update(tick);
-	if (h3_ai2_step(A2_ALARM))
-		a2_alarm_update(tick);
+	{
+		unsigned long long h3_prof_now(void);
+		void h3_prof_add(int slot, unsigned long long began);
+		unsigned long long began = h3_prof_now();
+
+		h3_prof_add(7, a2_prof_began);
+		if (h3_ai2_step(A2_PERCEPTION))
+			a2_hearing_update(tick);
+		h3_prof_add(8, began);
+		began = h3_prof_now();
+		if (h3_ai2_step(A2_ALARM))
+			a2_alarm_update(tick);
+		h3_prof_add(9, began);
+	}
 	if (tick - a2s.last_logged >= 1800 || tick < a2s.last_logged)
 	{
 		a2s.last_logged = tick;

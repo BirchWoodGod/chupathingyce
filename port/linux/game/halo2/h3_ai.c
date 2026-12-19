@@ -53,6 +53,111 @@ static struct
 	unsigned long long first, last, previous, span_us, tick_us, own_us;
 } h3t = { .on = -1 };
 
+
+/* (h3-ai4, the Storm start hitch) HALO_H3_AI_PROF=1: wall time of each Halo 3 AI step per game tick - a tick whose steps
+took over HALO_H3_AI_PROF_MS (default 8) is logged with its breakdown, and every 900 ticks each step's mean and worst
+tick. Reads the host clock only: no game state */
+enum
+{
+	H3P_CAMPAIGN, H3P_AI_OWN, H3P_AI1_THROWS, H3P_AI1_W0, H3P_AI1_T1, H3P_AI1_S4, H3P_AI1_G5, H3P_AI2_ACTORS, H3P_AI2_HEAR,
+	H3P_AI2_ALARM, H3P_ORDERS, H3P_AWARE, H3P_ACTOR_SPAN, H3P_COUNT
+};
+static char const *const h3p_names[H3P_COUNT] = { "campaign", "ai_own", "ai1_throws", "ai1_wake", "ai1_tasks", "ai1_share",
+	"ai1_grenades", "ai2_actors", "ai2_hearing", "ai2_alarm", "orders_hook", "awareness_hook", "actors_span" };
+static struct
+{
+	int on;
+	double limit_ms;
+	long tick, ticks, over;
+	unsigned long long now[H3P_COUNT], sum[H3P_COUNT], worst[H3P_COUNT], actor_first, actor_last;
+	unsigned long long calls[H3P_COUNT];
+} h3p = { .on = -1 };
+
+H2_ALIGN unsigned long long h3_prof_now(void)
+{
+	if (h3p.on < 0)
+	{
+		h3p.on = getenv("HALO_H3_AI_PROF") && atoi(getenv("HALO_H3_AI_PROF"));
+		h3p.limit_ms = getenv("HALO_H3_AI_PROF_MS") ? atof(getenv("HALO_H3_AI_PROF_MS")) : 8.0;
+		h3p.tick = NONE;
+	}
+	return h3p.on ? vita_host_time_us() : 0;
+}
+
+H2_ALIGN void h3_prof_add(int slot, unsigned long long began)
+{
+	if (!h3p.on || !began || slot < 0 || slot >= H3P_COUNT)
+		return;
+	h3p.now[slot] += vita_host_time_us() - began;
+	h3p.calls[slot]++;
+}
+
+/* (each actor's orders hook: the span from the first to the last in a tick - the engine's actor updates lie between) */
+static void h3p_actor_mark(void)
+{
+	unsigned long long now;
+
+	if (!h3p.on)
+		return;
+	now = vita_host_time_us();
+	if (!h3p.actor_first)
+		h3p.actor_first = now;
+	h3p.actor_last = now;
+}
+
+/* (h3_campaign_update's start: the tick before rolled up) */
+H2_ALIGN void h3_prof_tick(void)
+{
+	long tick = (long)game_time_get(), k;
+	unsigned long long total = 0;
+
+	if (h3_prof_now() == 0)
+		return;
+	if (h3p.tick == tick)
+		return;
+	if (h3p.actor_first && h3p.actor_last >= h3p.actor_first)
+		h3p.now[H3P_ACTOR_SPAN] = h3p.actor_last - h3p.actor_first;
+	h3p.actor_first = h3p.actor_last = 0;
+	if (h3p.tick != NONE)
+	{
+		for (k = 0; k < H3P_COUNT; k++)
+		{
+			if (k != H3P_ORDERS && k != H3P_AWARE)   /* (inside the actor span) */
+				total += h3p.now[k];
+			h3p.sum[k] += h3p.now[k];
+			if (h3p.now[k] > h3p.worst[k])
+				h3p.worst[k] = h3p.now[k];
+		}
+		h3p.ticks++;
+		if (total / 1000.0 > h3p.limit_ms)
+		{
+			char text[640];
+			size_t used = 0;
+
+			h3p.over++;
+			for (k = 0; k < H3P_COUNT; k++)
+				if (h3p.now[k] >= 200)
+					used += (size_t)snprintf(text + used, sizeof(text) - used, " %s %.1f", h3p_names[k], h3p.now[k] / 1000.0);
+			platform_log("h3 prof: tick %ld %.1f ms:%s", h3p.tick, total / 1000.0, used ? text : " (none over 0.2 ms)");
+		}
+		if (h3p.ticks >= 900)
+		{
+			char text[1024];
+			size_t used = 0;
+
+			for (k = 0; k < H3P_COUNT; k++)
+				used += (size_t)snprintf(text + used, sizeof(text) - used, " %s %.2f/%.1f", h3p_names[k], h3p.sum[k] / 1000.0 / h3p.ticks,
+					h3p.worst[k] / 1000.0);
+			platform_log("h3 prof: %ld ticks to %ld, %ld over %.0f ms; mean/worst ms:%s", h3p.ticks, h3p.tick, h3p.over, h3p.limit_ms, text);
+			memset(h3p.sum, 0, sizeof(h3p.sum));
+			memset(h3p.worst, 0, sizeof(h3p.worst));
+			h3p.ticks = h3p.over = 0;
+		}
+	}
+	memset(h3p.now, 0, sizeof(h3p.now));
+	h3p.tick = tick;
+}
+
 H2_ALIGN static void h3t_actor_mark(void)
 {
 	unsigned long long now;
@@ -936,7 +1041,18 @@ H2_ALIGN static boolean h3a_ally_log(void)
 }
 
 /* (actors.c, each actor's update beside Halo 2's orders) */
+static void h3a_actor_orders(long actor_index);
+
+/* (h3-ai4: timed - HALO_H3_AI_PROF) */
 H2_ALIGN void h3_ai_actor_orders(long actor_index)
+{
+	unsigned long long began = h3_prof_now();
+
+	h3a_actor_orders(actor_index);
+	h3_prof_add(H3P_ORDERS, began);
+}
+
+static void h3a_actor_orders(long actor_index)
 {
 	struct actor_datum *actor;
 	long player, player_unit, absolute;
@@ -948,6 +1064,7 @@ H2_ALIGN void h3_ai_actor_orders(long actor_index)
 	struct object_datum *unit, *player_object;
 
 	h3t_actor_mark();
+	h3p_actor_mark();
 	/* (h3-ai2 step 1, P-6: a command script's hold on its actor - h3_ai_round2.c) */
 	{
 		void h3_ai2_actor_orders(long actor_index);
@@ -1644,7 +1761,27 @@ H2_ALIGN static void h3a_boarding_update(void)
 
 H2_ALIGN static void h3_ai_update_body(void);
 
+static void h3a_update(void);
+
+/* (h3-ai4: timed - HALO_H3_AI_PROF: its own time, without the ai1 / ai2 steps timed inside) */
 H2_ALIGN void h3_ai_update(void)
+{
+	unsigned long long began = h3_prof_now(), inner;
+
+	inner = h3p.now[H3P_AI1_THROWS] + h3p.now[H3P_AI1_W0] + h3p.now[H3P_AI1_T1] + h3p.now[H3P_AI1_S4] + h3p.now[H3P_AI1_G5] +
+		h3p.now[H3P_AI2_ACTORS] + h3p.now[H3P_AI2_HEAR] + h3p.now[H3P_AI2_ALARM];
+	h3a_update();
+	if (began)
+	{
+		unsigned long long after = h3p.now[H3P_AI1_THROWS] + h3p.now[H3P_AI1_W0] + h3p.now[H3P_AI1_T1] + h3p.now[H3P_AI1_S4] +
+			h3p.now[H3P_AI1_G5] + h3p.now[H3P_AI2_ACTORS] + h3p.now[H3P_AI2_HEAR] + h3p.now[H3P_AI2_ALARM];
+		unsigned long long all = vita_host_time_us() - began;
+
+		h3p.now[H3P_AI_OWN] += all > after - inner ? all - (after - inner) : 0;
+	}
+}
+
+static void h3a_update(void)
 {
 
 	unsigned long long began = 0;
@@ -2058,6 +2195,10 @@ long h3_ai_berserk_add(char const *name, struct h3_ai_charge const *charge)
 void h3_ai_update(void)
 {
 }
+
+unsigned long long h3_prof_now(void) { return 0; }
+void h3_prof_add(int slot, unsigned long long began) { (void)slot; (void)began; }
+void h3_prof_tick(void) {}
 
 void h3_ai_actor_orders(long actor_index)
 {

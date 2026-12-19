@@ -1528,7 +1528,18 @@ void halo3_mode_update(
 
 	if (!halo3_mode_active())
 		return;
-	h3_campaign_update();
+	{
+		/* (h3-ai4: HALO_H3_AI_PROF - the tick before rolled up, the campaign scripts timed; h3_ai.c) */
+		unsigned long long h3_prof_now(void);
+		void h3_prof_add(int slot, unsigned long long began);
+		void h3_prof_tick(void);
+		unsigned long long began;
+
+		h3_prof_tick();
+		began = h3_prof_now();
+		h3_campaign_update();
+		h3_prof_add(0, began);
+	}
 	h3_ai_update();
 	h3_equipment_update();
 	h3_kill_volumes_update();
