@@ -3939,8 +3939,8 @@ static boolean spare_encounter(long squad, char const *who)
 		s->placed = FALSE;
 		s->lent_from = (short)best;
 		h3s.spares_placed++;
-		run_event("place", "%s: %s (past the encounters' limit) takes %s's encounter %d: %ld of its %d places", who, s->name, q->name,
-			(int)encounter, n, (int)s->spare->count);
+		run_event("place", "%s: %s (past the encounters' limit) takes %s's encounter %d: %ld of its %d places (spare team %d)", who, s->name, q->name,
+			(int)encounter, n, (int)s->spare->count, (int)s->spare->team);
 		/* (its own objective's places, not the finished squad's) */
 		if (s->objective != NONE)
 			s->first_objective = NONE;
@@ -8172,6 +8172,7 @@ remake_later:
 	{
 		struct data_iterator iterator;
 		struct actor_datum *actor;
+		boolean changed = FALSE;
 
 		data_iterator_new(&iterator, actor_data);
 		while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
@@ -8194,11 +8195,24 @@ remake_later:
 					actor_set_team(iterator.datum_index, sq->spare->team);
 					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
 						object_get(actor->meta.unit_index)->object.owner_team_index = sq->spare->team;
+					/* (h3-camp6: and the actor's own team - actor_set_team sets only its unit's (the engine's own rule; h2_ai.c
+					sets both for the same reason). Milestone B's 020: command_center_marines05, placed in barracks_pack1_01's
+					encounter (team 3), kept actors of team 3 in Marine bodies of team 2: they shot the Marines, the Arbiter,
+					Johnson and the player in the command centre from 5 s in, killed 01_marine_e1 before he led the player to
+					the door, so cave_a_door_command never opened, and the player's body went to 0 by 39 s.
+					HALO_H3_SPARE_ACTOR_TEAM=0: the unit's only, as before) */
+					if (!(getenv("HALO_H3_SPARE_ACTOR_TEAM") && !atoi(getenv("HALO_H3_SPARE_ACTOR_TEAM"))))
+					{
+						actor->meta.team_index = sq->spare->team;
+						changed = TRUE;
+					}
 					h3s.spare_teams_set++;
 					break;
 				}
 			}
 		}
+		if (changed)
+			ai_update_team_status();
 	}
 	giants_update();
 	vehicles_look_test();
@@ -8780,3 +8794,41 @@ boolean h3_campaign_encounter_commanded(short encounter)
 }
 
 #endif
+
+/* (h3-camp6, HALO_H3_HIT_LOG=1: each damage a biped takes on a Halo 3 level - what, from whom, where, its vitality before;
+Milestone B's 020: the player and Marines hurt in the command centre with no enemy there. A test log) */
+#include "objects/damage.h"
+#include "ai/actors.h"
+#include "ai/props.h"
+boolean halo3_mode_active(void);
+void h3_campaign_hit_log(struct damage_data const *damage, long object_index)
+{
+	static int on = -1;
+	struct object_datum *victim, *owner;
+
+	if (on < 0)
+		on = getenv("HALO_H3_HIT_LOG") && atoi(getenv("HALO_H3_HIT_LOG"));
+	if (!on || !halo3_mode_active() || !(victim = object_try_and_get(object_index)) || victim->object.type != _object_type_biped)
+		return;
+	owner = damage->owner_object_index != NONE ? object_try_and_get(damage->owner_object_index) : NULL;
+	platform_log("h3 hit: tick %ld: %s %lx (team %d, body %.2f shield %.2f) at %.1f %.1f %.1f takes %s (flags %lx, scale %.2f) from %s %lx (team %d) at %.1f %.1f %.1f, epicenter %.1f %.1f %.1f",
+		(long)game_time_get(), tag_get_name(victim->definition_index), (unsigned long)object_index, (int)victim->object.owner_team_index,
+		victim->object.body_vitality, victim->object.shield_vitality, victim->object.position.x, victim->object.position.y, victim->object.position.z,
+		damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "?", damage->flags, damage->scale,
+		owner ? tag_get_name(owner->definition_index) : "nobody", (unsigned long)damage->owner_object_index, (int)damage->owner_team_index,
+		owner ? owner->object.position.x : 0.0f, owner ? owner->object.position.y : 0.0f, owner ? owner->object.position.z : 0.0f,
+		damage->epicenter.x, damage->epicenter.y, damage->epicenter.z);
+	if (owner && TEST_FLAG(_object_mask_unit, owner->object.type) && ((struct unit_datum *)owner)->unit.actor_index != NONE)
+	{
+		struct actor_datum *actor = (struct actor_datum *)datum_try_and_get(actor_data, ((struct unit_datum *)owner)->unit.actor_index);
+		struct prop_datum *prop = actor && actor->target.target_prop_index != NONE ? prop_try_and_get(actor->target.target_prop_index) : NULL;
+		struct object_datum *aimed = prop && prop->unit_index != NONE ? object_try_and_get(prop->unit_index) : NULL;
+
+		if (actor)
+			platform_log("h3 hit:   shooter actor team %d, encounter %lx, target type %d prop %lx (prop team %d enemy-flag?) -> %s %lx team %d at %.1f %.1f %.1f",
+				(int)actor->meta.team_index, (unsigned long)actor->meta.encounter_index, (int)actor->target.target_type,
+				(unsigned long)actor->target.target_prop_index, prop ? (int)prop->team_index : -9, aimed ? tag_get_name(aimed->definition_index) : "-",
+				prop ? (unsigned long)prop->unit_index : 0UL, aimed ? (int)aimed->object.owner_team_index : -9, aimed ? aimed->object.position.x : 0.0f,
+				aimed ? aimed->object.position.y : 0.0f, aimed ? aimed->object.position.z : 0.0f);
+	}
+}
