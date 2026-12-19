@@ -4649,6 +4649,10 @@ static float device_scissor[4];
 
 void halo_d3d_scissor(const float *rectangle)
 {
+	static unsigned long testonly_count; /* TEST ONLY */
+	if (rectangle && ++testonly_count % 50 == 1)
+		platform_log("TESTONLY scissor %lu at frame %lu: %.3f %.3f %.3f %.3f", testonly_count, device.frame,
+			rectangle[0], rectangle[1], rectangle[2], rectangle[3]);
 	device_scissor_on = rectangle != NULL;
 	if (rectangle)
 		memcpy(device_scissor, rectangle, sizeof(device_scissor));

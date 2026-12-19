@@ -512,6 +512,9 @@ compile lines: source/cseries/xbox_address.h).
 #define HALO_CONSOLE_LIGHT_LIMITS 1
 #endif
 
+/* (TEST ONLY, not committed: the fill savers forced on for a desktop build) */
+#define HALO_CONSOLE_FILL_SAVERS 1
+
 #ifdef HALO_WIIU_CONSOLE
 #define HALO_CONSOLE_PARTICLE_TICKS 1
 #define HALO_CONSOLE_READ_PRIORITY 1
