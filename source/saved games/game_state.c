@@ -1294,3 +1294,7 @@ void game_state_initialize(
 }
 
 /* ---------- private code */
+
+/* TEST ONLY (not committed) */
+void *game_state_test_base(void) { return game_state_globals.base_address; }
+long game_state_test_size(void) { return GAME_STATE_SIZE; }

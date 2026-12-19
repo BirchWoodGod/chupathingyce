@@ -613,6 +613,12 @@ static __inline boolean game_state_get_persistent_storage_path(
 {
 	boolean result;
 
+	/* TEST ONLY (not committed): the campaign save's folder without a menu profile */
+	if (getenv("HALO_TEST_PERSISTENT_DIR") && *getenv("HALO_TEST_PERSISTENT_DIR"))
+	{
+		strcpy(path, getenv("HALO_TEST_PERSISTENT_DIR"));
+		return TRUE;
+	}
 	result = player_ui_get_path_to_local_player_profile_directory(0, path) != FALSE;
 
 	return result;

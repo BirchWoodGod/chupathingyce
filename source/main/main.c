@@ -372,6 +372,11 @@ symbols in this file:
 #include "interface/terminal.h"
 #include "saved games/player_profile.h"
 #include "saved games/game_state.h"
+#include <unistd.h>
+#include <stdlib.h>
+void *game_state_test_base(void);
+void platform_log(const char *format, ...);
+long game_state_test_size(void);
 #include "sound/sound_manager.h"
 #include "rasterizer/rasterizer.h"
 #include "rasterizer/rasterizer_console_vars.h"
@@ -2062,7 +2067,22 @@ static void main_new_map(
 	main_globals.load_core_at_startup = FALSE;
 
 	if (main_globals.allow_persistent_storage)
+	{
+		/* TEST ONLY (not committed): the resume timed, the state hashed */
+		LARGE_INTEGER a, b, f;
+		unsigned long long hash = 1469598103934665603ULL;
+		unsigned char const *at = (unsigned char const *)game_state_test_base();
+		long i, size = game_state_test_size();
+
+		QueryPerformanceFrequency(&f);
+		QueryPerformanceCounter(&a);
 		game_state_try_and_load_from_persistent_storage();
+		QueryPerformanceCounter(&b);
+		for (i = 0; i < size; i++)
+			hash = (hash ^ at[i]) * 1099511628211ULL;
+		platform_log("TEST persistent load: %.3f ms, game state %ld bytes, fnv %016llx",
+			(double)(b.QuadPart - a.QuadPart) * 1e3 / (double)f.QuadPart, size, hash);
+	}
 	ui_widgets_disable_pause_game(30);
 
 	return;
@@ -4464,6 +4484,25 @@ void main_loop(
 
 	while (TRUE)
 	{
+		/* TEST ONLY (not committed): Save and Quit's write at a tick, then exit */
+		{
+			static long persist_at = -2;
+
+			if (persist_at == -2)
+				persist_at = getenv("HALO_TEST_PERSIST_AT_TICK") ? atol(getenv("HALO_TEST_PERSIST_AT_TICK")) : -1;
+			if (persist_at > 0 && game_in_progress() && (long)game_time_get() >= persist_at)
+			{
+				LARGE_INTEGER a, b, f;
+
+				QueryPerformanceFrequency(&f);
+				QueryPerformanceCounter(&a);
+				game_state_save_to_persistent_storage();
+				QueryPerformanceCounter(&b);
+				platform_log("TEST persistent save at tick %ld: %.3f ms", (long)game_time_get(),
+					(double)(b.QuadPart - a.QuadPart) * 1e3 / (double)f.QuadPart);
+				_exit(0);
+			}
+		}
 #ifdef HALO_CONSOLE_BRINGUP_LOG
 		/* port: the loop's pulse in the port's log (the console developer
 		tools) */

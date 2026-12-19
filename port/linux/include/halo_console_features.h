@@ -508,6 +508,9 @@ placed wherever it has room (HALO_64BIT with HALO_WINDOW_TRANSLATED, on its
 compile lines: source/cseries/xbox_address.h).
 */
 
+/* (TEST ONLY, not committed: the safe saves forced on for a desktop build) */
+#define HALO_CONSOLE_SAFE_SAVES 1
+
 #ifndef __HALO_CONSOLE_FEATURES_H
 #define __HALO_CONSOLE_FEATURES_H
 
