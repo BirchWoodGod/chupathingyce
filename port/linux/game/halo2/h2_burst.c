@@ -22,6 +22,7 @@ flags (bits 16..19, which this engine's trigger flags never use).
 #include "items/weapon_definitions.h"
 #include "tag_files/tag_groups.h"
 
+#include "items/weapon_datum_flags.h"
 #include "h2_level_fast.h"
 
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
@@ -31,6 +32,8 @@ enum
 	H2_BURST_LEFT_SHIFT = 16,
 	H2_BURST_LEFT_MASK = 0xF,
 };
+
+void h2_burst_stop(long weapon_index, short trigger_index);
 
 static struct weapon_trigger_definition *h2_burst_definition(long weapon_index, short trigger_index)
 {
@@ -70,11 +73,35 @@ H2_ALIGN int h2_burst_can_fire(long weapon_index, short trigger_index, real requ
 	return since >= required_ticks && since >= definition->burst_recovery_time * TICKS_PER_SECOND;
 }
 
-/* (the idle trigger) a burst under way fires on with the trigger let go */
+/* (the idle trigger) a burst under way fires on with the trigger let go -
+but it ends, its rounds forgotten, once the weapon could not fire them now:
+no holder (dropped), its user busy (a melee, a grenade, a weapon switch),
+the weapon's state timer running (readied, put away), its magazine not idle
+(a reload started: the rounds left over do not fire after it), or overheated.
+(round 2, the audit's F1: before, the left-over rounds fired by themselves
+once a reload ended.) */
 H2_ALIGN boolean h2_burst_continues(long weapon_index, short trigger_index)
 {
-	return h2_burst_definition(weapon_index, trigger_index) &&
-		h2_burst_left(&weapon_get(weapon_index)->weapon.triggers[trigger_index]) != 0;
+	struct weapon_trigger_definition *definition = h2_burst_definition(weapon_index, trigger_index);
+	struct weapon_datum *weapon;
+	short magazine_index;
+
+	if (!definition)
+		return FALSE;
+	weapon = weapon_get(weapon_index);
+	if (!h2_burst_left(&weapon->weapon.triggers[trigger_index]))
+		return FALSE;
+	magazine_index = definition->magazine_index;
+	if (weapon->object.parent_object_index == NONE ||
+		TEST_FLAG(weapon->weapon.control_flags, _weapon_control_user_busy_bit) ||
+		weapon->weapon.state_timer > 0 ||
+		TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit) ||
+		(magazine_index >= 0 && magazine_index < 2 && weapon->weapon.magazines[magazine_index].state != _magazine_idle))
+	{
+		h2_burst_stop(weapon_index, trigger_index);
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* (weapon_trigger_fire, a round fired) the rounds left of the burst: a new
@@ -93,7 +120,8 @@ H2_ALIGN void h2_burst_fired(long weapon_index, short trigger_index)
 	trigger->flags = (trigger->flags & ~((unsigned long)H2_BURST_LEFT_MASK << H2_BURST_LEFT_SHIFT)) | (left << H2_BURST_LEFT_SHIFT);
 }
 
-/* (a magazine emptied or a reload: the burst ends there) */
+/* (weapon_trigger_fire, a shot that failed; h2_burst_continues: a burst
+the weapon cannot go on with) the rounds left are forgotten */
 H2_ALIGN void h2_burst_stop(long weapon_index, short trigger_index)
 {
 	if (h2_burst_definition(weapon_index, trigger_index))
