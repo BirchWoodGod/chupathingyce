@@ -70,6 +70,7 @@ lighting averaged into a small patch of its own, the rest neutral.
 #include "h3_frame.h"
 #include "h3_object_light.h"
 #include "h3_equipment.h"
+#include "h3_objphys.h"
 #include "h3_gameplay.h"
 #include "math/real_math.h"
 #include "h3_water.h"
@@ -859,6 +860,8 @@ struct build
 		/* (round 15: an equipment's deployed object animated, prop_animate - its model's nodes,
 		this engine's, and its graph's animations; NULL none) */
 		struct prop_nodes *animated;
+		/* (object physics round 1, h3_objphys_make.inc: a crate's - the scenario's crate block's - Halo 3 object tag; 0 none) */
+		long crate_object;
 	} *props;
 	long prop_count;
 
@@ -1440,6 +1443,10 @@ static boolean model_sources_wanted;
 static boolean model_nodes_wanted;
 static float (*section_skin)[7];
 static long section_skin_count;
+/* (h3-camp10: a giant prop's render model nodes - its rigid meshes put at their nodes' default places) */
+static unsigned long section_rigid_nodes;
+static long section_rigid_node_count, section_rigid_moved;
+H3_ALIGN static boolean node_place(struct h3_cache *cache, unsigned long nodes, short node, float turn[3][3], float offset[3], boolean *turned);
 
 H3_ALIGN static void pose_turn(float const *q, float const *v, float *out)
 {
@@ -1638,6 +1645,34 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 			s->lightmap_coordinates[2 * n + 1] = (float)(unsigned short)read16(lb->data + 4 * n + 2) / 65535.0f;
 		}
 	}
+	/* (h3-camp10: a giant's rigid mesh - the Scarab's hull, its legs' pieces - holds its vertices in its node's space: put in
+	the model's at the node's default place, as its collision BSPs are (node_place). Before, every rigid piece was drawn at
+	the model's origin: the hull lay on the ground turned 90 degrees beside its legs (s1-040). HALO_H3_GIANT_RIGID_NODES=0:
+	as before) */
+	if (section_rigid_nodes && !section_skin && vb->declaration == 2)
+	{
+		long node = (long)(signed char)mesh[0x2D];
+		float turn[3][3], offset[3];
+		boolean turned;
+
+		if (node >= 0 && node < section_rigid_node_count &&
+			node_place(cache, section_rigid_nodes, (short)node, turn, offset, &turned) && (turned || offset[0] != 0.0f || offset[1] != 0.0f ||
+			offset[2] != 0.0f))
+		{
+			for (n = 0; n < s->vertex_count; n++)
+			{
+				float x[3], *v = s->positions + 3 * n;
+				int j;
+
+				x[0] = v[0], x[1] = v[1], x[2] = v[2];
+				for (j = 0; j < 3; j++)
+					v[j] = turn[j][0] * x[0] + turn[j][1] * x[1] + turn[j][2] * x[2] + offset[j];
+			}
+			free(s->stored);
+			s->stored = NULL;
+			section_rigid_moved++;
+		}
+	}
 	if (section_skin && vb->declaration != 1)
 	{
 		boolean skinned = vb->declaration == 3 && (vb->stride == 32 || vb->stride >= 44);
@@ -1728,7 +1763,7 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 	waves and the water's depth there, then its colour and shape maps'
 	coordinates -, zeros for a corner that is not water's; the buffer's own
 	stride says 36) - the coordinates' fit to the world's x y gathered
-	(h3_water_fit: water_shading.fx reads the maps at them) */
+	(h3_water_fit; spec h3/render-frame.md PV-12, RF-4: where the maps are read - INFERRED fit) */
 	if (g == &build->bsp_geometry && ib->type == 3)
 	{
 		short wi = read16(mesh + 0x18 + 2 * 7);
@@ -4899,9 +4934,11 @@ H3_ALIGN static boolean menu_cube_light(struct build *build, long tag, float lig
 	return TRUE;
 }
 
+boolean h3_pv1_enabled(void);
+
 /* a render method's albedo of maps made one map (a blended material - this
 engine's transparent shader takes one): Halo 3's albedo option (render-textures.md
-RT-3 for 0; the others INFERRED) of the base, detail and second detail at their scales
+RT-3 for 0, PV-7 for option 9; the others INFERRED) of the base, detail and second detail at their scales
 over the base's; NONE when its option is not one of these: 0 default (base
 x detail x 4.59, alpha their product), 1 detail blend (the details blended
 by the base's alpha), 7 two detail and 9 two detail black point (base x
@@ -6049,7 +6086,7 @@ flash_done:
 	fusion coils' glow. "simple" (1) and "illum detail" (5): the
 	illumination map (times its detail) times its colour and intensity.
 	"plasma" (3) is bands where two scrolling noise maps meet, each colour
-	sharper by its thinness (self_illumination.fx, H3EK): drawn still, its
+	sharper by its thinness (INFERRED, PV-10 leaves plasma open): drawn still, its
 	alpha mask (else its first noise) times its intensity times each
 	colour over its thinness - the bands' mean. Sky layers are left as they
 	are (lightning flashes by functions). HALO_H3_ADDED_ILLUM=0: not drawn */
@@ -6311,7 +6348,7 @@ flash_done:
 	3 channel 15 on the 11 MP maps - Epitaph's light strips and panels,
 	Construct's and The Pit's light panels, consoles). Halo 3 adds
 	map x self_illum_color x self_illum_intensity after the light
-	(self_illumination.fx, H3EK); this engine's environment shader has
+	(spec h3/render-lighting.md PV-10 and RL-7a step 5); this engine's environment shader has
 	self-illumination as light in its lightmap pass, its map's red times
 	the primary colour and green times the secondary, times the base map
 	after - the nearest it has: the map read as it is (its red), the colour
@@ -11453,6 +11490,29 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (shader == NONE)
 			shader = 0;
 		region_reference(r, field + 20 * i, build->shaders[shader].group, ids->first_shader + ((unsigned long)shader << 16) + shader);
+		/* (object physics round 1b: the material's friction for the crates - its global material's, physics-objects.md
+		PO-8a: the collision material's global material index at 0x10 into matg's global materials (0x464, 0x170 each, the
+		name first, h3_weapons.c) - in the made collision material's pad word, 0x8000 + thousandths; HALO_H3_OBJPHYS on only) */
+		if (i < count && h3_objphys_wanted())
+		{
+			short global = (short)h3_cache_read16(cache, elements + H3_COLLISION_MATERIAL_SIZE * i + 0x10);
+			long matg = h3_cache_find_tag(cache, 'matg', NULL), materials = 0;
+			unsigned long materials_at = 0;
+			struct h3_cache_tag mt;
+			char const *material = NULL;
+			float friction;
+
+			if (global >= 0 && matg != NONE && h3_cache_tag_get(cache, matg, &mt) && mt.address &&
+				h3_cache_block(cache, mt.address + 0x464, 0x170, &materials, &materials_at) && global < materials)
+			{
+				material = h3_cache_string(cache, h3_cache_read32(cache, materials_at + 0x170 * (unsigned long)global));
+			}
+			friction = h3_objphys_material_friction(material);
+			write16(region_at(r, field + 20 * i + 16), (unsigned short)(0x8000u | (unsigned)(friction * 1000.0f + 0.5f)));
+			if (getenv("HALO_H3_OBJPHYS_DUMP") && atoi(getenv("HALO_H3_OBJPHYS_DUMP")))
+				platform_log("h3 objphys: collision material %ld: global material %d %s, friction %.2f", i, (int)global,
+					material ? material : "(none)", friction);
+		}
 	}
 
 	/* the collision BSP */
@@ -15178,7 +15238,7 @@ H3_ALIGN static boolean bitmap_image_header(struct build *build, long tag, unsig
 }
 
 /* Halo 3's water's environment map (a cube, A8R8G8B8: its alpha the
-sun's spot, water_shading.fx's sunspot_cut) as this engine's cube: the six
+sun's spot, spec h3/render-frame.md PV-12 and RF-4's sun-spot cut) as this engine's cube: the six
 faces in D3D's order, as Halo 3 looks them up, each swizzled */
 H3_ALIGN static void bitmap_water_cube_write(struct build *build, struct bitmap *b)
 {
@@ -16085,7 +16145,7 @@ H3_ALIGN static void bitmap_product_write(struct build *build, struct bitmap *b)
 				break;
 			case 100:
 			case 101:
-				/* (self_illumination.fx: the illumination map times its detail
+				/* (INFERRED, PV-10 / Q-R9-1 open for these options: the illumination map times its detail
 				times the detail multiplier, times its colour and intensity; added) */
 				for (k = 0; k < 3; k++)
 					o[k] = c[k] * d[k] * (b->product_option == 100 ? m : 1.0f) * b->product_tint[k];
@@ -16105,10 +16165,13 @@ H3_ALIGN static void bitmap_product_write(struct build *build, struct bitmap *b)
 					o[3] = c[3] * d[3] * d2[3];
 				else
 				{
-					/* (apply_black_point: the base's alpha the black point) */
+					/* (PV-7: the base's alpha the black point) */
 					float black = c[3], alpha = d[3] * d2[3], middle = (black + 1.0f) / 2.0f, t;
 
-					t = middle - black > 1e-4f ? (alpha - black) / (middle - black) : 1.0f;
+					/* (PV-7: a base alpha of 1 leaves nothing - the division by middle - black yields 0, the layer fully
+					clear for every detail alpha; before 1. Measured on Halo 3; ODST's maps take it too, INFERRED there.
+					Baked when the level is made: a change of HALO_H3_PV1 needs a level reload. HALO_H3_PV1=0: as before) */
+					t = middle - black > 1e-4f ? (alpha - black) / (middle - black) : h3_pv1_enabled() ? 0.0f : 1.0f;
 					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
 					o[3] = middle * t + (alpha - middle > 0.0f ? (alpha - middle < 1.0f ? alpha - middle : 1.0f) : 0.0f);
 				}
@@ -18187,6 +18250,7 @@ H3_ALIGN static void props_find(struct build *build)
 	build->props = NULL;
 	build->prop_count = 0;
 	h3_equipment_clear();
+	h3_objphys_kinds_clear(h3_cache_name(cache));
 	if (getenv("HALO_H3_NO_PROPS"))
 		return;
 	for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++)
@@ -18323,6 +18387,8 @@ H3_ALIGN static void props_find(struct build *build)
 				memset(prop, 0, sizeof(*prop));
 				prop->object_tag = object;
 				snprintf(prop->name, sizeof(prop->name), "%s", tag_short_name(h3_cache_tag_name(cache, object)));
+				if (blocks[b].placements == 0x5BC)
+					prop->crate_object = object;
 				if (blocks[b].placements != H3_SCNR_EQUIPMENT)
 				{
 					prop_collision_machine = blocks[b].placements == H3_SCNR_MACHINES;
@@ -18991,6 +19057,14 @@ H3_ALIGN static boolean prop_model(struct build *build, struct prop *prop, float
 	build->material_count = material_count;
 	section_skin = prop->skin;
 	section_skin_count = prop->skin ? prop->skin_count : 0;
+	section_rigid_nodes = 0, section_rigid_node_count = 0, section_rigid_moved = 0;
+	if (prop->dropship_palette > 1000 && !(getenv("HALO_H3_GIANT_RIGID_NODES") && !atoi(getenv("HALO_H3_GIANT_RIGID_NODES"))))
+	{
+		struct h3_cache_tag mt;
+
+		if (h3_cache_tag_get(cache, mo, &mt))
+			h3_cache_block(cache, mt.address + H3_MODE_NODES, 0x60, &section_rigid_node_count, &section_rigid_nodes);
+	}
 	/* (round 15: an equipment's deployed object of nodes, prop_animate - its vertices' nodes read
 (an identity skin: the vertices stay where they are) and written; at its own scale alone) */
 	if (prop->animated && !prop->skin && fabsf(scale - 1.0f) < 0.001f)
@@ -19354,6 +19428,9 @@ theirs, found by a first pass) */
 	}
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
+	if (section_rigid_nodes)
+		platform_log("h3 level: giant %s: %ld rigid meshes put at their nodes' default places", prop->name, section_rigid_moved);
+	section_rigid_nodes = 0, section_rigid_node_count = 0;
 	section_skin = NULL;
 	section_skin_count = 0;
 	model_nodes_wanted = FALSE;
@@ -20956,6 +21033,7 @@ H3_ALIGN static short cluster_of_room(struct build *build, float const centre[3]
 }
 
 #include "h3_level_neighbours.inc"
+#include "h3_objphys_make.inc"
 
 struct instance_order { long index; float size; };
 
@@ -24277,6 +24355,24 @@ model_nodes_done:
 		write16(region_at(tags, root + 0x13C), -1);
 		write16(region_at(tags, root + 0x13E), -1);
 		kind_count[group == 'scen' ? 0 : group == 'lifi' ? 1 : 2]++;
+		/* (object physics round 1: a crate kind's physics, read for h3_objphys.c) */
+		if (key->prop != NONE && build->props[key->prop].crate_object && group == 'scen')
+		{
+			char name[64];
+
+			int kind;
+
+			snprintf(name, sizeof(name), "h3\\instances\\object %ld", i);
+			kind = objphys_kind_make(build, build->props[key->prop].crate_object, name, key_collision(build, key));
+			/* (the mark h3_objphys.c knows the kind by: H3_OBJPHYS_TAG_MAGIC, the kind, in the object's unused words) */
+			if (kind >= 0)
+			{
+				write32(region_at(tags, root + H3_OBJPHYS_TAG_MARK_OFFSET), H3_OBJPHYS_TAG_MAGIC);
+				write32(region_at(tags, root + H3_OBJPHYS_TAG_MARK_OFFSET + 4), (unsigned long)kind);
+			}
+			else if (h3_objphys_wanted())
+				write32(region_at(tags, root + H3_OBJPHYS_TAG_MARK_OFFSET), H3_OBJPHYS_TAG_FIXED_MAGIC);
+		}
 		if (key->prop != NONE && build->props[key->prop].equipment_kind)
 		{
 			char name[64];
@@ -26129,8 +26225,8 @@ H3_ALIGN static boolean part_tags_write_b(struct part_writer const *wr)
 				/* (this engine's water's flags: Halo 3's pass, bit 9; which water, bits 12 to 14) */
 				write16(region_at(wr->pt, root + 0x28), (1 << 2) | (1 << 9) | ((s->h3_water - 1) << 12));
 				w->exposure = build->exposure > 0.0f ? build->exposure : 1.0f;
-				/* (the lightmap's light on the water: water_shading.fx reads
-				the lightprobe's first coefficient at each pixel, saturated;
+				/* (the lightmap's light on the water: INFERRED, PV-12 has not
+				separated it - the lightprobe's first coefficient at each pixel, saturated;
 				here its mean over the water's vertices) */
 				{
 					double sum[3] = { 0.0, 0.0, 0.0 };
@@ -26882,7 +26978,7 @@ part_things_done:
 	build->stream = stream;
 	/* (a part's: its window of the virtual file, past the level's) */
 	if (part_only)
-		stream->base = parts.window_first + parts.window_size * (unsigned long)make_part.bsp;
+		stream->base = parts.window_first + parts.window_size * (unsigned long)parts_window_of(make_part.bsp);
 	kit_data_offset = stream_offset(stream);
 	if (!part_only)
 		stream_put_pack(stream, kit_info.data_offset, kit_info.data_size);
@@ -27923,12 +28019,24 @@ part_sandbox_done:
 	if (parts_mode)
 	{
 		parts.window_first = (stream_offset(stream) + 0xFFFFFFUL) & ~0xFFFFFFUL;
-		parts.window_size = parts.window_first < 0x7F000000UL ? ((0x7F000000UL - parts.window_first) / (unsigned long)parts.bsp_count) & ~0xFFFFFFUL : 0;
+		/* (h3-camp10, the bug hunt's S-03: a window a BSP gave 100's 16 BSPs 112 MB each, and its BSPs 0 and 2 need 121 and 115:
+		"NOT made on the worker ... more than its window", the level made again instead - the multi-second freezes while
+		walking. Now 6 windows shared by the parts made at a time (a part takes a free one when asked for and gives it back
+		when let go), 256 MB each at most. HALO_H3_PART_WINDOWS=0: a window a BSP, as before; =n: n windows) */
+		parts.window_slots = getenv("HALO_H3_PART_WINDOWS") ? atol(getenv("HALO_H3_PART_WINDOWS")) : 6;
+		if (parts.window_slots < 0 || parts.window_slots > 31)
+			parts.window_slots = 6;
+		if (parts.window_slots >= parts.bsp_count)
+			parts.window_slots = 0;
+		parts.window_used = 0;
+		parts.window_size = parts.window_first < 0x7F000000UL ? ((0x7F000000UL - parts.window_first) /
+			(unsigned long)(parts.window_slots ? parts.window_slots : parts.bsp_count)) & ~0xFFFFFFUL : 0;
 		if (parts.window_size > 0x10000000UL)
 			parts.window_size = 0x10000000UL;
 		platform_log("h3 parts: the parts' windows of the virtual file: %lu MB each from %lu MB", parts.window_size >> 20, parts.window_first >> 20);
 	}
-	write32(header + 8, parts_mode ? parts.window_first + parts.window_size * (unsigned long)parts.bsp_count : stream_offset(stream));
+	write32(header + 8, parts_mode ? parts.window_first + parts.window_size * (unsigned long)(parts.window_slots ? parts.window_slots :
+		parts.bsp_count) : stream_offset(stream));
 	write32(header + 0x10, CACHE_HEADER_SIZE);
 	write32(header + 0x14, tags.b.size);
 	strncpy((char *)header + 0x20, name, 31);
