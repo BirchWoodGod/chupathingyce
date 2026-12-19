@@ -772,39 +772,173 @@ static void gr_to_local(struct h3sv_vehicle const *v, float const *world, float 
 	local[2] = world[2] - v->position[2];
 }
 
-/* an overlay's pose laid over a pose by a weight: each node it holds turned and moved by the overlay's frame's difference
-from the overlay's own first frame (INFERRED: Halo 3's overlay data read as whole local poses; their difference from the
-first frame is what is laid over) */
-static void gr_overlay(struct giant_rig const *r, short animation, float frame, boolean loop, float weight, struct h2_animation_pose *local)
+/* an overlay's pose laid over a pose by a weight: each node the overlay holds turned and moved by the overlay's own
+values - Halo 3's overlays are stored as differences already (the dump: buckle_wobble's hull within 0.03 of no turn and 0.09
+wu of no move, the aim overlays' middle frame within 3 deg of none), a node's turn laid on in its own frame. (vehphys3's
+first build took the difference from the overlay's first frame: wrong for these.) */
+static void gr_overlay_pose(struct giant_rig const *r, short animation, struct h2_animation_pose const *now, float weight,
+	struct h2_animation_pose *local)
 {
-	struct h2_animation_pose now[GR_NODES_MOST], first[GR_NODES_MOST];
-	struct giant_rig_animation const *a;
+	struct giant_rig_animation const *a = &r->animations[animation];
 	short n;
 
-	if (animation == NONE || weight <= 0.0f)
-		return;
-	a = &r->animations[animation];
-	giant_rig_sample(r, animation, frame, loop, now);
-	giant_rig_sample(r, animation, 0.0f, FALSE, first);
 	for (n = 0; n < r->node_count; n++)
 	{
 		int k;
 
 		if (a->sets[n] & 1)
 		{
-			float back[4], delta[4], identity[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, weighted[4], out[4];
+			float identity[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, weighted[4], out[4];
 
-			gr_conjugate(first[n].rotation, back);
-			h3sv_quaternion_multiply(back, now[n].rotation, delta);
-			gr_nlerp(identity, delta, weight, weighted);
+			gr_nlerp(identity, now[n].rotation, weight, weighted);
 			h3sv_quaternion_multiply(local[n].rotation, weighted, out);
 			memcpy(local[n].rotation, out, sizeof(out));
 			gr_normalize(local[n].rotation);
 		}
 		if (a->sets[n] & 2)
 			for (k = 0; k < 3; k++)
-				local[n].translation[k] += (now[n].translation[k] - first[n].translation[k]) * weight;
+				local[n].translation[k] += now[n].translation[k] * weight;
 	}
+}
+
+static void gr_overlay(struct giant_rig const *r, short animation, float frame, boolean loop, float weight, struct h2_animation_pose *local)
+{
+	struct h2_animation_pose now[GR_NODES_MOST];
+
+	if (animation == NONE || weight <= 0.0f)
+		return;
+	giant_rig_sample(r, animation, frame, loop, now);
+	gr_overlay_pose(r, animation, now, weight, local);
+}
+
+/* the head turret's aim (GI-18: aim_still_up / aim_move_up, 9 frames). The disc's frames are a 3 x 3 grid - frame = 3 x
+row + column -; where each points is measured here from the data itself (the head's forward with the frame laid over the
+standing pose): its columns' yaws and its rows' pitches, read once a rig. The aim is laid on as the four frames round the
+wanted direction, weighed by it (INFERRED from the grid's layout: the spec names the overlays, not their blend).
+STAND-INS, on HALO_H3_GIANT_AIM (0 off), Q-VP3-4: what it aims at (the player's unit), and how fast the aim moves
+(GR_AIM_RATE a second) - the spec gives neither. */
+#define GR_AIM_RATE (30.0f * 3.14159265f / 180.0f)
+static struct
+{
+	void const *measured;       /* (the animation's poses it was measured from: a rig read again is measured again) */
+	float yaw[3], pitch[3];
+} gr_aim_grid[H3SV_MAXIMUM_GIANTS];
+
+static void gr_aim_measure(struct giant_rig const *r, long g)
+{
+	short use = r->uses[GR_AIM_STILL] != NONE ? r->uses[GR_AIM_STILL] : r->uses[GR_AIM_MOVE];
+	struct h2_animation_pose base[GR_NODES_MOST], local[GR_NODES_MOST];
+	float frames[GR_NODES_MOST][7], forward0[3], axis[3] = { 1.0f, 0.0f, 0.0f }, back[4];
+	int f;
+
+	gr_aim_grid[g].measured = use != NONE ? (void const *)r->animations[use].poses : (void const *)r;
+	memset(gr_aim_grid[g].yaw, 0, sizeof(gr_aim_grid[g].yaw));
+	memset(gr_aim_grid[g].pitch, 0, sizeof(gr_aim_grid[g].pitch));
+	if (use == NONE || r->head == NONE || r->animations[use].frames < 9)
+		return;
+	giant_rig_sample(r, r->uses[GR_IDLE], 0.0f, FALSE, base);
+	giant_rig_forward(r, base, frames);
+	gr_conjugate(frames[r->head] + 3, back);
+	(void)forward0;
+	for (f = 0; f < 9; f++)
+	{
+		float delta[4], turned[3];
+
+		memcpy(local, base, (size_t)r->node_count * sizeof(*local));
+		gr_overlay(r, use, (float)f, FALSE, 1.0f, local);
+		giant_rig_forward(r, local, frames);
+		/* (the head's turn in the object's frame against the standing pose's: where the object's forward goes by it) */
+		h3sv_quaternion_multiply(frames[r->head] + 3, back, delta);
+		gr_normalize(delta);
+		h3sv_quaternion_rotate(delta, axis, turned);
+		gr_aim_grid[g].yaw[f % 3] += atan2f(turned[1], turned[0]) / 3.0f;
+		gr_aim_grid[g].pitch[f / 3] += asinf(turned[2] > 1.0f ? 1.0f : turned[2] < -1.0f ? -1.0f : turned[2]) / 3.0f;
+	}
+	platform_log("h3 campaign: giants: rig: aim grid: columns' yaw %.1f %.1f %.1f deg, rows' pitch %.1f %.1f %.1f deg",
+		gr_aim_grid[g].yaw[0] * 57.29578f, gr_aim_grid[g].yaw[1] * 57.29578f, gr_aim_grid[g].yaw[2] * 57.29578f,
+		gr_aim_grid[g].pitch[0] * 57.29578f, gr_aim_grid[g].pitch[1] * 57.29578f, gr_aim_grid[g].pitch[2] * 57.29578f);
+}
+
+/* where a value lies among a grid's three places (any order, the middle one between): the two places it lies between and
+its share of the second; held at the ends */
+static void gr_aim_between(float const *places, float value, int *a, int *b, float *t)
+{
+	int low = places[0] < places[2] ? 0 : 2, high = 2 - low;
+
+	if (value <= places[low])
+		*a = *b = low, *t = 0.0f;
+	else if (value >= places[high])
+		*a = *b = high, *t = 0.0f;
+	else if (value < places[1])
+		*a = low, *b = 1, *t = (value - places[low]) / (places[1] - places[low]);
+	else
+		*a = 1, *b = high, *t = places[high] - places[1] > 0.0001f ? (value - places[1]) / (places[high] - places[1]) : 0.0f;
+}
+
+static void gr_aim(struct h3sv_vehicle *v, struct giant_rig const *r, long g, struct h2_animation_pose *local, float const *head_place)
+{
+	struct h3sv_giant_state *s = &v->gs;
+	short use = s->cycle > GR_IDLE && r->uses[GR_AIM_MOVE] != NONE ? r->uses[GR_AIM_MOVE] : r->uses[GR_AIM_STILL];
+	float wanted[2] = { 0.0f, 0.0f }, tu, tv;
+	struct h2_animation_pose corner[4][GR_NODES_MOST];
+	int ya, yb, pa, pb, k;
+	short n;
+
+	if (use == NONE || r->head == NONE || r->animations[use].frames < 9 || !giant_rig_setting("HALO_H3_GIANT_AIM"))
+		return;
+	if (gr_aim_grid[g].measured != (void const *)r->animations[r->uses[GR_AIM_STILL] != NONE ? r->uses[GR_AIM_STILL] : r->uses[GR_AIM_MOVE]].poses)
+		gr_aim_measure(r, g);
+	/* (STAND-IN: at the player's unit while the giant lives, straight ahead otherwise) */
+	if (!s->destroyed && s->buckle_phase != 4)
+	{
+		long player = local_player_get_player_index(0);
+		long unit = player != NONE ? player_get(player)->unit_index : NONE;
+		struct object_datum *target = unit != NONE ? object_try_and_get(unit) : NULL;
+
+		if (target)
+		{
+			float world[3], to[3], flat;
+
+			gr_to_world(v, head_place, world);
+			to[0] = target->object.position.x - world[0], to[1] = target->object.position.y - world[1];
+			to[2] = target->object.position.z + 0.5f - world[2];
+			flat = sqrtf(to[0] * to[0] + to[1] * to[1]);
+			wanted[0] = gr_wrap(atan2f(to[1], to[0]) - v->facing);
+			wanted[1] = atan2f(to[2], flat > 0.01f ? flat : 0.01f);
+		}
+	}
+	for (k = 0; k < 2; k++)
+	{
+		float const *places = k == 0 ? gr_aim_grid[g].yaw : gr_aim_grid[g].pitch;
+		float low = places[0] < places[2] ? places[0] : places[2], high = places[0] < places[2] ? places[2] : places[0];
+		float move, step = GR_AIM_RATE / 30.0f;
+
+		wanted[k] = wanted[k] < low ? low : wanted[k] > high ? high : wanted[k];
+		move = wanted[k] - s->aim[k];
+		s->aim[k] += move > step ? step : move < -step ? -step : move;
+	}
+	gr_aim_between(gr_aim_grid[g].yaw, s->aim[0], &ya, &yb, &tu);
+	gr_aim_between(gr_aim_grid[g].pitch, s->aim[1], &pa, &pb, &tv);
+	giant_rig_sample(r, use, (float)(3 * pa + ya), FALSE, corner[0]);
+	giant_rig_sample(r, use, (float)(3 * pa + yb), FALSE, corner[1]);
+	giant_rig_sample(r, use, (float)(3 * pb + ya), FALSE, corner[2]);
+	giant_rig_sample(r, use, (float)(3 * pb + yb), FALSE, corner[3]);
+	for (n = 0; n < r->node_count; n++)
+	{
+		float top[4], bottom[4];
+
+		gr_nlerp(corner[0][n].rotation, corner[1][n].rotation, tu, top);
+		gr_nlerp(corner[2][n].rotation, corner[3][n].rotation, tu, bottom);
+		gr_nlerp(top, bottom, tv, corner[0][n].rotation);
+		for (k = 0; k < 3; k++)
+		{
+			float t0 = corner[0][n].translation[k] + (corner[1][n].translation[k] - corner[0][n].translation[k]) * tu;
+			float t1 = corner[2][n].translation[k] + (corner[3][n].translation[k] - corner[2][n].translation[k]) * tu;
+
+			corner[0][n].translation[k] = t0 + (t1 - t0) * tv;
+		}
+	}
+	gr_overlay_pose(r, use, corner[0], 1.0f, local);
 }
 
 static struct giant_posed *giant_posed_of(long object)
@@ -866,6 +1000,9 @@ static void giant_rig_pose(struct h3sv_vehicle *v, struct giant_rig const *r, lo
 	}
 	else
 		s->wobble_frame = 0.0f;
+	/* (the head turret's aim, from where its head stood last update) */
+	if (r->head != NONE && posed->node_count == r->node_count)
+		gr_aim(v, r, (long)(r - giant_rigs), local, posed->frames[r->head]);
 	giant_rig_forward(r, local, posed->frames);
 	/* the legs (GI-22). Down: each toe on the ground point it stood on when the kneel began. Walking: each toe lifted or
 	lowered by the ground under it against the ground under the giant (the disc's reach 6 wu, 0.15 an update) */

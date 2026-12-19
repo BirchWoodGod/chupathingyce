@@ -311,13 +311,15 @@ every bounce after the first: at rest in 56-70 updates against 84-114. The 1 wu 
 bottom out on drops over ~2 wu"; a free spring at the disc's damping returns 0.5-0.57 of it, VP-7a); the stop itself keeps
 nothing (the spring's push from there is the rebound, near constant from 2 to 4 wu, VP-7's 1.65 / 1.04-2.1). The travel is
 INFERRED from VP-7's table by a 1-D fit (work/vehphys3/sim/drop1d.py: 0.5 of compression with the disc's 2.2 normal force
-cap gives 1.26 / 1.19 / 1.21 wu/s back and 113 / 95 / 94 updates to rest), Q-VP3-1. HALO_VEHPHYS3_DROP=0: vehphys2's stop */
+cap gives 1.26 / 1.19 / 1.21 wu/s back and 113 / 95 / 94 updates to rest), Q-VP3-1. HALO_VEHPHYS3_DROP=1 turns it on */
 static boolean vp1_drop3(boolean halo3, int kind)
 {
 	static int on = -1;
 
+	/* (OFF by default: its first runs (dr3-*) came back worse than vehphys2's stop - the Warthog 0.84 / 0.87 / 0.88 wu/s
+	and at rest in 37-39 updates: something still stops the body 0.25 wu under first contact, short of the stop. =1 to try) */
 	if (on < 0)
-		on = vp1_part("HALO_VEHPHYS3_DROP");
+		on = getenv("HALO_VEHPHYS3_DROP") && atoi(getenv("HALO_VEHPHYS3_DROP"));
 	return on && halo3 && (kind == VP1_WARTHOG || kind == VP1_MONGOOSE);
 }
 

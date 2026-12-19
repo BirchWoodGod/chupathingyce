@@ -1588,6 +1588,28 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 				h3->piece_count++;
 				platform_log("h3 vehicles: %s: its %s at '%s' (%.3f %.3f %.3f)", v->name, tag_short_name(h3_cache_tag_name(cache, child)), marker,
 					place[0], place[1], place[2]);
+				{
+					/* (vehphys3: the marker's own node, for the Prowler's gun floating over its hull) */
+					long mi;
+
+					for (mi = 0; mi < v->model.marker_count; mi++)
+					{
+						struct h2w_marker const *mk = &v->model.markers[mi];
+
+						if (!strcmp(mk->name, marker) && mk->node >= 0 && mk->node < before)
+						{
+							struct h2w_node const *mn = &v->model.nodes[mk->node];
+
+							platform_log("h3 vehicles: %s: marker '%s' on node %d '%s' (parent %d) local %.3f %.3f %.3f; node at %.3f %.3f %.3f turn %.3f %.3f %.3f %.3f, inverse %.2f %.2f %.2f / %.2f %.2f %.2f / %.2f %.2f %.2f / %.3f %.3f %.3f; child root node %ld '%s' at %.3f %.3f %.3f",
+								v->name, marker, (int)mk->node, mn->name, (int)mn->parent, mk->translation[0], mk->translation[1], mk->translation[2],
+								mn->translation[0], mn->translation[1], mn->translation[2], mn->rotation[0], mn->rotation[1], mn->rotation[2], mn->rotation[3],
+								mn->inverse[0], mn->inverse[1], mn->inverse[2], mn->inverse[3], mn->inverse[4], mn->inverse[5], mn->inverse[6], mn->inverse[7],
+								mn->inverse[8], mn->inverse[9], mn->inverse[10], mn->inverse[11], before, v->model.nodes[before].name,
+								v->model.nodes[before].translation[0], v->model.nodes[before].translation[1], v->model.nodes[before].translation[2]);
+							break;
+						}
+					}
+				}
 			}
 			break;
 		}
