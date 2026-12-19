@@ -785,6 +785,7 @@ struct build
 		char name[64];
 	} gear;
 	long sky_model_index;           /* its model's index among the models, NONE */
+	long bsp_number;                /* (h3-maps1) the structure BSP made: its place in the map's order (0 a multiplayer level's one) */
 	long slot_key[3 * MAXIMUM_OBJECT_PALETTE];
 	long slot_count;
 
@@ -19867,6 +19868,46 @@ H3_ALIGN static long sky_model(struct build *build)
 
 	if (!h3_cache_block(cache, build->scenario + H3_SCNR(H3_SCNR_SKIES), 0x14, &count, &skies) || count < 1)
 		return NONE;
+	/* (h3-maps1, render-distance.md RD-6c: a structure BSP draws the sky whose list includes it - each
+	sky's word at 0x12 is its BSPs' mask (Sierra 117: 07ff the day sky, 0800 the night sky's BSP 11;
+	Crow's Nest 0102 / 0060; The Ark 0001, 000c, 0820, 1000, 1000). The scenario's first sky was drawn on
+	every BSP: the wrong sky on the later ones. The first sky that lists the BSP made (two skies on one
+	BSP - Halo's BSP 0, The Ark's BSP 12 -: the first of them only, one sky model a part); a BSP no sky
+	lists draws none; a scenario none of whose skies lists any BSP: its first, as before.
+	HALO_H3_SKY_BSP=0: the first sky always, as before) */
+	if (!h3_odst && env_float("HALO_H3_SKY_BSP", 1.0f) != 0.0f && build->bsp_number >= 0 && build->bsp_number < 16)
+	{
+		long i, listed = NONE;
+		boolean any = FALSE;
+
+		for (i = 0; i < count; i++)
+		{
+			unsigned short mask = (unsigned short)h3_cache_read16(cache, skies + 0x14 * (unsigned long)i + 0x12);
+
+			if (mask && h3_cache_reference(cache, skies + 0x14 * (unsigned long)i) != NONE)
+				any = TRUE;
+			if (listed == NONE && (mask >> build->bsp_number & 1) && h3_cache_reference(cache, skies + 0x14 * (unsigned long)i) != NONE)
+				listed = i;
+		}
+		if (any)
+		{
+			static long logged_bsp = -2, logged_sky = -2;
+
+			if (logged_bsp != build->bsp_number || logged_sky != listed)
+			{
+				logged_bsp = build->bsp_number;
+				logged_sky = listed;
+				if (listed != NONE)
+					platform_log("h3 level: structure BSP %ld's sky: the scenario's sky %ld of %ld (%s)", build->bsp_number, listed, count,
+						h3_cache_tag_name(cache, h3_cache_reference(cache, skies + 0x14 * (unsigned long)listed)));
+				else
+					platform_log("h3 level: structure BSP %ld: no sky lists it (of %ld): none drawn", build->bsp_number, count);
+			}
+			if (listed == NONE)
+				return NONE;
+			skies += 0x14 * (unsigned long)listed;
+		}
+	}
 	scenery = h3_cache_reference(cache, skies);
 	if (!h3_cache_tag_get(cache, scenery, &t))
 		return NONE;
@@ -26723,6 +26764,7 @@ H3_ALIGN static boolean level_make(
 				}
 				n++;
 			}
+			build->bsp_number = best > 0 ? best : 0;
 			if (best > 0)
 			{
 				for (i = n = 0; i < h3_cache_tag_count(build->cache); i++)
