@@ -110,6 +110,55 @@ H3_ALIGN static int neighbour_distance_compare(void const *a, void const *b)
 	return x < y ? -1 : x > y;
 }
 
+/* (h3-maps1) a structure BSP's bounds as its clusters' bounds together. Sierra 117's structure BSPs all carry the same
+world bounds (the whole level's: -185..227, -56..237, -29..51), so each neighbour was "100% inside the made BSP's
+bounds and 100% of that" - taken for another version of the same place and left out: nothing was drawn past the
+seams (the seam near tv_cc_04, x -46..-48: BSP 2 beyond BSP 0). The clusters' own bounds say where a BSP's rooms
+are. FALSE: no clusters read (the world bounds stay). HALO_H3_NEIGHBOUR_TIGHT=0: the world bounds, as before */
+H3_ALIGN static boolean neighbour_tight_bounds(struct h3_cache *cache, unsigned long sbsp, float bounds[6])
+{
+	long cluster_count = 0, c, got = 0;
+	unsigned long clusters = 0;
+	float out[6] = { 1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f };
+	int k;
+
+	if ((getenv("HALO_H3_NEIGHBOUR_TIGHT") && !atoi(getenv("HALO_H3_NEIGHBOUR_TIGHT"))) ||
+		!h3_cache_block(cache, sbsp + H3_SBSP_CLUSTERS, H3_CLUSTER_SIZE, &cluster_count, &clusters) || cluster_count < 1 || cluster_count > 512)
+	{
+		return FALSE;
+	}
+	for (c = 0; c < cluster_count; c++)
+	{
+		unsigned char const *q = h3_cache_at(cache, clusters + H3_CLUSTER_SIZE * c, 24);
+
+		if (!q)
+			continue;
+		for (k = 0; k < 3; k++)
+		{
+			float lo = readf(q + 8 * k), hi = readf(q + 8 * k + 4);
+
+			if (!(hi >= lo) || lo < -1e6f || hi > 1e6f)
+				break;
+			if (lo < out[2 * k])
+				out[2 * k] = lo;
+			if (hi > out[2 * k + 1])
+				out[2 * k + 1] = hi;
+		}
+		if (k == 3)
+			got++;
+	}
+	if (!got)
+		return FALSE;
+	memcpy(bounds, out, sizeof(out));
+	return TRUE;
+}
+
+/* (h3-maps1) a neighbour's instanced geometry drawn too. HALO_H3_NEIGHBOUR_INSTANCES=0: its clusters alone, as before */
+H3_ALIGN static boolean neighbour_instances_on(void)
+{
+	return !(getenv("HALO_H3_NEIGHBOUR_INSTANCES") && !atoi(getenv("HALO_H3_NEIGHBOUR_INSTANCES")));
+}
+
 /* (level_read, after the made BSP's materials) the neighbours found, their
 materials' shaders asked for, their clusters' buffers and their lightprobe
 textures requested */
@@ -144,6 +193,7 @@ H3_ALIGN static void neighbours_read(struct build *build, struct h3_page_request
 	if (made == NONE || made >= 32 || !(b = h3_cache_at(cache, build->sbsp + H3_SBSP_WORLD_BOUNDS, 24)))
 		return;
 	memcpy(own, b, sizeof(own));
+	neighbour_tight_bounds(cache, build->sbsp, own);
 	for (i = 0; i < 3; i++)
 		own_volume *= own[2 * i + 1] - own[2 * i] > 0.001f ? own[2 * i + 1] - own[2 * i] : 0.001f;
 	for (i = 0; i < level_zone_mask_count; i++)
@@ -165,6 +215,7 @@ H3_ALIGN static void neighbours_read(struct build *build, struct h3_page_request
 		if (!n->sbsp || !n->lbsp || !(b = h3_cache_at(cache, n->sbsp + H3_SBSP_WORLD_BOUNDS, 24)))
 			continue;
 		memcpy(n->bounds, b, sizeof(n->bounds));
+		neighbour_tight_bounds(cache, n->sbsp, n->bounds);
 		for (k = 0; k < 3; k++)
 		{
 			float lo = n->bounds[2 * k] > own[2 * k] ? n->bounds[2 * k] : own[2 * k];
@@ -228,6 +279,23 @@ H3_ALIGN static void neighbours_read(struct build *build, struct h3_page_request
 
 			if (mesh >= 0 && mesh < n->geometry.mesh_count)
 				mesh_wanted[mesh] = 1;
+		}
+		/* (h3-maps1: and its instanced geometry's definitions - neighbour_instances_add) */
+		if (neighbour_instances_on())
+		{
+			long instance_count = 0;
+			unsigned long instances = 0;
+
+			if (h3_cache_block(cache, n->sbsp + H3_SBSP_INSTANCES, H3_INSTANCE_SIZE, &instance_count, &instances))
+			{
+				for (j = 0; j < instance_count; j++)
+				{
+					short mesh = h3_cache_read16(cache, instances + H3_INSTANCE_SIZE * j + 0x34);
+
+					if (mesh >= 0 && mesh < n->geometry.mesh_count)
+						mesh_wanted[mesh] = 1;
+				}
+			}
 		}
 		geometry_request_some(build, &n->geometry, mesh_wanted, requests, request_count, request_capacity);
 		free(mesh_wanted);
@@ -454,6 +522,220 @@ H3_ALIGN static int neighbour_cluster_compare(void const *a, void const *b)
 	return x < y ? -1 : x > y;
 }
 
+struct neighbour_instance { long neighbour, index; float size, distance; };
+
+H3_ALIGN static int neighbour_instance_compare(void const *a, void const *b)
+{
+	struct neighbour_instance const *x = a, *y = b;
+
+	/* (the nearest the made BSP's clusters first, in 20-unit steps; in a step the nearer neighbour's - the BSPs are
+	found nearest first, the map's order among equals: The Ark's BSP 1 at the ledge before its backdrop BSP 12, whose
+	large pieces took the whole budget when the largest went first -, the largest first among one neighbour's) */
+	if (x->distance != y->distance)
+		return x->distance < y->distance ? -1 : 1;
+	if (x->neighbour != y->neighbour)
+		return x->neighbour < y->neighbour ? -1 : 1;
+	return x->size > y->size ? -1 : x->size < y->size;
+}
+
+/* (h3-maps1, render-foliage.md RF-8 "every instanced-geometry placement is drawn", render-distance.md's rule 6
+"the parts of the level the original shows from there are loaded and drawn") the neighbours' instanced geometry: a
+neighbour gave its clusters' meshes alone, so what Halo 3 builds of instances beside the made BSP was not there - The
+Ark's Forerunner wall and tower at the landing ledge (structure BSP 1's 101 instances within 40 units of the ledge,
+which is BSP 0's), golden frames ark-ledge and ark-ledge89. Each instance of a neighbour is added as the made BSP's own
+unmodelled ones are (geometry_add with its placement), render only, in the made cluster nearest its place by
+neighbour_part_add's measure, lit by its neighbour's mean cluster light (light, one 4 x 4 patch a neighbour; none: the
+neutral page). Nearest the made BSP's bounds first, then the largest, while the budgets last and up to
+HALO_H3_NEIGHBOUR_INSTANCE_VERTICES (200000) vertices. */
+H3_ALIGN static void neighbour_instances_add(struct build *build, long budget, long surface_budget, float const *own, float const *own_bounds,
+	long own_clusters, float const (*light)[3], long const *light_count)
+{
+	struct h3_cache *cache = build->cache;
+	long limit = getenv("HALO_H3_NEIGHBOUR_INSTANCE_VERTICES") ? atol(getenv("HALO_H3_NEIGHBOUR_INSTANCE_VERTICES")) : 200000;
+	float reach = env_float("HALO_H3_NEIGHBOUR_INSTANCE_REACH", 400.0f);
+	short *own_shader = build->material_shader;
+	long own_count = build->material_count;
+	struct neighbour_instance *order;
+	struct section *sections[NEIGHBOURS_MAXIMUM];
+	unsigned char *sections_read[NEIGHBOURS_MAXIMUM];
+	struct placed_page patches[NEIGHBOURS_MAXIMUM];
+	boolean patched[NEIGHBOURS_MAXIMUM];
+	long total = 0, count = 0, n, i, added = 0, vertices = 0, surfaces = 0, left_out = 0, far_out = 0;
+
+	memset(sections, 0, sizeof(sections));
+	memset(sections_read, 0, sizeof(sections_read));
+	memset(patched, 0, sizeof(patched));
+	for (n = 0; n < NEIGHBOUR_COUNT; n++)
+	{
+		long instance_count = 0;
+		unsigned long instances = 0;
+
+		if (h3_cache_block(cache, NEIGHBOURS[n].sbsp + H3_SBSP_INSTANCES, H3_INSTANCE_SIZE, &instance_count, &instances))
+			total += instance_count;
+	}
+	if (!total || !(order = calloc((size_t)total + 1, sizeof(*order))))
+		return;
+	for (n = 0; n < NEIGHBOUR_COUNT; n++)
+	{
+		long instance_count = 0;
+		unsigned long instances = 0;
+
+		sections[n] = calloc((size_t)NEIGHBOURS[n].geometry.mesh_count + 1, sizeof(struct section));
+		sections_read[n] = calloc((size_t)NEIGHBOURS[n].geometry.mesh_count + 1, 1);
+		if (!sections[n] || !sections_read[n] ||
+			!h3_cache_block(cache, NEIGHBOURS[n].sbsp + H3_SBSP_INSTANCES, H3_INSTANCE_SIZE, &instance_count, &instances))
+		{
+			continue;
+		}
+		for (i = 0; i < instance_count && count < total; i++)
+		{
+			unsigned char const *e = h3_cache_at(cache, instances + H3_INSTANCE_SIZE * i, H3_INSTANCE_SIZE);
+			float d = 0.0f;
+			int k;
+
+			if (!e)
+				continue;
+			{
+				/* (to the nearest of the made BSP's clusters' bounds: its world bounds hold much that is another BSP's) */
+				float best = 3.0e38f;
+				long c;
+
+				for (c = 0; c < own_clusters; c++)
+				{
+					float const *q = own_bounds + 6 * c;
+					float dc = 0.0f;
+
+					for (k = 0; k < 3; k++)
+					{
+						float at = readf(e + 4 + 4 * (9 + k));
+						float gap = at > q[2 * k + 1] ? at - q[2 * k + 1] : q[2 * k] > at ? q[2 * k] - at : 0.0f;
+
+						dc += gap * gap;
+					}
+					if (dc < best)
+						best = dc;
+				}
+				d = own_clusters > 0 ? sqrtf(best) : 0.0f;
+			}
+			if (d > reach)
+			{
+				far_out++;
+				continue;
+			}
+			order[count].neighbour = n;
+			order[count].index = i;
+			order[count].size = readf(e + 0x4C);
+			order[count].distance = floorf(d / 20.0f);
+			count++;
+		}
+		/* (its light: the mean of its lit cluster parts', one patch) */
+		if (light_count[n] > 0)
+		{
+			long px, py;
+			short atlas = atlas_place(build, 4, 4, &px, &py);
+
+			if (atlas != NONE)
+			{
+				float mean[3];
+				int k;
+
+				for (k = 0; k < 3; k++)
+					mean[k] = light[n][k] / (float)light_count[n];
+				for (k = 0; k < 16; k++)
+					light_pending(build, atlas, px + (k & 3), py + (k >> 2), mean);
+				patches[n].atlas = atlas;
+				patches[n].x = px;
+				patches[n].y = py;
+				patches[n].w = patches[n].h = 4;
+				patches[n].whole = FALSE;
+				patched[n] = TRUE;
+			}
+		}
+	}
+	qsort(order, (size_t)count, sizeof(*order), neighbour_instance_compare);
+	for (i = 0; i < count && !build->result->why[0]; i++)
+	{
+		struct neighbour *nb = &NEIGHBOURS[order[i].neighbour];
+		long instance_count = 0, c;
+		unsigned long instances = 0;
+		unsigned char const *e;
+		struct section *s;
+		float matrix[13], best = 3.0e38f;
+		short definition, chosen = 0;
+		int k;
+
+		n = order[i].neighbour;
+		if (!h3_cache_block(cache, nb->sbsp + H3_SBSP_INSTANCES, H3_INSTANCE_SIZE, &instance_count, &instances) ||
+			!(e = h3_cache_at(cache, instances + H3_INSTANCE_SIZE * order[i].index, H3_INSTANCE_SIZE)))
+		{
+			continue;
+		}
+		definition = read16(e + 0x34);
+		if (definition < 0 || definition >= nb->geometry.mesh_count)
+			continue;
+		for (k = 0; k < 12; k++)
+			matrix[k] = readf(e + 4 + 4 * k);
+		matrix[12] = readf(e);
+		s = &sections[n][definition];
+		if (!sections_read[n][definition])
+		{
+			sections_read[n][definition] = 1;
+			if (!section_read(build, &nb->geometry, definition, s))
+				memset(s, 0, sizeof(*s));
+		}
+		if (!s->vertex_count)
+			continue;
+		if (vertices + s->vertex_count > limit || build->result->vertices + s->vertex_count > budget ||
+			build->result->surfaces + s->index_count / 3 > surface_budget)
+		{
+			left_out++;
+			continue;
+		}
+		/* (the made cluster that looks out on its place: neighbour_part_add's measure) */
+		for (c = 0; c < own_clusters; c++)
+		{
+			float const *q = own_bounds + 6 * c;
+			float d = 0.0f, dx = q[1] - q[0], dy = q[3] - q[2], dz = q[5] - q[4];
+			float size = sqrtf(dx * dx + dy * dy + dz * dz);
+
+			for (k = 0; k < 3; k++)
+			{
+				if (matrix[9 + k] < q[2 * k])
+					d += (q[2 * k] - matrix[9 + k]) * (q[2 * k] - matrix[9 + k]);
+				else if (matrix[9 + k] > q[2 * k + 1])
+					d += (matrix[9 + k] - q[2 * k + 1]) * (matrix[9 + k] - q[2 * k + 1]);
+			}
+			d = sqrtf(d) / (size + 1.0f) - (d == 0.0f ? size * 1e-6f : 0.0f);
+			if (d < best)
+				best = d, chosen = (short)c;
+		}
+		build->material_shader = nb->material_shader;
+		build->material_count = nb->material_count;
+		geometry_add(build, s, chosen, matrix, patched[n] ? &patches[n] : page_neutral(build));
+		if (getenv("HALO_H3_NEIGHBOUR_DEBUG") && atoi(getenv("HALO_H3_NEIGHBOUR_DEBUG")) >= 2)
+			platform_log("h3 level: neighbours: instance %ld of BSP %ld (definition %d, %ld vertices, size %.1f, step %.0f) at %.1f %.1f %.1f in made cluster %d",
+				order[i].index, nb->bsp, (int)definition, s->vertex_count, order[i].size, order[i].distance, matrix[9], matrix[10], matrix[11], (int)chosen);
+		build->material_shader = own_shader;
+		build->material_count = own_count;
+		vertices += s->vertex_count;
+		surfaces += s->index_count / 3;
+		added++;
+	}
+	build->material_shader = own_shader;
+	build->material_count = own_count;
+	for (n = 0; n < NEIGHBOUR_COUNT; n++)
+	{
+		for (i = 0; sections[n] && sections_read[n] && i < NEIGHBOURS[n].geometry.mesh_count; i++)
+			if (sections_read[n][i])
+				section_free(&sections[n][i]);
+		free(sections[n]);
+		free(sections_read[n]);
+	}
+	free(order);
+	platform_log("h3 level: neighbours: %ld of %ld instances of %ld BSPs added (%ld vertices, %ld surfaces), %ld left out for the budget, %ld past %.0f units",
+		added, count, NEIGHBOUR_COUNT, vertices, surfaces, left_out, far_out, reach);
+}
+
 /* (level_gather, after the made BSP's own geometry) the neighbours'
 clusters added, nearest to the made BSP first, while the budgets last */
 H3_ALIGN static void neighbours_add(struct build *build, long budget, long surface_budget, short sky_cluster)
@@ -466,6 +748,8 @@ H3_ALIGN static void neighbours_add(struct build *build, long budget, long surfa
 	short *own_shader = build->material_shader;
 	long own_count = build->material_count;
 	float own[6], *own_bounds;
+	float nb_light[NEIGHBOURS_MAXIMUM][3];
+	long nb_light_count[NEIGHBOURS_MAXIMUM];
 	long own_clusters;
 	unsigned char const *b = h3_cache_at(cache, build->sbsp + H3_SBSP_WORLD_BOUNDS, 24);
 
@@ -474,7 +758,10 @@ H3_ALIGN static void neighbours_add(struct build *build, long budget, long surfa
 		neighbours_close();
 		return;
 	}
+	memset(nb_light, 0, sizeof(nb_light));
+	memset(nb_light_count, 0, sizeof(nb_light_count));
 	memcpy(own, b, sizeof(own));
+	neighbour_tight_bounds(cache, build->sbsp, own);
 	/* (the made BSP's clusters' bounds, read once) */
 	own_clusters = build->cluster_count;
 	own_bounds = malloc(sizeof(float) * 6 * (size_t)(own_clusters + 1));
@@ -584,6 +871,9 @@ H3_ALIGN static void neighbours_add(struct build *build, long budget, long surfa
 				{
 					for (k = 0; k < 3; k++)
 						light[k] /= (float)sampled;
+					for (k = 0; k < 3; k++)
+						nb_light[order[i].neighbour][k] += light[k];
+					nb_light_count[order[i].neighbour]++;
 					for (k = 0; k < 16; k++)
 						light_pending(build, atlas, px + (k & 3), py + (k >> 2), light);
 					patch.atlas = atlas;
@@ -620,6 +910,8 @@ H3_ALIGN static void neighbours_add(struct build *build, long budget, long surfa
 	build->material_shader = own_shader;
 	build->material_count = own_count;
 	free(order);
+	if (neighbour_instances_on() && !build->result->why[0])
+		neighbour_instances_add(build, budget, surface_budget, own, own_bounds, own_clusters, (float const (*)[3])nb_light, nb_light_count);
 	if (getenv("HALO_H3_NEIGHBOUR_DEBUG"))
 	{
 		for (i = 0; i < own_clusters && i < 512; i++)
