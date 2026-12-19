@@ -513,6 +513,9 @@ compile lines: source/cseries/xbox_address.h).
 #define HALO_CONSOLE_DECODE_IN_MIXER 1
 #endif
 
+/* (TEST ONLY, not committed: the mixer's ADPCM decode forced on for a desktop build) */
+#define HALO_CONSOLE_DECODE_IN_MIXER 1
+
 #ifdef HALO_WIIU_CONSOLE
 #define HALO_CONSOLE_PARTICLE_TICKS 1
 #define HALO_CONSOLE_READ_PRIORITY 1

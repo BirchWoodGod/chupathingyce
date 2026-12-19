@@ -1357,6 +1357,14 @@ static void voice_packet_decode(const struct sdl_stream *stream, struct voice_pa
 	last = (end + XBOX_ADPCM_BLOCK_SAMPLES - 1) / XBOX_ADPCM_BLOCK_SAMPLES;
 	decode_adpcm_blocks((const unsigned char *)packet->packet.pvBuffer, stream->channels, packet->samples, first, last);
 	packet->decoded_frames = last * XBOX_ADPCM_BLOCK_SAMPLES;
+	{
+		/* (TEST ONLY, not committed) */
+		static unsigned long blocks_decoded;
+
+		blocks_decoded += last - first;
+		if (blocks_decoded / 4096 != (blocks_decoded - (last - first)) / 4096)
+			platform_log("TEST ONLY: mixer decoded %lu ADPCM blocks", blocks_decoded);
+	}
 }
 #endif
 
