@@ -14,7 +14,10 @@ firebomb made on campaign levels), AI_TYPES (an AI throws the kind it
 carries, none for "none"), SAVED (live grenades and fires in the saved game
 state), BLACKPOINT (particles' black point cut - OFF unless =1, Q-GR1-8), FLASH (additive particles'
 colour times their alpha over life), CONTRAIL (a grenade's contrail from
-its release).
+its release), EVENTS (a grenade's detonation effects' events each start
+their own delay after the effect starts), UP (a frag's or plasma grenade's
+detonation effects' "up", "normal", "forward" and "reflection" point up,
+not along the grenade's tumble) - h3_effects.inc's h3fx_gren1_variant.
 
 Desktop only, as the Halo 3 files that call it.
 */

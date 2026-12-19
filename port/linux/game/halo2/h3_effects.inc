@@ -2757,6 +2757,87 @@ H2_ALIGN static void h3fx_projectile_attachments(struct build *build, unsigned l
 
 /* ---------- private code: effects */
 
+/* (h3-gren1 follow-up 2d) set while a grenade's detonation effects are made (h3fx_projectile_purposes): a copy of
+their own, named h3d\..., never shared with the tag's other places, made by two rules of the spec's frag
+(effects.md EF-4, render-effects.md RE-3: at +1 update the dust ball, the dark core and the smoke are drawn with
+the fire flash, the spray goes straight up, and the whole effect lasts 18 updates) - both INFERRED from those
+frames, Q-GR1-10/11:
+- H3FX_GREN1_EVENTS (HALO_H3_GREN1_EVENTS): each event starts its own delay after the effect starts, not after
+  the event before it has run its duration - this engine runs events one after another, so the frag's third event
+  (fire ball, dark core, smoke) came 20 updates late. An event that only bursts (no emitter spread over its
+  duration) is cut short to the next one's start; one that emits over its duration keeps it, and the next waits;
+- H3FX_GREN1_UP (HALO_H3_GREN1_UP, frag and plasma): the locations "up", "normal", "forward" and "reflection"
+  point up. The engine's detonation gives an effect the grenade's own tumbling forward for every name but
+  "gravity", so the blast flew a different way each throw - into the sand one time in two. Made as "gravity"
+  turned over: the emitters' directions and offsets mirrored; a decal there is then thrown down at the ground. */
+enum
+{
+	H3FX_GREN1_EVENTS = 1,
+	H3FX_GREN1_UP = 2,
+};
+static int h3fx_gren1_variant;
+
+/* (H3FX_GREN1_EVENTS) the made effect's events' delays and durations by that rule */
+H2_ALIGN static void h3fx_gren1_events_from_start(struct h2fx_effect *e)
+{
+	float start[H2FX_MAXIMUM_EVENTS][2], lasts[H2FX_MAXIMUM_EVENTS][2];
+	boolean spread[H2FX_MAXIMUM_EVENTS];
+	long k, n, late = 0;
+	int b;
+
+	if (e->event_count < 2 || e->loop_start != NONE)
+		return;
+	for (k = 0; k < e->event_count; k++)
+	{
+		start[k][0] = e->events[k].delay[0], start[k][1] = e->events[k].delay[1];
+		lasts[k][0] = e->events[k].duration[0], lasts[k][1] = e->events[k].duration[1];
+		spread[k] = FALSE;
+		/* (in order only: the events keep their places - the emitters and parts name them by index) */
+		if (k > 0 && (start[k][0] < start[k - 1][0] || start[k][1] < start[k - 1][1]))
+		{
+			platform_log("h3 gren1: %s: event %ld starts before event %ld: its events left one after another", e->name, k, k - 1);
+			return;
+		}
+	}
+	for (n = 0; n < h2fx.emitter_count - e->first_emitter; n++)
+	{
+		struct h2fx_emitter const *m = &h2fx.emitters[e->first_emitter + n];
+
+		if (m->event >= 0 && m->event < e->event_count && m->distribution != 0)
+			spread[m->event] = TRUE;
+	}
+	for (b = 0; b < 2; b++)
+	{
+		float clock = 0.0f;   /* (when the event before ends, from the effect's start) */
+
+		for (k = 0; k < e->event_count; k++)
+		{
+			float begins = start[k][b] > clock ? start[k][b] : clock, length = lasts[k][b];
+
+			if (begins > start[k][b] + 0.001f && b == 1)
+				late++;
+			if (k + 1 < e->event_count && !spread[k] && begins + length > start[k + 1][b])
+				length = start[k + 1][b] > begins ? start[k + 1][b] - begins : 0.0f;
+			e->events[k].delay[b] = begins - clock;
+			e->events[k].duration[b] = length;
+			clock = begins + length;
+		}
+	}
+	for (k = 0; k < e->event_count; k++)
+	{
+		if (e->events[k].duration[1] < e->events[k].duration[0])
+			e->events[k].duration[0] = e->events[k].duration[1];
+		if (e->events[k].delay[1] < e->events[k].delay[0])
+			e->events[k].delay[0] = e->events[k].delay[1];
+		if (h3fx.debug || getenv("HALO_H3_GREN1_LOG"))
+			platform_log("h3 gren1: %s event %ld: Halo 3's delay %.3f..%.3f duration %.3f..%.3f s%s -> delay %.3f..%.3f duration %.3f..%.3f", e->name, k,
+				start[k][0], start[k][1], lasts[k][0], lasts[k][1], spread[k] ? " (emits over it)" : "", e->events[k].delay[0], e->events[k].delay[1],
+				e->events[k].duration[0], e->events[k].duration[1]);
+	}
+	if (late)
+		platform_log("h3 gren1: %s: %ld events wait for one before them that emits over its duration", e->name, late);
+}
+
 /* a Halo 3 effect made (h2fx.effects' index), NONE if none of it can be */
 H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 {
@@ -2766,12 +2847,15 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 	long location_count, event_count, k, i, decals_made = 0, decals_refused = h3fx1_decals_refused;
 	unsigned long locations, events;
 	short location_map[H2FX_MAXIMUM_LOCATIONS];
+	boolean location_turned[H2FX_MAXIMUM_LOCATIONS];
+	int variant = h3fx.first_event ? 0 : h3fx_gren1_variant;
 
 	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'effe')
 		return NONE;
 	for (i = 0; i < h2fx.effect_count && !h3fx.first_event; i++)
 	{
-		if (h2fx.effects[i].source_count == 1 && h2fx.effects[i].sources[0] == tag)
+		/* (h3-gren1 2d: a grenade's detonation copy - h3d\ - is its own) */
+		if (h2fx.effects[i].source_count == 1 && h2fx.effects[i].sources[0] == tag && (!strncmp(h2fx.effects[i].name, "h3d\\", 4)) == (variant != 0))
 			return (short)i;
 	}
 	if (!h2fx_room((void **)&h2fx.effects, &h2fx.effect_capacity, h2fx.effect_count, 16, H2FX_MAXIMUM_EFFECTS, sizeof(*h2fx.effects)))
@@ -2782,7 +2866,8 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 	e->source_count = 1;
 	e->first_emitter = h2fx.emitter_count;
 	e->first_part = h2fx.part_count;
-	snprintf(e->name, sizeof(e->name), "h3\\%s%s", h3_cache_tag_name(cache, tag), h3fx.first_event ? " loop" : "");
+	snprintf(e->name, sizeof(e->name), "%s\\%s%s", variant ? "h3d" : "h3", h3_cache_tag_name(cache, tag), h3fx.first_event ? " loop" : "");
+	memset(location_turned, 0, sizeof(location_turned));
 	e->flags = 0;
 	e->loop_start = h3_cache_read16(cache, t.address + H3FXT_EFFE_LOOP_START);
 	/* (its loop alone: its events from the loop start, the loop from its first) */
@@ -2808,6 +2893,14 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 		{
 			if (*c == '_')
 				*c = ' ';
+		}
+		/* (h3-gren1 2d, H3FX_GREN1_UP: these point up - "gravity" turned over) */
+		if ((variant & H3FX_GREN1_UP) && (!strcmp(name, "up") || !strcmp(name, "normal") || !strcmp(name, "forward") || !strcmp(name, "reflection")))
+		{
+			if (h3fx.debug || getenv("HALO_H3_GREN1_LOG"))
+				platform_log("h3 gren1: %s location %ld '%s': up (gravity turned over)", e->name, k, name);
+			snprintf(name, sizeof(name), "gravity");
+			location_turned[k] = TRUE;
 		}
 		/* (an impact's "forward": this engine's "negative incident", as Halo 2's) */
 		if (!strcmp(name, "forward"))
@@ -2890,6 +2983,16 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 				}
 				h2fx.emitters[before].location = location >= 0 && location < location_count && location < H2FX_MAXIMUM_LOCATIONS ?
 					location_map[location] : location_map[0];
+				/* (h3-gren1 2d: at a location turned over - its direction and offset mirrored, forward and up) */
+				if (location_count > 0 && location_turned[location >= 0 && location < location_count && location < H2FX_MAXIMUM_LOCATIONS ? location : 0])
+				{
+					struct h2fx_emitter *m = &h2fx.emitters[before];
+
+					m->direction[0] = 3.14159265f - m->direction[0];
+					m->direction[1] = -m->direction[1];
+					m->offset[0] = -m->offset[0];
+					m->offset[2] = -m->offset[2];
+				}
 			}
 		}
 	}
@@ -2909,9 +3012,16 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 	if (e->location_count == 0)
 		h2fx_location(e, "");
 	e->emitter_count = h2fx.emitter_count - e->first_emitter;
+	if (variant & H3FX_GREN1_EVENTS)
+		h3fx_gren1_events_from_start(e);
 	if (h3fx.debug)
+	{
 		platform_log("h3 effects: %s: %ld events, %ld emitters, %ld locations, loop start %d", e->name, e->event_count, e->emitter_count,
 			e->location_count, (int)e->loop_start);
+		for (k = 0; k < e->event_count; k++)
+			platform_log("h3 effects: %s event %ld: delay %.3f..%.3f duration %.3f..%.3f s", e->name, k, e->events[k].delay[0], e->events[k].delay[1],
+				e->events[k].duration[0], e->events[k].duration[1]);
+	}
 	return (short)h2fx.effect_count++;
 }
 
@@ -2991,6 +3101,7 @@ H2_ALIGN static void h3fx_projectile_purposes(struct build *build, long tag, cha
 	struct h3_cache *cache = h3fx.cache;
 	struct h3_cache_tag t;
 	long airborne, ground, foot, m;
+	int gren1_variant = 0;
 
 	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'proj')
 		return;
@@ -3006,7 +3117,13 @@ H2_ALIGN static void h3fx_projectile_purposes(struct build *build, long tag, cha
 
 		h3fx_projectile_attachments(build, test != NONE && h3_cache_tag_get(cache, test, &tt) ? tt.address : t.address, name);
 	}
+	/* (h3-gren1 2d: a grenade's detonation its own copy, by the events and up rules - h3fx_gren1_variant) */
+	if (h3fx_gren1_grenade)
+		gren1_variant = (h3_gren1_on("EVENTS") ? H3FX_GREN1_EVENTS : 0) |
+			(h3_gren1_on("UP") && (strstr(name, "frag grenade") || strstr(name, "plasma grenade")) ? H3FX_GREN1_UP : 0);
+	h3fx_gren1_variant = gren1_variant;
 	h2fx_target_add(_h2fx_target_projectile_effect, 0, name, 'proj', h3fx_effect_made(build, ground != NONE ? ground : airborne));
+	h3fx_gren1_variant = 0;
 	/* (h3-gren1, a test's: HALO_H3_GREN1_LOG=1 - the projectile's material
 	effects' events, each one's words and its first effects by material) */
 	if (getenv("HALO_H3_GREN1_LOG") && atoi(getenv("HALO_H3_GREN1_LOG")) && foot != NONE)
@@ -3064,7 +3181,11 @@ H2_ALIGN static void h3fx_projectile_purposes(struct build *build, long tag, cha
 		if (h2fx.target_count > k)
 			h2fx.targets[k].event = 15;
 		if (airborne != NONE || ground != NONE)
+		{
+			h3fx_gren1_variant = gren1_variant;
 			h2fx_target_add(_h2fx_target_projectile_detonation, h2fx_materials[m].ce, name, 'proj', h3fx_effect_made(build, effect));
+			h3fx_gren1_variant = 0;
+		}
 	}
 	/* (h3-gren1: a grenade's bounces and sticking - its material effects'
 	events 19 and 18, as Halo 2's numbering - from Halo 3's, in place of the
