@@ -19878,7 +19878,7 @@ H3_ALIGN static long sky_model(struct build *build)
 	if (!h3_odst && env_float("HALO_H3_SKY_BSP", 1.0f) != 0.0f && build->bsp_number >= 0 && build->bsp_number < 16)
 	{
 		long i, listed = NONE;
-		boolean any = FALSE;
+		boolean any = FALSE, neighbour_sky = FALSE;
 
 		for (i = 0; i < count; i++)
 		{
@@ -19889,6 +19889,29 @@ H3_ALIGN static long sky_model(struct build *build)
 			if (listed == NONE && (mask >> build->bsp_number & 1) && h3_cache_reference(cache, skies + 0x14 * (unsigned long)i) != NONE)
 				listed = i;
 		}
+		/* (a BSP no sky lists, drawn with its zone sets' other BSPs - h3_level_neighbours.inc: Halo's start cave, BSP 1,
+		looks out on BSPs 0 and 2's snow under 120_halo_sky; Crow's Nest's BSP 0 is loaded with BSPs 5 and 8. Halo 3
+		draws a sky whenever a BSP it lists is active: here the first sky that lists a BSP some zone set loads with
+		the made one. HALO_H3_SKY_BSP=2: none, the made BSP's own list alone) */
+		if (any && listed == NONE && env_float("HALO_H3_SKY_BSP", 1.0f) != 2.0f)
+		{
+			unsigned long with = 0;
+			long z;
+
+			for (z = 0; z < level_zone_mask_count; z++)
+				if (level_zone_masks[z] & (1UL << build->bsp_number))
+					with |= level_zone_masks[z];
+			with &= ~(1UL << build->bsp_number);
+			for (i = 0; i < count && listed == NONE; i++)
+			{
+				unsigned short mask = (unsigned short)h3_cache_read16(cache, skies + 0x14 * (unsigned long)i + 0x12);
+
+				if ((mask & with) && h3_cache_reference(cache, skies + 0x14 * (unsigned long)i) != NONE)
+					listed = i;
+			}
+			if (listed != NONE)
+				neighbour_sky = TRUE;
+		}
 		if (any)
 		{
 			static long logged_bsp = -2, logged_sky = -2;
@@ -19898,8 +19921,9 @@ H3_ALIGN static long sky_model(struct build *build)
 				logged_bsp = build->bsp_number;
 				logged_sky = listed;
 				if (listed != NONE)
-					platform_log("h3 level: structure BSP %ld's sky: the scenario's sky %ld of %ld (%s)", build->bsp_number, listed, count,
-						h3_cache_tag_name(cache, h3_cache_reference(cache, skies + 0x14 * (unsigned long)listed)));
+					platform_log("h3 level: structure BSP %ld's sky: the scenario's sky %ld of %ld (%s)%s", build->bsp_number, listed, count,
+						h3_cache_tag_name(cache, h3_cache_reference(cache, skies + 0x14 * (unsigned long)listed)),
+						neighbour_sky ? " - a BSP's its zone sets load with it (no sky lists it)" : "");
 				else
 					platform_log("h3 level: structure BSP %ld: no sky lists it (of %ld): none drawn", build->bsp_number, count);
 			}
