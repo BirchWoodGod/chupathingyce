@@ -124,9 +124,13 @@ def copy_environment(folder, maps, address):
         "HALO_NET_ADDRESS": address,
         "HALO_NET_BROADCAST": address,
         "HALO_DEDICATED_PUBLIC": "false",
-        "SDL_VIDEO_DRIVER": "dummy",
+        # TEST ONLY (not committed): drawn on a virtual X display, so particles are made
+        "SDL_VIDEO_DRIVER": os.environ.get("DET_VIDEO", "dummy"),
         "SDL_AUDIO_DRIVER": "dummy",
     }
+    for name in ("DISPLAY", "HALO_POINT_LEAF_CACHE", "HALO_POINT_LEAF_CACHE_VERIFY", "LIBGL_ALWAYS_SOFTWARE"):
+        if name in os.environ:
+            env[name] = os.environ[name]
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     return env
