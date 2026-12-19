@@ -58,8 +58,7 @@ the dimming); the scoreboard, medals, messages, waypoints, damage arrows, pickup
 prompts, objective text, vehicle HUDs; the numbers' font; the blips are this
 engine's. None of these has a measured rule yet (spec h3/questions.md Q-HUD2-n).
 
-hud2 (h3_hud2_enabled, four switches): the crosshair's friendly colour, the scope
-masks' darkening fit, the assault rifle screen's lift (h3_spartan.c), and the meter
+hud2 (h3_hud2_enabled, two switches): the scope masks' darkening fit, and the meter
 parts no rule measures drawn as plain stand-ins.
 
 PC only (HALO_H3_HUD=0: this engine's HUD as before).
@@ -75,7 +74,6 @@ PC only (HALO_H3_HUD=0: this engine's HUD as before).
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/game_globals.h"
-#include "game/game_allegiance.h"
 #include "game/players.h"
 #include "game/player_control.h"
 #include "interface/hud_definitions.h"
@@ -104,7 +102,7 @@ PC only (HALO_H3_HUD=0: this engine's HUD as before).
 #include <string.h>
 
 int h3_hud_draw(short local_player_index, long unit_index);
-enum { H3_HUD2_CROSSHAIR = 0, H3_HUD2_MASK, H3_HUD2_ARSCREEN, H3_HUD2_PLAIN, H3_HUD2_COUNT };
+enum { H3_HUD2_MASK = 0, H3_HUD2_PLAIN, H3_HUD2_COUNT };
 boolean h3_hud2_enabled(int which);
 
 /* (hud1, spec h3/hud-zoom.md HZ-1..8 and hud-weapon-screens.md HW-1..7: the scopes, the zoom's view and timing, the
@@ -144,13 +142,11 @@ boolean h3_pv1_enabled(void)
 }
 
 /* (hud2: this round's changes, each behind its own switch, on by default, Halo 3 only (ODST as before); 0 = as pv1.
-HALO_H3_HUD2_CROSSHAIR  the crosshair's friendly / hostile colour from who is aimed at (PV-5; who sets which INFERRED)
 HALO_H3_HUD2_MASK       a scope mask's darkening fitted to HZ-3's two measured points (STAND-IN curve)
-HALO_H3_HUD2_ARSCREEN   the assault rifle's screen lifted into HW-2's measured band (STAND-IN scale; needs a level reload)
 HALO_H3_HUD2_PLAIN      the meter parts no rule measures drawn as plain stand-ins (needs nothing: remade on the switch)) */
 boolean h3_hud2_enabled(int which)
 {
-	static char const *const names[H3_HUD2_COUNT] = { "HALO_H3_HUD2_CROSSHAIR", "HALO_H3_HUD2_MASK", "HALO_H3_HUD2_ARSCREEN", "HALO_H3_HUD2_PLAIN" };
+	static char const *const names[H3_HUD2_COUNT] = { "HALO_H3_HUD2_MASK", "HALO_H3_HUD2_PLAIN" };
 	static unsigned long seen = ~0UL;
 	static boolean on[H3_HUD2_COUNT];
 	extern volatile unsigned long halo_settings_generation;
@@ -2465,23 +2461,10 @@ int h3_hud_draw(
 	}
 	values.autoaim = player_control_get_target_object_index(local_player_index) != NONE &&
 		player_control_get_autoaim_level(local_player_index) > 0.0f ? 1.0f : 0.0f;
-	/* (hud2, PV-5: the crosshair has a normal, a friendly and a hostile colour, chosen by the auto-aim state. INFERRED:
-	who sets which - an ally aimed at the friendly colour (state -1 here), an enemy within auto-aim the hostile (1), as
-	before; PV-5 did not reach the hostile pattern, Q-PV-10, nor when the game sets either, Q-HUD2-6) */
-	if (h3_hud2_enabled(H3_HUD2_CROSSHAIR) && !h3_hud.odst)
-	{
-		long target_index = player_control_get_target_object_index(local_player_index);
-		struct object_datum *target = target_index != NONE && target_index != unit_index ? object_try_and_get(target_index) : NULL;
-
-		if (target && (target->object.type == _object_type_biped || target->object.type == _object_type_vehicle))
-		{
-			boolean hostile = game_engine_running() && !global_variant.universal_variant.teams ? TRUE :
-				game_team_is_enemy(unit->object.owner_team_index, target->object.owner_team_index);
-
-			if (!hostile)
-				values.autoaim = -1.0f;
-		}
-	}
+	/* (hud2, PV-5: the crosshair's friendly colour is never shown - nothing here sets its state. Tried: an ally as the
+	player's aim target (campaign, an allied biped looked at): this engine's aim assist gives only enemies, the crosshair
+	stayed as it was. When the game sets the friendly and the hostile state is not measured - Q-HUD2-6, Q-PV-10 - so no
+	guess is built) */
 	left_weapon_index = dual_wield_left_weapon(unit_index);
 	if (unit->unit.current_weapon_index != NONE)
 		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];

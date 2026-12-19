@@ -1378,10 +1378,6 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 material's colour (its intensity in it), times their alpha where the material
 says so (specular_type, kept there by material_for), opaque; NONE if its sides
 are not one power of two */
-/* (hud2) the model being made carries a compass material - the assault rifle's first-person model */
-static boolean illum_screen_compass;
-#define HUD2_SCREEN_LIFT 1.28f
-
 H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image_wanted const *image, struct h3_spartan_material const *m,
 	char const *name)
 {
@@ -1409,21 +1405,10 @@ H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image
 			(m->digit || !strcmp(m->name, "display") || !strcmp(m->name, "compass"));
 		float bake = 3.78f;   /* (STAND-IN scale: see above) */
 
-		/* (hud2, HW-2's measured band - digit strokes R 90-106 / G 214-234 / B 234-246 -: the 3.78 left them 8-10 % under
-		it on every channel (80-81 / 197-198 / 211-214). STAND-IN scale again, x HUD2_SCREEN_LIFT in light, and only on
-		the model that carries a compass - the assault rifle, the one screen HW measured (HW-6: the others not);
-		HALO_H3_HUD2_ARSCREEN=0: 3.78) */
-		{
-			boolean h3_hud2_enabled(int which);
-			boolean h3_level_direct_odst(void);
-
-			if (screen && illum_screen_compass && h3_hud2_enabled(2 /* H3_HUD2_ARSCREEN */) && !h3_level_direct_odst())
-			{
-				char const *lift = getenv("HALO_H3_HUD2_ARSCREEN_LIFT");   /* (tests: the scale tried) */
-
-				bake *= lift && atof(lift) > 0.0 ? (float)atof(lift) : HUD2_SCREEN_LIFT;
-			}
-		}
+		/* (hud2: a larger scale does not reach HW-2's band - tried x1.28 / 1.8 / 2.6 on Valhalla: the strokes' green and
+		blue are already clamped in this 8-bit texture and top out at 234 on screen (the output ramp), so a scale only
+		lifts red and widens the strokes (x2.6: R 117, G 181). The 3.78 stays; what is missing is HW-2's own chain - light
+		into the HDR frame and its bloom - Q-HUD2-12) */
 
 		for (i = 0; i < w * h; i++)
 		{
@@ -2402,7 +2387,6 @@ H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, 
 	long image_count = 0;
 	short digit_images[10] = { NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE }, digit_material = NONE;
 	short compass_images[8] = { NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE }, compass_material = NONE;
-	boolean illum_screen_reset __attribute__((unused)) = (illum_screen_compass = FALSE);   /* (hud2: none found yet) */
 	float bounds[10];
 	long i, j, wanted = 0;
 	boolean ok = FALSE;
@@ -2758,7 +2742,6 @@ mesh's subparts 0xC, 8 each: index start, count, part) on its node */
 					}
 				}
 				compass_material = before;
-				illum_screen_compass = TRUE;
 			}
 			/* (no base map to be had, a tag's one-texel default: not drawn - but a
 			material of its illumination alone, by that map) */
