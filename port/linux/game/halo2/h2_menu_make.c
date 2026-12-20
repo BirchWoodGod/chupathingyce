@@ -1245,6 +1245,13 @@ static struct
 	{ H2_MENU_SCREEN_RESTORE_VIDEO, "use_current_video_settings", NULL },
 	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_default_audio_settings", NULL },
 	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_current_audio_settings", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "player_model", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "change_color0_name", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "change_color1_name", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "change_color2_name", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "change_color3_name", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "emblem_foreground", NULL },
+	{ H2_MENU_SCREEN_APPEARANCE, "emblem_background", NULL },
 };
 
 /* (menu round 1) the Xbox's own items, its files' alone - MCC's lists stay
@@ -1279,13 +1286,6 @@ static struct
 	{ H2_MENU_SCREEN_SQUAD_BROWSER, "oddball", NULL },
 	{ H2_MENU_SCREEN_SQUAD_BROWSER, "capture_the_flag", NULL },
 	{ H2_MENU_SCREEN_SQUAD_BROWSER, "assault", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "player_model", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "change_color0_name", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "change_color1_name", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "change_color2_name", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "change_color3_name", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "emblem_foreground", NULL },
-	{ H2_MENU_SCREEN_APPEARANCE, "emblem_background", NULL },
 };
 
 static struct
