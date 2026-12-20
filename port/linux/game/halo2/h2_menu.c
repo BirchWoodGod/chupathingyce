@@ -1425,12 +1425,20 @@ static void h2_menu_button_key_targets(struct h2_menu_frame const *frame, struct
 /* a line of a text (length characters) drawn from pen (units) on its baseline */
 /* (a line's shadow being drawn: its words alone, no button icon's) */
 static boolean h2_menu_line_shadow;
+/* (how far down and right of its line a shadow is drawn, units) */
+#define H2_MENU_SHADOW_UNITS 2.0f
+
+/* (the words at the screen's own size, from the player's font files) */
+#include "h2_font.h"
+#include "h2_menu_text.inc"
 
 static void h2_menu_draw_line(struct h2_menu_frame const *frame, struct h2_menu_file_font const *font, struct bitmap_data *page,
 	char const *text, long length, real pen, real baseline, pixel32 color)
 {
 	long k;
 
+	if (h2mt_draw_line(frame, font, page, text, length, pen, baseline, color))
+		return;
 	for (k = 0; k < length && text[k]; k++)
 	{
 		int c = (unsigned char)text[k] - H2_MENU_FIRST_GLYPH;
@@ -1515,16 +1523,18 @@ static void h2_menu_draw_text(struct h2_menu_frame const *frame, struct h2_menu_
 		if (!fits || (!text[length] || text[length] == '\r' || text[length] == '\n' || text[length] == '|'))
 			fits = length;
 		width = h2_menu_text_width(font, text, fits);
+		h2_menu_line_anchor = (t->flags & 1) ? 0 : (t->flags & 2) ? 2 : 1;
 		if (shadow)
 		{
 			h2_menu_line_shadow = TRUE;
 			h2_menu_draw_line(frame, font, page, text, fits,
-				((t->flags & 1) ? left : (t->flags & 2) ? right - width : 0.5f * (left + right - width)) + 2.0f, baseline - 2.0f,
-				h2_menu_color(0.85f * alpha * t->color[0], 0.0f, 0.0f, 0.0f));
+				((t->flags & 1) ? left : (t->flags & 2) ? right - width : 0.5f * (left + right - width)) + H2_MENU_SHADOW_UNITS,
+				baseline - H2_MENU_SHADOW_UNITS, h2_menu_color(0.85f * alpha * t->color[0], 0.0f, 0.0f, 0.0f));
 			h2_menu_line_shadow = FALSE;
 		}
 		h2_menu_draw_line(frame, font, page, text, fits,
 			(t->flags & 1) ? left : (t->flags & 2) ? right - width : 0.5f * (left + right - width), baseline, color);
+		h2_menu_line_anchor = 0;
 		next = fits;
 		while (text[next] == ' ' || text[next] == '\r' || text[next] == '\n')
 			next++;
@@ -5991,6 +6001,7 @@ boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, 
 		pen = justification == 0 ? x0 : justification == 1 ? x1 - width : 0.5f * (x0 + x1 - width);
 		/* (the last line's baseline on the bottom) */
 		baseline = bottom - (real)(lines - 1 - line) * line_height * scale;
+		h2_menu_line_anchor = justification == 0 ? 0 : justification == 1 ? 2 : 1;
 		/* (a soft shadow under it, as Halo 2's) */
 		for (shadow = 1; shadow >= 0; shadow--)
 		{
@@ -5999,6 +6010,7 @@ boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, 
 			h2_menu_draw_line(&frame, font, page, p, length, (pen + (real)shadow * 1.5f) / scale, -(baseline + (real)shadow * 1.5f) / scale,
 				color);
 		}
+		h2_menu_line_anchor = 0;
 		p += length;
 		if (*p == '\n')
 			p++;

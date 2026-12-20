@@ -594,4 +594,50 @@ void h2_font_ensure(void)
 	h2f_test_message();
 }
 
+/* (h2_menu.c's text at the screen's size) a font file of the player's h2_fonts folder read whole: its
+bytes and their count, NULL if it is not there; let go with h2_font_file_free */
+unsigned char *h2_font_file_read(char const *name, long *size)
+{
+	char directory[1024], path[1200];
+	short units = h2f_fonts_units;
+	boolean found = h2f_fonts_directory(directory, sizeof(directory));
+	unsigned char *data = NULL;
+	FILE *file;
+	long length;
+
+	h2f_fonts_units = units;
+	if (!found || !name || !name[0] || strchr(name, '/') || strchr(name, '\\'))
+		return NULL;
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	if (!(file = fopen(path, "rb")))
+		return NULL;
+	if (fseek(file, 0, SEEK_END) == 0 && (length = ftell(file)) > H2F_FONT_GLYPHS && length < 64L * 1024 * 1024 &&
+		fseek(file, 0, SEEK_SET) == 0 && (data = malloc((size_t)length)) != NULL)
+	{
+		if (fread(data, 1, (size_t)length, file) != (size_t)length)
+		{
+			free(data);
+			data = NULL;
+		}
+		else
+		{
+			*size = length;
+		}
+	}
+	fclose(file);
+	return data;
+}
+
+void h2_font_file_free(unsigned char *data)
+{
+	if (data)
+		free(data);
+}
+
+/* a glyph's run-length coded pixels to A4R4G4B4, at most out_count of them: how many it holds */
+long h2_font_glyph_decode(unsigned char const *source, long size, unsigned short *out, long out_count)
+{
+	return h2f_font_decode(source, size, out, out_count);
+}
+
 #pragma pop_macro("fopen")
