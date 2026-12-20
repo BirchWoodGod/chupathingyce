@@ -1175,7 +1175,10 @@ static real h2_menu_wide = 1.0f;
 and button key in its bars: not the Xbox's popups */
 static boolean h2_menu_shell_screen(short index)
 {
-	if (h2_menu_xbox() && (H2_MENU_POPUP_SCREEN(index) || H2_MENU_CHOOSER_SCREEN(index)))
+	if (h2_menu_xbox() && H2_MENU_POPUP_SCREEN(index))
+		return FALSE;
+	/* (APPEARANCE's choosers: dialogs over APPEARANCE, with either map's files) */
+	if (H2_MENU_CHOOSER_SCREEN(index))
 		return FALSE;
 	return H2_MENU_SHELL_SCREEN(index);
 }
@@ -1904,12 +1907,12 @@ static struct
 	int row;
 } h2_menu_chooser = { NONE };
 
-/* (menu round 5) a choice's name as APPEARANCE shows it: the Xbox's
-mainmenu.map names the Elite "Covenant Elite" (its PLAYER MODEL string
-list: "Spartan", "Covenant Elite"; the retail captures) */
+/* (menu round 5) a choice's name as APPEARANCE shows it: mainmenu.map
+names the Elite "Covenant Elite" (its PLAYER MODEL string list, the
+Xbox's and MCC's: "Spartan", "Covenant Elite"; the retail captures) */
 static char const *h2_menu_appearance_choice_name(int row, int index)
 {
-	if (row == H2_EMBLEM_ROW_MODEL && index == 1 && h2_menu_xbox())
+	if (row == H2_EMBLEM_ROW_MODEL && index == 1)
 		return "Covenant Elite";
 	return h2_emblem_panel_name(row, index);
 }
@@ -3017,18 +3020,19 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 					/* (menu round 5, the Xbox's: a profile of no name its name
 					as APPEARANCE gives it - "Player" -, and the whole header in
 					capitals, "EDIT PROFILE: ALPACA" as the retail captures) */
+					if (!c)
+						snprintf(named + n, sizeof(named) - (size_t)n, "%s", "Player");
 					if (h2_menu_xbox())
 					{
-						if (!c)
-							snprintf(named + n, sizeof(named) - (size_t)n, "%s", "Player");
 						for (c = 0; named[c]; c++)
 							named[c] = named[c] >= 'a' && named[c] <= 'z' ? (char)(named[c] - 32) : named[c];
 					}
 					h2_menu_draw_text(header_frame, &header, named, 0.0f, 0.0f, 1.0f);
 				}
-				else if (h2_menu_xbox())
+				else if (h2_menu_xbox() || index == H2_MENU_SCREEN_APPEARANCE)
 				{
-					/* (the Xbox's headers: in capitals - APPEARANCE's string is not) */
+					/* (the Xbox's headers: in capitals - APPEARANCE's string is not,
+					in either map's files) */
 					char capitals[H2_MENU_WORDS];
 					long c;
 
@@ -3342,7 +3346,7 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 	}
 	/* (its scroll arrows, the skin's: up while items are above the shown
 	ones, down while items are below) */
-	if (skin && screen->item_count > count)
+	if (skin && screen->item_count > count && !(index == H2_MENU_SCREEN_APPEARANCE && H2_MENU_CHOOSER_SCREEN(h2_menu_screen())))
 	{
 		int a;
 
@@ -5639,7 +5643,7 @@ int h2_menu_draw(void)
 		}
 		/* (one of APPEARANCE's choosers: APPEARANCE under it as it is - its
 		list left out, h2_menu_draw_screen) */
-		if (h2_menu_xbox() && H2_MENU_CHOOSER_SCREEN(index) && h2_menu.depth >= 2)
+		if (H2_MENU_CHOOSER_SCREEN(index) && h2_menu.depth >= 2)
 		{
 			h2_menu_motion_on = FALSE;
 			h2_menu_draw_screen(&frame, h2_menu.stack[h2_menu.depth - 2], now, seconds);
@@ -6106,8 +6110,7 @@ static boolean h2_menu_model_wanted(void)
 	char const *setting = getenv("HALO_H2_MENU_MODEL");
 	short top;
 
-	if ((setting && !strcmp(setting, "0")) || !h2_menu_scene() || !h2_menu.loaded || !h2_menu_xbox() || !game_in_progress() ||
-		h2_menu.depth < 1)
+	if ((setting && !strcmp(setting, "0")) || !h2_menu_scene() || !h2_menu.loaded || !game_in_progress() || h2_menu.depth < 1)
 	{
 		return FALSE;
 	}

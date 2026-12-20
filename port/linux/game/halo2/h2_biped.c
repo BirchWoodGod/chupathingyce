@@ -6212,9 +6212,9 @@ H2_ALIGN long h2_bipeds_made_from(
 	/* (menu round 3: the main menu's - its APPEARANCE screen's turning
 	player model, h2_menu.c - its own appearance bipeds, alpha_masterchief
 	and alpha_elite; the Spartan's masterchief if it has no such -
-	on the Xbox's maps alone, whose menus are laid out as the Xbox's. HALO_H2_MENU_MODEL=0: none made) */
+	in the Xbox's main menu and MCC's. HALO_H2_MENU_MODEL=0: none made) */
 	if ((biped == H2_BIPED_SPARTAN || biped == H2_BIPED_ELITE) && strstr(h2_cache_scenario_path(cache), "\\ui\\mainmenu\\") &&
-		h2_map_source_kind(cache) == _h2_map_source_xbox && !(getenv("HALO_H2_MENU_MODEL") && !strcmp(getenv("HALO_H2_MENU_MODEL"), "0")))
+		!(getenv("HALO_H2_MENU_MODEL") && !strcmp(getenv("HALO_H2_MENU_MODEL"), "0")))
 	{
 		tag = h2_cache_tag_find(cache, 'bipd', biped == H2_BIPED_SPARTAN ? "scenarios\\ui\\mainmenu\\alpha_temp\\alpha_masterchief" :
 			"scenarios\\ui\\mainmenu\\alpha_temp\\alpha_elite");
