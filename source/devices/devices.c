@@ -491,7 +491,7 @@ boolean device_update(
 		}
 	}
 
-	if (device->device.position_group_index != NONE)
+	if (device->device.position_group_index != NONE HALO2(&& !__extension__ ({ boolean machine_port_gear_turning(long device_index); machine_port_gear_turning(device_index); })))
 	{
 		struct device_group_datum *group = datum_get(
 			device_groups_data,

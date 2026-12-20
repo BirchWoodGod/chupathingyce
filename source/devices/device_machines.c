@@ -197,7 +197,7 @@ boolean machine_update(
 	{
 		machine->device.position +=
 			(1.0f - machine->device.power) * definition->device.runtime_maximum_depowered_position_velocity +
-			machine->device.power * definition->device.runtime_maximum_powered_position_velocity;
+			machine->device.power * definition->device.runtime_maximum_powered_position_velocity; HALO2({ void machine_port_gear_turn(long machine_index); machine_port_gear_turn(machine_index); })
 		if (machine->device.position >= 1.0f)
 		{
 			machine->device.position -= 1.0f;
@@ -440,5 +440,58 @@ boolean machine_port_gear_position(
 	}
 	*position = ((struct device_group_datum *)datum_get(device_groups_data, machine->device.position_group_index))->actual_value;
 	return TRUE;
+}
+
+/* (port) Halo 2 mode - a Halo 2 level's gear under full power (Zanzibar's
+wheel, its windmill's blades, the flywheels): its turn is its own, and its
+position group - a scenario's, or the one this engine makes each device
+that has none - holds what the scripts set (above), not the turn. So the
+group's value is not somewhere for the turn to go: devices.c's update moved
+the position a step back toward it each tick, the step machine_update had
+just added, and the gear stood still (machine_port_gear_turning: left out
+there).
+
+The turn itself is the game's time times the gear's speed, not a step
+added a tick: a gear nobody saw for a while (its cluster inactive, the
+object asleep) is where it would have been, and every machine of a network
+game shows it turned alike - a client by its host's time
+(h2_network_shared_game_time, network_coop.c). The same position as a step
+a tick for one never left out. HALO_H2_GEAR_TURN_OLD=1: as before */
+#include <math.h>
+
+boolean machine_port_gear_turning(
+	long device_index)
+{
+	static int old = -1;
+	struct machine_datum *machine;
+	struct machine_definition *definition;
+
+	if (old < 0)
+		old = getenv("HALO_H2_GEAR_TURN_OLD") != NULL;
+	if (old || device_index == NONE || !h2_rules_level() ||
+		!(machine = (struct machine_datum *)object_try_and_get_and_verify_type(device_index, _object_mask_machine)))
+	{
+		return FALSE;
+	}
+	definition = machine_definition_get(machine->definition_index);
+	return definition->machine.type == _machine_type_platform &&
+		definition->device.runtime_maximum_powered_position_velocity > 0.0f && machine->device.power == 1.0f;
+}
+
+void machine_port_gear_turn(
+	long machine_index)
+{
+	extern long h2_network_shared_game_time(void);
+
+	if (machine_port_gear_turning(machine_index))
+	{
+		struct machine_datum *machine = machine_get(machine_index);
+		double turn = fmod((double)h2_network_shared_game_time() *
+			(double)machine_definition_get(machine->definition_index)->device.runtime_maximum_powered_position_velocity, 1.0);
+
+		machine->device.position = (real)(turn < 0.0 ? turn + 1.0 : turn);
+		if (!(machine->device.position >= 0.0f && machine->device.position < 1.0f))
+			machine->device.position = 0.0f;
+	}
 }
 #endif

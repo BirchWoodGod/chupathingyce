@@ -65,6 +65,9 @@ HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#include "devices/devices.h"
+#include "devices/device_definitions.h"
+#include "h2_level_fast.h"
 
 #include "h2_jolt_hull.h"
 #include "objects/damage_resistances.h"
@@ -1083,10 +1086,53 @@ boolean h2_explosive_blast(long object_index, long effect_index)
 }
 
 /* (the game's tick) the explosives' sparks and fuses */
+/* (test aid) HALO_H2_PROPS_LOG=<seconds>: on a Halo 2 level, every that many
+seconds of the game, each machine's power and position (its groups' values
+too) and each explosive's body, a line each - a host's and its clients' set
+side by side */
+static void h2_props_log(void)
+{
+	char const *setting = HALO_ENV_ONCE("HALO_H2_PROPS_LOG");
+	long period = setting ? atol(setting) * 30 : 0, now = game_time_get();
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long explosives = 0;
+
+	if (period <= 0 || now % period || !h2_rules_level())
+		return;
+	object_iterator_new(&iterator, _object_mask_machine | _object_mask_scenery | _object_mask_item, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		if (object->object.type == _object_type_machine)
+		{
+			struct device_datum *device = (struct device_datum *)object;
+			struct device_definition *definition = device_definition_get(object->definition_index);
+
+			platform_log("h2 props: tick %ld machine %08lx %s: power %.4f position %.4f (groups %d %.2f, %d %.2f) speed %.5f active %d cluster %d",
+				now, (unsigned long)iterator.index, tag_get_name(object->definition_index), device->device.power, device->device.position,
+				(int)device->device.power_group_index,
+				device->device.power_group_index != NONE ? device_group_get_value(device->device.power_group_index) : -1.0f,
+				(int)device->device.position_group_index,
+				device->device.position_group_index != NONE ? device_group_get_value(device->device.position_group_index) : -1.0f,
+				definition->device.runtime_maximum_powered_position_velocity,
+				TEST_FLAG(object_header_get(iterator.index)->flags, _object_header_active_bit) ? 1 : 0, (int)object->object.location.cluster_index);
+		}
+		else if (h2_explosive_port_of(object))
+		{
+			explosives++;
+			platform_log("h2 props: tick %ld explosive %08lx %s: body %.3f of %.1f at %.2f %.2f %.2f", now, (unsigned long)iterator.index,
+				tag_get_name(object->definition_index), object->object.body_vitality, object->object.maximum_body_vitality,
+				object->object.position.x, object->object.position.y, object->object.position.z);
+		}
+	}
+	platform_log("h2 props: tick %ld: %ld explosives, %d with a fuse or stage", now, explosives, (int)h2_explosives.count);
+}
+
 void h2_explosives_tick(void)
 {
 	long now, i;
 
+	h2_props_log();
 	if (!h2_explosives.count)
 		return;
 	if (h2_explosives.scenario != global_scenario_index || h2_explosives_generation != halo_map_generation)

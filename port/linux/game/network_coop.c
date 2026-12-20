@@ -3505,6 +3505,34 @@ marked (its type 1) and breaks the pane without its shards. */
 boolean h2_glass_on(void);
 void h2_glass_net_tick(void);
 
+/* (device_machines.c: a Halo 2 level's gears turn by it) the game time the
+machines of a network game agree on: the host's - on a client the host's
+latest tick it has had, carried on by the time since. Kept as this
+machine's own time and a difference, which changes only when the two are
+more than a few ticks apart, so that the messages' uneven arrival does not
+show as a wheel's jitter. Any other game: its own time */
+long h2_network_shared_game_time(
+	void)
+{
+	static long difference;
+	static boolean have;
+	long now = game_time_get(), host_time, silent;
+
+	if (game_connection() != _game_connection_network_client || (host_time = distributed_latest_host_time()) == NONE ||
+		(silent = distributed_host_silent_milliseconds()) == NONE || silent < 0 || silent > 5000)
+	{
+		have = FALSE;
+		return now;
+	}
+	host_time += silent * TICKS_PER_SECOND / 1000;
+	if (!have || host_time - now - difference > 3 || host_time - now - difference < -3)
+	{
+		difference = host_time - now;
+		have = TRUE;
+	}
+	return now + difference;
+}
+
 static boolean h2_versus_glass(
 	void)
 {
