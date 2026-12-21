@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A small MQTT 3.1.1 broker on 127.0.0.1 alone, for tests (internet play's
+"""A small MQTT 3.1.1 broker on one loopback address (127.0.0.1 by default), for tests (internet play's
 signalling and the game list's, tools/h2_loopback_match.py --game-list): CONNECT (MQTT 5 refused,
 so clients fall back to 3.1.1), PUBLISH QoS 0/1 with retain, SUBSCRIBE with
 + and # wildcards (granted QoS 0), UNSUBSCRIBE, PINGREQ, DISCONNECT."""
@@ -117,13 +117,14 @@ delay = 0.0
 async def main():
     global log, delay
     ap = argparse.ArgumentParser()
+    ap.add_argument("--address", default="127.0.0.1", help="the loopback address to listen on")
     ap.add_argument("--port", type=int, default=18830)
     ap.add_argument("--log", default="")
     ap.add_argument("--delay", type=float, default=0.0, help="seconds each message waits before it is passed on")
     a = ap.parse_args()
     delay = a.delay
     log = open(a.log, "a") if a.log else None
-    server = await asyncio.start_server(client, "127.0.0.1", a.port)
+    server = await asyncio.start_server(client, a.address, a.port)
     async with server:
         await server.serve_forever()
 

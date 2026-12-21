@@ -27,13 +27,23 @@ test's join with the bots' scripted input (bot:<seed>) and shoots every few
 seconds, so the logs ("network test: ...") can be compared across copies.
 Clients use the windowed game (--renderer gl) unless --null-clients.
 
-Addresses: the server's game listens at UDP/TCP 5150 (5160 for Delta), so
-only one match runs on a machine at a time (wrap the command
-in lockf/flock on a shared lock file if others test there too). On Linux the
-server is at 127.0.0.2 and clients use 127.0.0.<10 + n> (the whole 127/8 is
-loopback); on macOS all use 127.0.0.1, where the server tells them apart by their ports (a server takes one
-machine per address from elsewhere, but any number from loopback). Nothing
-listens beyond loopback.
+Addresses: the server's game listens at UDP/TCP 5150 (5160 for Delta) on its
+own address. On Linux the server is at 127.0.0.2 and clients use
+127.0.0.<10 + n> (the whole 127/8 is loopback); on macOS all use 127.0.0.1,
+where the server tells them apart by their ports (a server takes one machine
+per address from elsewhere, but any number from loopback). Nothing listens
+beyond loopback.
+
+--lane N (Linux, default 0) moves a whole match to the addresses 127.0.<N+1>.x:
+the server at 127.0.<N+1>.2, clients at 127.0.<N+1>.<10 + n>, and with
+--game-list the list server and the broker at 127.0.<N+1>.1, on the same
+ports. Lane 0 is the addresses above. Every address a copy is told about
+(its own, its broadcast list, the server it connects to, the list's and the
+broker's) belongs to the lane. The game's sockets are bound to its own
+address, so they get no broadcasts and find only the machines in their
+network.broadcast list: a copy of one lane never sees another lane's server or
+list, and matches on different lanes run at once. Two matches on one lane
+still clash on port 5150, so give each its own lane.
 
 --game-list LIST_SERVER runs the game list too, on this machine alone: the
 given list server (the list server's list_server.py) on 127.0.0.1:18390 and a
@@ -66,9 +76,14 @@ LIST_PORT = 18390
 BROKER_PORT = 18830
 
 
-def client_addresses(count):
+def lane_prefix(lane):
+    """the first three numbers of a lane's addresses (Linux)"""
+    return f"127.0.{lane + 1}"
+
+
+def client_addresses(count, lane=0):
     if platform.system() == "Linux":
-        return [f"127.0.0.{10 + n}" for n in range(count)]
+        return [f"{lane_prefix(lane)}.{10 + n}" for n in range(count)]
     # (macOS: 127.0.0.1 alone; the server tells its copies apart by their
     # ports, as it does copies on its own computer's loopback)
     return ["127.0.0.1"] * count
@@ -192,6 +207,9 @@ def main():
                         help="the server's address (default 127.0.0.2 on Linux, 127.0.0.1 elsewhere; with --game-list, one of this machine's own that is not loopback: "
                         "a game on loopback is not hosted for internet play; its announcements still go to loopback "
                         "alone)")
+    parser.add_argument("--lane", type=int, default=0,
+                        help="Linux: run this match on the addresses 127.0.<lane+1>.x so matches on different lanes "
+                        "run at once (0: 127.0.0.x, the default)")
     parser.add_argument("--game-list", default="", metavar="LIST_SERVER",
                         help="the list server's list_server.py: the game list and a broker on this machine, and the "
                         "Halo 1 clients join from Online Games")
@@ -212,6 +230,10 @@ def main():
     parser.add_argument("--client-env", action="append", help="NAME=VALUE for each client (@N:NAME=VALUE for "
                         "client N alone)")
     args = parser.parse_args()
+    if not 0 <= args.lane <= 253:
+        parser.error("--lane is 0 to 253")
+    if args.lane and platform.system() != "Linux":
+        parser.error("--lane needs Linux (other systems have one loopback address)")
     title_maps = args.h3_maps if args.title == 3 else args.h2_maps
     if not title_maps:
         parser.error(f"--title {args.title} needs --h{args.title}-maps")
@@ -223,11 +245,15 @@ def main():
     work = Path(args.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     game = str(Path(args.game).resolve())
-    addresses = client_addresses(args.clients)
+    addresses = client_addresses(args.clients, args.lane)
     # (Linux: the server on an address of its own, 127.0.0.2 by default: a
     # client's 127.0.0.1 is its own network.address - xnet.c -, so a server
     # there was joined as the client itself and refused; macOS: 127.0.0.1)
-    server_address = args.server_address or ("127.0.0.2" if platform.system() == "Linux" else "127.0.0.1")
+    server_address = args.server_address or (f"{lane_prefix(args.lane)}.2" if platform.system() == "Linux"
+                                             else "127.0.0.1")
+    # (the list server's and the broker's address, and the one the game
+    # reads as its own: 127.0.0.1 on lane 0)
+    lane_host = f"{lane_prefix(args.lane)}.1" if platform.system() == "Linux" else "127.0.0.1"
     processes = []
 
     def stop(*_):
@@ -254,26 +280,26 @@ def main():
     if args.game_list:
         here = Path(__file__).resolve().parent
         (work / "list").mkdir(exist_ok=True)
-        (work / "brokers.txt").write_text(f"127.0.0.1:{BROKER_PORT}\n")
+        (work / "brokers.txt").write_text(f"{lane_host}:{BROKER_PORT}\n")
         with open(work / "broker.log", "w") as log:
-            processes.append(subprocess.Popen([sys.executable, str(here / "mqtt_loopback_broker.py"), "--port",
-                                               str(BROKER_PORT), "--log", str(work / "broker.log"),
+            processes.append(subprocess.Popen([sys.executable, str(here / "mqtt_loopback_broker.py"), "--address", lane_host,
+                                               "--port", str(BROKER_PORT), "--log", str(work / "broker.log"),
                                                "--delay", str(args.broker_delay)],
                                               stdout=log, stderr=subprocess.STDOUT))
         with open(work / "list.log", "w") as log:
             processes.append(subprocess.Popen([sys.executable, str(Path(args.game_list).resolve()), "--address",
-                                               "127.0.0.1", "--port", str(LIST_PORT), "--data", str(work / "list"),
+                                               lane_host, "--port", str(LIST_PORT), "--data", str(work / "list"),
                                                "--games-per-address", "50", "--lobby-brokers", "", "--opence-masters", "",
                                                "--delta-table", "http://127.0.0.1:9", "--playlist-maps",
                                                "http://127.0.0.1:9"],
                                               cwd=str(Path(args.game_list).resolve().parent), stdout=log,
                                               stderr=subprocess.STDOUT))
-        print(f"game list: 127.0.0.1:{LIST_PORT}, broker 127.0.0.1:{BROKER_PORT}; logs in {work}", flush=True)
+        print(f"game list: {lane_host}:{LIST_PORT}, broker {lane_host}:{BROKER_PORT}; logs in {work}", flush=True)
         listed = {
             "HALO_NET_ONLINE": "true",
-            "HALO_NET_BROWSER": f"http://127.0.0.1:{LIST_PORT}",
+            "HALO_NET_BROWSER": f"http://{lane_host}:{LIST_PORT}",
             "HALO_NET_BROKERS_FILE": str(work / "brokers.txt"),
-            "HALO_NET_STUN": "127.0.0.1:9",
+            "HALO_NET_STUN": f"{lane_host}:9",
         }
         time.sleep(2)
     server_folder = work / "server"
@@ -306,7 +332,7 @@ def main():
         "HALO_NETWORK_TEST": "watch",
         "HALO_NETWORK_TEST_KILL": args.kill,
         "HALO_NET_ADDRESS": server_address,
-        "HALO_NET_BROADCAST": ",".join(sorted(set(["127.0.0.1", server_address, *addresses]))),
+        "HALO_NET_BROADCAST": ",".join(sorted(set([lane_host, server_address, *addresses]))),
         **pairs(args.server_env),
     }, pack)
     with open(server_folder / "out.log", "w") as log:
