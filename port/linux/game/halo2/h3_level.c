@@ -785,6 +785,7 @@ struct build
 	long sky_radius_count[H3_SKY_RADIUS_BINS];
 	float *instance_probes;      /* (the objects' light) each instance placed as an object: its position, then its per-vertex lighting's mean (15 floats) */
 	long instance_probe_count;
+	long bake_only_parts, bake_only_triangles; /* (part_bake_only) the parts left out and their triangles */
 	float exposure_range[3];     /* the level's camera fx (cfxs): exposure stops, least and most, and its target (log2) */
 	boolean menu_level;          /* the main menu's level (levels\ui\mainmenu\mainmenu): its own sky rules, menu_rule */
 	double fake_light_sum[3];    /* (a fake lightmap's: its texels' light summed, lightprobe_bake - the main menu's one light) */
@@ -9230,6 +9231,18 @@ H3_ALIGN static void more_clusters_put(struct build *build, struct material *m, 
 	}
 }
 
+/* a part Halo 3 keeps for its light bake alone and never draws (a mesh part's type, the byte at 0xC, 5): Narrows'
+conduits have such strips beside the ones it draws - a shell around each, lighting the walls in the bake. Drawn,
+they were shafts of plasma through the air the length of each base. HALO_H3_BAKE_PARTS=1: drawn, as before */
+H3_ALIGN static boolean part_bake_only(struct build *build, struct section_part const *part)
+{
+	if (part->type != 5 || env_float("HALO_H3_BAKE_PARTS", 0.0f) != 0.0f)
+		return FALSE;
+	build->bake_only_parts++;
+	build->bake_only_triangles += part->count / 3;
+	return TRUE;
+}
+
 /* a section's parts added to the materials, in cluster, transformed by
 matrix (forward, left, up, position, scale) when it is placed: its texture
 coordinates scaled by each shader's base map scale; its lightmap
@@ -9263,6 +9276,8 @@ H3_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 			continue;
 		}
 		if (first < 0 || first > s->index_count || count > s->index_count - first)
+			continue;
+		if (part_bake_only(build, part))
 			continue;
 		/* (tests: the shaders named left out) */
 		if (getenv("HALO_H3_SKIP") && strstr(getenv("HALO_H3_SKIP"), tag_short_name(build->shaders[shader].path)))
@@ -9499,6 +9514,8 @@ H3_ALIGN static boolean geometry_add_per_vertex(struct build *build, struct sect
 		}
 		shader = build->material_shader[part->material];
 		if (shader == NONE || (getenv("HALO_H3_SKIP") && strstr(getenv("HALO_H3_SKIP"), tag_short_name(build->shaders[shader].path))))
+			continue;
+		if (part_bake_only(build, part))
 			continue;
 		all = (count - count % 3) / 3;
 		/* (in pieces a material holds: 3 vertices a triangle) */
@@ -28697,6 +28714,8 @@ part_things_done:
 	build->decorator_buffers_open = FALSE;
 	HEAP_SAMPLE();
 	phase = vita_host_time_us();
+	if (build->bake_only_parts)
+		platform_log("h3 level: %ld parts kept for the light bake alone are not drawn (%ld triangles)", build->bake_only_parts, build->bake_only_triangles);
 	lightprobe_bake(build);
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	/* (the objects' light: the level's first part's - a part made in play
