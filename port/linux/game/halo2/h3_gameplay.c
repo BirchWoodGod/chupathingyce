@@ -2607,6 +2607,47 @@ static boolean gp_test_command(char const *command)
 				platform_log("gp parkfront: no vehicle %s", name);
 		}
 	}
+	else if (!strncmp(command, "parkblast ", 10))
+	{
+		/* ("parkblast NAME UP FORWARD": the damage effect so named ('+' a space) going off UP above and FORWARD ahead of
+		the origin of the vehicle parkfront made, along its facing) */
+		struct object_datum *vehicle = gp3.park_vehicle != NONE ? object_try_and_get(gp3.park_vehicle) : NULL;
+		char name[96] = "", *c;
+		float up = 0.3f, ahead = 0.5f;
+		struct tag_iterator tags;
+		long tag_index, found = NONE;
+
+		sscanf(command + 10, "%95s %f %f", name, &up, &ahead);
+		for (c = name; *c; c++)
+		{
+			if (*c == '+')
+				*c = ' ';
+		}
+		tag_iterator_new(&tags, 'jpt!');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE && found == NONE)
+		{
+			if (strstr(tag_get_name(tag_index), name))
+				found = tag_index;
+		}
+		if (vehicle && found != NONE)
+		{
+			struct damage_data data;
+			real_point3d at = vehicle->object.position;
+
+			at.x += vehicle->object.forward.i * ahead;
+			at.y += vehicle->object.forward.j * ahead;
+			at.z += up;
+			damage_data_new(&data, found);
+			data.origin = data.epicenter = at;
+			data.location = vehicle->object.location;
+			data.direction.i = data.direction.j = 0.0f;
+			data.direction.k = -1.0f;
+			area_of_effect_cause_damage(&data, NONE);
+			platform_log("gp %ld parkblast: %s at %.3f %.3f %.3f", (long)game_time_get(), tag_get_name(found), at.x, at.y, at.z);
+		}
+		else
+			platform_log("gp parkblast: vehicle %d effect %lx", vehicle != NULL, (unsigned long)found);
+	}
 	else if (!strncmp(command, "parkseat ", 9) || !strncmp(command, "parkrider ", 10))
 	{
 		/* ("parkseat SEAT": the player put in the seat of the vehicle parkfront made, getting in as from outside;

@@ -980,7 +980,8 @@ static struct
 	boolean direct;
 } sd_blast = { NONE, FALSE };
 
-/* a broken mounted turret seats nobody and gives no gun. HALO_H3_TURRET_BREAK=0: as before */
+/* the mounted turrets' rules when they break - a broken one seats nobody, the Shade's gunner's share of a blast.
+HALO_H3_TURRET_BREAK=0: as before them */
 static boolean sd_turret_break_on(void)
 {
 	static int on = -1;
@@ -1048,6 +1049,91 @@ void h3_spec_vehicle_blast_end(void)
 {
 	sd_blast.object_index = NONE;
 	sd_blast.direct = FALSE;
+}
+
+/* (damage.c, a blast about to be dealt to an object) a Shade's gunner takes no blast of his own: the Shade around him
+takes it, and passes a share on (h3_spec_turret_blast_riders) */
+boolean h3_spec_turret_blast_skips(long object_index)
+{
+	struct object_datum *object;
+	struct sd_vehicle const *v;
+
+	if (!h3_spec_rules() || !sd_turret_break_on() || !(object = object_try_and_get(object_index)) || object->object.type != _object_type_biped ||
+		object->object.parent_object_index == NONE || !(v = sd_turret_object(object->object.parent_object_index)))
+	{
+		return FALSE;
+	}
+	return !strcmp(v->name, "\\shade") && !TEST_FLAG(object_get(object->object.parent_object_index)->object.damage_flags, _object_dead_bit);
+}
+
+/* (damage.c, a blast about to be dealt to an object) who sits in it, if it is a Shade: up to maximum_count living
+riders, for h3_spec_turret_blast_riders once the blast is dealt */
+short h3_spec_turret_blast_riders_gather(long object_index, long *riders, short maximum_count)
+{
+	struct sd_vehicle const *v;
+	short count = 0;
+	long child;
+
+	if (!h3_spec_rules() || !sd_turret_break_on() || !(v = sd_turret_object(object_index)) || strcmp(v->name, "\\shade") ||
+		TEST_FLAG(object_get(object_index)->object.damage_flags, _object_dead_bit))
+	{
+		return 0;
+	}
+	for (child = object_get(object_index)->object.first_child_object_index; child != NONE && count < maximum_count;
+		child = object_get(child)->object.next_object_index)
+	{
+		if (object_get(child)->object.type == _object_type_biped && !TEST_FLAG(object_get(child)->object.damage_flags, _object_dead_bit))
+			riders[count++] = child;
+	}
+	return count;
+}
+
+/* (damage.c, the blast dealt) a Shade's gunner takes a share of the blast as it reached the Shade - the same distance
+and falloff -, in the same update, whether the Shade lived through it or not: 0.2 of it, times the damage effect's own
+scale for riders. That scale is 1 for the frag and plasma grenades, the firebomb, the brute shot and a fusion coil,
+1.5 for the spike grenade and the fuel rod, 2 for the gravity hammer, 3 for a rocket (0.6 of a rocket's blast in all)
+and 0 for the needles' explosion; the trip mine's 3.5 is not told apart here (the equipment's blasts share a tag) */
+#define SD_SHADE_RIDER_BLAST 0.2f
+
+static real sd_rider_blast_scale(long definition_index)
+{
+	static struct { char const *part; real scale; } const scales[] =
+	{
+		{ "rocket_launcher", 3.0f }, { "gravity_hammer", 2.0f }, { "claymore_grenade", 1.5f }, { "flak_cannon", 1.5f },
+		{ "needler", 0.0f },
+	};
+	char const *name = tag_get_name(definition_index);
+	long i;
+
+	for (i = 0; name && i < (long)NUMBEROF(scales); i++)
+	{
+		if (strstr(name, scales[i].part))
+			return scales[i].scale;
+	}
+	return 1.0f;
+}
+
+void h3_spec_turret_blast_riders(struct damage_data *damage, long const *riders, short count)
+{
+	real multiplier = damage->multiplier, scale = damage->scale;
+	real_vector3d direction = damage->direction;
+	short i;
+
+	for (i = 0; i < count; i++)
+	{
+		struct object_datum *rider = object_try_and_get(riders[i]);
+
+		if (rider && rider->object.type == _object_type_biped && !TEST_FLAG(rider->object.damage_flags, _object_dead_bit))
+		{
+			damage->multiplier = multiplier * SD_SHADE_RIDER_BLAST * sd_rider_blast_scale(damage->definition_index);
+			damage->scale = scale;
+			damage->direction = direction;
+			object_cause_damage(damage, riders[i], NONE, NONE, NONE, NULL);
+		}
+	}
+	damage->multiplier = multiplier;
+	damage->scale = scale;
+	damage->direction = direction;
 }
 
 /* (units.c, a unit asking for a seat) a broken mounted turret seats nobody: the machine gun and the plasma cannon are
@@ -2535,6 +2621,23 @@ void h3_spec_vehicle_blast_begin(long object_index, real_point3d const *epicente
 
 void h3_spec_vehicle_blast_end(void)
 {
+}
+
+boolean h3_spec_turret_blast_skips(long object_index)
+{
+	(void)object_index;
+	return FALSE;
+}
+
+short h3_spec_turret_blast_riders_gather(long object_index, long *riders, short maximum_count)
+{
+	(void)object_index, (void)riders, (void)maximum_count;
+	return 0;
+}
+
+void h3_spec_turret_blast_riders(struct damage_data *damage, long const *riders, short count)
+{
+	(void)damage, (void)riders, (void)count;
 }
 
 boolean h3_spec_turret_refuses_seat(long target_unit_index)

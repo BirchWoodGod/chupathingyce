@@ -2688,7 +2688,7 @@ static void area_of_effect_cause_damage_to_object(
 	object = object_get(object_index);
 	object_definition = object_definition_get(object->definition_index);
 	damage_effect = damage_effect_definition_get(damage->definition_index);
-	can_damage = !TEST_FLAG(object->object.flags, _object_invisible_bit);
+	can_damage = !TEST_FLAG(object->object.flags, _object_invisible_bit); HALO2({ extern boolean h3_spec_turret_blast_skips(long object_index); /* port: a Halo 3 Shade's gunner takes his share of a blast through the Shade (h3_spec_vehicles.c) */ if (h3_spec_turret_blast_skips(object_index)) can_damage = FALSE; })
 	did_damage = FALSE;
 	infection_form = FALSE;
 
@@ -2883,7 +2883,7 @@ static void area_of_effect_cause_damage_to_object(
 
 		HALO2({ void h3_spec_log_explosion(long object_index, long definition_index, real distance, real scale); h3_spec_log_explosion(object_index, damage->definition_index, distance, scale); })
 		if (scale > 0.f)
-		{ HALO2(real h3_multiplier = damage->multiplier; { real h3_spec_explosion_spike_object(long object_index, long definition_index, real distance); /* port: spec h3/grenades.md X-4c: the spike zone's fixed extra (a Spartan only) */ damage->multiplier *= h3_spec_explosion_spike_object(object_index, damage->definition_index, distance); } { real h3_spec_laser_beam(long object_index, struct damage_data const *damage); /* port: spec h3/weapons.md section 1: the Halo 3 laser's beam, 57 a Spartan an update (h3_spec_weapons.c) */ damage->multiplier *= h3_spec_laser_beam(object_index, damage);  { extern void h3_spec_vehicle_blast_begin(long object_index, real_point3d const *epicenter); /* port: whether the blast burst on a Halo 3 vehicle itself (h3_spec_vehicles.c) */ h3_spec_vehicle_blast_begin(object_index, epicenter); } })
+		{ HALO2(long h3_riders[4]; short h3_rider_count = __extension__ ({ extern short h3_spec_turret_blast_riders_gather(long object_index, long *riders, short maximum_count); /* port: who sits in a Halo 3 Shade the blast reaches (h3_spec_vehicles.c) */ h3_spec_turret_blast_riders_gather(object_index, h3_riders, 4); }); real h3_multiplier = damage->multiplier; { real h3_spec_explosion_spike_object(long object_index, long definition_index, real distance); /* port: spec h3/grenades.md X-4c: the spike zone's fixed extra (a Spartan only) */ damage->multiplier *= h3_spec_explosion_spike_object(object_index, damage->definition_index, distance); } { real h3_spec_laser_beam(long object_index, struct damage_data const *damage); /* port: spec h3/weapons.md section 1: the Halo 3 laser's beam, 57 a Spartan an update (h3_spec_weapons.c) */ damage->multiplier *= h3_spec_laser_beam(object_index, damage);  { extern void h3_spec_vehicle_blast_begin(long object_index, real_point3d const *epicenter); /* port: whether the blast burst on a Halo 3 vehicle itself (h3_spec_vehicles.c) */ h3_spec_vehicle_blast_begin(object_index, epicenter); } })
 			object_cause_damage(
 				damage,
 				object_index,
@@ -2891,7 +2891,7 @@ static void area_of_effect_cause_damage_to_object(
 				NONE,
 				NONE,
 				NULL);
-				did_damage = TRUE; HALO2(damage->multiplier = h3_multiplier; { void h3_spec_explosion_spike_done(void); h3_spec_explosion_spike_done(); } { extern void h3_spec_vehicle_blast_end(void); h3_spec_vehicle_blast_end(); })
+				did_damage = TRUE; HALO2(damage->multiplier = h3_multiplier; { void h3_spec_explosion_spike_done(void); h3_spec_explosion_spike_done(); } { extern void h3_spec_vehicle_blast_end(void); h3_spec_vehicle_blast_end(); } { extern void h3_spec_turret_blast_riders(struct damage_data *damage, long const *riders, short count); /* port: a Halo 3 Shade's gunner's share of the blast (h3_spec_vehicles.c) */ if (h3_rider_count > 0) h3_spec_turret_blast_riders(damage, h3_riders, h3_rider_count); })
 		}
 
 		if (object_definition->object.collision_model.index != NONE)
