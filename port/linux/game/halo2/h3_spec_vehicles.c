@@ -76,6 +76,11 @@ HALO_H3_SPEC_VEHICLE_LOG=1: each governed tick logged.
 #include "game/players.h"
 #include "units/unit_definitions.h"
 #include "physics/collisions.h"
+#include "physics/collision_models.h"
+#include "physics/collision_bsp.h"
+#include "physics/collision_features.h"
+#include "physics/collision_bsp_definitions.h"
+#include "physics/collision_model_definitions.h"
 #include "game/cheats.h"
 #include "objects/damage.h"
 #include "game/game_globals.h"
@@ -1829,6 +1834,103 @@ real h3_spec_object_water_depth(long object_index, real depth)
 	return -1.0f;
 }
 
+/* (collision_models.c) a collision node marked as carrying all its pieces at once (h3_vehicles.c writes a Halo 3 vehicle's own
+collision model so: the Mongoose's hull is six pieces): the pieces other than the one the engine has just tested, tested the
+same way. Each returns TRUE if one of them was hit, with the result as the engine's own test leaves it */
+#define H3_COLLISION_NODE_PIECES 0x68337063L
+
+boolean h3_spec_collision_pieces_vector(struct collision_model_instance const *instance, short node_index, short tested, unsigned long flags,
+	real_point3d const *point, real_vector3d const *vector, struct collision_model_test_vector_result *result)
+{
+	struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&instance->model->nodes, node_index, struct collision_node);
+	real_matrix4x3 inverted_matrix;
+	real_point3d transformed_point;
+	real_vector3d transformed_vector;
+	boolean hit = FALSE;
+	short k;
+
+	if (node->unused[0] != H3_COLLISION_NODE_PIECES)
+		return FALSE;
+	matrix4x3_inverse(&instance->matrices[node_index], &inverted_matrix);
+	matrix4x3_transform_point(&inverted_matrix, point, &transformed_point);
+	matrix4x3_transform_vector(&inverted_matrix, vector, &transformed_vector);
+	for (k = 0; k < node->bsps.count; k++)
+	{
+		struct collision_bsp *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, k, struct collision_bsp);
+
+		if (k != tested && bsp->bsp3d.nodes.count > 0 &&
+			collision_bsp_test_vector(flags, bsp, 0, NULL, &transformed_point, &transformed_vector, result->bsp_result.t, &result->bsp_result))
+		{
+			result->node_index = node_index;
+			result->region_index = node->region_index;
+			result->bsp_index = k;
+			hit = TRUE;
+		}
+	}
+	return hit;
+}
+
+boolean h3_spec_collision_pieces_pill(struct collision_model_instance const *instance, short node_index, short tested,
+	real_point3d const *point, real_vector3d const *vector, real radius, struct collision_model_test_pill_result *result)
+{
+	struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&instance->model->nodes, node_index, struct collision_node);
+	real_matrix4x3 inverted_matrix;
+	real_point3d transformed_point;
+	real_vector3d transformed_vector;
+	boolean hit = FALSE;
+	short k;
+
+	if (node->unused[0] != H3_COLLISION_NODE_PIECES)
+		return FALSE;
+	matrix4x3_inverse(&instance->matrices[node_index], &inverted_matrix);
+	matrix4x3_transform_point(&inverted_matrix, point, &transformed_point);
+	matrix4x3_transform_vector(&inverted_matrix, vector, &transformed_vector);
+	for (k = 0; k < node->bsps.count; k++)
+	{
+		struct collision_bsp *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, k, struct collision_bsp);
+
+		if (k != tested && bsp->bsp3d.nodes.count > 0 &&
+			collision_bsp_test_pill(bsp, &transformed_point, &transformed_vector, inverted_matrix.scale * radius, result->bsp_result.t,
+				&result->bsp_result))
+		{
+			result->node_index = node_index;
+			result->region_index = node->region_index;
+			result->bsp_index = k;
+			hit = TRUE;
+		}
+	}
+	return hit;
+}
+
+boolean h3_spec_collision_pieces_features(struct collision_model_instance const *instance, short node_index, short tested,
+	real_point3d const *center, real radius, real height, real width, struct collision_feature_list *features)
+{
+	struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&instance->model->nodes, node_index, struct collision_node);
+	real_matrix4x3 const *matrix = &instance->matrices[node_index];
+	real_matrix4x3 inverted_matrix;
+	real_point3d transformed_center;
+	boolean hit = FALSE;
+	short k;
+
+	if (node->unused[0] != H3_COLLISION_NODE_PIECES)
+		return FALSE;
+	matrix4x3_inverse(matrix, &inverted_matrix);
+	matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
+	for (k = 0; k < node->bsps.count; k++)
+	{
+		struct collision_bsp *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, k, struct collision_bsp);
+		struct collision_bsp_test_sphere_result sphere;
+
+		if (k != tested && bsp->bsp3d.nodes.count > 0 &&
+			collision_bsp_test_sphere(bsp, 0, NULL, &transformed_center, inverted_matrix.scale * radius, &sphere))
+		{
+			collision_bsp_get_features_in_sphere(bsp, &sphere, matrix, height, width, instance->object_index, features);
+			hit = TRUE;
+		}
+	}
+	return hit;
+}
+
 /* (physics.c) the ground a Halo 3 level's surface (object_index NONE) or one of its objects is to a vehicle's mass points:
 dirt and metal, whatever their materials. Its vehicles' grip was measured so, from before the surfaces had their materials'
 types (h3_level.c), and Halo 3's own grip is not Halo CE's materials' */
@@ -2568,6 +2670,27 @@ real h3_spec_object_water_depth(long object_index, real depth)
 {
 	(void)object_index;
 	return depth;
+}
+
+boolean h3_spec_collision_pieces_vector(struct collision_model_instance const *instance, short node_index, short tested, unsigned long flags,
+	real_point3d const *point, real_vector3d const *vector, struct collision_model_test_vector_result *result)
+{
+	(void)instance; (void)node_index; (void)tested; (void)flags; (void)point; (void)vector; (void)result;
+	return FALSE;
+}
+
+boolean h3_spec_collision_pieces_pill(struct collision_model_instance const *instance, short node_index, short tested,
+	real_point3d const *point, real_vector3d const *vector, real radius, struct collision_model_test_pill_result *result)
+{
+	(void)instance; (void)node_index; (void)tested; (void)point; (void)vector; (void)radius; (void)result;
+	return FALSE;
+}
+
+boolean h3_spec_collision_pieces_features(struct collision_model_instance const *instance, short node_index, short tested,
+	real_point3d const *center, real radius, real height, real width, struct collision_feature_list *features)
+{
+	(void)instance; (void)node_index; (void)tested; (void)center; (void)radius; (void)height; (void)width; (void)features;
+	return FALSE;
 }
 
 short h3_spec_vehicle_ground_material(long object_index, short material_type)

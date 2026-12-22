@@ -221,6 +221,7 @@ boolean collision_model_test_vector(
 						return_value = TRUE;
 					}
 				}
+				HALO2(if (collision_node->bsps.count > 1) { extern boolean h3_spec_collision_pieces_vector(struct collision_model_instance const *instance, short node_index, short tested, unsigned long flags, real_point3d const *point, real_vector3d const *vector, struct collision_model_test_vector_result *result); /* port: a Halo 3 vehicle's node of several pieces at once, marked so (h3_spec_vehicles.c) */ if (h3_spec_collision_pieces_vector(instance, node_index, perm, flags, point, vector, result)) return_value = TRUE; })
 			}
 		}
 	}
@@ -289,6 +290,7 @@ boolean collision_model_test_pill(
 						return_val = TRUE;
 					}
 				}
+				HALO2(if (collision_node->bsps.count > 1) { extern boolean h3_spec_collision_pieces_pill(struct collision_model_instance const *instance, short node_index, short tested, real_point3d const *point, real_vector3d const *vector, real radius, struct collision_model_test_pill_result *result); /* port: a Halo 3 vehicle's node of several pieces at once (h3_spec_vehicles.c) */ if (h3_spec_collision_pieces_pill(instance, i, perm, point, vector, radius, result)) return_val = TRUE; })
 			}
 		}
 	}
@@ -360,6 +362,7 @@ boolean collision_model_get_features_in_sphere(
 						return_val = TRUE;
 					}
 				}
+				HALO2(if (collision_node->bsps.count > 1) { extern boolean h3_spec_collision_pieces_features(struct collision_model_instance const *instance, short node_index, short tested, real_point3d const *center, real radius, real height, real width, struct collision_feature_list *features); /* port: a Halo 3 vehicle's node of several pieces at once (h3_spec_vehicles.c) */ if (h3_spec_collision_pieces_features(instance, i, perm, center, radius, height, width, features)) return_val = TRUE; })
 			}
 		}
 	}

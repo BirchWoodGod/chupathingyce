@@ -540,6 +540,9 @@ collision BSPs on them (each region's first permutation's; a node turned in
 its default left out - its BSP is in the node's own frame, which the rig may
 have unturned) and its pathfinding spheres; FALSE (the stand-in's kept) if
 none could be made. As h3_characters.c's h3c_collision_write */
+/* (a collision node's first unused long) the node's pieces are all there at once, not one a permutation: h3_spec_vehicles.c */
+#define H3_COLLISION_NODE_PIECES 0x68337063UL
+
 enum
 {
 	H3V_COLL_MATERIALS = 0x14,
@@ -634,8 +637,21 @@ H2_ALIGN static boolean h3v_collision_write(struct region *r, unsigned long inst
 		write16(region_at(r, node + 0x24), (unsigned short)(sibling < model->node_count ? sibling : -1));
 		write16(region_at(r, node + 0x26), (unsigned short)(child < model->node_count ? child : -1));
 	}
+	/* (a node can carry several of Halo 3's pieces at once - the Mongoose's hull has six, one a region: its body, its seat
+	and its four fenders. This engine's node has one piece a permutation of its region, so only the first was kept and rounds
+	flew through the rest of the hull. Every piece of a node is written now, and the node marked: collision_models.c tests
+	the marked node's other pieces too. HALO_H3_COLLISION_PIECES=0: the first alone, as before. The first pass counts a
+	node's pieces, the second writes them) */
 	if (h3_cache_block(cache, t.address + H3V_COLL_REGIONS, 0x10, &region_count, &h3_regions))
 	{
+		char const *pieces_setting = getenv("HALO_H3_COLLISION_PIECES");
+		boolean every_piece = !(pieces_setting && !atoi(pieces_setting));
+		short pieces[64], written[64];
+		int pass;
+
+		memset(pieces, 0, sizeof(pieces));
+		memset(written, 0, sizeof(written));
+		for (pass = 0; pass < 2; pass++)
 		for (i = 0; i < region_count; i++)
 		{
 			long permutation_count, bsp_count, b;
@@ -658,27 +674,44 @@ H2_ALIGN static boolean h3v_collision_write(struct region *r, unsigned long inst
 				inv = n != NONE ? (v->unturned_all ? v->native[n].W : model->nodes[n].inverse) : NULL;
 				turned = n != NONE && (fabsf(inv[0] - 1.0f) > 1e-3f || fabsf(inv[4] - 1.0f) > 1e-3f || fabsf(inv[8] - 1.0f) > 1e-3f);
 				/* (a turret somebody mounts: the piece turned as its node is - the Shade's seat, ring and guns) */
-				if (n == NONE || (turned && !(v->unturned_all && h2v_turret(v) && !h2v_auto_turret(v))))
+				if (n == NONE || n >= 64 || (turned && !(v->unturned_all && h2v_turret(v) && !h2v_auto_turret(v))))
 				{
-					left_out++;
+					left_out += pass;
+					continue;
+				}
+				if (!pass)
+				{
+					if (every_piece || !pieces[n])
+						pieces[n]++;
 					continue;
 				}
 				node = nodes + 64 * (unsigned long)n;
-				if (read32(region_at(r, node + 0x34)))
+				if (written[n] >= pieces[n])
 				{
 					left_out++;
 					continue;
 				}
-				out = region_block(r, node + 0x34, 1, 0x60);
-				if (r->b.failed)
-					return FALSE;
+				if (!written[n])
+				{
+					unsigned long block = region_block(r, node + 0x34, pieces[n], 0x60);
+
+					if (r->b.failed)
+						return FALSE;
+					memset(region_at(r, block), 0, 0x60 * (unsigned long)pieces[n]);
+				}
+				out = read32(region_at(r, node + 0x34 + 4)) - r->link + 0x60 * (unsigned long)written[n];
 				if (!h3_level_collision_bsp_write_turned(r, out, cache, bsp + 4, material_count, turned ? inv : NULL))
 				{
-					memset(region_at(r, node + 0x34), 0, 12);
+					/* (the piece's place stays empty: nothing is tested against it) */
+					memset(region_at(r, out), 0, 0x60);
+					written[n]++;
 					left_out++;
 					continue;
 				}
+				written[n]++;
 				write16(region_at(r, node + 0x20), 0);
+				if (pieces[n] > 1)
+					write32(region_at(r, node + 0x28), H3_COLLISION_NODE_PIECES);
 				kept++;
 			}
 		}
