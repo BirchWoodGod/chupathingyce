@@ -354,10 +354,13 @@ static real sv_yaw_cap(struct sv_rule const *rule)
 }
 
 /* (B4: every rule table reset on a new map and when time goes back) */
+static void sd_wrecks_reset(void);
+
 void h3_spec_vehicles_reset(void)
 {
 	long i;
 
+	sd_wrecks_reset();
 	for (i = 0; i < SV_MAXIMUM_VEHICLES; i++)
 	{
 		sv.vehicle[i] = NONE;
@@ -980,7 +983,16 @@ static struct
 	boolean direct;
 } sd_blast = { NONE, FALSE };
 
-/* the mounted turrets' rules when they break - a broken one seats nobody, the Shade's gunner's share of a blast.
+/* (a mounted turret's last blast: where the first one of an update went off - what breaks it throws its gun. A blast
+within that one, the stand's own as it breaks, is not it) */
+static struct
+{
+	long object_index;
+	long tick;
+	real_point3d epicenter;
+} sd_turret_blast = { NONE, 0 };
+
+/* the mounted turrets' rules when they break - the gun dropped, the Shade's wreck, its gunner's share of a blast.
 HALO_H3_TURRET_BREAK=0: as before them */
 static boolean sd_turret_break_on(void)
 {
@@ -1013,6 +1025,12 @@ void h3_spec_vehicle_blast_begin(long object_index, real_point3d const *epicente
 	if (!h3_spec_rules() || !sd_vehicle_of(object_index))
 		return;
 	object = object_get(object_index);
+	if (sd_turret_object(object_index) && !(sd_turret_blast.object_index == object_index && sd_turret_blast.tick == game_time_get()))
+	{
+		sd_turret_blast.object_index = object_index;
+		sd_turret_blast.tick = game_time_get();
+		sd_turret_blast.epicenter = *epicenter;
+	}
 	vector_from_points3d(epicenter, &object->object.bounding_sphere_center, &toward);
 	length = normalize3d(&toward);
 	sd_blast.object_index = object_index;
@@ -1142,6 +1160,131 @@ boolean h3_spec_turret_refuses_seat(long target_unit_index)
 {
 	return h3_spec_rules() && sd_turret_break_on() && sd_turret_object(target_unit_index) &&
 		TEST_FLAG(object_get(target_unit_index)->object.damage_flags, _object_dead_bit);
+}
+
+/* a broken Shade's wreck is taken away 500 updates after it broke */
+#define SD_SHADE_WRECK_TICKS 500
+#define SD_SHADE_WRECKS 16
+
+static struct
+{
+	long object_index[SD_SHADE_WRECKS];
+	long gone_tick[SD_SHADE_WRECKS];
+	short count;
+} sd_wrecks;
+
+static void sd_wrecks_reset(void)
+{
+	sd_wrecks.count = 0;
+}
+
+static void sd_wreck_note(long vehicle_index)
+{
+	if (sd_wrecks.count < SD_SHADE_WRECKS)
+	{
+		sd_wrecks.object_index[sd_wrecks.count] = vehicle_index;
+		sd_wrecks.gone_tick[sd_wrecks.count++] = game_time_get() + SD_SHADE_WRECK_TICKS;
+	}
+}
+
+static void sd_wrecks_update(void)
+{
+	long now = game_time_get();
+	short i;
+
+	for (i = 0; i < sd_wrecks.count; i++)
+	{
+		struct object_datum *wreck;
+
+		if (now < sd_wrecks.gone_tick[i])
+			continue;
+		if (sd_turret_object(sd_wrecks.object_index[i]) && (wreck = object_get(sd_wrecks.object_index[i])) != NULL &&
+			TEST_FLAG(wreck->object.damage_flags, _object_dead_bit))
+		{
+			object_set_visibility(sd_wrecks.object_index[i], FALSE);
+			SET_FLAG(wreck->object.flags, _object_no_collisions_bit, TRUE);
+			if (sv.log)
+				platform_log("h3 spec vehicle %ld: %s: its wreck taken away", now, tag_get_name(wreck->definition_index));
+		}
+		sd_wrecks.object_index[i] = sd_wrecks.object_index[sd_wrecks.count - 1];
+		sd_wrecks.gone_tick[i--] = sd_wrecks.gone_tick[--sd_wrecks.count];
+	}
+}
+
+/* (objects.c, an object's node matrices made) a broken Shade leaves its base: every node past its first drawn and
+collided with as a point at its own origin - the ring, the seat and the guns are gone */
+void h3_spec_turret_wreck_nodes(long object_index, real_matrix4x3 *nodes, short count)
+{
+	struct object_datum *object = object_get(object_index);
+	struct sd_vehicle const *v;
+	short i;
+
+	if (object->object.type != _object_type_vehicle || !TEST_FLAG(object->object.damage_flags, _object_dead_bit) || !h3_spec_rules() ||
+		!sd_turret_break_on() || !(v = sd_turret_object(object_index)) || strcmp(v->name, "\\shade"))
+	{
+		return;
+	}
+	for (i = 1; i < count; i++)
+		nodes[i].scale = 0.001f;
+}
+
+/* a broken machine gun turret or plasma cannon drops its gun: the weapon one tears off the stand, made where the gun
+was - a little behind and above the stand's origin, tipped 50 degrees down - and thrown: 0.7 wu/s backward and 0.5 up
+by the stand's own break, and 2.4 wu/s straight away from the blast that broke it (a grenade's about 2.1, a rocket's
+2.9). The host's alone, as any weapon made in a game */
+#define SD_TURRET_GUN_BEHIND 0.18f
+#define SD_TURRET_GUN_UP 0.39f
+#define SD_TURRET_GUN_BACKWARD 0.7f
+#define SD_TURRET_GUN_RISE 0.5f
+#define SD_TURRET_GUN_BLAST 2.4f
+#define SD_TURRET_MIDDLE_UP 0.585f
+
+static void sd_turret_drop_gun(long vehicle_index, struct sd_vehicle const *v)
+{
+	struct object_datum *vehicle = object_get(vehicle_index);
+	long tag = tag_loaded('weap', !strcmp(v->name, "\\machinegun_turret") ? "h2\\weapons\\h3_machinegun_turret" : "h2\\weapons\\h3_plasma_cannon");
+	struct object_placement_data placement;
+	real_vector3d const *f = &vehicle->object.forward, *u = &vehicle->object.up;
+	real_vector3d throw;
+	long weapon_index;
+
+	if (tag == NONE || game_connection() == _game_connection_network_client)
+		return;
+	object_placement_data_new(&placement, tag, NONE);
+	placement.position.x = vehicle->object.position.x - f->i * SD_TURRET_GUN_BEHIND + u->i * SD_TURRET_GUN_UP;
+	placement.position.y = vehicle->object.position.y - f->j * SD_TURRET_GUN_BEHIND + u->j * SD_TURRET_GUN_UP;
+	placement.position.z = vehicle->object.position.z - f->k * SD_TURRET_GUN_BEHIND + u->k * SD_TURRET_GUN_UP;
+	placement.forward.i = f->i * 0.642788f - u->i * 0.766044f;
+	placement.forward.j = f->j * 0.642788f - u->j * 0.766044f;
+	placement.forward.k = f->k * 0.642788f - u->k * 0.766044f;
+	placement.up.i = f->i * 0.766044f + u->i * 0.642788f;
+	placement.up.j = f->j * 0.766044f + u->j * 0.642788f;
+	placement.up.k = f->k * 0.766044f + u->k * 0.642788f;
+	throw.i = -f->i * SD_TURRET_GUN_BACKWARD + u->i * SD_TURRET_GUN_RISE;
+	throw.j = -f->j * SD_TURRET_GUN_BACKWARD + u->j * SD_TURRET_GUN_RISE;
+	throw.k = -f->k * SD_TURRET_GUN_BACKWARD + u->k * SD_TURRET_GUN_RISE;
+	if (sd_turret_blast.object_index == vehicle_index && sd_turret_blast.tick == game_time_get())
+	{
+		real_vector3d away;
+
+		away.i = vehicle->object.position.x + u->i * SD_TURRET_MIDDLE_UP - sd_turret_blast.epicenter.x;
+		away.j = vehicle->object.position.y + u->j * SD_TURRET_MIDDLE_UP - sd_turret_blast.epicenter.y;
+		away.k = vehicle->object.position.z + u->k * SD_TURRET_MIDDLE_UP - sd_turret_blast.epicenter.z;
+		if (normalize3d(&away) > 1e-3f)
+		{
+			throw.i += away.i * SD_TURRET_GUN_BLAST;
+			throw.j += away.j * SD_TURRET_GUN_BLAST;
+			throw.k += away.k * SD_TURRET_GUN_BLAST;
+		}
+	}
+	/* (this engine's speeds are a tick's) */
+	placement.translational_velocity.i = throw.i / TICKS_PER_SECOND;
+	placement.translational_velocity.j = throw.j / TICKS_PER_SECOND;
+	placement.translational_velocity.k = throw.k / TICKS_PER_SECOND;
+	weapon_index = object_new(&placement);
+	if (sv.log)
+		platform_log("h3 spec vehicle %ld: %s broken: its gun %08lx dropped at %.3f %.3f %.3f", (long)game_time_get(),
+			tag_get_name(vehicle->definition_index), (unsigned long)weapon_index, placement.position.x, placement.position.y, placement.position.z);
 }
 
 /* (damage.c object_damage_body, after the materials) the body fraction a direct hit takes; DAMAGE the engine's; ENGINE_SCALE
@@ -1329,9 +1472,13 @@ void h3_spec_vehicle_died(long vehicle_index)
 				(unsigned long)riders[i], die ? "killed" : "thrown out alive");
 	}
 	/* (the machine gun and the plasma cannon go when they break: nothing is left standing, seen or run into, until the
-	level puts another there. The Shade's wreck stays) */
+	level puts another there; the gun falls beside it. The Shade's wreck stays, its base alone) */
+	if (!strcmp(v->name, "\\shade") && sd_turret_break_on())
+		sd_wreck_note(vehicle_index);
 	if (v->name[0] == '\\' && strcmp(v->name, "\\shade"))
 	{
+		if (sd_turret_break_on())
+			sd_turret_drop_gun(vehicle_index, v);
 		object_set_visibility(vehicle_index, FALSE);
 		SET_FLAG(object_get(vehicle_index)->object.flags, _object_no_collisions_bit, TRUE);
 	}
@@ -2353,6 +2500,8 @@ void h3_spec_vehicles_update(void)
 
 	if (sf_on() || sf_stuck_out_on())
 		sf_update(sf_on());
+	if (sd_wrecks.count)
+		sd_wrecks_update();
 	/* (round 4, spec h3/soft-ceilings.md: the acting ceilings stop players on foot too - "on foot stopped at the pool
 	edge", High Ground's beach. Round 5, the Fable Milestone B audit's F-2: every player this machine simulates - on a
 	host or a local game every player, joined players and bots too (the host's word is the game's); on a joined
@@ -2644,6 +2793,11 @@ boolean h3_spec_turret_refuses_seat(long target_unit_index)
 {
 	(void)target_unit_index;
 	return FALSE;
+}
+
+void h3_spec_turret_wreck_nodes(long object_index, real_matrix4x3 *nodes, short count)
+{
+	(void)object_index, (void)nodes, (void)count;
 }
 
 int h3_spec_vehicle_riders_die(long vehicle_index)

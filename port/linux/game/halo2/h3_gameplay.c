@@ -1204,6 +1204,9 @@ static struct
 	real park_rises[GP3_PARK_KINDS];
 	real_point3d park_at;
 	real_vector3d park_forward, park_up;
+	/* ("parkblast": the loose weapons near where it went off, every tick) */
+	boolean park_loose;
+	real_point3d loose_at;
 } gp3 = { 0, 0, -1, { 0.0f, 0.0f, 0.0f }, NONE, NONE, -1.0f };
 
 static void gp3_trace(long tick)
@@ -1230,6 +1233,21 @@ static void gp3_trace(long tick)
 		gp3.park_body = vehicle->object.body_vitality;
 	}
 
+	if (gp3.park_loose)
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, _object_mask_weapon, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (object->object.parent_object_index == NONE && distance3d(&object->object.position, &gp3.loose_at) < 6.0f)
+				platform_log("gp %ld loose: %s %lx pos %.3f %.3f %.3f vel %.3f %.3f %.3f", tick, gp_short_name(object->definition_index),
+					(unsigned long)iterator.index, object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.translational_velocity.i * TICKS_PER_SECOND, object->object.translational_velocity.j * TICKS_PER_SECOND,
+					object->object.translational_velocity.k * TICKS_PER_SECOND);
+		}
+	}
 	if (!unit || unit->object.parent_object_index == NONE)
 	{
 		gp3.veh_last_index = NONE;
@@ -2610,7 +2628,7 @@ static boolean gp_test_command(char const *command)
 	else if (!strncmp(command, "parkblast ", 10))
 	{
 		/* ("parkblast NAME UP FORWARD": the damage effect so named ('+' a space) going off UP above and FORWARD ahead of
-		the origin of the vehicle parkfront made, along its facing) */
+		the origin of the vehicle parkfront made, along its facing; the loose weapons within 6 wu of it logged after) */
 		struct object_datum *vehicle = gp3.park_vehicle != NONE ? object_try_and_get(gp3.park_vehicle) : NULL;
 		char name[96] = "", *c;
 		float up = 0.3f, ahead = 0.5f;
@@ -2642,6 +2660,8 @@ static boolean gp_test_command(char const *command)
 			data.location = vehicle->object.location;
 			data.direction.i = data.direction.j = 0.0f;
 			data.direction.k = -1.0f;
+			gp3.loose_at = vehicle->object.position;
+			gp3.park_loose = TRUE;
 			area_of_effect_cause_damage(&data, NONE);
 			platform_log("gp %ld parkblast: %s at %.3f %.3f %.3f", (long)game_time_get(), tag_get_name(found), at.x, at.y, at.z);
 		}

@@ -3271,7 +3271,7 @@ void object_compute_node_matrices(
 		object_nodes[0].up = object->object.up;
 		cross_product3d(&object_nodes[0].up, &object_nodes[0].forward, &object_nodes[0].left);
 		object_nodes[0].position = object->object.position;
-	} HALO2({ struct h2_render_nodes_compute; extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count, struct h2_render_nodes_compute *render_nodes); extern boolean h2_cinematics_ever; if (h2_cinematics_ever) h2_cinematics_node_matrices(object_index, object_nodes, (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)), NULL); })
+	} HALO2({ struct h2_render_nodes_compute; extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count, struct h2_render_nodes_compute *render_nodes); extern boolean h2_cinematics_ever; if (h2_cinematics_ever) h2_cinematics_node_matrices(object_index, object_nodes, (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)), NULL); }) HALO2({ extern boolean halo3_mode_active(void); extern void h3_spec_turret_wreck_nodes(long object_index, real_matrix4x3 *nodes, short count); /* port: a broken Halo 3 Shade leaves its base (h3_spec_vehicles.c) */ if (object->object.type == _object_type_vehicle && TEST_FLAG(object->object.damage_flags, _object_dead_bit) && halo3_mode_active()) h3_spec_turret_wreck_nodes(object_index, object_nodes, (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3))); })
 
 #ifdef HALO_NODE_MATRIX_MEMO
 	/* port: kept for the next time (a memo just used is unchanged) */
