@@ -5817,6 +5817,9 @@ H2_ALIGN static void h3fx_purposes(struct build *build)
 	glow light is Custom Edition's. HALO_H3_GREN1_LIGHTS=0: the stand-in's
 	kept as before) */
 	h3fx_gren1_grenade = TRUE;
+	/* (their detonations' lens flares are made only while build is set - h3fx_lens_for -: the frag's and the plasma
+	grenade's were never made, where the spike's and the firebomb's below were) */
+	h3fx.build = build;
 	if (h3_gren1_on("LIGHTS"))
 	{
 		h3fx1_weapon_projectile(build, h3_cache_find_tag(cache, 'proj', "objects\\weapons\\grenade\\frag_grenade\\frag_grenade"),
