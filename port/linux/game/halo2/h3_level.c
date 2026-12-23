@@ -1847,7 +1847,61 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 		short wi = read16(mesh + 0x18 + 2 * 7);
 		struct vertex_buffer *w = wi >= 0 && wi < g->vertex_buffer_count ? &g->vertex_buffers[wi] : NULL;
 
-		if (w && w->data && w->declaration >= 0)
+		short ti = read16(mesh + 0x18 + 2 * 6);
+		struct vertex_buffer *t = ti >= 0 && ti < g->vertex_buffer_count ? &g->vertex_buffers[ti] : NULL;
+
+		/* (an Xbox 360 map's water: its seventh buffer a record a water triangle - 12 bytes, a corner each, the mesh's
+		vertex and the water vertex as two 16-bit numbers -, its eighth a record a water vertex - 36 bytes, nine reals: its
+		waves' two values, a zero, its wave maps' coordinates and a third value, its colour and shape maps' coordinates
+		and a third value. Read as MCC's - 24 bytes a corner of the index list - Sierra 117's water fit 401 corners with
+		an error of 0.74, MCC's files 1587 with 0.12) */
+		if (h3_x360 && t && w && t->data && w->data && t->stride == 12 && w->stride == 36 && t->size >= 12 && w->size >= 36)
+		{
+			unsigned long corners = (unsigned long)(t->size / 12) * 3, records = (unsigned long)(w->size / 36), j;
+			int order = -1, c;
+
+			/* (which half of a corner's word is the mesh's vertex: the one that fits both lists) */
+			for (c = 0; c < 2 && order < 0; c++)
+			{
+				unsigned long most = 0;
+				boolean fits = TRUE;
+
+				for (j = 0; j < corners && fits; j++)
+				{
+					unsigned long word = read32(t->data + 4 * j);
+					unsigned long water_vertex = c ? word >> 16 : word & 0xFFFF, vertex = c ? word & 0xFFFF : word >> 16;
+
+					fits = water_vertex < records && vertex < (unsigned long)s->vertex_count;
+					if (water_vertex > most)
+						most = water_vertex;
+				}
+				if (fits && most + 1 == records)
+					order = c;
+			}
+			for (j = 0; order >= 0 && j < corners; j++)
+			{
+				unsigned long word = read32(t->data + 4 * j);
+				unsigned long water_vertex = order ? word >> 16 : word & 0xFFFF, vertex = order ? word & 0xFFFF : word >> 16;
+				unsigned char const *e = w->data + 36 * water_vertex;
+				double x = s->positions[3 * vertex], y = s->positions[3 * vertex + 1], u = readf(e + 24), v = readf(e + 28);
+
+				h3_water_fit[0] += x * x; h3_water_fit[1] += x * y; h3_water_fit[2] += x;
+				h3_water_fit[3] += y * y; h3_water_fit[4] += y; h3_water_fit[5] += 1.0;
+				h3_water_fit[6] += u * x; h3_water_fit[7] += u * y; h3_water_fit[8] += u;
+				h3_water_fit[9] += v * x; h3_water_fit[10] += v * y; h3_water_fit[11] += v;
+				h3_water_fit[12] += u * u; h3_water_fit[13] += v * v;
+				if (s->lightmap_coordinates && h3_water_light_count < H3_WATER_LIGHT_SAMPLES)
+				{
+					h3_water_light_at[h3_water_light_count][0] = s->lightmap_coordinates[2 * vertex];
+					h3_water_light_at[h3_water_light_count][1] = s->lightmap_coordinates[2 * vertex + 1];
+					h3_water_light_count++;
+				}
+			}
+			if (order < 0)
+				platform_log("h3 level: water: mesh %ld's water triangles (%lu corners) and vertices (%lu) do not fit one another", mesh_index,
+					corners, records);
+		}
+		else if (w && w->data && w->declaration >= 0)
 		{
 			long records = (long)(w->size / 24), total = (long)(ib->size / 2), j;
 			unsigned short const *indices = (unsigned short const *)ib->data;
