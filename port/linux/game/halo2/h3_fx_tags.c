@@ -10,7 +10,8 @@ Which user's code each piece is (three readers made one):
   always, right on the retail 360 maps only), in the campaign's room (0x200
   bytes), with the water's modifier bytes and constant (0x18);
 - a type 8 curve walked: the campaign's (h3fx_segments_value: a segment's
-  kind its word's top byte, else its bottom - MCC's); each user's answer to
+  kind its word's top byte when that is a kind, else its bottom - MCC's,
+  whose top byte is a filler); each user's answer to
   a bad curve: the menu's value so far (the water's too: its own - the
   curve left out - made no difference on its maps), the campaign's 1;
 - the evaluation: the menu's (fxm_fraction, fxm_value, fxm_color), the
@@ -177,6 +178,17 @@ static unsigned int h3fxt_word(float const *s)
 	return u;
 }
 
+/* a segment's kind (4, 7 or 10) from its word: a byte, the word's top as a 360 map's words are read, its bottom on
+an MCC map. The rest of the word is not zero: MCC's top byte is a filler (0xCD, 0x3F), and taken for the kind
+whenever it was not zero, it made every MCC curve unreadable - a muzzle flash's alpha and size held at their most for
+all its life, its flares two and three times the 360's */
+static unsigned int h3fxt_segment_kind(unsigned int w)
+{
+	unsigned int top = (w >> 24) & 0xFF;
+
+	return top == 4 || top == 7 || top == 10 ? top : w & 0xFF;
+}
+
 float h3fxt_curve(float const *s, long words, float x, long *used, float *split, long *segments, int *status)
 {
 	long count, k, at = 1;
@@ -203,7 +215,7 @@ float h3fxt_curve(float const *s, long words, float x, long *used, float *split,
 			return value;
 		}
 		w = h3fxt_word(s + at);
-		kind = (w >> 24) & 0xFF ? (w >> 24) & 0xFF : w & 0xFF;
+		kind = h3fxt_segment_kind(w);
 		end = s[at + 1];
 		at += 2;
 		if (k == 0 && count > 1)

@@ -189,7 +189,7 @@ enum
 void h3fxt_function_read(struct h3_cache *cache, unsigned long address, struct h3fxt_function *f);
 
 /* a type 8 curve's (its words at s: a segment count, then each segment a
-kind - a byte, the word's top as the 360 stores it, else its bottom (MCC) -,
+kind - a byte, the word's top as the 360 stores it when that is a kind, else its bottom (MCC's, whose top is a filler) -,
 its end x, then by kind: 4 a line's two coefficients, 7 a cubic's four of
 x (x^3 first), 10 a cubic's four of the segment's own 0..1, its start x, its
 width and a word not read) value at x: the first segment whose end is past
