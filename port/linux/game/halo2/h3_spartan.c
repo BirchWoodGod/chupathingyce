@@ -153,6 +153,8 @@ struct buffer_wanted
 	(prt_axes_choose); prt_axes_known FALSE: the linear part is not carried */
 	signed char prt_axis[3], prt_sign[3];
 	boolean prt_axes_known;
+	/* (a linear stream as MCC stores it: four unsigned bytes, coefficient 0 first, each (byte - 127) / 127) */
+	boolean prt_linear_unsigned;
 	unsigned char *prt;
 };
 
@@ -790,6 +792,8 @@ H3_ALIGN static void prt_find(struct h3_resource const *r, unsigned char const *
 		if (found)
 		{
 			b->prt_kind = found;
+			/* (a linear stream's declaration: the one MCC stores unsigned, prt_order_choose) */
+			b->prt_linear_unsigned = found == 4 && declaration == 10;
 			b->prt_stride = stride;
 			b->prt_offset = data;
 			b->prt_size = size;
@@ -811,6 +815,12 @@ H3_ALIGN static float prt_coefficient0(struct buffer_wanted const *b, long v, in
 		if (order & 1)
 			at ^= 3UL;
 		return at < b->prt_size ? (float)b->prt[at] / 255.0f : 0.282095f;
+	}
+	if (b->prt_kind == 4 && b->prt_linear_unsigned)
+	{
+		unsigned long at = 4UL * (unsigned long)v;
+
+		return at < b->prt_size ? (float)((int)b->prt[at] - 127) / 127.0f : 0.282095f;
 	}
 	if (b->prt_kind == 4)
 	{
@@ -871,6 +881,11 @@ H3_ALIGN static void prt_order_choose(struct buffer_wanted *b, boolean x360)
 
 	if (forced == -2)
 		forced = getenv("HALO_H3_PRT_ORDER") ? atoi(getenv("HALO_H3_PRT_ORDER")) : -1;
+	/* (an MCC map's linear stream: four unsigned bytes in order, coefficient 0 first, each read as (byte - 127) / 127 -
+	the first-person assault rifle's coefficient 0 then equals the 360's signed byte vertex for vertex, the linear three
+	within one step. Before: read as the 360's signed bytes, its occlusion came out noise, 40% of it negative. No order
+	to choose) */
+	b->prt_linear_unsigned = b->prt_linear_unsigned && !x360 && b->prt_kind == 4;
 	b->prt_order = 0;
 	if (!b->prt || !b->prt_kind)
 		return;
@@ -879,6 +894,8 @@ H3_ALIGN static void prt_order_choose(struct buffer_wanted *b, boolean x360)
 		b->prt_order = (short)forced;
 		return;
 	}
+	if (b->prt_linear_unsigned)
+		return;
 	/* (an Xbox 360 map's, measured on Sandtrap's 244 sandbox meshes: the ambient bytes in vertex order
 	(132 of 144 meshes smoother that way, 10 small ones the other), a linear vertex's coefficient 0 its word's last byte
 	(32 of 32), a quadratic vertex's the first big-endian word's low ten bits (68 of 68). Any other map's: from its data) */
@@ -914,7 +931,8 @@ H3_ALIGN static void prt_linear_stored(struct buffer_wanted const *b, long v, fl
 		if (at + 4 > b->prt_size)
 			return;
 		for (k = 0; k < 3; k++)
-			out[k] = (float)(signed char)b->prt[at + ((b->prt_order & 2) ? 2 - k : 1 + k)] / 127.0f;
+			out[k] = b->prt_linear_unsigned ? (float)((int)b->prt[at + 1 + k] - 127) / 127.0f :
+				(float)(signed char)b->prt[at + ((b->prt_order & 2) ? 2 - k : 1 + k)] / 127.0f;
 	}
 	else if (b->prt_kind == 9)
 	{
