@@ -48,7 +48,7 @@ boolean h3_hud1_enabled(void);
 #undef calloc
 #include "h2_heap.h" /* (64-bit: the C heap in the Xbox address space) */
 
-/* (h3up: the Vita tier - what a Halo 3 level's make allocates is the
+/* (the Vita tier - what a Halo 3 level's make allocates is the
 builder's own heap's, user RAM outside newlib's 48 MB C heap, as Halo 2's
 make's: h2_build_heap.h; the desktop's PC tier as before) */
 #define H2_BUILD_HEAP_WRAP
@@ -145,10 +145,13 @@ struct buffer_wanted
 	unsigned char *vertices;
 	unsigned char *indices;
 	/* (the mesh's PRT vertex stream - prt_kind 1 ambient (one byte a
-	vertex), 4 linear (four signed bytes), 9 quadratic (three 10:10:10 words); 0 none) */
+	vertex), 4 linear (four signed bytes), 9 quadratic (three 10:10:10 words), 18 quadratic as MCC stores it
+	(three groups of three signed 16-bit values and a zero pad); 0 none) */
 	unsigned long prt_offset, prt_size;
 	short prt_kind, prt_stride;
 	short prt_order;            /* (prt_coefficient0's order, chosen from the data: prt_order_choose) */
+	boolean prt_float;          /* (an ambient stream as MCC stores it: one little-endian float a vertex) */
+	boolean prt_unsigned;       /* (a linear stream as MCC stores it: four unsigned bytes, coefficient 0 first) */
 	/* the stored linear coefficient that lies along each model axis (0..2) and its sign: chosen from the data
 	(prt_axes_choose); prt_axes_known FALSE: the linear part is not carried */
 	signed char prt_axis[3], prt_sign[3];
@@ -748,13 +751,15 @@ H3_ALIGN static boolean prt_setting(void)
 	return on != 0;
 }
 
-H3_ALIGN static void prt_find(struct h3_resource const *r, unsigned char const *mesh, struct buffer_wanted *b)
+H3_ALIGN static void prt_find(struct h3_resource const *r, unsigned char const *mesh, struct buffer_wanted *b, boolean x360)
 {
 	unsigned long kind, at, count = h3_resource_read32(r, r->root + 0x18);
 	boolean log = getenv("HALO_H3_PRT_LOG") != NULL;
 	int slot;
 
 	b->prt_kind = 0;
+	b->prt_float = FALSE;
+	b->prt_unsigned = FALSE;
 	if (!prt_setting() || !h3_resource_pointer(r, r->root + 0x1C, &kind, &at) || kind != 2)
 		return;
 	for (slot = 1; slot < 8; slot++)
@@ -778,12 +783,34 @@ H3_ALIGN static void prt_find(struct h3_resource const *r, unsigned char const *
 				slot, (int)vb, (int)declaration, (int)stride, vertices, size, b->vertex_count, mesh[0x2C], mesh[0x2E], mesh[0x2F]);
 		if (data > r->size[0] || size > r->size[0] - data || b->prt_kind)
 			continue;
-		if (stride == 1 && (vertices == (unsigned long)b->vertex_count || vertices == (((unsigned long)b->vertex_count + 3) & ~3UL)) && size >= (unsigned long)b->vertex_count)
+		/* (MCC's ambient stream, declaration 9 as the 360's: a float a vertex where the 360 packs a byte a vertex
+		four to a word (its size the vertex count, never four times it) - read from MCC's Mongoose, whose occlusion comes out as the 360's does. Before: taken for
+		a linear stream, the Mongoose's occlusion read from the float's top byte - about 1.7, fully open
+		everywhere) */
+		if (declaration == 9 && stride == 4 && vertices == (unsigned long)b->vertex_count && size >= 4 * vertices)
+		{
+			found = 1;
+			b->prt_float = TRUE;
+		}
+		else if (stride == 1 && (vertices == (unsigned long)b->vertex_count || vertices == (((unsigned long)b->vertex_count + 3) & ~3UL)) && size >= (unsigned long)b->vertex_count)
 			found = 1;
 		else if (stride == 4 && vertices == (unsigned long)b->vertex_count && size >= 4 * vertices)
+		{
 			found = 4;
+			/* (MCC's linear stream, declaration 10 as the 360's: four unsigned bytes, each (byte - 127.5) / 127.5,
+			coefficient 0 the first - an open vertex's 163, its linear three within 86..168 and following the
+			normal's y, z, x as the 360's do. Read as the 360's signed bytes, coefficient 0 came out negative on
+			about half of a mesh: those vertices drawn fully closed. HALO_H3_PRT_UNSIGNED=0: as before) */
+			b->prt_unsigned = !x360 && declaration == 10 && !(getenv("HALO_H3_PRT_UNSIGNED") && !atoi(getenv("HALO_H3_PRT_UNSIGNED")));
+		}
 		else if (stride == 12 && vertices == (unsigned long)b->vertex_count && size >= 12 * vertices)
 			found = 9;
+		/* (MCC's quadratic stream, the same declaration as the 360's 12-byte one: 24 bytes a vertex, the nine
+		coefficients as three groups of three little-endian signed shorts over 32767, each group padded to 8
+		bytes - read from MCC's mp_masterchief, whose coefficients come out as the 360's do. Before:
+		not found, and the Spartan was drawn as if nothing shaded it - its area light unoccluded) */
+		else if (stride == 24 && vertices == (unsigned long)b->vertex_count && size >= 24 * vertices)
+			found = 18;
 		/* (an ambient stream declared a word wide: a quarter as many "vertices" as the mesh's) */
 		else if (stride == 4 && vertices == ((unsigned long)b->vertex_count + 3) / 4 && size >= (unsigned long)b->vertex_count)
 			found = 1;
@@ -797,6 +824,16 @@ H3_ALIGN static void prt_find(struct h3_resource const *r, unsigned char const *
 	}
 }
 
+/* (an MCC quadratic stream's coefficient k of vertex v: group k / 3, place k % 3) */
+H3_ALIGN static float prt_short(struct buffer_wanted const *b, long v, int k)
+{
+	unsigned long at = 24UL * (unsigned long)v + 8UL * (unsigned long)(k / 3) + 2UL * (unsigned long)(k % 3);
+
+	if (at + 2 > b->prt_size)
+		return 0.282095f;
+	return (float)(short)(b->prt[at] | (b->prt[at + 1] << 8)) / 32767.0f;
+}
+
 /* a vertex's occlusion from its mesh's PRT stream (AO = coefficient 0 x 3.54491 = 2 sqrt(pi); the
 ambient byte p / 255 x 3.54491, 72 fully open), 1 with no stream. order: the byte within the 32-bit word (an Xbox 360 map
 stores the words big-endian) */
@@ -804,6 +841,19 @@ H3_ALIGN static float prt_coefficient0(struct buffer_wanted const *b, long v, in
 {
 	if (!b->prt || !b->prt_kind || v < 0 || v >= b->vertex_count)
 		return 0.282095f;
+	if (b->prt_kind == 1 && b->prt_float)
+	{
+		unsigned long at = 4UL * (unsigned long)v;
+		unsigned int bits;
+		float f;
+
+		if (at + 4 > b->prt_size)
+			return 0.282095f;
+		bits = (unsigned int)b->prt[at] | ((unsigned int)b->prt[at + 1] << 8) | ((unsigned int)b->prt[at + 2] << 16) |
+			((unsigned int)b->prt[at + 3] << 24);
+		memcpy(&f, &bits, sizeof(f));
+		return f >= -4.0f && f <= 4.0f ? f : 0.282095f;
+	}
 	if (b->prt_kind == 1)
 	{
 		unsigned long at = (unsigned long)v;
@@ -812,11 +862,19 @@ H3_ALIGN static float prt_coefficient0(struct buffer_wanted const *b, long v, in
 			at ^= 3UL;
 		return at < b->prt_size ? (float)b->prt[at] / 255.0f : 0.282095f;
 	}
-	if (b->prt_kind == 4)
+	if (b->prt_kind == 4 && !b->prt_unsigned)
 	{
 		unsigned long at = 4UL * (unsigned long)v + ((order & 2) ? 3UL : 0UL);
 
 		return at < b->prt_size ? (float)(signed char)b->prt[at] / 127.0f : 0.282095f;
+	}
+	if (b->prt_kind == 18)
+		return prt_short(b, v, 0);
+	if (b->prt_kind == 4 && b->prt_unsigned)
+	{
+		unsigned long at = 4UL * (unsigned long)v;
+
+		return at < b->prt_size ? ((float)b->prt[at] - 127.5f) / 127.5f : 0.282095f;
 	}
 	{
 		unsigned long at = 12UL * (unsigned long)v;
@@ -872,7 +930,7 @@ H3_ALIGN static void prt_order_choose(struct buffer_wanted *b, boolean x360)
 	if (forced == -2)
 		forced = getenv("HALO_H3_PRT_ORDER") ? atoi(getenv("HALO_H3_PRT_ORDER")) : -1;
 	b->prt_order = 0;
-	if (!b->prt || !b->prt_kind)
+	if (!b->prt || !b->prt_kind || b->prt_kind == 18 || b->prt_float || b->prt_unsigned)
 		return;
 	if (forced >= 0)
 	{
@@ -906,7 +964,7 @@ H3_ALIGN static void prt_linear_stored(struct buffer_wanted const *b, long v, fl
 	out[0] = out[1] = out[2] = 0.0f;
 	if (!b->prt || v < 0 || v >= b->vertex_count)
 		return;
-	if (b->prt_kind == 4)
+	if (b->prt_kind == 4 && !b->prt_unsigned)
 	{
 		unsigned long at = 4UL * (unsigned long)v;
 		int k;
@@ -915,6 +973,23 @@ H3_ALIGN static void prt_linear_stored(struct buffer_wanted const *b, long v, fl
 			return;
 		for (k = 0; k < 3; k++)
 			out[k] = (float)(signed char)b->prt[at + ((b->prt_order & 2) ? 2 - k : 1 + k)] / 127.0f;
+	}
+	else if (b->prt_kind == 4 && b->prt_unsigned)
+	{
+		unsigned long at = 4UL * (unsigned long)v;
+		int k;
+
+		if (at + 4 > b->prt_size)
+			return;
+		for (k = 0; k < 3; k++)
+			out[k] = ((float)b->prt[at + 1 + (unsigned long)k] - 127.5f) / 127.5f;
+	}
+	else if (b->prt_kind == 18)
+	{
+		int k;
+
+		for (k = 0; k < 3; k++)
+			out[k] = prt_short(b, v, 1 + k);
 	}
 	else if (b->prt_kind == 9)
 	{
@@ -963,7 +1038,7 @@ H3_ALIGN static void prt_axes_choose(struct buffer_wanted *b)
 	int i, j, p, chosen = 0;
 
 	b->prt_axes_known = FALSE;
-	if (!b->prt || (b->prt_kind != 4 && b->prt_kind != 9) || !b->vertices || b->stride < 18 || b->vertex_count < 8)
+	if (!b->prt || (b->prt_kind != 4 && b->prt_kind != 9 && b->prt_kind != 18) || !b->vertices || b->stride < 18 || b->vertex_count < 8)
 		return;
 	for (v = 0; v < b->vertex_count; v++)
 	{
@@ -1072,7 +1147,7 @@ H3_ALIGN static void prt_log(struct buffer_wanted const *b, long mesh_index, cha
 		long count = (long)(b->index_size / 2), k, pairs = 0, v, open = 0, negative = 0;
 		double sum = 0.0, rough = 0.0;
 
-		if ((b->prt_kind == 1 && order > 1) || (b->prt_kind == 4 && order > 2))
+		if ((b->prt_kind == 1 && order > 1) || (b->prt_kind == 4 && order > 2) || (b->prt_kind == 18 && order > 0))
 			break;
 		for (v = 0; v < b->vertex_count; v++)
 		{
@@ -1130,8 +1205,8 @@ H3_ALIGN static void prt_log(struct buffer_wanted const *b, long mesh_index, cha
 with their mips, so at 1024 a side a Halo 3 level's sandbox kept 133 MB of
 pixels (Guardian), more than the Vita's whole user memory allows beside the
 make. A measured Vita fallback, the real fix named: keep the maps' own DXT
-blocks (or DXT-compress the made ones) and stream the top mips (M-V2) */
-/* (h3vita) a model read for the sandbox (h3_model_read: a weapon's, a
+blocks (or DXT-compress the made ones) and stream the top mips */
+/* a model read for the sandbox (h3_model_read: a weapon's, a
 vehicle's, the arms'), not the player's Spartan for the look pack
 (scene_pack_blocks.c reads A8R8G8B8 or DXT of the maps made here) */
 static boolean model_read_sandbox;
@@ -1139,17 +1214,17 @@ static boolean model_read_sandbox;
 is gathered again with its multipurpose maps DXT-encoded */
 int h3_spartan_multipurpose_compact;
 
-/* (h3vita) the sandbox's maps on the Vita tier: a bump map as this engine's
+/* the sandbox's maps on the Vita tier: a bump map as this engine's
 P8 bump - the level's bump maps' format (h3_level.c), a byte a texel where
 A8R8G8B8 normals took four -, and a base map whose sides are not powers of two
 DXT-encoded at its made side as the level's are (h3_level.c bitmap_got), not
-A8R8G8B8. (h3/pc-acc) The desktop too, the sandbox's reads only: decoded
+A8R8G8B8. The desktop too, the sandbox's reads only: decoded
 A8R8G8B8 up to 1024 a side its 17-21 weapons' and vehicles' maps were
 107-131 bitmaps of 120-145 MB of pixels, more than the desktop's 96 MB
 texture cache by themselves (physical_memory_map.h) - the cache thrashed
 (a level map read again 100-200 times a minute) and the world drew through
 the weapons' bump maps, red/green, on 11 of the 27 multiplayer maps once
-the bots' weapons loaded (~/halo-test-out/h3pc-out/NOTES.md); encoded, 38-86
+the bots' weapons loaded; encoded, 38-86
 MB and no bands. Halo 3 holds these maps block-compressed itself (DXT
 bases, DXN bumps). HALO_H3_SPARTAN_P8_BUMP / HALO_H3_SPARTAN_DXT 0 or 1 say
 either way on either tier (0 and 0: the desktop's A8R8G8B8 as before) */
@@ -1244,7 +1319,7 @@ H3_ALIGN static boolean image_plan_index(struct h3_cache *cache, long tag, long 
 		then the first's and the second's smaller levels, each its tiles (32
 		blocks a row) rounded up to 4 KB: numbers_plate's 32 x 32 DXT1 digits
 		at 0 and 0x1000, their small levels at 0x2000 and 0x3000; read from
-		the owner's construct.map). HALO_H3X_INTERLEAVE=offset: its offset
+		the retail construct.map). HALO_H3X_INTERLEAVE=offset: its offset
 		less the first's, as before (wrong for numbers_plate); x / y: its
 		blocks beside the first's in the same tiles */
 		if (data[0x17] && index > 0)
@@ -1827,13 +1902,13 @@ H3_ALIGN static short illum_bitmap_make(struct h3_spartan *spartan, struct image
 		free(rgba);
 		return NONE;
 	}
-	/* (hud1, spec h3/hud-weapon-screens.md HW-2: a weapon's on-gun screen - the assault rifle's backing glass, compass
+	/* (a weapon's on-gun screen - the assault rifle's backing glass, compass
 	and digits - is light added to the frame: emitted = the image x colour x intensity (x its alpha, the compass's and
 	the glass's) x g_alt_exposure (0.927 measured; this engine has none) - not a clamped colour, so the screen comes out
 	the saturated cyan of retail's frames, not white. Written in the frame's square-root terms (h3_frame.c: the frame
 	holds the root of light x exposure, /2 here as the level's light): sqrt(emitted x 3.78) / 2. The 3.78 and the
 	image's values taken back to light as texel^1.6 are a STAND-IN fitted to retail's Valhalla digits (mean R 90-106 /
-	G 214-234 / B 234-246; ours R 80-89 / G 197 / B 212): the level's own bake exposure in its place (the spec's chain
+	G 214-234 / B 234-246; this port's R 80-89 / G 197 / B 212): the level's own bake exposure in its place (Halo 3's chain
 	read literally) left the screen 1-2 stops dimmer on low-bake levels (Narrows) while these first-person pixels do
 	not come through the pass's bake -> live exposure step as the level's do - not traced further. HALO_H3_HUD1=0:
 	the clamped colour as before) */
@@ -2353,7 +2428,7 @@ The graph (jmad) the model's own game plays, read as the model is. Its nodes at
 resource's datum at 4). A resource's root is its members' block (0x30 each: frames
 at 8, flags' sizes at 0xC and 0xD, static block at 0x12, animated at 0x18, the
 data's pointer at 0x28); the data as Halo 2's (h2_animation.h). Offsets read from
-the owner's maps: rifle idle's blocks and sizes add up to the byte */
+the retail maps: rifle idle's blocks and sizes add up to the byte */
 
 enum
 {
@@ -3205,7 +3280,7 @@ mesh's subparts 0xC, 8 each: index start, count, part) on its node */
 		requests[request_count].size = buffers[i].index_size;
 		requests[request_count].out = buffers[i].indices;
 		request_count++;
-		prt_find(&geometry, mesh, &buffers[i]);
+		prt_find(&geometry, mesh, &buffers[i], h3_cache_is_x360(cache));
 		if (buffers[i].prt_kind && request_count < MAXIMUM_REQUESTS &&
 			(buffers[i].prt = malloc(buffers[i].prt_size + 4)) != NULL)
 		{
@@ -3270,7 +3345,7 @@ mesh's subparts 0xC, 8 each: index start, count, part) on its node */
 				}
 				digit_material = before;
 			}
-			/* (hud1, HW-4: a compass's eight images - the assault rifle's - once; made with HALO_H3_HUD1=0 too, so the switch never shifts tag indices - off, the first alone is drawn) */
+			/* (a compass's eight images - the assault rifle's - once; made with HALO_H3_HUD1=0 too, so the switch never shifts tag indices - off, the first alone is drawn) */
 			if (spartan->material_count > before && spartan->materials[before].illum_only && !strcmp(spartan->materials[before].name, "compass") &&
 				compass_images[0] == NONE && texture_tags[before][_material_illum] != NONE)
 			{
@@ -3669,7 +3744,7 @@ reads it, for its fingers: fingers_held) */
 			}
 		}
 	}
-	/* (hud1: the compass's eight bitmaps) */
+	/* (the compass's eight bitmaps) */
 	if (compass_material != NONE)
 	{
 		for (i = 0; i < 8; i++)

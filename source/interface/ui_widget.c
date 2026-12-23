@@ -7999,7 +7999,8 @@ static void widget_instance_render_text_box(
 #endif
 #ifdef HALO_GUIDE
 		else if (ui_widget_find_game_item(widget))
-			string = L"FIND GAME (BETA)";
+			/* (the Chupathingy menus' without "(BETA)") */
+			string = pc_menus_chupathingy() ? L"FIND GAME" : L"FIND GAME (BETA)";
 		else if (online_games.find_game_described && widget->definition_tag_index == online_games.description_text_tag)
 		{
 			extern wchar_t const *menu_find_game_description(void);
@@ -12891,6 +12892,21 @@ long ui_widget_port_history_top(
 {
 	return widget_globals.widget_stack[0] ? widget_globals.widget_stack[0]->data.previous_widget_tag : NONE;
 }
+
+/* the screen right under the one up taken out of the first player's
+history when it is screen and another is under it: back then skips it.
+FALSE (the history left as it was) otherwise */
+boolean ui_widget_port_history_drop_top(
+	long screen)
+{
+	struct widget_stack_node **top = &widget_globals.widget_stack[0];
+	struct widget_stack_data data;
+
+	if (screen == NONE || !*top || !(*top)->next || (*top)->data.previous_widget_tag != screen)
+		return FALSE;
+	pop_widget(top, &data);
+	return TRUE;
+}
 #endif
 
 #ifdef HALO_GAME_BROWSER
@@ -13131,6 +13147,21 @@ boolean ui_widget_port_main_menu_work(
 
 	if (attract_mode_should_start() || widget_globals.deferred_dashboard_error_code != NONE)
 		return TRUE;
+	for (index = 0; index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; index++)
+	{
+		if (widget_globals.deferred_errors[index].error_code != NONE)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* port: whether an error waits for its dialog (display_error_deferred),
+which a screen on the overlay steps aside a frame for (Select Map's) */
+boolean ui_widget_port_error_due(
+	void)
+{
+	short index;
+
 	for (index = 0; index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; index++)
 	{
 		if (widget_globals.deferred_errors[index].error_code != NONE)
