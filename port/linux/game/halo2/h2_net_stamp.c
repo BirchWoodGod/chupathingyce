@@ -44,7 +44,7 @@ refusal with one build.
 #include <stdio.h>
 
 /* raise with the level builders' output and the modes' message layouts */
-#define H2_NET_BUILD_STAMP 1
+#define H2_NET_BUILD_STAMP 2
 
 enum
 {

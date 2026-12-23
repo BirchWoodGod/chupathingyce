@@ -118,7 +118,9 @@ enum
 	H2T_DECAY = 3,
 	/* a territory's flags read */
 	H2T_FLAGS_PER_TERRITORY = 8,
-	H2T_NETWORK_STATE_VERSION = 1,
+	H2T_NETWORK_STATE_VERSION = 2,
+	H2T_ROUND_FLAG_PAUSE = 1,
+	H2T_ROUND_FLAG_SECOND_DEFENDS = 2,
 	/* the state messages (player->state_message): past the game's and King's */
 	/* a Halo 3 level's game: its rounds, a round's ticks, the pause between two, the team that defends in the first */
 	H3T_ROUNDS = 4,
@@ -190,7 +192,10 @@ struct territories_network_state
 {
 	byte version;
 	byte count;
-	byte pad[2];
+	/* a Halo 3 level's rounds: the round (from 1; 0: none), its flags (bit 0: the pause between two rounds, bit 1: the
+	second team defends) */
+	byte round;
+	byte round_flags;
 	/* each territory's holder (distributed_player_to_byte) */
 	byte holders[MAXIMUM_TERRITORIES];
 	/* each player's territory and progress, by absolute index */
@@ -199,10 +204,13 @@ struct territories_network_state
 	/* ticks: each player's (absolute index), each team's */
 	long player_score[H2T_PLAYERS];
 	long team_score[H2T_PLAYERS];
+	/* a Halo 3 level's round: the game tick its time is up (it does not change through the round, so the state is
+	not sent for the clock alone) */
+	long round_end_tick;
 };
 
 typedef char verify_territories_network_state_size[
-	sizeof(struct territories_network_state) == 4 + MAXIMUM_TERRITORIES + 2 * H2T_PLAYERS + 8 * H2T_PLAYERS ? 1 : -1];
+	sizeof(struct territories_network_state) == 4 + MAXIMUM_TERRITORIES + 2 * H2T_PLAYERS + 8 * H2T_PLAYERS + 4 ? 1 : -1];
 typedef char verify_territories_network_state_fits[
 	sizeof(struct territories_network_state) <= GAME_ENGINE_MAXIMUM_NETWORK_STATE_SIZE ? 1 : -1];
 
@@ -235,6 +243,9 @@ static struct
 	long h3_team[MAXIMUM_TERRITORIES];
 	boolean h3_locked[MAXIMUM_TERRITORIES];
 	long h3_next_round_tick;
+	/* (a client, from the host: the game tick the round's time is up; the round is between two) */
+	long h3_end_tick;
+	boolean h3_pause;
 } h2t;
 
 /* ---------- the variant */
@@ -1197,6 +1208,8 @@ static boolean h2t_initialize_for_new_map(void)
 	h2t.silent_logged = 0;
 	h2t.h3_round = 0;
 	h2t.h3_next_round_tick = NONE;
+	h2t.h3_end_tick = 0;
+	h2t.h3_pause = FALSE;
 	if (h2t_h3() && h2t_host())
 		h2t_h3_start_round();
 	platform_log("territories: %s: %ld of the map's %ld territories in play, %ld s contest time, %ld s control time, "
@@ -1555,6 +1568,13 @@ long territories_write_network_state(
 	}
 	csmemcpy(state.player_score, h2t.player_score, sizeof(state.player_score));
 	csmemcpy(state.team_score, h2t.team_score, sizeof(state.team_score));
+	if (h2t_h3() && h2t.h3_round > 0)
+	{
+		state.round = (byte)h2t.h3_round;
+		state.round_flags = (byte)((h2t.h3_next_round_tick != NONE ? H2T_ROUND_FLAG_PAUSE : 0) |
+			(h2t.h3_defenders ? H2T_ROUND_FLAG_SECOND_DEFENDS : 0));
+		state.round_end_tick = h2t.h3_round_start + h2t_h3_round_ticks();
+	}
 	csmemcpy(buffer, &state, sizeof(state));
 	return sizeof(state);
 }
@@ -1586,8 +1606,13 @@ boolean territories_read_network_state(
 	if (size != (long)sizeof(state))
 		return h2t_refuse(0, "its size");
 	csmemcpy(&state, buffer, sizeof(state));
-	if (state.version != H2T_NETWORK_STATE_VERSION || state.count != h2t.count || state.pad[0] || state.pad[1])
+	if (state.version != H2T_NETWORK_STATE_VERSION || state.count != h2t.count)
 		return h2t_refuse(1, "its version or territory count");
+	if (state.round > H3T_ROUNDS || (state.round_flags & ~(H2T_ROUND_FLAG_PAUSE | H2T_ROUND_FLAG_SECOND_DEFENDS)) ||
+		state.round_end_tick < 0 || state.round_end_tick > H2T_MAXIMUM_SCORE)
+	{
+		return h2t_refuse(4, "its round");
+	}
 	for (t = 0; t < MAXIMUM_TERRITORIES; t++)
 	{
 		if (state.holders[t] != H2T_NONE && (!h2t_in_play(t) || state.holders[t] >= H2T_PLAYERS))
@@ -1626,6 +1651,13 @@ boolean territories_read_network_state(
 	}
 	csmemcpy(h2t.player_score, state.player_score, sizeof(h2t.player_score));
 	csmemcpy(h2t.team_score, state.team_score, sizeof(h2t.team_score));
+	if (h2t.h3_round != state.round && state.round)
+		platform_log("territories: the host says round %d of %d (team %d defends), its time up at tick %ld", (int)state.round,
+			(int)H3T_ROUNDS, (state.round_flags & H2T_ROUND_FLAG_SECOND_DEFENDS) ? 1 : 0, (long)state.round_end_tick);
+	h2t.h3_round = state.round;
+	h2t.h3_defenders = (state.round_flags & H2T_ROUND_FLAG_SECOND_DEFENDS) ? 1 : 0;
+	h2t.h3_pause = (state.round_flags & H2T_ROUND_FLAG_PAUSE) != 0;
+	h2t.h3_end_tick = state.round_end_tick;
 	return TRUE;
 }
 
@@ -1640,6 +1672,6 @@ void territories_network_state_byte_swap(
 {
 	if (size != (long)sizeof(struct territories_network_state))
 		return;
-	distributed_wire_swap(buffer + offsetof(struct territories_network_state, player_score), 2 * H2T_PLAYERS, sizeof(long));
+	distributed_wire_swap(buffer + offsetof(struct territories_network_state, player_score), 2 * H2T_PLAYERS + 1, sizeof(long));
 }
 #endif
