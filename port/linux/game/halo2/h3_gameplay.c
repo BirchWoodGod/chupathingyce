@@ -1682,6 +1682,81 @@ BUTTONS (default 128: X, this engine's action button) held 45 ticks by the
 real input path; the player's action, its object and seat, and the seat he
 sits in logged each tick for 90 ticks. SEAT -1: beside the vehicle's
 centre, 1.5 units to its left. */
+/* (tests, "vehhome N") where every vehicle stood when "board" was first used on the level, so a check run
+after a check can put them back: a sweep drives every vehicle of a level in turn, and one left where it stopped can stand
+in the next one's boarding spot (Last Resort: the Ghost driven off at the start of the Mongooses' row, RB at the
+Mongoose's entrance then seating the player in the Ghost) */
+#define GP_HOMES 64
+extern long global_scenario_index;
+static struct
+{
+	long object_index[GP_HOMES];
+	real_point3d position[GP_HOMES];
+	real_vector3d forward[GP_HOMES], up[GP_HOMES];
+	long count;
+	long scenario;
+} gp_homes = { { 0 }, { { 0 } }, { { 0 } }, { { 0 } }, 0, NONE };
+
+/* (every vehicle of the level, the first time "board" is used on it: where each stands) */
+static void gp_homes_note(void)
+{
+	struct object_iterator iterator;
+	struct object_datum *vehicle;
+
+	if (gp_homes.scenario == global_scenario_index)
+		return;
+	gp_homes.count = 0;
+	gp_homes.scenario = global_scenario_index;
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((vehicle = object_iterator_next(&iterator)) != NULL && gp_homes.count < GP_HOMES)
+	{
+		gp_homes.object_index[gp_homes.count] = iterator.index;
+		gp_homes.position[gp_homes.count] = vehicle->object.position;
+		gp_homes.forward[gp_homes.count] = vehicle->object.forward;
+		gp_homes.up[gp_homes.count] = vehicle->object.up;
+		gp_homes.count++;
+	}
+}
+
+static boolean gp_vehicle_home_one(long unit_index, long i)
+{
+	void h2_vehicle_physics_forget(long vehicle_index);
+	long vehicle_index = gp_homes.object_index[i];
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	struct object_datum *unit = unit_index != NONE ? object_try_and_get(unit_index) : NULL;
+	real dx, dy, dz;
+
+	if (!vehicle || vehicle->object.parent_object_index != NONE || (unit && unit->object.parent_object_index == vehicle_index))
+		return FALSE;
+	dx = vehicle->object.position.x - gp_homes.position[i].x;
+	dy = vehicle->object.position.y - gp_homes.position[i].y;
+	dz = vehicle->object.position.z - gp_homes.position[i].z;
+	/* (one that stayed where it was is left as it is) */
+	if (dx * dx + dy * dy + dz * dz < 0.25f * 0.25f)
+		return FALSE;
+	object_set_position(vehicle_index, &gp_homes.position[i], &gp_homes.forward[i], &gp_homes.up[i]);
+	vehicle->object.translational_velocity.i = vehicle->object.translational_velocity.j = vehicle->object.translational_velocity.k = 0.0f;
+	vehicle->object.angular_velocity.i = vehicle->object.angular_velocity.j = vehicle->object.angular_velocity.k = 0.0f;
+	h2_vehicle_physics_forget(vehicle_index);
+	platform_log("gp %ld vehhome: %s put back at %.2f %.2f %.2f", (long)game_time_get(), tag_get_name(vehicle->definition_index),
+		gp_homes.position[i].x, gp_homes.position[i].y, gp_homes.position[i].z);
+	return TRUE;
+}
+
+/* ("vehhome N": vehicle N put back; "vehhome -1": every vehicle that moved - the player can be seated in the
+vehicle next to the one he was put at, and that one moves instead) */
+static void gp_vehicle_home(long unit_index, long n)
+{
+	long vehicle_index = n >= 0 ? gp_vehicle_nth(n) : NONE, i, moved = 0;
+
+	for (i = 0; gp_homes.scenario == global_scenario_index && i < gp_homes.count; i++)
+	{
+		if (n < 0 || gp_homes.object_index[i] == vehicle_index)
+			moved += gp_vehicle_home_one(unit_index, i) ? 1 : 0;
+	}
+	platform_log("gp %ld vehhome %ld: %ld put back", (long)game_time_get(), n, moved);
+}
+
 static void gp_board(long unit_index, struct unit_datum *unit, long n, short seat_index, long buttons)
 {
 	long vehicle_index = gp_vehicle_nth(n);
@@ -1696,6 +1771,7 @@ static void gp_board(long unit_index, struct unit_datum *unit, long n, short sea
 		platform_log("gp board: no vehicle %ld", n);
 		return;
 	}
+	gp_homes_note();
 	if (gp.board_entry && seat_index >= 0 && seat_index < unit_definition_get(vehicle->definition_index)->unit.seats.count &&
 		h3_gameplay_seat_entry_point(vehicle_index, TAG_BLOCK_GET_ELEMENT(&unit_definition_get(vehicle->definition_index)->unit.seats,
 			seat_index, struct unit_seat), &at))
@@ -3100,6 +3176,8 @@ static boolean gp_test_command(char const *command)
 	}
 	else if (sscanf(command, "flip %ld", &n) == 1)
 		gp_flip(n);
+	else if (sscanf(command, "vehhome %ld", &n) == 1)
+		gp_vehicle_home(unit_index, n);
 	else if (!strncmp(command, "phase ", 6))
 		platform_log("gp %ld phase %s", (long)game_time_get(), command + 6);
 	else if (sscanf(command, "boardout %f", &points) == 1)
