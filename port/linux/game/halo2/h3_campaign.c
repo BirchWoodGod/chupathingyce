@@ -10291,6 +10291,12 @@ static void campaign_kills_update(void)
 	static boolean inside_logged;
 	static real_point3d older_clear;
 	static boolean older_seen;
+	/* (below the world is a fall out of it: the player was above the made BSP's bottom since it was made, or has been in
+	the air under it for 5 s. One who was never in it is in another BSP's space, not made here - 130_epilogue's cutscene has
+	its scenes' BSPs made in turn, the player stood where he started, 170 units under the hillside's, and was killed: the map
+	began again 58 s into the ending. HALO_H3_BELOW_WORLD_FELL=0: under the bottom alone, as before) */
+	static boolean above_seen;
+	static long below_air_ticks;
 	long player = local_player_get_player_index(0);
 	long unit = player != NONE ? player_get(player)->unit_index : NONE;
 	struct object_datum *object = unit != NONE ? object_try_and_get(unit) : NULL;
@@ -10313,6 +10319,8 @@ static void campaign_kills_update(void)
 		ground_ticks = 0;
 		clear_ring_count = 0;
 		put_back_run = 0;
+		above_seen = FALSE;
+		below_air_ticks = 0;
 	}
 	if (!object || TEST_FLAG(object->object.damage_flags, _object_dead_bit) || !bsp)
 	{
@@ -10339,7 +10347,17 @@ static void campaign_kills_update(void)
 	for (k = 0; k < h3k.count && in == NONE; k++)
 		if (h3k.index[k] >= 0 && h3k.index[k] < H3S_MAXIMUM_VOLUMES && !h3s.kill_volume_off[h3k.index[k]] && kill_volume_holds(&h3k.volumes[k], &center))
 			in = k;
-	if (h3_out_of_world_on() && center.z < bsp->world_bounds.z0 - 5.0f)
+	if (center.z >= bsp->world_bounds.z0 - 5.0f)
+	{
+		above_seen = TRUE;
+		below_air_ticks = 0;
+	}
+	else if (object->object.parent_object_index == NONE && biped_get(unit)->biped.airborne_ticks > 0)
+		below_air_ticks++;
+	else
+		below_air_ticks = 0;
+	if (h3_out_of_world_on() && center.z < bsp->world_bounds.z0 - 5.0f &&
+		(above_seen || below_air_ticks >= 150 || (getenv("HALO_H3_BELOW_WORLD_FELL") && !atoi(getenv("HALO_H3_BELOW_WORLD_FELL")))))
 		below = TRUE;
 	/* (a script's unit_kill of the deathless player: as a kill volume named by the script) */
 	scripted = !below && in == NONE ? campaign_script_kill : NULL;
