@@ -222,8 +222,10 @@ H3_ALIGN static unsigned char *h3cube_atlas_format(struct build *build, long tag
 	/* (an MCC map's cube: not tiled, in its required page, the six faces' top levels one after another in D3D's
 	order, then each smaller level's six. Read as each face with its levels behind it, a cube with smaller levels -
 	Last Resort's 64-pixel ones, Valhalla's 128-pixel ones - came out as a mosaic of faces and levels. Read so, their
-	faces are the 360's own, but for the second and third, which come the other way round from the 360's (which of the
-	two is right is open). A shared resource is the 360's alone) */
+	faces are the 360's own, but MCC stores faces 1 and 2 the other way round: as read, the faces met at their edges with
+	a mean step of 5.4 to 9.8 (Valhalla's first six cubes, seam test), traded back 1.1 to 1.4 - the 360's - so they are
+	read traded. A shared resource is
+	the 360's alone) */
 	if (!h3_x360)
 	{
 		int k;
@@ -256,7 +258,8 @@ H3_ALIGN static unsigned char *h3cube_atlas_format(struct build *build, long tag
 
 		if (h3_x360 ? !have || !h3x_untile(bytes + start, have < tile ? have : tile, linear, surface, surface, block, block == 4 && bs == 1 ? 4 : 2) ||
 				!image_decode((unsigned short)format, fw, fw, linear, top, face) :
-			!image_decode((unsigned short)format, fw, fw, bytes + (unsigned long)f * mip_bytes((unsigned short)format, side, side), chain, face))
+			!image_decode((unsigned short)format, fw, fw, bytes + (unsigned long)(f == 1 ? 2 : f == 2 ? 1 : f) * mip_bytes((unsigned short)format, side, side),
+				chain, face))
 		{
 			ok = FALSE;
 			break;
