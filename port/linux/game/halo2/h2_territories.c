@@ -1158,8 +1158,13 @@ static void h2t_log_progress(void)
 			(int)player->team_index, (int)h2t.players[absolute_index].territory, (int)h2t.players[absolute_index].progress,
 			origin.z - h2t.territories[h2t.players[absolute_index].territory].center.z);
 	}
-	platform_log("territories: %s tick %ld holders %s; red %ld s, blue %ld s", h2t_host() ? "host" : "client",
-		(long)game_time_get(), text, h2t.team_score[0] / TICKS_PER_SECOND, h2t.team_score[1] / TICKS_PER_SECOND);
+	/* (a Halo 3 level's scores are territories taken) */
+	if (h2t_h3())
+		platform_log("territories: %s tick %ld holders %s; red %ld taken, blue %ld taken", h2t_host() ? "host" : "client",
+			(long)game_time_get(), text, h2t.team_score[0], h2t.team_score[1]);
+	else
+		platform_log("territories: %s tick %ld holders %s; red %ld s, blue %ld s", h2t_host() ? "host" : "client",
+			(long)game_time_get(), text, h2t.team_score[0] / TICKS_PER_SECOND, h2t.team_score[1] / TICKS_PER_SECOND);
 }
 
 /* ---------- the engine */
