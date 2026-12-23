@@ -105,6 +105,41 @@ pixels (HALO_H3_NATIVE_BITMAPS) given to the native workers, which make it
 into buffer and set completion as the thread would
 (cache_file_request_finish): TRUE if parked so */
 boolean h3_level_direct_park(unsigned long offset, unsigned long size, void *buffer, void *completion);
+/* the load's progress on Halo 3's loading screen (h2_loading.c; h3_level.c
+says how): the make's steps' ends as shares of the make's part of the bar
+(H3LP_SETUP..), that part's end - an MCC map's, its native bitmaps' wait after
+it, or one without -, and the bar before the first frame. h3_load_step: a
+step begun (any thread) toward its end over about ms, from the bar or from
+`from` if past it (what: its name for the log, NULL: the same step);
+h3_load_make_step: the same in the make's shares; h3_load_step_part: a
+step's work counted, the bar on by it; h3_load_progress: the bar
+(0..1, -1: no load counted); begun as the screen goes up, ended - the steps'
+times logged - as it goes */
+#define H3LP_SETUP 0.20f
+#define H3LP_READ 0.30f
+#define H3LP_GATHER 0.31f
+#define H3LP_LIGHT 0.32f
+#define H3LP_SKY 0.33f
+#define H3LP_WEAPONS 0.48f
+#define H3LP_VEHICLES 0.49f
+#define H3LP_CHARACTERS 0.50f
+#define H3LP_PLAYERS 0.56f
+#define H3LP_EFFECTS 0.62f
+#define H3LP_GATHERED_AGAIN 0.90f
+#define H3LP_SANDBOX 0.97f
+#define H3LP_MAKE_WITH_BITMAPS 0.72f
+#define H3LP_MAKE_ALONE 0.80f
+#define H3LP_FIRST_FRAME 0.90f
+void h3_load_progress_begin(void);
+void h3_load_step(char const *what, float from, float to, float ms);
+void h3_load_make_step(char const *what, float to, float ms);
+/* (the step's work counted) the bar at least `done` (0..1) of the step's way, the rest over about ms */
+void h3_load_step_part(float done, float ms);
+float h3_load_make_done(void);
+float h3_load_progress(void);
+void h3_load_progress_end(char const *name);
+/* (h2_loading.c) the first frame next: the bar at H3LP_FIRST_FRAME, a frame of the screen shown now */
+void h3_loading_first_frame_shown(void);
 /* (scenario.c, the game thread) a structure BSP of a direct Halo 3 level
 loaded: its native bitmaps asked of the texture cache, not waited for */
 void h3_level_native_bitmaps_warm(void);
@@ -112,7 +147,7 @@ void h3_level_native_bitmaps_warm(void);
 void h3_level_direct_unload_named(char const *name);
 /* whether the level loaded now is a direct Halo 3 one */
 boolean h3_level_direct_loaded(void);
-/* (round 16) Halo 3's team colours, the multiplayer globals' (0..1 each; count 0: not read) */
+/* Halo 3's team colours, the multiplayer globals' (0..1 each; count 0: not read) */
 extern float h3_level_team_colours[8][3];
 extern int h3_level_team_colour_count;
 /* whether that level is a Halo 3: ODST map's */
@@ -121,7 +156,7 @@ boolean h3_level_direct_odst(void);
 boolean h3_level_odst(void);
 
 /* a made level's Halo 3 water (shader_water, the map's own values): its
-options (the water template's categories, spec h3/render-frame.md PV-12), parameters and animation periods,
+options (the water template's categories), parameters and animation periods,
 and the maps this engine's water shader has no slot for. The shader's own
 slots hold the wave slope sheet (ripple map: the slope array's slices, 4
 across), the water colour texture (base map) and the environment cube
@@ -146,7 +181,7 @@ struct h3_level_water
 	float exposure;
 	float light[3];                  /* the lightmap's light on it (the lightprobe's first coefficient, its water vertices' mean) */
 	float cube_mips;                 /* its environment map's mip levels under the first (the reflection's most blur) */
-	int cube_curve;                  /* (rfix1) its environment map's gamma curve (the bitmap's 0x15: 3 linear, else gamma), -1 none */
+	int cube_curve;                  /* its environment map's gamma curve (the bitmap's 0x15: 3 linear, else gamma), -1 none */
 };
 
 /* the water of a made level's shader tag, NULL if it is not one */
@@ -212,7 +247,7 @@ model's space -, each made part's vertices before the pose with their four nodes
 on the model's vertices while the character's lobby is open (scene: the main menu's row) */
 void h3_menu_characters_reset(void);
 long h3_menu_character_new(char const *name, long model, float scale, long node_count, long frame_count, float const *skins, float const *posed);
-/* (round 9: a character's second idle - the appearance panes' card's -, its frames as the first's) */
+/* (a character's second idle - the appearance panes' card's -, its frames as the first's) */
 void h3_menu_character_card_pose(long character, long frame_count, float const *skins, float const *posed);
 void h3_menu_character_part(long character, long vertex_count, float const *rest, unsigned char const *nodes, unsigned char const *weights,
 	int region, int permutation);
@@ -272,7 +307,7 @@ screen effect), and leaves the render state as the interface's next quad sets it
 nothing when the characters are not lit per pixel (HALO_H3_MENU_PIXEL_LIGHT=0, the Vita) or
 HALO_H3_MENU_CARD=0: the card stays as the interface drew it. */
 void h3_menu_appearance_card_draw(float x0, float y0, float x1, float y1, long species);
-/* (round 9: the card's backdrop picture - the appearance scene's matte, made a texture by h3_menu.c -, how much of the
+/* (the card's backdrop picture - the appearance scene's matte, made a texture by h3_menu.c -, how much of the
 texture is the picture across and down, and the picture's width over its height; NULL: a gradient) */
 struct bitmap_data;
 void h3_menu_appearance_card_matte(struct bitmap_data *bitmap, float across, float down, float aspect);

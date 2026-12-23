@@ -403,6 +403,15 @@ static boolean pressed(short input)
 
 /* ---------- public code */
 
+/* (halo2_mode.c, for chat.c) whether the report is up: its d-pad and
+stick move through it */
+boolean h3_report_up(void)
+{
+	return h3_report.up && system_milliseconds() - h3_report.drawn < STALE_MS;
+}
+
+boolean dedicated_server_active(void); /* (port/linux/host/dedicated.c) */
+
 boolean h3_report_wanted(void)
 {
 	char const *setting = getenv("HALO_H3_REPORT");
@@ -413,6 +422,10 @@ boolean h3_report_wanted(void)
 	{
 		return FALSE;
 	}
+	/* (a dedicated server: no screen and no player of its own - the game's
+	end is the report's, but its art is never made or drawn: h3_report_draw) */
+	if (dedicated_server_active())
+		return TRUE;
 	return h3_report_ui_available();
 }
 
@@ -428,6 +441,8 @@ int h3_report_draw(void)
 		h3_report.up = FALSE;
 		return FALSE;
 	}
+	if (dedicated_server_active())
+		return TRUE;
 	if (h3_report.up && now - h3_report.drawn >= STALE_MS)
 		h3_report.up = FALSE;
 	h3_report.drawn = now;
