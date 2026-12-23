@@ -444,6 +444,8 @@ struct shader
 	short sky_layer;            /* (the sky model's) its atmosphere: h3_frame.h's H3_SKY_LAYER_* */
 	short sky_light_index;      /* (a sky's lit layer whose map holds no light) its light in the frame's sky_layer_lights, 0 none */
 	float sky_light_sum[4];     /* its vertices' colours, summed, and their number */
+	boolean sky_unlit;          /* (a sky layer of a lit material whose mesh has no vertex colours: sky_unlit_lights) */
+	boolean sky_light_absolute; /* (sky_unlit_lights) its sky layer light is sky_light_sum's mean as it is, not times the sky's exposure */
 };
 
 struct bitmap
@@ -22671,6 +22673,56 @@ H3_ALIGN static int material_self_illumination(struct build *build, long tag)
 	return template_option(build, h3_cache_reference(build->cache, postprocess), 6);
 }
 
+/* a material's diffuse coefficient (1 none read) */
+H3_ALIGN static float material_diffuse_coefficient(struct build *build, long tag)
+{
+	struct h3_cache_tag t;
+	long count;
+	unsigned long postprocess;
+	float value[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	if (tag == NONE || !h3_cache_tag_get(build->cache, tag, &t) ||
+		!h3_cache_block(build->cache, t.address + 0x28, 0x8C, &count, &postprocess) || count < 1 ||
+		!shader_constant(build, postprocess, h3_cache_reference(build->cache, postprocess), "diffuse_coefficient", value) ||
+		!(value[0] >= 0.0f && value[0] <= 4.0f))
+	{
+		return 1.0f;
+	}
+	return value[0];
+}
+
+/* the sky's lit layers whose meshes have no vertex colours are drawn as their maps alone, without the diffuse coefficient
+their material gives: Lockout's far water (cook-torrance, diffuse coefficient 0.4) was a pale slab across the horizon of a
+night sky, its near water (0.15) and Warehouse's water (0.1) the same. The coefficient is applied now, as the layer's light
+in the frame's sky layer lights (as it is: not times the sky's exposure, which a map alone was not either). Layers of
+coefficient 1 - Valhalla's mountains - are left as they were. Not on the main menu (fitted to captures as it is) nor in
+ODST. HALO_H3_SKY_UNLIT_DIFFUSE=0: their maps alone, as before */
+H3_ALIGN static void sky_unlit_lights(struct build *build)
+{
+	long i;
+	int k;
+
+	if (build->menu_level || h3_odst || env_float("HALO_H3_SKY_UNLIT_DIFFUSE", 1.0f) == 0.0f)
+		return;
+	for (i = 0; i < build->shader_count; i++)
+	{
+		struct shader *sh = &build->shaders[i];
+		float diffuse;
+
+		if (!sh->sky_unlit || sh->sky_light_index || build->sky_light_count + 1 >= H3_SKY_LAYER_LIGHTS)
+			continue;
+		diffuse = material_diffuse_coefficient(build, sh->h3_tag);
+		if (diffuse >= 0.999f)
+			continue;
+		for (k = 0; k < 3; k++)
+			sh->sky_light_sum[k] = diffuse;
+		sh->sky_light_sum[3] = 1.0f;
+		sh->sky_light_absolute = TRUE;
+		sh->sky_light_index = ++build->sky_light_count;
+		platform_log("h3 level: sky layer %s: no vertex colours, drawn at its diffuse coefficient %.2f", sh->path, diffuse);
+	}
+}
+
 /* what lights a sky's blended layers. Halo 3 draws a sky's lit materials by the colours of their vertices, as its dome:
 albedo x vertex colour x 1.8 x exposure (sky_dome_draw's factor, and what Valhalla's clouds and Construct's backdrop come
 out at beside the original). A cloud of one map has them in its map (sky_haze_write); the others - Construct's far
@@ -22681,8 +22733,25 @@ H3_ALIGN static void sky_layer_lights_add(struct build *build, struct section co
 {
 	long p, t;
 
-	if (!s->colours || !sky_layers_own(build) || !sky_pixel_haze(build) || env_float("HALO_H3_SKY_LAYER_LIGHT", 1.0f) == 0.0f)
+	if (!sky_layers_own(build) || !sky_pixel_haze(build) || env_float("HALO_H3_SKY_LAYER_LIGHT", 1.0f) == 0.0f)
 		return;
+	/* (a mesh with no vertex colours: its lit layers are lit at the end, sky_unlit_lights) */
+	if (!s->colours)
+	{
+		for (p = 0; p < s->part_count; p++)
+		{
+			short shader = s->parts[p].material >= 0 && s->parts[p].material < material_count ? shaders[s->parts[p].material] : NONE;
+			struct shader *sh = shader != NONE ? &build->shaders[shader] : NULL;
+			struct bitmap const *b = sh && sh->bitmap != NONE ? &build->bitmaps[sh->bitmap] : NULL;
+
+			if (sh && !sh->dome && s->parts[p].count && !(b && (b->cloud || b->additive)) && !sh->sky_light_index &&
+				!(sh->group == 'schi' && (sh->blend & 0xFF) != 0) && material_self_illumination(build, sh->h3_tag) == 0)
+			{
+				sh->sky_unlit = TRUE;
+			}
+		}
+		return;
+	}
 	for (p = 0; p < s->part_count; p++)
 	{
 		short shader = s->parts[p].material >= 0 && s->parts[p].material < material_count ? shaders[s->parts[p].material] : NONE;
@@ -23110,6 +23179,7 @@ H3_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			build->sky_model.parts[b] = kept;
 		}
 	}
+	sky_unlit_lights(build);
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
 	free(shaders);
@@ -29457,8 +29527,8 @@ part_things_done:
 			if (sh->sky_light_index <= 0)
 				continue;
 			for (k = 0; k < 3; k++)
-				f->sky_layer_lights[sh->sky_light_index][k] = sh->sky_light_sum[k] / sh->sky_light_sum[3] * sky_exposure_of(build) *
-					env_float("HALO_H3_SKY_LAYER_LIGHT", 1.8f);
+				f->sky_layer_lights[sh->sky_light_index][k] = sh->sky_light_sum[k] / sh->sky_light_sum[3] *
+					(sh->sky_light_absolute ? 1.0f : sky_exposure_of(build) * env_float("HALO_H3_SKY_LAYER_LIGHT", 1.8f));
 			platform_log("h3 level: sky layer %s: lit by its vertices' colours, %.3f %.3f %.3f", sh->path, f->sky_layer_lights[sh->sky_light_index][0],
 				f->sky_layer_lights[sh->sky_light_index][1], f->sky_layer_lights[sh->sky_light_index][2]);
 		}
