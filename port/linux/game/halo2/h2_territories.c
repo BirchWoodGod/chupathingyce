@@ -1293,6 +1293,32 @@ static void h2t_player_update(long player_index)
 		message = _territories_message_taking;
 	else if (h2t_same_side(h2t.holders[entry->territory], player_index))
 		message = _territories_message_held;
+	else if (h2t_h3() && h2t.h3_round > 0)
+	{
+		/* (a Halo 3 level's rounds: an attacker in a territory the defenders hold is taking it - contesting it only
+		while a living defender stands in it too, his time standing still; a defender in a territory the attackers
+		took can do nothing there: no line) */
+		struct player_datum *holder = player_try_and_get(h2t.holders[entry->territory]);
+		struct data_iterator iterator;
+		struct player_datum *other;
+
+		if (!holder || h2t_team(holder) != h2t.h3_defenders)
+			return;
+		message = _territories_message_taking;
+		data_iterator_new(&iterator, player_data);
+		while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			long other_index = h2t_absolute(iterator.datum_index);
+			real_point3d origin;
+
+			if (other_index != NONE && h2t.players[other_index].territory == entry->territory &&
+				h2t_team(other) == h2t.h3_defenders && h2t_living(other, &origin))
+			{
+				message = _territories_message_contesting;
+				break;
+			}
+		}
+	}
 	else
 		message = _territories_message_contesting;
 	game_engine_state_message(player_index, message, player_index);
