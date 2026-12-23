@@ -1018,6 +1018,8 @@ chunk when they are near equal (debris) - in its base map's mean colour,
 lit from above (h2fx.sheets' index, NONE). Its model's size: the pmdf's
 compression bounds (0x10: 0x2C each, x/y/z ranges at 4/0xC/0x14) - *length
 its longest side, *aspect its longest over its second */
+#define H3FX_SILHOUETTE_FILL 0.92f     /* (the share of its sprite's width a silhouette's bar is long) */
+
 H2_ALIGN static short h3fx_model_sheet_for(struct build *build, long pmdf, long base_map, float *length, float *aspect)
 {
 	struct h3_cache *cache = h3fx.cache;
@@ -1110,7 +1112,7 @@ H2_ALIGN static short h3fx_model_sheet_for(struct build *build, long pmdf, long 
 	round ends, or a chunk (a disc of a radius wobbling by angle); shaded by
 	the height across it (lit from above), an edge a little darker */
 	{
-		float half_l = 0.46f, half_w = chunk ? 0.46f : 0.46f / *aspect;
+		float half_l = 0.5f * H3FX_SILHOUETTE_FILL, half_w = chunk ? half_l : half_l / *aspect;
 		long x, y;
 
 		if (half_w < 0.07f)
@@ -1979,8 +1981,14 @@ H2_ALIGN static boolean h3fx_emitter_make(struct build *build, struct h2fx_effec
 		/* (a model's: its size a scale of the model - the sprite its length) */
 		m->radius[0] *= sprite_length;
 		m->radius[1] *= sprite_length;
+		/* (a model drawn as its silhouette: the bar fills H3FX_SILHOUETTE_FILL of its sprite's width, which is twice
+		its radius - the model's length at its size is the bar's. At its whole length for a radius a casing was drawn
+		twice as long as the model it stands for, the assault rifle's 7 cm a quarter of a Spartan's height across the
+		air, as the same model drawn as its mesh would never be. HALO_H3_FX_SILHOUETTE_LONG=1: as before) */
 		if (pmdf != NONE && model_length > 0.0f)
 		{
+			if (!m->made_mesh && !(getenv("HALO_H3_FX_SILHOUETTE_LONG") && atoi(getenv("HALO_H3_FX_SILHOUETTE_LONG"))))
+				model_length *= 0.5f / H3FX_SILHOUETTE_FILL;
 			m->radius[0] *= model_length;
 			m->radius[1] *= model_length;
 			h3fx.models_made++;
