@@ -12,7 +12,10 @@ plugins as the reference; ODST's object part 0x10 longer, object_shift):
   - 0x60 each: location 4, the tag 0x10, velocity bounds 0x20, cone 0x30);
   each part that is a projectile is a thing thrown: the spike's 20
   fragments (claymore_grenade_fragment, 4 events of 5), the firebomb's
-  primary impact (1), secondary impacts (8) and the tertiary spawn (1);
+  primary impact (1) and secondary impacts (8); a thrown projectile with
+  nothing to show or do (the firebomb's tertiary spawn) is followed to its
+  own detonation effect, whose projectiles are thrown in its place (the
+  firebomb's 12 tertiary impacts, 3 events of 4);
 - each thrown projectile: its timer 0x10C (the upper 0x110), maximum range
   0x118, detonation damage 0x158 (else its impact damage 0x1F0), air gravity
   0x224, initial velocity 0x23C, and its first attached effect (obje 0xBC,
@@ -25,15 +28,17 @@ plugins as the reference; ODST's object part 0x10 longer, object_shift):
 
 What happens (each tick, h3_grenades_update): the made spike and firebomb
 projectiles (h3\\weapons\\<name>) are watched; one gone - detonated - throws
-its effect's things from where it was: each with a speed in its part's
-bounds, inside its part's cone about the spike's way back out of what it
-stuck to (its forward reversed), or the surface's normal where it hit (the
-firebomb; up where none). A fragment flies under its gravity to its range,
+its effect's things from where it was, each after its own event's delay:
+each with a speed in its part's bounds, inside its part's cone about the
+spike's way back out of what it stuck to (its forward reversed); the
+firebomb's fire things about the grenade's own way in, from a little above
+where it burst. A fragment flies under its gravity to its range,
 its trail effect played where it is every other tick; what it meets it
 damages (its detonation damage about the point it hits: a quarter world
-unit at least) and it stops. A fire thing falls until it lands, then burns
-there: its loop effect played again as it ends, its damage about it every
-event duration, for its timer.
+unit at least) and it stops. A fire thing flies under its gravity until it
+lands, then burns there: its loop effect played again as it ends, its
+damage about it every event duration, for its timer; one that flies its
+range first is gone, as a projectile past its maximum range is.
 
 The spike also sticks to every surface, as Halo 3's does: its made
 projectile (a copy of the kit's plasma grenade, which sticks only to units)
@@ -96,6 +101,14 @@ enum
 	H3G_PROJECTILE_ATTACHED_BIT = 3  /* (projectiles.c's _projectile_attached_bit) */
 };
 
+/* (a thrown fire thing starts this far above where the grenade burst, along the surface's normal: where the firebomb's
+fire things are first seen in the original, 0.06 to 0.25 world units up) */
+#define H3G_FIRE_RISE 0.15f
+/* (and goes down into the surface between these, radians: 8 and 45 degrees. With the rise, it lands 0.15 to 1.1 world
+units out, as the original's land 0.1 to 0.9 out from a thrown firebomb's burst, over about 1.5 world units) */
+#define H3G_FIRE_DOWN_LEAST 0.14f
+#define H3G_FIRE_DOWN_MOST 0.785f
+
 /* ---------- structures */
 
 struct h3g_kind
@@ -105,6 +118,7 @@ struct h3g_kind
 	short wave_count, wave_parts[H3G_MAXIMUM_WAVES];
 	float wave_delay[H3G_MAXIMUM_WAVES];
 	long last_event;                 /* (while gathering) */
+	long thrown;                     /* (the thrown projectile, the cache's) */
 	float velocity[2], cone, delay;
 	float gravity, range, timer;
 	long effect;                     /* (its attached effect, the cache's: made "h3\\<name>"; NONE) */
@@ -315,6 +329,84 @@ void h3_grenades_clear(void)
 	h3g.base_damage_tag = NONE;
 }
 
+/* the projectiles an effect's events throw (its events' parts that are
+projectiles) gathered as a type's kinds: one kind a projectile, each event
+that throws it a wave (its delay, after extra seconds) */
+static void h3g_gather_thrown(
+	struct h3_cache *cache,
+	struct h3g_type *type,
+	unsigned long events,
+	long event_count,
+	float extra,
+	unsigned long object_shift)
+{
+	long k;
+
+	for (k = 0; k < event_count; k++)
+	{
+		unsigned long event = events + 0x44 * (unsigned long)k, parts;
+		long part_count, p;
+		float delay = extra + h3_cache_readf(cache, event + 0x10);
+
+		if (!h3_cache_block(cache, event + 0x20, 0x60, &part_count, &parts))
+			continue;
+		for (p = 0; p < part_count; p++)
+		{
+			unsigned long part = parts + 0x60 * (unsigned long)p;
+			long thrown = h3_cache_reference(cache, part + 0x10), j;
+			struct h3_cache_tag u;
+			struct h3g_kind *kind = NULL;
+
+			if (thrown == NONE || !h3_cache_tag_get(cache, thrown, &u) || u.group_tag != 'proj' || !u.address)
+				continue;
+			/* (one kind a thrown projectile: its first part's velocity and cone) */
+			for (j = 0; j < type->kind_count && !kind; j++)
+			{
+				if (type->kinds[j].thrown == thrown)
+					kind = &type->kinds[j];
+			}
+			if (kind)
+			{
+				kind->count++;
+				if (kind->last_event != k && kind->wave_count < H3G_MAXIMUM_WAVES)
+				{
+					kind->wave_delay[kind->wave_count] = delay;
+					kind->wave_parts[kind->wave_count++] = 0;
+					kind->last_event = k;
+				}
+				if (kind->last_event == k)
+					kind->wave_parts[kind->wave_count - 1]++;
+				continue;
+			}
+			if (type->kind_count >= H3G_MAXIMUM_KINDS)
+				continue;
+			kind = &type->kinds[type->kind_count++];
+			memset(kind, 0, sizeof(*kind));
+			kind->thrown = thrown;
+			kind->effect = NONE;
+			kind->count = 1;
+			kind->wave_count = 1;
+			kind->wave_parts[0] = 1;
+			kind->wave_delay[0] = delay;
+			kind->last_event = k;
+			kind->velocity[0] = h3_cache_readf(cache, part + 0x20);
+			kind->velocity[1] = h3_cache_readf(cache, part + 0x24);
+			kind->cone = h3_cache_readf(cache, part + 0x30);
+			kind->delay = delay;
+			kind->timer = h3_cache_readf(cache, u.address + 0x110 + object_shift);
+			if (kind->timer < h3_cache_readf(cache, u.address + 0x10C + object_shift))
+				kind->timer = h3_cache_readf(cache, u.address + 0x10C + object_shift);
+			kind->range = h3_cache_readf(cache, u.address + 0x118 + object_shift);
+			kind->gravity = h3_cache_readf(cache, u.address + 0x224 + object_shift);
+			if (!(kind->velocity[1] > 0.0f))
+				kind->velocity[0] = kind->velocity[1] = h3_cache_readf(cache, u.address + 0x23C + object_shift);
+			h3g_damage_read(cache, h3_cache_reference(cache, u.address + 0x158 + object_shift), &kind->damage);
+			if (!kind->damage.valid)
+				h3g_damage_read(cache, h3_cache_reference(cache, u.address + 0x1F0 + object_shift), &kind->damage);
+		}
+	}
+}
+
 void h3_grenades_gather(
 	struct h3_cache *cache,
 	char const *name,
@@ -337,80 +429,22 @@ void h3_grenades_gather(
 	memset(type, 0, sizeof(*type));
 	snprintf(type->made, sizeof(type->made), "h3\\weapons\\%s", name);
 	type->made_tag = NONE;
-	for (k = 0; k < event_count; k++)
-	{
-		unsigned long event = events + 0x44 * (unsigned long)k, parts;
-		long part_count, p;
-
-		if (!h3_cache_block(cache, event + 0x20, 0x60, &part_count, &parts))
-			continue;
-		for (p = 0; p < part_count; p++)
-		{
-			unsigned long part = parts + 0x60 * (unsigned long)p;
-			long thrown = h3_cache_reference(cache, part + 0x10), j;
-			struct h3_cache_tag u;
-			struct h3g_kind *kind = NULL;
-
-			if (thrown == NONE || !h3_cache_tag_get(cache, thrown, &u) || u.group_tag != 'proj' || !u.address)
-				continue;
-			/* (one kind a thrown projectile: its first part's velocity and cone) */
-			for (j = 0; j < type->kind_count && !kind; j++)
-			{
-				if (type->kinds[j].effect == (long)thrown)
-					kind = &type->kinds[j];
-			}
-			if (kind)
-			{
-				kind->count++;
-				if (kind->last_event != k && kind->wave_count < H3G_MAXIMUM_WAVES)
-				{
-					kind->wave_delay[kind->wave_count] = h3_cache_readf(cache, event + 0x10);
-					kind->wave_parts[kind->wave_count++] = 0;
-					kind->last_event = k;
-				}
-				if (kind->last_event == k)
-					kind->wave_parts[kind->wave_count - 1]++;
-				continue;
-			}
-			if (type->kind_count >= H3G_MAXIMUM_KINDS)
-				continue;
-			kind = &type->kinds[type->kind_count++];
-			memset(kind, 0, sizeof(*kind));
-			kind->effect = thrown;            /* (the thrown projectile, while gathering) */
-			kind->count = 1;
-			kind->wave_count = 1;
-			kind->wave_parts[0] = 1;
-			kind->wave_delay[0] = h3_cache_readf(cache, event + 0x10);
-			kind->last_event = k;
-			kind->velocity[0] = h3_cache_readf(cache, part + 0x20);
-			kind->velocity[1] = h3_cache_readf(cache, part + 0x24);
-			kind->cone = h3_cache_readf(cache, part + 0x30);
-			kind->delay = h3_cache_readf(cache, event + 0x10);
-			kind->timer = h3_cache_readf(cache, u.address + 0x110 + object_shift);
-			if (kind->timer < h3_cache_readf(cache, u.address + 0x10C + object_shift))
-				kind->timer = h3_cache_readf(cache, u.address + 0x10C + object_shift);
-			kind->range = h3_cache_readf(cache, u.address + 0x118 + object_shift);
-			kind->gravity = h3_cache_readf(cache, u.address + 0x224 + object_shift);
-			if (!(kind->velocity[1] > 0.0f))
-				kind->velocity[0] = kind->velocity[1] = h3_cache_readf(cache, u.address + 0x23C + object_shift);
-			h3g_damage_read(cache, h3_cache_reference(cache, u.address + 0x158 + object_shift), &kind->damage);
-			if (!kind->damage.valid)
-				h3g_damage_read(cache, h3_cache_reference(cache, u.address + 0x1F0 + object_shift), &kind->damage);
-		}
-	}
+	h3g_gather_thrown(cache, type, events, event_count, 0.0f, object_shift);
 	/* each kind's attached effect, and whether it is a fire (its first event
 	has a damage part: the damage its loop does) */
 	for (k = 0; k < type->kind_count; k++)
 	{
 		struct h3g_kind *kind = &type->kinds[k];
-		long thrown = kind->effect, attachment_count, j;
+		long thrown = kind->thrown, attachment_count, j;
 		unsigned long attachments;
 		struct h3_cache_tag u;
 
 		kind->effect = NONE;
 		kind->effect_tag = NONE;
-		if (!h3_cache_tag_get(cache, thrown, &u) || !h3_cache_block(cache, u.address + 0xBC, 0x20, &attachment_count, &attachments))
+		if (!h3_cache_tag_get(cache, thrown, &u) || !u.address)
 			continue;
+		if (!h3_cache_block(cache, u.address + 0xBC, 0x20, &attachment_count, &attachments))
+			attachment_count = 0;
 		for (j = 0; j < attachment_count && kind->effect == NONE; j++)
 		{
 			if (h3_cache_read32(cache, attachments + 0x20 * (unsigned long)j) == 'effe')
@@ -440,20 +474,40 @@ void h3_grenades_gather(
 		}
 		if (kind->fire && !(kind->interval >= 0.1f))
 			kind->interval = 0.5f;
-		/* (the parts' cones are 0 - the way each goes is its location's, the
-		grenade's markers, not read here -: a stand-in spread. A fragment
-		within 45 degrees of the axis; a fire thing one of several fanned
-		out evenly at 70 degrees from it, a lone one straight along it) */
+		/* (the parts' cones are 0 - the way each goes is its location's, not
+		read here -: a stand-in spread within 45 degrees - a fragment's of
+		the surface's normal, a fire thing's of the grenade's way in, along
+		the surface; a lone fire thing stays where the grenade burst) */
 		if (!(kind->cone > 0.0f))
-			kind->cone = kind->fire ? (kind->count > 1 ? 1.22f : 0.0f) : 0.785f;
+			kind->cone = kind->fire && kind->count == 1 ? 0.0f : 0.785f;
 		if (kind->effect != NONE && h3_cache_tag_name(cache, kind->effect))
 		{
 			snprintf(kind->effect_name, sizeof(kind->effect_name), "h3\\%s", h3_cache_tag_name(cache, kind->effect));
 			h3g_effect_add(kind->effect);
 		}
-		/* (one with nothing to show or do - the firebomb's tertiary spawn -: not thrown) */
+		/* (one with nothing to show or do - the firebomb's tertiary spawn -: not thrown itself; what its own
+		detonation effect throws is, from where it was thrown, once it has gone off: it detonates at its first
+		update - its range a thousandth of a world unit - and its effect plays the update after, two ticks after
+		its own delay. The firebomb's twelve tertiary fires, in three waves of four) */
 		if (kind->effect == NONE && !kind->damage.valid)
+		{
+			long spawned = h3_cache_reference(cache, u.address + 0x148 + object_shift), spawned_count;
+			unsigned long spawned_events;
+			struct h3_cache_tag s;
+
+			if (spawned == NONE)
+				spawned = h3_cache_reference(cache, u.address + 0x138 + object_shift);
 			kind->count = 0;
+			if (spawned != NONE && h3_cache_tag_get(cache, spawned, &s) && s.address && kind->range < 0.01f && kind->timer <= 0.0f &&
+				h3_cache_block(cache, s.address + 0x2C, 0x44, &spawned_count, &spawned_events))
+			{
+				short before = type->kind_count;
+
+				h3g_gather_thrown(cache, type, spawned_events, spawned_count, kind->delay + 2.0f / (float)TICKS_PER_SECOND, object_shift);
+				platform_log("h3 grenades: %s: %s throws nothing itself; its detonation %s throws %d kinds more", name,
+					h3_cache_tag_name(cache, thrown), h3_cache_tag_name(cache, spawned), (int)(type->kind_count - before));
+			}
+		}
 		if (h3g_spike_pattern(kind))
 			platform_log("h3 grenades: %s throws its %d %s in %d waves of %d (after %.3f, %.3f, %.3f, %.3f s): each wave one from the middle and "
 				"four about it, within 10 deg of the surface's normal", name, (int)kind->count, h3_cache_tag_name(cache, thrown), (int)kind->wave_count,
@@ -686,7 +740,7 @@ static void h3g_detonated(struct h3g_watched const *w)
 {
 	struct h3g_type const *type = &h3g.types[w->type];
 	real_point3d at = w->position;
-	real_vector3d axis = { 0.0f, 0.0f, 1.0f };
+	real_vector3d axis = { 0.0f, 0.0f, 1.0f }, in;
 	struct collision_result hit;
 	short k;
 	int made = 0;
@@ -710,6 +764,15 @@ static void h3g_detonated(struct h3g_watched const *w)
 		}
 	}
 	at.x += axis.i * 0.05f, at.y += axis.j * 0.05f, at.z += axis.k * 0.05f;
+	/* (its way in: its last way while it flew, else into the surface) */
+	{
+		float length = sqrtf(w->flight.i * w->flight.i + w->flight.j * w->flight.j + w->flight.k * w->flight.k);
+
+		if (length > 0.0001f && !w->attached)
+			in.i = w->flight.i / length, in.j = w->flight.j / length, in.k = w->flight.k / length;
+		else
+			in.i = -axis.i, in.j = -axis.j, in.k = -axis.k;
+	}
 	for (k = 0; k < type->kind_count; k++)
 	{
 		struct h3g_kind const *kind = &type->kinds[k];
@@ -769,7 +832,29 @@ static void h3g_detonated(struct h3g_watched const *w)
 				h3g_fan(&axis, (off[0] + (off[1] - off[0]) * real_random()) * 0.0174532925f, real_random(), &direction);
 			}
 			else if (kind->fire && kind->count > 1)
-				h3g_fan(&axis, kind->cone, (float)n / (float)kind->count, &direction);
+			{
+				/* (a fire thing goes on along the surface the grenade's way in - any way when it came straight down -,
+				turned up to 45 degrees either side, and down into the surface by 8 to 45 degrees, from a little above
+				where it burst: it meets the ground 0.15 to 1.1 world units on and burns there) */
+				real_vector3d along = in, side;
+				float into = in.i * axis.i + in.j * axis.j + in.k * axis.k, length, turn, down;
+
+				along.i -= axis.i * into, along.j -= axis.j * into, along.k -= axis.k * into;
+				length = sqrtf(along.i * along.i + along.j * along.j + along.k * along.k);
+				if (length < 0.2f)
+					h3g_fan(&axis, 1.5707963f, real_random(), &along);
+				else
+					along.i /= length, along.j /= length, along.k /= length;
+				side.i = axis.j * along.k - axis.k * along.j;
+				side.j = axis.k * along.i - axis.i * along.k;
+				side.k = axis.i * along.j - axis.j * along.i;
+				turn = (2.0f * real_random() - 1.0f) * kind->cone;
+				down = H3G_FIRE_DOWN_LEAST + (H3G_FIRE_DOWN_MOST - H3G_FIRE_DOWN_LEAST) * real_random();
+				direction.i = (along.i * cosf(turn) + side.i * sinf(turn)) * cosf(down) - axis.i * sinf(down);
+				direction.j = (along.j * cosf(turn) + side.j * sinf(turn)) * cosf(down) - axis.j * sinf(down);
+				direction.k = (along.k * cosf(turn) + side.k * sinf(turn)) * cosf(down) - axis.k * sinf(down);
+				t->position.x += axis.i * H3G_FIRE_RISE, t->position.y += axis.j * H3G_FIRE_RISE, t->position.z += axis.k * H3G_FIRE_RISE;
+			}
 			else
 				h3g_direction(&axis, kind->cone, &direction);
 			speed = kind->velocity[0] + (kind->velocity[1] - kind->velocity[0]) * real_random();
@@ -780,7 +865,14 @@ static void h3g_detonated(struct h3g_watched const *w)
 			t->velocity.j = direction.j * speed / (float)TICKS_PER_SECOND;
 			t->velocity.k = direction.k * speed / (float)TICKS_PER_SECOND;
 			t->born_tick = game_time_get();
-			t->starts_tick = t->born_tick + (long)(kind->delay * (float)TICKS_PER_SECOND);
+			/* (its own event's delay: the n-th of its kind is in the wave its part is) */
+			{
+				short wave = 0, before = 0;
+
+				while (wave + 1 < kind->wave_count && n >= before + kind->wave_parts[wave])
+					before += kind->wave_parts[wave++];
+				t->starts_tick = t->born_tick + (long)(kind->wave_delay[wave] * (float)TICKS_PER_SECOND + 0.5f);
+			}
 			/* (a wave a tick, the first four ticks after the grenade is gone) */
 			if (h3g_spike_pattern(kind))
 				t->starts_tick = t->born_tick + 4 + n / 5;
@@ -980,12 +1072,12 @@ static void h3g_thrown_update(void)
 		{
 			t->type = NONE;
 		}
-		/* (a fire thing past its range: down from there) */
-		else if (kind->fire && kind->range > 0.0f && t->travelled >= kind->range && (t->velocity.i != 0.0f || t->velocity.j != 0.0f))
+		/* (a fire thing that flew its range without landing: gone, as a projectile past its maximum range is) */
+		else if (kind->fire && kind->range > 0.0f && t->travelled >= kind->range)
 		{
-			t->velocity.i = t->velocity.j = 0.0f;
-			if (t->velocity.k > 0.0f)
-				t->velocity.k = 0.0f;
+			if (h3g_log())
+				platform_log("h3 grenades: a fire thing flew its %.1f wu without landing: gone", kind->range);
+			t->type = NONE;
 		}
 	}
 }
