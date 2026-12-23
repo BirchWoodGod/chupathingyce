@@ -2882,7 +2882,12 @@ static void score_meter_draw(short local_player_index)
 	/* (King of the Hill's and a timed Oddball's scores are ticks held: shown in seconds, as Halo 3's points are, against
 	the goal in seconds - a game of Halo 3's lobby counts its score to win in seconds (h3_net_score_seconds), any
 	other in this engine's minutes) */
-	if (global_variant.game_engine_index == game_engine_king ||
+	if (__extension__ ({ boolean territories_score_counts(void); territories_score_counts(); }))
+	{
+		/* (a Halo 3 level's Territories: the territories taken, and no score to win) */
+		goal = 0;
+	}
+	else if (global_variant.game_engine_index == game_engine_king ||
 		(global_variant.game_engine_index == game_engine_oddball &&
 			global_variant.game_engine_variant.oddball.oddball_ball_type != 2 /* (_oddball_terminator: scored by kills) */))
 	{

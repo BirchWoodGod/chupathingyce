@@ -84,6 +84,7 @@ void platform_log(char const *format, ...);
 extern unsigned long halo_map_generation;
 extern struct game_variant global_variant;   /* (game_engine.c) */
 int h3_net_score_seconds(void);
+boolean territories_score_counts(void);      /* (h2_territories.c) */
 
 /* ---------- constants */
 
@@ -945,6 +946,9 @@ static void h3sb_load(void)
 seconds */
 static boolean score_in_ticks(void)
 {
+	/* (Territories is built on King, but a Halo 3 level's score is the territories taken) */
+	if (territories_score_counts())
+		return FALSE;
 	return global_variant.game_engine_index == game_engine_king ||
 		(global_variant.game_engine_index == game_engine_oddball &&
 			global_variant.game_engine_variant.oddball.oddball_ball_type != 2 /* (the kind scored by kills) */);
@@ -961,6 +965,9 @@ static long score_goal(void)
 {
 	long goal = global_variant.universal_variant.score_to_win;
 
+	/* (a Halo 3 level's Territories ends with its rounds: no score to win) */
+	if (territories_score_counts())
+		return 0;
 	if (score_in_ticks() && !h3_net_score_seconds())
 		goal *= 60;
 	return goal > 0 ? goal : 0;

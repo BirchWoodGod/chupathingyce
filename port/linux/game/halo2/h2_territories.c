@@ -464,6 +464,16 @@ boolean territories_active(
 	return game_engine != NULL && game_engine == &h2t.engine;
 }
 
+static boolean h2t_h3(void);
+
+/* (h3_hud.c, h3_hud_scoreboard.c) the game's scores are territories taken - a Halo 3 level's rounds -, not King's
+ticks held, and it has no score to win */
+boolean territories_score_counts(
+	void)
+{
+	return territories_active() && h2t_h3();
+}
+
 static boolean h2t_in_play(long territory)
 {
 	return territory >= 0 && territory < h2t.count && h2t.territories[territory].present;
