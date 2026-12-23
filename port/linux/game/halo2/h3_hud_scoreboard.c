@@ -85,6 +85,7 @@ extern unsigned long halo_map_generation;
 extern struct game_variant global_variant;   /* (game_engine.c) */
 int h3_net_score_seconds(void);
 boolean territories_score_counts(void);      /* (h2_territories.c) */
+boolean territories_round_clock(long *seconds);
 
 /* ---------- constants */
 
@@ -1588,6 +1589,13 @@ boolean h3_hud_scoreboard_text(char const *name, wchar_t *out, long size)
 		long seconds;
 		char text[16];
 
+		/* (a Halo 3 level's Territories: its round's clock, shown all through the round) */
+		if (territories_round_clock(&seconds))
+		{
+			snprintf(text, sizeof(text), "%ld:%02ld", seconds / 60, seconds % 60);
+			wide_from_ascii(out, size, text);
+			return out[0] != 0;
+		}
 		/* (no time limit: no line) */
 		if (limit <= 0)
 			return FALSE;

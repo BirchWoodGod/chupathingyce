@@ -888,6 +888,37 @@ static long h2t_h3_round_ticks(void)
 	return ticks;
 }
 
+/* the host: what is left of the round's time (0 once it is up, and between two rounds) */
+static long h2t_h3_ticks_left(void)
+{
+	long left = h2t_h3_round_ticks() - ((long)game_time_get() - h2t.h3_round_start);
+
+	return h2t.h3_round > 0 && h2t.h3_next_round_tick == NONE && left > 0 ? left : 0;
+}
+
+/* (h3_hud_scoreboard.c) a Halo 3 level's round clock: the seconds left of the round's time, on the host and - from
+what the host told - on a client. FALSE: no such game */
+boolean territories_round_clock(
+	long *seconds)
+{
+	long ticks;
+
+	if (!territories_score_counts() || h2t.h3_round <= 0)
+		return FALSE;
+	if (h2t_host())
+		ticks = h2t_h3_ticks_left();
+	else
+	{
+		ticks = h2t.h3_pause ? 0 : h2t.h3_end_tick - (long)game_time_get();
+		ticks = MAX(ticks, 0);
+	}
+	/* (the game over: no time) */
+	if (!game_engine_can_score())
+		ticks = 0;
+	*seconds = (ticks + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+	return TRUE;
+}
+
 /* a territory's holder as the screens and the clients are shown it: a player of the team that has it */
 static void h2t_h3_show_holders(void)
 {
