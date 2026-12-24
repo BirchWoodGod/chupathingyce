@@ -2381,7 +2381,7 @@ camera: its shot's frame from its anchor's place and facing */
 boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view)
 {
 	struct h3cin_scene const *scene = NULL;
-	struct h3cin_frame const *f = h3cin_frame_now(&scene);
+	struct h3cin_frame const *f = h3_level_direct_loaded() ? h3cin_frame_now(&scene) : NULL;
 	float c, s, ox = 0.0f, oy = 0.0f, oz = 0.0f;
 
 	if (!f || !scene)
