@@ -3230,6 +3230,31 @@ static boolean distributed_hit_region(
 	return TRUE;
 }
 
+#ifdef HALO_HALO2
+/* (a Halo 3 level) whether the report's origin is within that reach of the
+target's sphere where the shooter saw the target: the sphere's center as far
+from the target's origin as the host has it now. A piece of the level made an
+object (halo2/h3_level.c's instances) keeps the level's origin, its sphere
+where the piece is - a hundred world units off, on Sandtrap -, and a shot
+that struck it is at the sphere, not at the origin */
+static boolean distributed_report_origin_at_sphere(
+	struct distributed_hit_report const *report,
+	struct object_datum const *target,
+	real reach)
+{
+	boolean halo3_mode_active(void);
+	real_point3d origin, center;
+
+	if (!halo3_mode_active())
+		return FALSE;
+	object_get_origin(report->object_index, &origin);
+	center.x = report->target_position.x + target->object.bounding_sphere_center.x - origin.x;
+	center.y = report->target_position.y + target->object.bounding_sphere_center.y - origin.y;
+	center.z = report->target_position.z + target->object.bounding_sphere_center.z - origin.z;
+	return distributed_distance_squared(&report->damage.origin, &center) <= reach * reach;
+}
+#endif
+
 /* whether the host takes the report, which it makes the damage as the
 host deals it (the cheaper checks first, and the report paid for before the
 history is looked through: a flood of reports costs its sender no more than
@@ -3365,6 +3390,7 @@ static boolean distributed_report_valid(
 	if (area)
 		reach += definition->cutoff_radius;
 	if (!(distributed_distance_squared(&report->damage.origin, &report->target_position) <= reach * reach))
+		HALO2(if (!distributed_report_origin_at_sphere(report, target, reach))) /* port: (a Halo 3 level) a piece of the level made an object has its sphere far from its origin: the impact at the sphere, as the shooter saw it */
 		REPORT_REFUSED("origin");
 	/* what only a grenade of theirs deals, from one the host saw them throw
 	that has not gone off: its explosion once (the explosion's other objects
