@@ -320,6 +320,8 @@ struct chud_item
 	unsigned long string_id;
 	/* (a text's) its string is the mission's objective line (h3_campaign_text.c): "chud_campaign_objective_text" */
 	boolean objective_text;
+	/* (a bitmap's) drawn larger than its texels it is smoothed, not repeated texel by texel: the objective bar's */
+	boolean smooth;
 	/* (a bitmap's) its sprite's texels, RGBA, crop_width by crop_height (NULL: none) */
 	long bitmap_tag;
 	short sprite;
@@ -838,6 +840,7 @@ static long definition_read(struct h3_cache *cache, long tag)
 
 					item->bitmap_tag = h3_cache_reference(cache, ia + 0x40);
 					item->sprite = sprite ? (short)sprite[0] : 0;
+					item->smooth = !strcmp(w->name, "campaign_objectives");
 				}
 			}
 		}
@@ -1365,7 +1368,7 @@ static void hud_corner_slerp(float const *a, float const *b, float t, float *out
 Measured at 1280x720: flat, 0.925 of the canvas across and 0.8625 down about the view's middle - the bar 568 pixels
 wide for the canvas's 616, its middle 172.5 under the view's for the canvas's 200. Fitted to those frames; why this
 widget is laid so is not known) */
-static boolean h3_hud_objective_line;
+static boolean h3_hud_objective_line, h3_hud_objective_bar;
 
 static void h3_hud_warp(float x, float y, float *out_x, float *out_y)
 {
@@ -1373,7 +1376,9 @@ static void h3_hud_warp(float x, float y, float *out_x, float *out_y)
 
 	if (h3_hud_objective_line && !h3_hud.odst)
 	{
-		*out_x = (0.5f * w + (x - 0.5f * w) * 0.925f) * h3_hud.view_scale;
+		/* (the bar's bitmap spans 603 pixels of the canvas's 616 - its clear end columns in that -, the words keep
+		the 0.925 they were fitted with) */
+		*out_x = (0.5f * w + (x - 0.5f * w) * (h3_hud_objective_bar ? 0.979f : 0.925f)) * h3_hud.view_scale;
 		*out_y = (0.5f * h + (y - 0.5f * h) * 0.8625f) * h3_hud.view_scale;
 		return;
 	}
@@ -1995,6 +2000,11 @@ static boolean item_bake(struct chud_item *item, struct chud_values const *value
 	long tw = 4, th = 4, x, y;
 	int k;
 	boolean premultiplied = hud_premultiplied(), through;
+	/* (the mission's objective bar: a 16-texel bitmap stretched to the bar's length. As measured in the original's
+	frames its ends rise from nothing to the end column's strength over one column's width and to the full strength
+	over the next: the bitmap smoothed as a screen's filter smooths it, with a clear column on each side. The HUD's
+	other sprites are left as they were fitted) */
+	boolean smooth = item->smooth;
 	boolean dynamic = item->render.shader == CHUD_SHADER_METER || item->render.shader == CHUD_SHADER_METER_SHIELD ||
 		item->render.shader == CHUD_SHADER_METER_SINGLE ||
 		item->render.shader == CHUD_SHADER_METER_GRADIENT || item->render.shader == CHUD_SHADER_CROSSHAIR;
@@ -2111,32 +2121,62 @@ static boolean item_bake(struct chud_item *item, struct chud_values const *value
 	for (y = 0; y < height; y++)
 	{
 		long sy0 = y * item->crop_height / height, sy1 = (y + 1) * item->crop_height / height;
+		float fy = 0.0f;
 
 		if (sy1 <= sy0)
 			sy1 = sy0 + 1;
+		/* (a sprite drawn larger than its texels, smoothed: the two texels about the place, by how near each is - what
+		a screen's bilinear filter gives, the edge texels held past their middles) */
+		if (smooth && height > item->crop_height)
+		{
+			float at = ((float)y + 0.5f) * (float)item->crop_height / (float)height - 0.5f;
+
+			sy0 = (long)floorf(at);
+			fy = at - (float)sy0;
+			sy1 = sy0 + 2;
+		}
 		for (x = 0; x < width; x++)
 		{
 			long sx0 = x * item->crop_width / width, sx1 = (x + 1) * item->crop_width / width, sx, sy;
-			float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, fx = 0.0f;
 			unsigned char *o = item->texels + 4 * (y * tw + x);
+			boolean across = smooth && width > item->crop_width, down = smooth && height > item->crop_height;
 
 			if (sx1 <= sx0)
 				sx1 = sx0 + 1;
-			for (sy = sy0; sy < sy1 && sy < item->crop_height; sy++)
+			if (across)
 			{
-				for (sx = sx0; sx < sx1 && sx < item->crop_width; sx++)
+				/* (across, a clear column stands on each side of the bitmap's own - the bar's ends fade to nothing over
+				a column's width, where the bitmap's end columns are three quarters as strong as its middle) */
+				float at = ((float)x + 0.5f) * (float)(item->crop_width + 2) / (float)width - 1.5f;
+
+				sx0 = (long)floorf(at);
+				fx = at - (float)sx0;
+				sx1 = sx0 + 2;
+			}
+			for (sy = sy0; sy < sy1 && (down || sy < item->crop_height); sy++)
+			{
+				for (sx = sx0; sx < sx1 && (across || sx < item->crop_width); sx++)
 				{
-					unsigned char const *s = item->crop + 4 * (sy * item->crop_width + sx);
+					long tx = sx < 0 ? 0 : sx >= item->crop_width ? item->crop_width - 1 : sx;
+
+					if (across && tx != sx)
+						continue;
+					long ty = sy < 0 ? 0 : sy >= item->crop_height ? item->crop_height - 1 : sy;
+					unsigned char const *s = item->crop + 4 * (ty * item->crop_width + tx);
 					float t[4], out[4];
+					/* (each texel's share: equal where the sprite is drawn smaller, by nearness where larger - times the
+					count the sum is divided by below) */
+					float weight = (across ? 2.0f * (sx == sx0 ? 1.0f - fx : fx) : 1.0f) * (down ? 2.0f * (sy == sy0 ? 1.0f - fy : fy) : 1.0f);
 
 					for (k = 0; k < 4; k++)
 						t[k] = (float)s[k] / 255.0f;
-					shade(&item->render, scalar, t, ((float)sx + 0.5f) / (float)item->crop_width, out);
+					shade(&item->render, scalar, t, ((float)tx + 0.5f) / (float)item->crop_width, out);
 					/* (the colours weighed by their alpha: a clear texel's colour is nothing) */
-					sum[0] += out[0] * out[3];
-					sum[1] += out[1] * out[3];
-					sum[2] += out[2] * out[3];
-					sum[3] += out[3];
+					sum[0] += weight * out[0] * out[3];
+					sum[1] += weight * out[1] * out[3];
+					sum[2] += weight * out[2] * out[3];
+					sum[3] += weight * out[3];
 				}
 			}
 			if (sum[3] > 0.0f)
@@ -3032,6 +3072,7 @@ static void definition_draw(short local_player_index, long definition, struct ch
 			boolean item_holds = objective ? widget_shown : state_holds(item->state, values->state);
 
 			h3_hud_objective_line = objective;
+			h3_hud_objective_bar = objective && item->kind == CHUD_ITEM_BITMAP;
 			if (!item_wanted(widget, item) || (!animated && !item_holds) || !item_point(widget, item, &x, &y, scale))
 				continue;
 			if (h3_hud1_pass && (h3_hud1_pass == 1) != h3_hud1_scope_item(widget, item))
@@ -3322,7 +3363,7 @@ static void definition_draw(short local_player_index, long definition, struct ch
 				}
 			}
 		}
-		h3_hud_objective_line = FALSE;
+		h3_hud_objective_line = h3_hud_objective_bar = FALSE;
 	}
 }
 
