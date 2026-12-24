@@ -277,6 +277,7 @@ enum
 	_h3s_unit_kill,         /* (unit_kill, unit_kill_silent: an AI's unit, a vehicle made here) */
 	_h3s_unit_has_weapon,   /* (unit_has_weapon(_readied) of the player: a weapon of that name held) */
 	_h3s_answer_zero,       /* (unit_is_playing_custom_animation, scenery_get_animation_time: no custom animation plays here - 0, known) */
+	_h3s_sound_time,        /* (sound_impulse_language_time: a sound's length in updates, where the scripts' sound waits are on) */
 	_h3s_can_see,           /* (objects_can_see_flag, objects_can_see_object of the player: within its angle and 100 units) */
 	_h3s_unit_exit_vehicle, /* (unit_exit_vehicle of the player) */
 	_h3s_volume_teleport,   /* (volume_teleport_players_not_inside: the player outside the volume to the flag) */
@@ -355,6 +356,7 @@ static struct
 	{ "unit_exit_vehicle", _h3s_unit_exit_vehicle }, { "volume_teleport_players_not_inside", _h3s_volume_teleport },
 	{ "object_teleport_to_ai_point", _h3s_teleport_ai_point }, { "ai_vehicle_exit", _h3s_ai_vehicle_exit },
 	{ "unit_get_health", _h3s_object_get_health }, { "unit_get_shield", _h3s_object_get_health },
+	{ "sound_impulse_language_time", _h3s_sound_time },
 	{ "unit_get_custom_animation_time", _h3s_vignette_time }, { "device_get_power", _h3s_device_get_power }, { "device_set_power", _h3s_device_flag }, { "device_operates_automatically_set", _h3s_device_flag }, { "device_closes_automatically_set", _h3s_device_flag }, { "device_animate_position", _h3s_device_set_position },
 	{ "object_model_target_destroyed", _h3s_target_destroyed }, { "object_model_targets_destroyed", _h3s_target_destroyed },
 	{ "object_buckling_magnitude_get", _h3s_answer_zero },
@@ -1416,6 +1418,7 @@ or value" class, counted by the first unknown thing in each ("h3 wait
 audit: ..") */
 static char const *unknown_name(unsigned long datum, int depth);
 static boolean evaluate(unsigned long datum, float *value, int depth);
+static boolean sound_waits(void);
 struct h3s_script;
 static boolean run_thread_counts(struct h3s_script const *t);
 struct wait_audit_entry { char name[48]; long count; char example[40]; };
@@ -3384,6 +3387,19 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 	case _h3s_vignette_time:
 		*value = (float)vehicle_vignette_time(vehicle_of_expression(argument, NULL));
 		return TRUE;
+	case _h3s_sound_time:
+	{
+		/* (the sound's own length, so that a script that sleeps for a line's length waits it out. Known only where
+		the scripts wait on their sounds - HALO_H3_SOUND1_WAITS=1, as a slept-on line's length is -: elsewhere not
+		known, as before, so the missions' timing does not depend on whether sound plays) */
+		unsigned char const *sound = expression_at(argument);
+		long ticks = sound && sound_waits() ? h3_sound1_sound_ticks(get32(sound + 0x10)) : 0;
+
+		if (ticks <= 0)
+			return FALSE;
+		*value = (float)ticks;
+		return TRUE;
+	}
 	case _h3s_playing_vignette:
 	{
 		/* (a vehicle flown to its vignette's anchor: playing while on its

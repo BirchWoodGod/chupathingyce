@@ -3759,7 +3759,8 @@ static char const *const s1_script_functions[] =
 	"sound_impulse_start", "sound_impulse_start_effect", "sound_impulse_start_with_subtitle", "sound_impulse_trigger",
 	"sound_impulse_start_3d", "sound_looping_start", "sound_looping_stop", "sound_looping_stop_immediately",
 	"sound_looping_set_alternate", "sound_class_set_gain", "ai_play_line", "ai_play_line_at_player", "ai_play_line_on_object",
-	"ai_play_line_on_point_set", "vs_play_line", "cs_play_line", "sound_impulse_stop", NULL
+	"ai_play_line_on_point_set", "vs_play_line", "cs_play_line", "sound_impulse_stop", "sound_impulse_start_cinematic",
+	"sound_class_set_gain_db", "vs_stop_sound", NULL
 };
 
 boolean h3_sound1_script_function(char const *name)
@@ -3878,10 +3879,33 @@ static long h3_sound1_script_call_locked(char const *name, struct h3_sound1_argu
 		}
 		return 0;
 	}
-	if (!strcmp(name, "sound_class_set_gain"))
+	/* (a sound the scripts started, stopped: sound_impulse_stop names it; vs_stop_sound an actor, then it. Its voices
+	fade over a tenth of a second (the fade's length INFERRED: no click, no tail)) */
+	if (!strcmp(name, "sound_impulse_stop") || !strcmp(name, "vs_stop_sound"))
+	{
+		long at = !strcmp(name, "vs_stop_sound") ? 1 : 0;
+		long tag = count > at ? argument_tag(&a[at], 'snd!') : NONE, sound = tag != NONE ? sound_get(tag) : NONE, v, stopped = 0;
+
+		if (sound == NONE)
+			return -1;
+		for (v = 0; v < S1_VOICES; v++)
+		{
+			if (s1.voices[v].used && s1.voices[v].sound == sound && s1.voices[v].loop == NONE && !s1.voices[v].stopping)
+			{
+				voice_stop(v, 0.1f);
+				stopped++;
+			}
+		}
+		if (s1_log(1))
+			platform_log("h3 sound1: script %s: %ld voices stopped", name, stopped);
+		return 0;
+	}
+	if (!strcmp(name, "sound_class_set_gain") || !strcmp(name, "sound_class_set_gain_db"))
 	{
 		char const *which = count > 0 && a[0].kind == H3_SOUND1_ARGUMENT_TEXT ? a[0].text : "";
-		float gain = count > 1 && a[1].kind == H3_SOUND1_ARGUMENT_NUMBER ? a[1].number : 1.0f;
+		/* (the _db call gives a level in decibels: the gain it is) */
+		float given = count > 1 && a[1].kind == H3_SOUND1_ARGUMENT_NUMBER ? a[1].number : !strcmp(name, "sound_class_set_gain_db") ? 0.0f : 1.0f;
+		float gain = !strcmp(name, "sound_class_set_gain_db") ? powf(10.0f, given / 20.0f) : given;
 		float ticks = count > 2 && a[2].kind == H3_SOUND1_ARGUMENT_NUMBER ? a[2].number : 0.0f;
 		long k;
 
@@ -4104,6 +4128,28 @@ void h3_sound1_object_loop_stop(long loop, long object_index)
 	if (s1.loops[loop].used && s1.loops[loop].owner == 5 && s1.loops[loop].owner_index == object_index)
 		loop_stop(loop, FALSE);
 	entry_unlock(t0, FALSE);
+}
+
+/* (h3_campaign.c: sound_impulse_language_time) a sound's length in updates by its tag's datum: 0 when it is not
+one of the map's sounds or nothing plays here */
+long h3_sound1_sound_ticks(unsigned long datum)
+{
+	struct h3_sound1_argument a;
+	unsigned long long t0;
+	long tag, sound, ticks = 0;
+
+	if (!s1.active)
+		return 0;
+	memset(&a, 0, sizeof(a));
+	a.kind = H3_SOUND1_ARGUMENT_TAG;
+	a.datum = datum;
+	t0 = entry_lock();
+	tag = argument_tag(&a, 'snd!');
+	sound = tag != NONE ? sound_get(tag) : NONE;
+	if (sound != NONE)
+		ticks = ticks_of(sound, NONE);
+	entry_unlock(t0, FALSE);
+	return ticks;
 }
 
 long h3_sound1_script_call(char const *name, struct h3_sound1_argument const *a, long count)

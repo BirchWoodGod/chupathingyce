@@ -96,6 +96,10 @@ not in the map or nothing played */
 long h3_sound1_play_named(
 	char const *tag_name);
 
+/* a sound's length in updates by its tag's datum (a script's sound_impulse_language_time): 0 when it is not one of
+the map's sounds or nothing plays here */
+long h3_sound1_sound_ticks(
+	unsigned long datum);
 /* whether a script function is one of the sound calls played here */
 boolean h3_sound1_script_function(
 	char const *name);
