@@ -4427,12 +4427,13 @@ H2_ALIGN static void h3fx_projectile_purposes(struct build *build, long tag, cha
 {
 	struct h3_cache *cache = h3fx.cache;
 	struct h3_cache_tag t;
-	long airborne, ground, foot, m;
+	long airborne, ground, super, foot, m;
 
 	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'proj')
 		return;
 	airborne = h3_cache_reference(cache, t.address + 0x138);
 	ground = h3_cache_reference(cache, t.address + 0x148);
+	super = h3_cache_reference(cache, t.address + 0x178);
 	foot = h3_cache_reference(cache, t.address + 0x80);
 	/* (HALO_H3_FX_TEST_PROJECTILE=<a proj's name>: that projectile's
 	attachments on every made weapon's bullet - a test's, to see a plasma
@@ -4444,6 +4445,18 @@ H2_ALIGN static void h3fx_projectile_purposes(struct build *build, long tag, cha
 		h3fx_projectile_attachments(build, test != NONE && h3_cache_tag_get(cache, test, &tt) ? tt.address : t.address, name);
 	}
 	h2fx_target_add(_h2fx_target_projectile_effect, 0, name, 'proj', h3fx_effect_made(build, ground != NONE ? ground : airborne));
+	/* (its super detonation, 0x178 - the needler's supercombine: without it
+	the stand-in's played, a tall column of light. HALO_H3_FX_SUPER=0: the
+	stand-in's, as before) */
+	{
+		struct h3_cache_tag st;
+
+		if (super != NONE && h3_cache_tag_get(cache, super, &st) && st.group_tag == 'effe' &&
+			!(getenv("HALO_H3_FX_SUPER") && !atoi(getenv("HALO_H3_FX_SUPER"))))
+		{
+			h2fx_target_add(_h2fx_target_projectile_super, 0, name, 'proj', h3fx_effect_made(build, super));
+		}
+	}
 	/* (a test's: HALO_H3_GREN1_LOG=1 - the projectile's material
 	effects' events, each one's words and its first effects by material) */
 	if (getenv("HALO_H3_GREN1_LOG") && atoi(getenv("HALO_H3_GREN1_LOG")) && foot != NONE)
