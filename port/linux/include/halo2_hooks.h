@@ -49,6 +49,12 @@ to, so the host gives the player its own colour (halo2_mode.c) */
 #define HALO2_HOOK_CINEMATIC_LETTERBOX(letterbox) \
 	{ extern int halo2_mode_menu_scene(void); if (halo2_mode_menu_scene()) (letterbox) = FALSE; }
 
+/* (cinematics.c cinematic_render) each letterbox bar's share of the view's height, by how far
+the bars are in (amount, 0 to 1): in Halo 3 mode 7/60 at their full height (84 lines of 720, as
+the original draws them), this engine's 1/8 otherwise */
+#define HALO2_HOOK_CINEMATIC_LETTERBOX_HEIGHT(share, amount) \
+	{ if (halo3_mode_active()) (share) = (amount) * (7.0f / 60.0f); }
+
 /* (hud.c hud_draw_screen) Halo 2's menu drawn over its scene in the HUD's
 place: the HUD ended and left */
 #define HALO2_HOOK_HUD_MENU() \
@@ -656,6 +662,7 @@ void platform_log(const char *format, ...);
 #define HALO2_HOOK_PLAYER_UNIT(player_index, unit_definition_index)
 #define HALO2_HOOK_JOIN_PROFILE(local_player_index, profile)
 #define HALO2_HOOK_CINEMATIC_LETTERBOX(letterbox)
+#define HALO2_HOOK_CINEMATIC_LETTERBOX_HEIGHT(share, amount)
 #define HALO2_HOOK_HUD_MENU()
 #define HALO2_HOOK_UI_LOBBY(first)
 #define HALO2_LOBBY_SHOWN() 0

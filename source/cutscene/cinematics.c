@@ -517,7 +517,7 @@ void cinematic_render(
 			real bar_height;
 			real viewport_height;
 
-			bar_height = cinematic_globals->letterbox_amount * 0.125f;
+			bar_height = cinematic_globals->letterbox_amount * 0.125f; HALO2_HOOK_CINEMATIC_LETTERBOX_HEIGHT(bar_height, cinematic_globals->letterbox_amount);
 			viewport_height = (real)(
 				render.camera.viewport_bounds.y1 -
 				render.camera.viewport_bounds.y0);
