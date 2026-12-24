@@ -3068,6 +3068,25 @@ boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	/* (the frame's horizontal field of view is in degrees: 15 to 63 in a mission's opening cutscene) */
 	*field_of_view = f->fov >= 3.0f && f->fov < 170.0f ? f->fov * 3.14159265f / 180.0f : f->fov > 0.05f && f->fov < 3.0f ? f->fov :
 		70.0f * 3.14159265f / 180.0f;
+	/* (the camera takes it as a unit's field of view: this engine draws 0.85 of its tangent across a 4:3 picture and
+	widens a wider screen at the sides - 1.13 x the tangent across 16:9. The original's cutscene spans more: its picture
+	is 1/1.23 the size of ours in every shot of 120's opening (an edge match of 55 frame pairs; the ring's width in
+	the first shot gives 1.25), whatever the frame's angle (21 and 49 degrees). Which of the frame's numbers - the
+	angle, the film aperture (36), the focal length - Halo 3 builds its projection from is not known: the tangent
+	widened by that STAND-IN 1.23 until the original's cutscene projection is measured, as the first-person view's was.
+	HALO_H3_CINEMATIC_FOV_SCALE: another factor, 1 as before) */
+	{
+		static float scale = -1.0f;
+
+		if (scale < 0.0f)
+		{
+			char const *value = getenv("HALO_H3_CINEMATIC_FOV_SCALE");
+
+			scale = value && atof(value) > 0.1 && atof(value) < 4.0 ? (float)atof(value) : 1.23f;
+		}
+		if (*field_of_view < 3.0f)
+			*field_of_view = 2.0f * atanf(scale * tanf(0.5f * *field_of_view));
+	}
 	return fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }
 
