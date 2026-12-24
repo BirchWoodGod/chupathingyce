@@ -992,9 +992,18 @@ H2_ALIGN static void h3v_physics_read(struct h3_cache *cache, struct h2v_vehicle
 		}
 		else if (types[q].offset == H3V_VEHI_VTOL)
 		{
-			/* (the Hornet: no Halo 2 model flies a vtol - the fighter's with
-			the vtol's speeds, a FLAGGED stand-in until a vtol model is
-			written; its fields: 0x34 forward speed?, read as logged) */
+			/* (the Hornet. Its own flight is h3_vtol.inc's, from the block's 29 values kept as they are; the
+			values below are only for a Hornet that is not on it - an AI pilot's, or HALO_H3_VTOL=0: the engine's
+			fighter with speeds taken from the block, a stand-in) */
+			for (q = 0; q < 29; q++)
+				p->vtol[q] = h3_cache_readf(cache, at + 4 * q);
+			p->has_vtol = 1;
+			platform_log("h3 vehicles: %s: vtol: turn %.3f %.3f at %.3f (%.2f %.2f %.2f), lift angles up %.4f (dead %.4f) down %.4f (dead %.4f), "
+				"rise lag %.2f..%.2f, up acceleration %.2f..%.2f, turn acceleration %.2f gain %.2f, rotor damping %.2f, acceleration left %.2f "
+				"forward %.2f, pivot %.3f, drag %.4f, deceleration %.2f, angular %.2f %.2f %.2f, lift angles %.2f %.2f, propeller %.1f..%.1f", v->name,
+				p->vtol[0], p->vtol[1], p->vtol[2], p->vtol[3], p->vtol[4], p->vtol[5], p->vtol[6], p->vtol[7], p->vtol[8], p->vtol[9], p->vtol[10],
+				p->vtol[11], p->vtol[12], p->vtol[13], p->vtol[14], p->vtol[15], p->vtol[16], p->vtol[17], p->vtol[18], p->vtol[19], p->vtol[20],
+				p->vtol[21], p->vtol[22], p->vtol[23], p->vtol[24], p->vtol[25], p->vtol[26], p->vtol[27], p->vtol[28]);
 			p->speed[0] = h3_cache_readf(cache, at + 0x34);
 			p->speed[1] = h3_cache_readf(cache, at + 0x38);
 			p->speed[2] = h3_cache_readf(cache, at + 0x3C);

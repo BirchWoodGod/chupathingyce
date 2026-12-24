@@ -73,6 +73,8 @@ enum
 	VP1_WARTHOG,
 	VP1_MONGOOSE,
 	VP1_GHOST,
+	/* (the Hornet: h3_vtol.inc) */
+	VP1_HORNET,
 };
 
 #define VP1_DEG (H2VP_PI / 180.0f)
@@ -340,13 +342,19 @@ static int vp1_kind_of_name(char const *name)
 		return VP1_MONGOOSE;
 	if (!strncmp(slash, "ghost", 5))
 		return VP1_GHOST;
+	if (!strncmp(slash, "hornet", 6))
+		return VP1_HORNET;
 	return VP1_NONE;
 }
 
 /* (h2vp_definition_find) whether a Halo 3 level's vehicle definition is one of this file's, its handling on */
+static int vtol_switch(void);
+
 static boolean vp1_wants(long definition_index)
 {
-	return vp1_kind_of_name(tag_get_name(definition_index)) != VP1_NONE && vp1_switch(TRUE);
+	int kind = vp1_kind_of_name(tag_get_name(definition_index));
+
+	return kind != VP1_NONE && vp1_switch(TRUE) && (kind != VP1_HORNET || vtol_switch());
 }
 
 /* this file's kind of a vehicle whose handling is this file's (the game's switch on, a force model definition of
@@ -360,6 +368,9 @@ static int vp1_kind(long definition_index, struct h2vp_definition const *d)
 	kind = vp1_kind_of_name(tag_get_name(definition_index));
 	if (kind == VP1_NONE || !vp1_switch(halo3_mode_active()))
 		return VP1_NONE;
+	/* (the Hornet: a Halo 3 level's vtol alone) */
+	if (kind == VP1_HORNET)
+		return halo3_mode_active() && d->type == H2VP_VEHICLE_TYPE_FIGHTER && d->has_vtol && vtol_switch() ? kind : VP1_NONE;
 	if (kind == VP1_GHOST ? d->type != H2VP_VEHICLE_TYPE_SCOUT || d->antigrav_count <= 0 :
 		d->type != H2VP_VEHICLE_TYPE_JEEP || d->friction_count <= 0)
 	{

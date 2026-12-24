@@ -95,6 +95,7 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "ptick.h"
 #include "game/game.h"
 #include "game/game_globals.h"
+#include "game/players.h"
 #include "math/real_math.h"
 #include "math/matrix_math.h"
 #include "objects/objects.h"
@@ -224,6 +225,8 @@ struct h2vp_vehicle
 	/* (each friction point's spring compression this update, 0 off the ground - the suspension overlays') */
 	float vp1_compression[H2VP_MAXIMUM_POINTS];
 	float vp1_depth;
+	/* (the Hornet's flight, h3_vtol.inc: the climb or descent it is asked now, lagged, wu/s) */
+	real vtol_rise;
 };
 
 /* the state the step fills, a tick's */
@@ -1633,6 +1636,8 @@ static void h2vp_point_impulse(long vehicle_index, real_point3d const *at, real_
 
 /* (the Halo 3 handling of the Warthog, Mongoose and Ghost, from measurements) */
 #include "h2_vehphys1.inc"
+/* (the Halo 3 Hornet's flight, from its tag and measurements) */
+#include "h3_vtol.inc"
 
 /* ---------- public code */
 
@@ -1768,7 +1773,7 @@ boolean h2_vehicle_physics_update(
 	the Banshee's strafe is 3.5 wu/s and the Ghost flies 5.0, so a 1.8 wu/s
 	Banshee that strafes faster than it flies, and boosts to 4.5 while a
 	Ghost boosts to 8.25, is not Halo 2's - a floor of 0.4 is) */
-	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && vehicle->unit.throttle.i < H2VP_FIGHTER_THROTTLE)
+	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && vp1 != VP1_HORNET && vehicle->unit.throttle.i < H2VP_FIGHTER_THROTTLE)
 		vehicle->unit.throttle.i = H2VP_FIGHTER_THROTTLE;
 	throttle = vehicle->unit.throttle.i;
 	power = vehicle->unit.seat_power[0];
@@ -1841,6 +1846,12 @@ boolean h2_vehicle_physics_update(
 		s->e_brake = FALSE;
 		brake = 0.0f;
 		s->last_wheel_speed = wheel_speed;
+	}
+	else if (vp1 == VP1_HORNET)
+	{
+		/* (Halo 3 handling: the Hornet's own flight) */
+		h2vp_wheel_log = FALSE;
+		vtol_fly(s, vehicle, &step, vehicle_index, physics->gravity_scale);
 	}
 	else if (vp1 != VP1_NONE)
 	{

@@ -20,7 +20,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 13UL
+#define H2VP_VERSION 14UL
 #define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
@@ -228,6 +228,15 @@ struct h2vp_definition
 	definitions - Halo 3's Warthog 2.2, Mongoose 2.0, Ghost 3: how far past one g a contact's normal force may go;
 	0 not read) */
 	float maximum_normal_force;
+	/* (a Halo 3 vtol's type block - the Hornet's -, its 29 values as the tag has them, by the public tag
+	definitions' names: 0 / 1 maximum left / right turn, 2 turn rate, 3..5 unnamed (0 on the Hornet), 6 / 7 full
+	lift and lift dead angle up, 8 / 9 the same down (radians, negative), 10 / 11 rise target lag, 12 / 13 up
+	acceleration, 14 maximum turn acceleration, 15 turn acceleration gain, 16 rotor damping, 17 / 18 maximum left
+	/ forward acceleration, 19 lift arm pivot length, 20 drag coefficient, 21 constant deceleration, 22..24
+	angular acceleration exponent, scale and k, 25 / 26 lift angles acceleration and the drawn one's, 27 / 28
+	propeller rotation speed; has_vtol 0 not one: h3_vtol.inc) */
+	float vtol[29];
+	long has_vtol;
 	unsigned long end;                  /* (0: the string list's terminator) */
 };
 
