@@ -1704,6 +1704,19 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 					for (k = 0; k < 3; k++)
 						s->stored[3 * n + k] = read32(v + 20 + 4 * k);
 			}
+			/* (an MCC map's world vertex, stride 44: its normal, tangent and binormal three 16-bit fractions and a pad
+			each, 8 bytes apart, after its texture coordinates. Not read before, MCC's levels made their frames from the
+			faces while the 360's took their own: a binormal on the other side of most surfaces (the stored one runs
+			against n x t), so a bump map's relief was lit from another side on the two file sets - Snowbound's and Last
+			Resort's walls and sand, High Ground's rocks) */
+			else if (!h3_x360 && vb->stride == 44)
+			{
+				if (n == 0)
+					s->stored = malloc(s->vertex_count * 3 * sizeof(unsigned long));
+				if (s->stored)
+					for (k = 0; k < 3; k++)
+						s->stored[3 * n + k] = dhen3n_from_shorts(v + 20 + 8 * k);
+			}
 		}
 		else
 		{
