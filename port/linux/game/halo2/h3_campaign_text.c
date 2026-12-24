@@ -35,6 +35,8 @@ What raises them:
 
 HALO_H3_CAMPAIGN_TEXT=0: none of it drawn (the calls still logged).
 HALO_H3_CAMPAIGN_TEXT_LOG=1: what was read, and each call, in the log.
+HALO_H3_CAMPAIGN_TEXT_OBJECTIVES=shown:done: (a test) the objectives known
+and done up to those indices.
 */
 
 /* ---------- headers */
@@ -351,12 +353,16 @@ long h3_campaign_text_objective_count(void)
 and whether it is done */
 wchar_t const *h3_campaign_text_objective(long index, boolean *shown, boolean *finished)
 {
+	/* (a test: HALO_H3_CAMPAIGN_TEXT_OBJECTIVES=shown:done - the objectives known and done up to those, whatever the
+	mission has said) */
+	char const *test = getenv("HALO_H3_CAMPAIGN_TEXT_OBJECTIVES");
+
 	if (index < 0 || index >= h3ct.objective_count)
 		return NULL;
 	if (shown)
-		*shown = index <= h3ct.now.shown_up_to;
+		*shown = index <= (test ? atol(test) : h3ct.now.shown_up_to);
 	if (finished)
-		*finished = index <= h3ct.now.finished_up_to;
+		*finished = index <= (test && strchr(test, ':') ? atol(strchr(test, ':') + 1) : test ? NONE : h3ct.now.finished_up_to);
 	return h3ct.objectives[index];
 }
 

@@ -49,7 +49,7 @@ static struct { short tab; char const *id, *group, *help; } const h3pu_rows[] =
 /* the menu's words by their string ids' names: the map's own where it has them, else these */
 static struct { char const *id, *words; } const h3pu_words[] =
 {
-	{ "game", "GAME" }, { "settings", "SETTINGS" },
+	{ "game", "GAME" }, { "settings", "SETTINGS" }, { "mission_objectives", "MISSION OBJECTIVES:" },
 	{ "change_teams", "CHANGE TEAMS" }, { "leave_game", "LEAVE GAME" }, { "end_game", "END GAME" },
 	{ "revert_to_last_save", "REVERT TO LAST SAVE" }, { "restart_level", "RESTART MISSION" }, { "save_and_quit", "SAVE AND QUIT" },
 	{ "controls_settings", "GAME CONTROLS" }, { "voice_settings", "VOICE COMMUNICATION" }, { "display_settings", "SCREEN SETTINGS" },
@@ -363,7 +363,7 @@ static boolean h3pu_texts_draw(struct h3fu_screen const *screen, char const *sho
 
 		if (!h3pu_group_text(t, shown) || !strncmp(t->group, "top_menu", 8) || !raw || string_has_token(raw))
 			continue;
-		/* (the campaign's objectives are not known here: nor their heading) */
+		/* (the mission's objectives and their heading: h3pu_objectives_draw) */
 		if (!strcmp(t->name, "mission_objectives"))
 			continue;
 		memcpy(bounds, t->bounds, sizeof(bounds));
@@ -448,6 +448,8 @@ static void h3pu_legend_draw(struct h3fu_screen const *screen)
 		text_draw_ascii("A Select   B Back", bounds, h3pu_lit, FLAG(3) | FLAG(18), 1);
 }
 
+static void h3pu_objectives_draw(struct h3fu_screen const *pane);
+
 static void h3pu_menu_draw(struct h3_pause_ui_view const *view)
 {
 	struct h3fu_screen const *frame = &h3fu.screens[H3PU_FRAME];
@@ -500,9 +502,123 @@ static void h3pu_menu_draw(struct h3_pause_ui_view const *view)
 			}
 		}
 	}
+	if (view->tab == H3_PAUSE_TAB_GAME)
+		h3pu_objectives_draw(pane);
 	for (k = 0; k < view->row_count && k < H3_PAUSE_ROWS; k++)
 		h3pu_row_draw(list, (float)(top + 70 + H3PU_ROW_HEIGHT * k), (float)(left + 45), 285.0f, view->rows[k], k == view->focus);
 	h3pu_legend_draw(pane);
+}
+
+/* how many lines text_draw breaks a text into across a width (1 where the engine's own text draws it) */
+static long h3pu_line_count(wchar_t const *text, short font_id, float width)
+{
+	short font = text_font(font_id, text);
+	long n = (long)wcslen(text), start, lines = 0;
+
+	if (font == NONE)
+		return 1;
+	for (start = 0; start < n; lines++)
+	{
+		long end, k, last_space = NONE;
+
+		for (end = start; end < n && text[end] != '\n'; end++)
+			;
+		for (k = start; k < end; k++)
+		{
+			if (text[k] == ' ')
+				last_space = k;
+			if (k > start && h3_font_measure(font, text + start, k - start + 1) > width)
+			{
+				end = last_space != NONE && last_space > start ? last_space : k;
+				break;
+			}
+		}
+		start = end;
+		if (start < n && text[start] == '\n')
+			start++;
+		else
+			while (start < n && text[start] == ' ')
+				start++;
+	}
+	return lines > 0 ? lines : 1;
+}
+
+/* a mission's objectives under the picture: the heading, then a row for each objective the mission has
+shown, the first one first - a square box, ticked once the objective is done, and its line (the scenario's objective
+strings, h3_campaign_text.c). A done objective keeps its colour: the tick alone marks it.
+
+As measured on a 720-line screen: rows 24.67 lines apart (five rows), the box 20 by 20 with lines 2 thick at the list's left edge,
+the line's words 33 to the right of the box's left edge; the box a dim blue-grey, the tick and the heading light grey,
+the words the menu's light blue. The tick fills the box and runs past its top right corner by 8 lines.
+The heading's and the list's places are the pane's own texts' (mission_objectives and the primary objectives' token
+text); the same places where the pane is built here.
+The tick's shape is drawn here in strokes (STAND-IN: where the original takes it from is not known); a line too long
+for the panel is broken and the rows under it moved down (INFERRED: no retail line seen is that long) */
+static void h3pu_objectives_draw(struct h3fu_screen const *pane)
+{
+	static float const box[4] = { 1.0f, 0.0192f, 0.0360f, 0.0800f };
+	short heading[4] = { 355, 527, 385, 985 }, list[4] = { 381, 527, 569, 985 }, font = 1, k;
+	unsigned long heading_flags = FLAG(0) | FLAG(3);
+	float row_top, pitch = 22.2f, size = 18.0f, line = 1.8f;
+	char words[H3_PAUSE_NAME];
+	long index, count = h3_campaign_text_objective_count();
+
+	if (count <= 0)
+		return;
+	for (k = 0; pane->read && k < pane->text_count; k++)
+	{
+		struct h3fu_text const *t = &pane->texts[k];
+
+		if (!strcmp(t->name, "mission_objectives") && t->bounds[3] > t->bounds[1])
+		{
+			memcpy(heading, t->bounds, sizeof(heading));
+			heading_flags = t->flags;
+			font = t->font == 0 ? 1 : t->font;
+		}
+		else if (!strcmp(t->name, "start_menu_campaign_primary_objectives") && t->bounds[3] > t->bounds[1])
+			memcpy(list, t->bounds, sizeof(list));
+	}
+	h3_pause_ui_words("mission_objectives", words, sizeof(words));
+	text_draw_ascii(words, heading, h3pu_lit, heading_flags | FLAG(18), font);
+	row_top = (float)list[0] + 3.0f;
+	for (index = 0; index < count; index++)
+	{
+		boolean shown = FALSE, finished = FALSE;
+		wchar_t const *text = h3_campaign_text_objective(index, &shown, &finished);
+		float left = (float)list[1], bottom = row_top + size, right = left + size;
+		short bounds[4];
+
+		if (!text || !shown || !text[0])
+			continue;
+		if (row_top + size > (float)list[2])
+			break;
+		rectangle_draw(row_top, left, row_top + line, right, box);
+		rectangle_draw(bottom - line, left, bottom, right, box);
+		rectangle_draw(row_top + line, left, bottom - line, left + line, box);
+		rectangle_draw(row_top + line, right - line, bottom - line, right, box);
+		if (finished)
+		{
+			/* (two strokes, a line of the screen at a time: down to the box's bottom a third across, then up past its top right corner) */
+			float step = 0.9f, y, turn_x = left + 6.5f, turn_y = bottom - 3.0f, wide = 3.2f;
+
+			for (y = row_top + 0.5f * size; y < turn_y; y += step)
+			{
+				float x = left + 2.5f + (turn_x - left - 2.5f) * (y - row_top - 0.5f * size) / (turn_y - row_top - 0.5f * size);
+
+				rectangle_draw(y, x, y + step, x + wide, h3pu_lit);
+			}
+			for (y = turn_y; y > row_top; y -= step)
+			{
+				float x = turn_x + (right + 7.0f - wide - turn_x) * (turn_y - y) / (turn_y - row_top);
+
+				rectangle_draw(y, x, y + step, x + wide, h3pu_lit);
+			}
+		}
+		bounds[0] = (short)(row_top - 3.0f), bounds[1] = (short)(left + 30.0f);
+		bounds[2] = list[2], bounds[3] = list[3];
+		text_draw(text, bounds, h3pu_ice, FLAG(3), font);
+		row_top += pitch * (float)h3pu_line_count(text, font, (float)(bounds[3] - bounds[1]));
+	}
 }
 
 /* the question over the menu: its title, its line, its two answers */
