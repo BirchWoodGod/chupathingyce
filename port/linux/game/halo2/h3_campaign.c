@@ -236,6 +236,9 @@ enum
 	_h3s_bink_off,          /* (stop_bink_movie) */
 	_h3s_text_title,        /* (cinematic_set_title: a chapter title, h3_campaign_text.c) */
 	_h3s_text_line,         /* (cinematic_set_chud_objective: the HUD's objective line) */
+	_h3s_letterbox,         /* (cinematic_show_letterbox: the bars slid in or out) */
+	_h3s_letterbox_now,     /* (cinematic_show_letterbox_immediate) */
+	_h3s_hud_fade,          /* (chud_cinematic_fade: the HUD faded to a strength over seconds) */
 	_h3s_objectives_show,   /* (objectives_show_up_to) */
 	_h3s_objectives_finish, /* (objectives_finish_up_to) */
 	_h3s_objectives_clear,  /* (objectives_clear) */
@@ -323,6 +326,8 @@ static struct
 	{ "vs_running_atom_movement", _h3s_vignette_running }, { "vs_running_atom_action", _h3s_vignette_running },
 	{ "vs_running_atom_dialogue", _h3s_vignette_running },
 	{ "ai_task_count", _h3s_ai_task_count }, { "ai_set_objective", _h3s_ai_set_objective }, { "game_won", _h3s_game_won }, { "play_credits_unskippable", _h3s_bink_on }, { "play_bink_movie", _h3s_bink_on }, { "stop_bink_movie", _h3s_bink_off }, { "zone_set_trigger_volume_enable", _h3s_zone_volume_enable },
+	{ "cinematic_show_letterbox", _h3s_letterbox }, { "cinematic_show_letterbox_immediate", _h3s_letterbox_now },
+	{ "chud_cinematic_fade", _h3s_hud_fade },
 	{ "cinematic_set_title", _h3s_text_title }, { "cinematic_set_chud_objective", _h3s_text_line }, { "objectives_show_up_to", _h3s_objectives_show },
 	{ "objectives_finish_up_to", _h3s_objectives_finish }, { "objectives_clear", _h3s_objectives_clear },
 	{ "hud_activate_team_nav_point_flag", _h3s_nav_point_on }, { "hud_deactivate_team_nav_point_flag", _h3s_nav_point_off },
@@ -3804,6 +3809,9 @@ static void flatten(unsigned long datum, int depth)
 	case _h3s_objectives_clear:
 	case _h3s_nav_point_on:
 	case _h3s_nav_point_off:
+	case _h3s_letterbox:
+	case _h3s_letterbox_now:
+	case _h3s_hud_fade:
 		step_add(_step_text, function, (long)argument);
 		break;
 	case _h3s_device_set_position:
@@ -5544,6 +5552,25 @@ static void script_run_steps(long script, long tick)
 					run_event("text", "%s: the navigation point at flag %s (%.1f %.1f %.1f, %.2f over it) %s", s->name, expression_text(flag_expression),
 						(double)h3s.flags[flag][0], (double)h3s.flags[flag][1], (double)h3s.flags[flag][2], (double)offset,
 						step->a == _h3s_nav_point_on ? "raised" : "taken down");
+				}
+			}
+			else if (step->a == _h3s_letterbox || step->a == _h3s_letterbox_now)
+			{
+				if (evaluate((unsigned long)step->b, &value, 0))
+				{
+					h3_campaign_text_letterbox(value != 0.0f, step->a == _h3s_letterbox_now);
+					run_event("text", "%s: the letterbox bars %s%s", s->name, value != 0.0f ? "in" : "out", step->a == _h3s_letterbox_now ? " at once" : "");
+				}
+			}
+			else if (step->a == _h3s_hud_fade)
+			{
+				float seconds = 0.0f;
+
+				if (e && evaluate((unsigned long)step->b, &value, 0))
+				{
+					evaluate(expression_next(e), &seconds, 0);
+					h3_campaign_text_hud_fade(value, seconds);
+					run_event("text", "%s: the HUD faded to %.2f over %.2f s", s->name, (double)value, (double)seconds);
 				}
 			}
 			else if (step->a == _h3s_objectives_clear)

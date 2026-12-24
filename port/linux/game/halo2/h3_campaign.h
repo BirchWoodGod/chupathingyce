@@ -119,6 +119,13 @@ wchar_t const *h3_campaign_text_objective(long index, boolean *shown, boolean *f
 char const *h3_campaign_text_objective_words(long index);
 void h3_campaign_text_nav_point(boolean on, long flag, float const *position, float offset);
 void h3_campaign_text_checkpoint(boolean restore);
+/* the letterbox bars asked in or out (slid, or at once), their share of
+their full height now, the HUD faded to a strength over seconds and its
+strength now */
+void h3_campaign_text_letterbox(boolean shown, boolean immediate);
+float h3_campaign_text_letterbox_share(void);
+void h3_campaign_text_hud_fade(float alpha, float seconds);
+float h3_campaign_text_hud_alpha(void);
 void h3_campaign_text_draw(short local_player_index);
 
 /* what a multiplayer level's scripts ask for, read without running them: a

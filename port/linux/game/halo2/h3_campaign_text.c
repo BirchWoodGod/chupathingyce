@@ -23,6 +23,11 @@ What raises them:
 - objectives_show_up_to n / objectives_finish_up_to n / objectives_clear:
   which primary objectives are known and which are done (kept with a
   checkpoint, put back by a revert);
+- cinematic_show_letterbox on / cinematic_show_letterbox_immediate on: the
+  black bars over the top and bottom of the picture, slid in or out over a
+  second or set at once (a chapter title sits in the lower one);
+- chud_cinematic_fade alpha seconds: the HUD faded to that strength
+  (h3_hud.c multiplies its widgets by it);
 - hud_activate_team_nav_point_flag team flag offset /
   hud_deactivate_team_nav_point_flag team flag: a navigation point over a
   cutscene flag's place, drawn as Halo 3's waypoint (h3_hud_waypoints.c),
@@ -80,6 +85,10 @@ struct h3ct_title
 struct h3ct_kept
 {
 	long shown_up_to, finished_up_to;
+	/* whether the letterbox bars are asked for, and the strength the HUD
+	was last faded to */
+	boolean letterbox;
+	float hud;
 	/* the navigation points raised: each a cutscene flag (NONE: a free
 	place), its place and how far over it the marker sits */
 	struct
@@ -104,6 +113,13 @@ static struct
 	title's entry and the tick it began (NONE: none) */
 	long title, title_start;
 	long line, line_start;
+	/* the bars' share of their full height when they were last asked in or
+	out, and the tick of that; the HUD's strength then, the tick, and the
+	updates the fade takes */
+	float letterbox_from;
+	long letterbox_tick;
+	float hud_from;
+	long hud_tick, hud_ticks;
 	/* the primary objectives known and done: the last index of each (NONE: none) */
 	struct h3ct_kept now, checkpoint;
 } h3ct;
@@ -171,6 +187,11 @@ static void h3ct_forget(void)
 	h3ct.title = h3ct.line = NONE;
 	h3ct.title_start = h3ct.line_start = 0;
 	h3ct.now.shown_up_to = h3ct.now.finished_up_to = NONE;
+	h3ct.now.letterbox = FALSE;
+	h3ct.now.hud = 1.0f;
+	h3ct.letterbox_from = 0.0f;
+	h3ct.hud_from = 1.0f;
+	h3ct.letterbox_tick = h3ct.hud_tick = h3ct.hud_ticks = 0;
 	{
 		int k;
 
@@ -386,6 +407,11 @@ void h3_campaign_text_checkpoint(boolean restore)
 	{
 		h3ct.now = h3ct.checkpoint;
 		h3ct.title = h3ct.line = NONE;
+		/* (the bars and the HUD as they were kept, at once) */
+		h3ct.letterbox_from = h3ct.now.letterbox ? 1.0f : 0.0f;
+		h3ct.hud_from = h3ct.now.hud;
+		h3ct.letterbox_tick = h3ct.hud_tick = game_time_get();
+		h3ct.hud_ticks = 0;
 	}
 	else
 		h3ct.checkpoint = h3ct.now;
@@ -558,6 +584,86 @@ static void h3ct_title_draw(struct h3ct_title const *title, float alpha)
 	}
 }
 
+/* ---------- private code: the letterbox bars and the HUD's fade
+
+As measured on a 720-line screen: two black bars the picture's whole width,
+84 lines tall each (7/60 of the height) at their full height. Asked in,
+they grow evenly for 30 updates - the call's own update still shows what
+was there, the 30th after it the whole bar -; asked out they shrink the same
+way; the immediate call sets them at once. A chapter title is drawn over
+the lower bar.
+The HUD's fade is taken as even over its seconds (INFERRED: its ends alone
+were looked at). */
+
+#define H3CT_LETTERBOX_SHARE (7.0f / 60.0f)
+#define H3CT_LETTERBOX_UPDATES 30.0f
+
+/* the bars' share of their full height now */
+static float h3ct_letterbox_now(void)
+{
+	long n = game_time_get() - h3ct.letterbox_tick;
+	float share;
+
+	/* (the game's time went back: where they were going) */
+	if (n < 0)
+		return h3ct.now.letterbox ? 1.0f : 0.0f;
+	share = h3ct.letterbox_from + (h3ct.now.letterbox ? 1.0f : -1.0f) * (float)n / H3CT_LETTERBOX_UPDATES;
+	return share < 0.0f ? 0.0f : share > 1.0f ? 1.0f : share;
+}
+
+void h3_campaign_text_letterbox(boolean shown, boolean immediate)
+{
+	float share = immediate ? (shown ? 1.0f : 0.0f) : h3ct_letterbox_now();
+
+	h3ct.now.letterbox = shown;
+	h3ct.letterbox_from = share;
+	h3ct.letterbox_tick = game_time_get();
+}
+
+float h3_campaign_text_letterbox_share(void)
+{
+	return h3ct.loaded && h3ct_drawn() ? h3ct_letterbox_now() : 0.0f;
+}
+
+void h3_campaign_text_hud_fade(float alpha, float seconds)
+{
+	h3ct.hud_from = h3_campaign_text_hud_alpha();
+	h3ct.now.hud = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+	h3ct.hud_tick = game_time_get();
+	h3ct.hud_ticks = seconds > 0.0f ? (long)(seconds * 30.0f + 0.5f) : 0;
+}
+
+float h3_campaign_text_hud_alpha(void)
+{
+	long n;
+
+	if (!h3ct.loaded || !h3ct_drawn())
+		return 1.0f;
+	n = game_time_get() - h3ct.hud_tick;
+	if (n < 0 || n >= h3ct.hud_ticks || h3ct.hud_ticks <= 0)
+		return h3ct.now.hud;
+	return h3ct.hud_from + (h3ct.now.hud - h3ct.hud_from) * (float)n / (float)h3ct.hud_ticks;
+}
+
+static void h3ct_letterbox_draw(void)
+{
+	float height = (float)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+	float width = (float)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+	float bar = H3CT_LETTERBOX_SHARE * height * h3ct_letterbox_now();
+	float corners[4][2];
+
+	if (height < 16.0f || bar <= 0.0f)
+		return;
+	corners[0][0] = corners[3][0] = 0.0f;
+	corners[1][0] = corners[2][0] = width;
+	corners[0][1] = corners[1][1] = 0.0f;
+	corners[2][1] = corners[3][1] = bar;
+	h3_hud_parts_quad(NULL, (float const (*)[2])corners, 0.0f, 0.0f, 1.0f, 1.0f, 0xFF000000UL, FALSE);
+	corners[0][1] = corners[1][1] = height - bar;
+	corners[2][1] = corners[3][1] = height;
+	h3_hud_parts_quad(NULL, (float const (*)[2])corners, 0.0f, 0.0f, 1.0f, 1.0f, 0xFF000000UL, FALSE);
+}
+
 /* ---------- public code: what the HUD draws */
 
 /* (h3_hud.c, the HUD's "campaign_objectives" collection) whether the
@@ -607,6 +713,8 @@ void h3_campaign_text_draw(short local_player_index)
 			}
 		}
 	}
+	if (h3ct.loaded && h3ct_drawn())
+		h3ct_letterbox_draw();
 	if (!h3ct.loaded || h3ct.title == NONE)
 		return;
 	now = game_time_get();

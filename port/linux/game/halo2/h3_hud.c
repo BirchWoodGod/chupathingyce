@@ -3080,6 +3080,10 @@ static void definition_draw(short local_player_index, long definition, struct ch
 			else if (h3_pv1_enabled() && item->rest_alpha > 0.0f && !h3_hud1_scope_item(widget, item) &&
 				(item->render.shader == CHUD_SHADER_SIMPLE || item->render.shader == 24))
 				alpha *= item->rest_alpha;
+			/* (the mission's scripts fade the whole HUD out and in around a chapter title: h3_campaign_text.c) */
+			alpha *= h3_campaign_text_hud_alpha();
+			if (alpha <= 0.0f)
+				continue;
 			/* (the objective line's words: the font's own steps at the text's scale, the line's box - the font's ascent and
 			descent - placed by the text's origin about its point, centred across as measured; white as its shader's colour.
 			Without Halo 3's fonts - MCC's files - this port's small-text face, sized to stand as tall: STAND-IN) */
