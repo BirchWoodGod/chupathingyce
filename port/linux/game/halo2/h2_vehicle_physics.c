@@ -227,6 +227,9 @@ struct h2vp_vehicle
 	float vp1_depth;
 	/* (the Hornet's flight, h3_vtol.inc: the climb or descent it is asked now, lagged, wu/s) */
 	real vtol_rise;
+	/* (its engines and propellers as drawn: each engine's lift aim - left then right; its sideways lean then its
+	tilt forward, radians - and that aim's rate, and the propellers' turn, 0..1 of one) */
+	real vtol_pod[2][2], vtol_pod_rate[2][2], vtol_fan;
 };
 
 /* the state the step fills, a tick's */

@@ -20,7 +20,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 14UL
+#define H2VP_VERSION 15UL
 #define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
@@ -229,7 +229,7 @@ struct h2vp_definition
 	0 not read) */
 	float maximum_normal_force;
 	/* (a Halo 3 vtol's type block - the Hornet's -, its 29 values as the tag has them, by the public tag
-	definitions' names: 0 / 1 maximum left / right turn, 2 turn rate, 3..5 unnamed (0 on the Hornet), 6 / 7 full
+	definitions' names: 0 / 1 maximum left / right turn, 2 turn rate, 3..5 its left lift, right lift and thrust markers' names (not numbers), 6 / 7 full
 	lift and lift dead angle up, 8 / 9 the same down (radians, negative), 10 / 11 rise target lag, 12 / 13 up
 	acceleration, 14 maximum turn acceleration, 15 turn acceleration gain, 16 rotor damping, 17 / 18 maximum left
 	/ forward acceleration, 19 lift arm pivot length, 20 drag coefficient, 21 constant deceleration, 22..24
@@ -237,6 +237,12 @@ struct h2vp_definition
 	propeller rotation speed; has_vtol 0 not one: h3_vtol.inc) */
 	float vtol[29];
 	long has_vtol;
+	/* (a vtol's drawn engines and propellers, h3_vtol.inc: its graph's animations - 0 / 1 its left and right
+	engine's lift aim overlays, 2 its propellers' turn, NONE none -, the two aim overlays' screens as the graph has
+	them, and its left and right lift markers' places in its frame) */
+	short vtol_animations[4];
+	unsigned char vtol_screens[2][0x18];
+	float vtol_lift_place[2][3];
 	unsigned long end;                  /* (0: the string list's terminator) */
 };
 

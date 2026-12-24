@@ -123,6 +123,10 @@ enum
 	H3V_POINT_SIZE = 0x4C,
 	H3V_GEAR_SIZE = 0x44,
 	H3V_VEHI_FLIP = 0x39C,
+	/* (a jmad's object overlays: 0 label, 6 animation, 0xA what its function controls - 0 the frame, 1 the scale -,
+	0xC the function's name) */
+	H3V_JMAD_OBJECT_OVERLAYS = 0x74,
+	H3V_JMAD_OBJECT_OVERLAY_SIZE = 0x14,
 	H3V_VEHI_FLIP_MESSAGE = 0x3B8,
 	H3V_VEHI_SUSPENSION_SOUND = 0x3BC,
 	H3V_HLMT_MODEL = 0x0,
@@ -998,6 +1002,27 @@ H2_ALIGN static void h3v_physics_read(struct h3_cache *cache, struct h2v_vehicle
 			for (q = 0; q < 29; q++)
 				p->vtol[q] = h3_cache_readf(cache, at + 4 * q);
 			p->has_vtol = 1;
+			/* (its drawn engines and propellers, h3_vtol.inc: the block's left and right lift markers' places - words 3
+			and 4 are those markers' names, 5 its thrust marker's, not numbers; its graph's animations are found
+			once the graph is made, h3v_graph_make) */
+			for (q = 0; q < 4; q++)
+				p->vtol_animations[q] = NONE;
+			for (q = 0; q < 2; q++)
+			{
+				char name[64];
+
+				h3w_name(cache, h3_cache_read32(cache, at + 0xC + 4 * (unsigned long)q), name, sizeof(name));
+				if (!name[0] || !h2v_marker_place(&v->model, name, p->vtol_lift_place[q]))
+				{
+					platform_log("h3 vehicles: %s: no marker '%s' for its %s lift", v->name, name, q ? "right" : "left");
+					p->vtol_lift_place[q][0] = p->vtol_lift_place[q][1] = p->vtol_lift_place[q][2] = 0.0f;
+				}
+				else
+				{
+					platform_log("h3 vehicles: %s: its %s lift marker '%s' at %.3f %.3f %.3f", v->name, q ? "right" : "left", name,
+						p->vtol_lift_place[q][0], p->vtol_lift_place[q][1], p->vtol_lift_place[q][2]);
+				}
+			}
 			platform_log("h3 vehicles: %s: vtol: turn %.3f %.3f at %.3f (%.2f %.2f %.2f), lift angles up %.4f (dead %.4f) down %.4f (dead %.4f), "
 				"rise lag %.2f..%.2f, up acceleration %.2f..%.2f, turn acceleration %.2f gain %.2f, rotor damping %.2f, acceleration left %.2f "
 				"forward %.2f, pivot %.3f, drag %.4f, deceleration %.2f, angular %.2f %.2f %.2f, lift angles %.2f %.2f, propeller %.1f..%.1f", v->name,
@@ -1479,6 +1504,9 @@ H2_ALIGN static struct h2w_graph *h3v_graph_make(struct build *build, struct h3_
 		unsigned long group_tag, address, nodes, animations, screens = 0;
 		long node_count, animation_count, screen_count = 0, i;
 		short map[H2W_MAXIMUM_GRAPH_NODES];
+		/* (the graph's animation made of each of the jmad's, NONE not made: its object overlays name the jmad's) */
+		enum { H3V_MAXIMUM_GRAPH_ANIMATIONS = 256 };
+		short made[H3V_MAXIMUM_GRAPH_ANIMATIONS];
 
 		if (h3->jmad[p] == NONE)
 			continue;
@@ -1500,6 +1528,8 @@ H2_ALIGN static struct h2w_graph *h3v_graph_make(struct build *build, struct h3_
 		}
 		if (!source.block(source.context, address + layout->blend_screens, layout->blend_screen_size, &screen_count, &screens))
 			screen_count = 0;
+		for (i = 0; i < H3V_MAXIMUM_GRAPH_ANIMATIONS; i++)
+			made[i] = NONE;
 		for (i = 0; i < node_count; i++)
 		{
 			unsigned char const *c = source.at(source.context, nodes + layout->node_size * (unsigned long)i, layout->node_size);
@@ -1657,6 +1687,27 @@ H2_ALIGN static struct h2w_graph *h3v_graph_make(struct build *build, struct h3_
 					v->has_screen[graph->animation_count] = TRUE;
 				}
 			}
+			if (i < H3V_MAXIMUM_GRAPH_ANIMATIONS)
+				made[i] = (short)graph->animation_count;
+			/* (a vtol's engines: its hull's left and right lift aim overlays, each with its screen - h3_vtol.inc) */
+			if (p == 0 && v->physics.has_vtol && type == 1 && v->has_screen[graph->animation_count] &&
+				(h3v_name_ends(h3_name, "l_lift_aim") || h3v_name_ends(h3_name, "r_lift_aim")))
+			{
+				int side = h3v_name_ends(h3_name, "r_lift_aim") ? 1 : 0;
+
+				if (v->physics.vtol_animations[side] == NONE)
+				{
+					struct animation_aiming_screen_bounds bounds;
+
+					v->physics.vtol_animations[side] = (short)graph->animation_count;
+					memcpy(v->physics.vtol_screens[side], v->screens[graph->animation_count], 0x18);
+					memcpy(&bounds, v->screens[graph->animation_count], sizeof(bounds));
+					platform_log("h3 vehicles: %s: its %s engine turns by '%s' (%d frames): yaw -%.1f (%d frames) .. %.1f (%d), pitch -%.1f (%d) .. %.1f (%d) degrees",
+						v->name, side ? "right" : "left", h3_name, (int)frames, bounds.negative_yaw_delta * 57.29578f, (int)bounds.negative_yaw_frame_count,
+						bounds.positive_yaw_delta * 57.29578f, (int)bounds.positive_yaw_frame_count, bounds.negative_pitch_delta * 57.29578f,
+						(int)bounds.negative_pitch_frame_count, bounds.positive_pitch_delta * 57.29578f, (int)bounds.positive_pitch_frame_count);
+				}
+			}
 			graph->animation_count++;
 			/* (its opening and closing: kept for h3v_poses_make; HALO_H3_VEHICLE_POSES=0: as before - the Banshee's, the
 			Mongoose's and the Scorpion's opening alone, played while a rider gets in or out and shut otherwise) */
@@ -1685,6 +1736,37 @@ H2_ALIGN static struct h2w_graph *h3v_graph_make(struct build *build, struct h3_
 					v->physics.hatch_seconds[1] = (float)kept.frames / 30.0f;
 			}
 			h2w_samples_free(&kept);
+		}
+		/* (a vtol's propellers: the graph's object overlay played by the vehicle's "gear_position" - the block's
+		propeller turn -, a frame overlay: h3_vtol.inc) */
+		if (p == 0 && v->physics.has_vtol)
+		{
+			unsigned long overlays;
+			long overlay_count;
+
+			if (source.block(source.context, address + H3V_JMAD_OBJECT_OVERLAYS, H3V_JMAD_OBJECT_OVERLAY_SIZE, &overlay_count, &overlays))
+			{
+				for (i = 0; i < overlay_count; i++)
+				{
+					unsigned char const *o = source.at(source.context, overlays + H3V_JMAD_OBJECT_OVERLAY_SIZE * (unsigned long)i, H3V_JMAD_OBJECT_OVERLAY_SIZE);
+					char label[48], function[48];
+					short animation, controls;
+
+					if (!o)
+						continue;
+					source.string(source.context, read32(o), label, sizeof(label));
+					source.string(source.context, read32(o + 0xC), function, sizeof(function));
+					animation = (short)read16(o + 6);
+					controls = (short)read16(o + 0xA);
+					platform_log("h3 vehicles: %s: object overlay '%s': animation %d by '%s' (%s)", v->name, label, (int)animation, function,
+						controls == 0 ? "its frame" : "its scale");
+					if (!strcmp(function, "gear_position") && controls == 0 && animation >= 0 && animation < H3V_MAXIMUM_GRAPH_ANIMATIONS &&
+						made[animation] != NONE && v->physics.vtol_animations[2] == NONE)
+					{
+						v->physics.vtol_animations[2] = made[animation];
+					}
+				}
+			}
 		}
 		h3_animation_source_close(opened);
 	}

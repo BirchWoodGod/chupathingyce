@@ -39,8 +39,24 @@ What the original's Hornet does, and how it is made here:
   rights itself. Here a spring toward level, the nose a little down with
   the stick forward, banked a little into a strafe (INFERRED amounts);
 - without power (nobody flying it, or stalled) it falls.
-Not made: its engine pods' swivel and propeller speed (the tag's lift angle
-and propeller values), its engine sound's pitch.
+- its engines swivel and its propellers turn, from its own data: the hull's
+  graph has an aim overlay for each engine ("l_lift_aim", "r_lift_aim": a
+  3 x 3 screen, the engine tilted up to 30 degrees forward or back and its
+  nozzle leant up to 15 degrees to a side) and an object overlay turning
+  the two propellers once round, played by the vehicle's "gear_position";
+  the tag block gives the two lift markers the engines stand at, how fast
+  the drawn lift angles may change (360 degrees a second a second) and the
+  propellers' turns a second, idle to full throttle (5 .. 27). Here each
+  engine is aimed along the push it has to give in this flight - half the
+  stick's push and half the lift, and its share of the turn: the two
+  engines' pushes apart, forward on one side and back on the other, at the
+  lift markers' distance, for the hull's inertia about its up - within the
+  screens' bounds, followed at the tag's rate; the propellers turn at the
+  tag's idle rate with a pilot's power, up to its full rate with the larger
+  of the stick and the asked lift (STAND-INS, not measured: what the
+  original aims each engine by, and what it takes for the throttle);
+- without power its propellers stand and its engines go back to rest.
+Not made: its engine sound's pitch.
 An AI pilot's Hornet flies the same way, on the same tag values: the stick is
 the throttle his driving gives, along the level part of the facing he asks
 (in the hull's frame: it slides toward a point beside it while it turns to
@@ -57,6 +73,7 @@ fell to the ground and stayed there.
 
 Switches: HALO_H3_VTOL=0 the Hornet on the engine's fighter as before;
 HALO_H3_VTOL_AI=0 an AI pilot's alone on the engine's fighter as before;
+HALO_H3_VTOL_PARTS=0 its engines and propellers not posed, as before;
 HALO_H3_VTOL_KEYS=1 the jump button also climbs and the crouch button also
 descends (not the original's: for a keyboard); HALO_VEHPHYS1_LOG=1 logs it every 5 updates, 3 every update.
 */
@@ -194,6 +211,126 @@ static real vtol_lift_asked(struct h2vp_definition const *d, struct vehicle_datu
 	return asked;
 }
 
+static int vtol_parts_switch(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		char const *value = getenv("HALO_H3_VTOL_PARTS");
+
+		on = !(value && !atoi(value));
+	}
+	return on;
+}
+
+/* an angle toward its target, its rate changing no faster than the acceleration: the rate that can still stop there */
+static void vtol_angle_follow(real *angle, real *rate, real target, real acceleration)
+{
+	real error = target - *angle, step = acceleration * H2VP_DT;
+	real wanted = (real)sqrt(2.0f * acceleration * (real)fabs(error));
+
+	if (error < 0.0f)
+		wanted = -wanted;
+	/* (there within this update: it stops there) */
+	if ((real)fabs(error) <= (real)fabs(*rate) * H2VP_DT + 0.5f * step * H2VP_DT && (real)fabs(*rate) <= 2.0f * step)
+	{
+		*angle = target;
+		*rate = 0.0f;
+		return;
+	}
+	*rate += PIN(wanted - *rate, -step, step);
+	*angle += *rate * H2VP_DT;
+}
+
+/* the Hornet's engines and propellers as they are drawn (h3_vtol_node_orientations poses them): each engine aimed
+along the push it gives - push: the engines' whole push, a mass's, in the world; yaw_acceleration: the turn they
+give about the hull's up -, the propellers turned by the throttle, 0..1 */
+static void vtol_parts_update(struct h2vp_vehicle *s, struct h2vp_definition const *d, struct h2vp_step const *step, real_vector3d const *push,
+	real yaw_acceleration, real power, real throttle)
+{
+	real acceleration = vtol_value(d, 26, 0.1f, 100.0f, 6.2832f);
+	real idle = vtol_value(d, 27, 0.0f, 200.0f, 5.0f), full = vtol_value(d, 28, 0.0f, 200.0f, 27.0f);
+	real forward = h2vp_dot(push, &step->forward), left = h2vp_dot(push, &step->left), up = h2vp_dot(push, &step->up);
+	/* (the engines' distance to a side of the hull's middle: half the lift markers' distance apart) */
+	real arm = 0.5f * (d->vtol_lift_place[0][1] - d->vtol_lift_place[1][1]), turn = 0.0f;
+	int side;
+
+	if ((real)fabs(arm) > 0.05f && d->hull_shape_count > 0 && d->hull_mass > 0.0f)
+		turn = yaw_acceleration * (d->hull_inertia[8] / d->hull_mass) / (2.0f * arm);
+	for (side = 0; side < 2; side++)
+	{
+		struct animation_aiming_screen_bounds bounds;
+		real lean = 0.0f, tilt = 0.0f;
+
+		memcpy(&bounds, d->vtol_screens[side], sizeof(bounds));
+		if (power > 0.0f)
+		{
+			/* (a turn to the left: the right engine pushes forward, the left one back) */
+			real engine_forward = 0.5f * forward + (side ? turn : -turn), engine_up = MAX(0.5f * up, 0.05f);
+
+			tilt = (real)atan2(engine_forward, engine_up);
+			lean = (real)atan2(0.5f * left, engine_up);
+		}
+		lean = PIN(lean, -bounds.negative_yaw_delta * bounds.negative_yaw_frame_count, bounds.positive_yaw_delta * bounds.positive_yaw_frame_count);
+		tilt = PIN(tilt, -bounds.negative_pitch_delta * bounds.negative_pitch_frame_count, bounds.positive_pitch_delta * bounds.positive_pitch_frame_count);
+		vtol_angle_follow(&s->vtol_pod[side][0], &s->vtol_pod_rate[side][0], lean, acceleration);
+		vtol_angle_follow(&s->vtol_pod[side][1], &s->vtol_pod_rate[side][1], tilt, acceleration);
+	}
+	if (full < idle)
+		full = idle;
+	s->vtol_fan += PIN(power, 0.0f, 1.0f) * (idle + (full - idle) * PIN(throttle, 0.0f, 1.0f)) * H2VP_DT;
+	s->vtol_fan -= (real)floor(s->vtol_fan);
+}
+
+/* (vehicles.c, a vehicle's nodes posed) a Halo 3 vtol's engines turned by its lift aim overlays and its
+propellers by their turn overlay */
+void h3_vtol_node_orientations(long vehicle_index, struct real_orientation *node_orientations)
+{
+	struct object_datum *object;
+	struct h2vp_definition const *d;
+	struct h2vp_vehicle const *s = NULL;
+	struct object_definition *definition;
+	struct animation_graph *graph;
+	struct animation *animation;
+	short model_node_count;
+	long i;
+	int side;
+
+	h2vp_level();
+	if (!h2vp.halo3 || !vtol_parts_switch() || !(object = object_try_and_get(vehicle_index)) || object->object.type != _object_type_vehicle ||
+		!(d = h2_vehicle_physics_definition_made(object->definition_index)) || !d->has_vtol)
+	{
+		return;
+	}
+	for (i = 0; i < H2VP_MAXIMUM_VEHICLES && !s; i++)
+	{
+		if (h2vp.vehicles[i].vehicle == vehicle_index)
+			s = &h2vp.vehicles[i];
+	}
+	definition = object_definition_get(object->definition_index);
+	if (!s || definition->object.animation_graph.index == NONE)
+		return;
+	graph = animation_graph_definition_get(definition->object.animation_graph.index);
+	model_node_count = unit_animation_model_node_count(vehicle_index);
+	for (side = 0; side < 2; side++)
+	{
+		if ((animation = unit_animation_get_fitting(graph, d->vtol_animations[side], model_node_count)) != NULL)
+		{
+			struct animation_aiming_screen_bounds bounds;
+
+			memcpy(&bounds, d->vtol_screens[side], sizeof(bounds));
+			aiming_screen_apply(animation, &bounds, s->vtol_pod[side][0], s->vtol_pod[side][1], node_orientations);
+		}
+	}
+	if ((animation = unit_animation_get_fitting(graph, d->vtol_animations[2], model_node_count)) != NULL && animation->type == _animation_overlay &&
+		animation->frame_count > 1)
+	{
+		/* (its last frame is its first again, a whole turn on) */
+		overlay_animation_apply_continuous(animation, s->vtol_fan * (real)(animation->frame_count - 1), node_orientations);
+	}
+}
+
 /* the Hornet's controller: its forces and turns for this update */
 static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, struct h2vp_step *step, long vehicle_index, real body_gravity_scale)
 {
@@ -207,11 +344,17 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 	real_vector3d heading = step->forward, side, level_velocity = step->velocity;
 	real stick_forward = PIN(vehicle->unit.throttle.i, -1.0f, 1.0f), stick_left = PIN(vehicle->unit.throttle.j, -1.0f, 1.0f);
 	real asked, wanted, lag, climb, angle, yaw_rate, yaw_target, pitch, roll, pitch_rate, roll_rate, look = 0.0f;
+	/* (what its engines give, for how they are drawn: their push, a mass's, their turn about its up, the throttle) */
+	real_vector3d engines = { 0.0f, 0.0f, 0.0f };
+	real engines_turn, throttle;
 
 	if (power <= 0.0f)
 	{
-		/* (no power: it falls; what it was asked is forgotten) */
+		real_vector3d none = { 0.0f, 0.0f, 0.0f };
+
+		/* (no power: it falls; what it was asked is forgotten, its engines go to rest and its propellers stand) */
 		s->vtol_rise = 0.0f;
+		vtol_parts_update(s, d, step, &none, 0.0f, 0.0f, 0.0f);
 		return;
 	}
 	/* (its level frame: its nose's heading over the ground, and its left) */
@@ -247,11 +390,14 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 
 		if (length > 1.0f)
 			stick_forward /= length, stick_left /= length;
+		throttle = MIN(length, 1.0f);
 		if (stick_forward < 0.0f)
 			stick_forward *= VTOL_REVERSE_SHARE;
 		h2vp_add_scaled(&step->force, &heading, stick_forward * forward_acceleration * power);
 		h2vp_add_scaled(&step->force, &side, stick_left * left_acceleration * power);
 		h2vp_add_scaled(&step->force, &level_velocity, -drag * power);
+		h2vp_add_scaled(&engines, &heading, stick_forward * forward_acceleration * power);
+		h2vp_add_scaled(&engines, &side, stick_left * left_acceleration * power);
 	}
 
 	/* its height: the asked rate lagged, followed at its up acceleration, on lift equal to its weight */
@@ -271,6 +417,8 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 	if (s->touching && climb < 0.0f && step->velocity.k > -0.5f)
 		climb = 0.0f;
 	step->force.k += (climb + body_gravity_scale * gravity) * power;
+	engines.k += (climb + body_gravity_scale * gravity) * power;
+	throttle = MAX(throttle, (real)fabs(asked));
 
 	/* its turn to the camera, about the vertical: a rate the turn acceleration can still stop */
 	angle = vp1_camera_angle(vehicle, step);
@@ -278,7 +426,9 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 	yaw_target = MIN(MIN(turn_gain * (real)fabs(angle), (real)sqrt(2.0f * turn_acceleration * (real)fabs(angle))), VTOL_YAW_LIMIT);
 	if (angle < 0.0f)
 		yaw_target = -yaw_target;
-	step->angular_acceleration.k += PIN((yaw_target - yaw_rate) / H2VP_DT, -turn_acceleration, turn_acceleration) * power;
+	engines_turn = PIN((yaw_target - yaw_rate) / H2VP_DT, -turn_acceleration, turn_acceleration) * power;
+	step->angular_acceleration.k += engines_turn;
+	vtol_parts_update(s, d, step, &engines, engines_turn, power, throttle);
 
 	/* its hull toward level: the nose a little down with the stick forward, banked a little into a strafe */
 	pitch = (real)asin(PIN(step->forward.k, -1.0f, 1.0f));
@@ -293,10 +443,11 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 
 	if (vp1_log_level() && (vp1_log_level() >= 3 || (game_time_get() % 5) == 0) && vehicle->unit.driver_object_index != NONE)
 	{
-		platform_log("h3 vtol %lx%s t%ld at %.2f %.2f %.2f level %.2f fwd %.2f side %.2f up %.2f | stick %.2f %.2f look %.2f lift %.2f rise %.2f | cam %.1f yaw %.1f pitch %.1f roll %.1f power %.2f",
+		platform_log("h3 vtol %lx%s t%ld at %.2f %.2f %.2f level %.2f fwd %.2f side %.2f up %.2f | stick %.2f %.2f look %.2f lift %.2f rise %.2f | cam %.1f yaw %.1f pitch %.1f roll %.1f power %.2f | engines l %.1f %.1f r %.1f %.1f fan %.2f",
 			(unsigned long)vehicle_index, vp1_pilot_is_ai(vehicle) ? " ai" : "", (long)game_time_get(), vehicle->object.position.x, vehicle->object.position.y, vehicle->object.position.z,
 			h2vp_length(&level_velocity), h2vp_dot(&step->velocity, &heading), h2vp_dot(&step->velocity, &side), step->velocity.k,
 			stick_forward, stick_left, RADIANS_TO_DEGREES(look), asked, s->vtol_rise, RADIANS_TO_DEGREES(angle), RADIANS_TO_DEGREES(yaw_rate), RADIANS_TO_DEGREES(pitch),
-			RADIANS_TO_DEGREES(roll), power);
+			RADIANS_TO_DEGREES(roll), power, RADIANS_TO_DEGREES(s->vtol_pod[0][0]), RADIANS_TO_DEGREES(s->vtol_pod[0][1]),
+			RADIANS_TO_DEGREES(s->vtol_pod[1][0]), RADIANS_TO_DEGREES(s->vtol_pod[1][1]), s->vtol_fan);
 	}
 }

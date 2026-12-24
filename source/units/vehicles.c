@@ -1415,7 +1415,7 @@ void vehicle_preprocess_node_orientations(
 		return;
 
 	graph = animation_graph_definition_get(
-		definition->unit.object.animation_graph.index);
+		definition->unit.object.animation_graph.index); HALO2(if (HALO2_MODE()) { extern void h3_vtol_node_orientations(long vehicle_index, struct real_orientation *node_orientations); /* port: a Halo 3 vtol's engines and propellers posed by its own overlays (h3_vtol.inc) */ h3_vtol_node_orientations(vehicle_index, node_orientations); })
 
 	if (!graph->vehicle_animations.count)
 		return;
