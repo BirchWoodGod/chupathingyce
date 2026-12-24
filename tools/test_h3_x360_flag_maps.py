@@ -40,8 +40,9 @@ static unsigned long get(unsigned char const *p, int size)
 	return value;
 }
 
-/* argv: the 360's offset, MCC's, the field's size, the value: a weapon tag
-with that value there, translated; MCC's field printed. With no arguments,
+/* argv: the 360's offset, MCC's, the field's size, the value, and a group
+(a weapon without one): a tag of the group with that value there, translated;
+MCC's field printed. With no arguments,
 the tables checked: every map's bits go to different places, every mapped
 field is 1, 2 or 4 bytes and names a map */
 int main(int argc, char **argv)
@@ -55,7 +56,7 @@ int main(int argc, char **argv)
 
 	if (!tags)
 		return 2;
-	if (argc != 5)
+	if (argc != 5 && argc != 6)
 	{
 		long maps = (long)(sizeof(h3x_flag_maps) / sizeof(h3x_flag_maps[0])), mapped = 0;
 
@@ -94,7 +95,8 @@ int main(int argc, char **argv)
 	tags[0x106] = 0x02;
 	tags[0x10B] = 1;
 	tags[0x10E] = 0x03;
-	put(tags, 0x200, 'weap', 4);
+	put(tags, 0x200, argc == 6 ? ((unsigned long)argv[5][0] << 24) | ((unsigned long)argv[5][1] << 16) |
+		((unsigned long)argv[5][2] << 8) | (unsigned long)argv[5][3] : 'weap', 4);
 	tags[0x306] = 0x10;
 	put(tags, 0x1000 + x360, value, width);
 	if (!h3x_translate(tags, size, 0, 0x100, &section, why, sizeof(why)) || section.tag_count < 1 || !section.tag_addresses[0])
@@ -125,8 +127,9 @@ def binary(tmp_path_factory):
     return out
 
 
-def translated(binary, x360, mcc, width, value):
-    result = subprocess.run([str(binary), hex(x360), hex(mcc), str(width), hex(value)], capture_output=True, text=True, timeout=60)
+def translated(binary, x360, mcc, width, value, group=None):
+    result = subprocess.run([str(binary), hex(x360), hex(mcc), str(width), hex(value)] + ([group] if group else []),
+                            capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout
     return int(result.stdout.strip())
 
@@ -136,8 +139,8 @@ def test_the_tables_maps_are_sound(binary):
     assert result.returncode == 0, result.returncode
     maps, mapped = (int(n) for n in result.stdout.split())
     # (an object's, a unit's, an item's, a weapon's, a placement's and an effect's; the objects' groups and the
-    # scenario's placement blocks)
-    assert maps >= 6 and mapped >= 30
+    # scenario's placement blocks; the scenario's own)
+    assert maps >= 7 and mapped >= 31
 
 
 def test_a_weapons_flags_go_to_mccs_bits(binary):
@@ -153,6 +156,19 @@ def test_an_objects_and_an_items_flags_go_to_mccs_bits(binary):
     assert translated(binary, 0x2, 0x2, 2, (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14)) == (1 << 8) | (1 << 12)
     # the item's flags (at 0xF8 in both): "crate style collision filter" 3 -> 1
     assert translated(binary, 0xF8, 0xF8, 4, (1 << 0) | (1 << 3)) == (1 << 0) | (1 << 1)
+
+
+def test_a_scenarios_flags_go_to_mccs_bits(binary):
+    # the scenario's own flags (16 bits at 2 in both), by the disc's maps and MCC's copies of them: 5 -> 3
+    # (Tsavo Highway), 9 -> 5 (The Ark), 10 -> 6 (Arrival)
+    assert translated(binary, 0x2, 0x2, 2, 1 << 5, 'scnr') == 1 << 3
+    assert translated(binary, 0x2, 0x2, 2, 1 << 9, 'scnr') == 1 << 5
+    assert translated(binary, 0x2, 0x2, 2, 1 << 10, 'scnr') == 1 << 6
+    # a bit no map of the disc sets stays where it is; the 360's bits 3 and 6 are not MCC's and are dropped
+    assert translated(binary, 0x2, 0x2, 2, (1 << 0) | (1 << 1) | (1 << 12), 'scnr') == (1 << 0) | (1 << 1) | (1 << 12)
+    assert translated(binary, 0x2, 0x2, 2, (1 << 3) | (1 << 6), 'scnr') == 0
+    # (its type, the word before, is byte order only)
+    assert translated(binary, 0x0, 0x0, 2, 1, 'scnr') == 1
 
 
 def test_a_field_with_no_map_is_copied(binary):

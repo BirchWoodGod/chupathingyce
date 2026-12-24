@@ -56,8 +56,17 @@ FLAG_FIELDS = re.compile(r'^((bipd|bloc|crea|ctrl|efsc|eqip|gint|mach|proj|scen|
 # taken from the files in the same way: an effect's flags, whose 360 bits 8
 # and up are two higher in MCC's (seen for 8..12, 14 and 15; no 360 file sets
 # a bit above 15).
+#
+# The scenario's own flags are another: the two plugins give both sides MCC's
+# names, and the files do not agree with them. The 360's bit 5 is MCC's bit 3
+# (characters use the previous mission's weapons: Tsavo Highway, The Storm,
+# Floodgate, Cortana, Halo), its bit 9 MCC's bit 5 (The Ark) and its bit 10
+# MCC's bit 6 (Arrival). No map of the disc sets another bit, so the others
+# cannot be placed: they stay where they are, but for the 360's bits 3 and 6,
+# which are not the flags MCC has there and are dropped.
 FLAG_OVERRIDES = {
     'effe/Flags': dict([(i, i) for i in range(8)] + [(i, i + 2) for i in range(8, 16)]),
+    'scnr/Flags': dict([(i, i) for i in range(16) if i not in (3, 6)] + [(5, 3), (9, 5), (10, 6)]),
 }
 
 # An enum MCC numbers otherwise: the damage reporting type, the cause a kill

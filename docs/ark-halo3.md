@@ -111,7 +111,7 @@ why.
 each tag group on the 360 and in MCC, lined up by field name, from the
 public Assembly plugins (XboxChaos/Assembly, used as a data-format map only).
 Where a flags field's bits lie at other places in MCC's layout (an object's,
-a unit's, an item's, a weapon's, a scenario placement's, an effect's), the
+a unit's, an item's, a weapon's, a scenario's and its placements', an effect's), the
 tables hold a bit map too, and the reader writes each bit at MCC's place.
 The damage reporting type, an enum MCC numbers otherwise, has a list of MCC's
 values in the same way.
