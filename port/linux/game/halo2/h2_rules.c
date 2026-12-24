@@ -1764,6 +1764,42 @@ long h2_rules_juggernaut_ally_kill_points(
 	return h2_rules_juggernaut() && !kept ? -1 : 0;
 }
 
+/* (mpbots.c) two players' units are allies by Juggernaut's rule on a Halo 2
+level: neither is the juggernaut's, in a game that takes a point for such a
+kill. The juggernaut's unit is looked for once a tick */
+boolean h2_rules_juggernaut_allies(
+	long unit_index,
+	long other_unit_index)
+{
+	static long seen_tick = NONE, juggernaut_unit_index = NONE;
+	struct game_variant const *variant;
+	long now = game_time_get();
+
+	if (!game_engine || h2_rules_juggernaut_ally_kill_points() >= 0)
+		return FALSE;
+	variant = game_engine_get_variant();
+	if (variant->game_engine_index != game_engine_oddball || variant->game_engine_variant.oddball.oddball_ball_type != 2)
+		return FALSE;
+	if (seen_tick != now)
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+
+		seen_tick = now;
+		juggernaut_unit_index = NONE;
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (player->unit_index != NONE && player_has_ball(iterator.datum_index))
+			{
+				juggernaut_unit_index = player->unit_index;
+				break;
+			}
+		}
+	}
+	return unit_index != juggernaut_unit_index && other_unit_index != juggernaut_unit_index;
+}
+
 long h2_rules_juggernaut_pick(
 	long dead_player_index)
 {
