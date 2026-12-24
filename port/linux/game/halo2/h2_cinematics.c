@@ -2427,7 +2427,17 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	real degrees;
 
 	if (!h2_cine.camera_active || !h2_cine.camera.frame_count)
-		return FALSE;
+	{
+		/* (a Halo 3 mission's cinematic playing: its shot's camera frame, h3_campaign.c. Its field of view is the
+		picture's width's, in radians, kept inside what the scripted camera takes) */
+		boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view);
+
+		if (!h3_cinematics_camera_frame(position, forward, up, field_of_view))
+			return FALSE;
+		if (*field_of_view > 1.5700f)
+			*field_of_view = 1.5700f;
+		return valid_real_vector3d_axes2(forward, up);
+	}
 	place_compose(&h2_cine.camera_anchor, track_place(&h2_cine.camera, track_frame(&h2_cine.camera, h2_cine.camera_start, FALSE)), &place);
 	*position = place.position;
 	*forward = place.forward;
