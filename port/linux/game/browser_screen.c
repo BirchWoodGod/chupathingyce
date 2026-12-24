@@ -498,6 +498,20 @@ static char const *map_display_name(
 	long index;
 	short family = map_file(path, file, sizeof(file));
 
+#ifdef HALO_HALO2
+	/* (Halo 3 mode: a Halo 3 level's own name, from the player's files - maps\\info -, as the loading screen and the
+	carnage report have it; the lobby's card read "Cyberdyne" for The Pit) */
+	{
+		int halo2_mode_game(void);
+		boolean h3_menu_map_card_name(char const *level, char *out, long size);
+		char const *level = path ? strrchr(path, '\\') : NULL;
+
+		level = level ? level + 1 : path;
+		if (halo2_mode_game() == 3 && level && h3_menu_map_card_name(level, text, size))
+			return text;
+	}
+#endif
+
 	/* (the Shadowrun mode's arenas: Halo Classic Hub's names) */
 	if (shadowrun_mode_map_name(file))
 		return shadowrun_mode_map_name(file);
@@ -5284,6 +5298,25 @@ static void draw_map_picture(
 	{
 		boolean drawn = FALSE;
 		char art_path[64];
+
+#ifdef HALO_HALO2
+		/* (Halo 3 mode: the level's own picture, from the player's files - maps\\images) */
+		{
+			int halo2_mode_game(void);
+			unsigned char const *h3_menu_map_card_picture(char const *level, int *width, int *height, int *serial);
+			char const *level = map ? strrchr(map, '\\') : NULL;
+			unsigned char const *pixels;
+			int art_width, art_height, serial;
+
+			level = level ? level + 1 : map;
+			if (halo2_mode_game() == 3 && level && (pixels = h3_menu_map_card_picture(level, &art_width, &art_height, &serial)) != NULL)
+			{
+				draw_art_picture(pixels, art_width, art_height, serial, x, y, width, height);
+				ui_overlay_outline(x - 1, y - 1, width + 2, height + 2, 2, 1.0f, 0x4F9DFFC0);
+				return;
+			}
+		}
+#endif
 
 		/* (a map pack's map has its stock map's file name, and the menus' Select Map
 		its stock map's picture: the same here) */

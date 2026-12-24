@@ -137,6 +137,8 @@ void h3_menu_update(void) {}
 boolean h3_menu_wanted(void) { return FALSE; }
 void h3_menu_declined_reset(void) {}
 boolean h3_loading_level_begin(char const *name) { (void)name; return FALSE; }
+boolean h3_menu_map_card_name(char const *level, char *out, long size) { (void)level; (void)out; (void)size; return FALSE; }
+unsigned char const *h3_menu_map_card_picture(char const *level, int *width, int *height, int *serial) { (void)level; (void)width; (void)height; (void)serial; return 0; }
 boolean h3_loading_active(void) { return FALSE; }
 void h3_loading_draw(float progress) { (void)progress; }
 void h3_loading_end(void) {}
@@ -4590,6 +4592,85 @@ static void picture_load(struct h3m_picture *picture, char const *name)
 			posix_ui_image_free(rgba);
 		platform_log("h3 menu: picture %s: %dx%d%s", name, w, h, picture->bitmap ? "" : " (not read)");
 	}
+#endif
+}
+
+/* ---------- the game lobby's map card (browser_screen.c): a Halo 3 level's own name and picture, from the player's
+files as the loading screen has them */
+
+/* the level's name as its maps\info\<level>.mapinfo has it; FALSE without that file */
+boolean h3_menu_map_card_name(char const *level, char *out, long size)
+{
+	char path[512];
+	wchar_t title[48], description[4];
+	FILE *file;
+	long k;
+
+	if (!level || !level[0] || !out || size < 2 || strlen(level) > 48)
+		return FALSE;
+	snprintf(path, sizeof(path), "%sinfo\\%s.mapinfo", H3_MAPS_FOLDER, level);
+	if (!(file = fopen(path, "rb")))
+		return FALSE;
+	fclose(file);
+	mapinfo_read(level, title, (long)NUMBEROF(title), description, (long)NUMBEROF(description));
+	for (k = 0; k < size - 1 && title[k]; k++)
+		out[k] = title[k] < 0x80 ? (char)title[k] : '?';
+	out[k] = 0;
+	return k > 0;
+}
+
+static void h3lu_picture_name(char const *level, char *out, size_t size);
+
+/* the level's picture (maps\images\m_<level>.blf) as RGBA pixels, kept until another level's is asked for; its serial
+names it to the overlay's texture cache. NULL: none read */
+unsigned char const *h3_menu_map_card_picture(char const *level, int *width, int *height, int *serial)
+{
+#ifdef HALO_GAME_BROWSER
+	static struct { char level[64]; unsigned char *rgba; int width, height, serial; boolean tried; } card;
+	static int serials;
+
+	if (!level || !level[0] || strlen(level) >= sizeof(card.level))
+		return NULL;
+	if (!card.tried || strcmp(card.level, level))
+	{
+		char path[512], name[80];
+		unsigned char header[0x44], *data = NULL;
+		unsigned long size = 0;
+		FILE *file;
+
+		if (card.rgba)
+			posix_ui_image_free(card.rgba);
+		memset(&card, 0, sizeof(card));
+		snprintf(card.level, sizeof(card.level), "%s", level);
+		card.tried = TRUE;
+		h3lu_picture_name(level, name, sizeof(name));
+		snprintf(path, sizeof(path), "%simages\\%s.blf", H3_MAPS_FOLDER, name);
+		if ((file = fopen(path, "rb")) != NULL)
+		{
+			if (fread(header, 1, sizeof(header), file) == sizeof(header) && !memcmp(header + 0x30, "mapi", 4) &&
+				(size = be32(header + 0x40)) > 0 && size < (4UL << 20) && (data = malloc(size)) != NULL && fread(data, 1, size, file) == size)
+			{
+				card.rgba = posix_ui_image_decode(data, (int)size, &card.width, &card.height);
+			}
+			fclose(file);
+		}
+		free(data);
+		if (card.rgba && (card.width <= 0 || card.height <= 0 || card.width > 2048 || card.height > 2048))
+		{
+			posix_ui_image_free(card.rgba);
+			card.rgba = NULL;
+		}
+		/* (a serial of its own range: the overlay keeps a texture a serial) */
+		card.serial = 0x48330000 + (++serials & 0xFFFF);
+		platform_log("h3 menu: the lobby's map card: %s: picture %s %dx%d%s", level, name, card.width, card.height, card.rgba ? "" : " (not read)");
+	}
+	if (!card.rgba)
+		return NULL;
+	*width = card.width, *height = card.height, *serial = card.serial;
+	return card.rgba;
+#else
+	(void)level; (void)width; (void)height; (void)serial;
+	return NULL;
 #endif
 }
 
