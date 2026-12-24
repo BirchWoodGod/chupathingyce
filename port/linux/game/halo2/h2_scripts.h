@@ -203,6 +203,11 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	boolean loop);
 long h2_cinematics_object_time(long object_index);
 void h2_cinematics_object_stop(long object_index);
+/* (a Halo 3 mission's cutscene: an animation source the caller read and keeps) */
+struct h2_animation_source;
+long h2_cinematics_object_animation_source(long object_index, struct h2_animation_source const *source, char const (*node_names)[32],
+	char const *name, float const *anchor_position, float anchor_yaw);
+void h2_cinematics_object_frame_set(long object_index, long frame);
 /* (device_set_position_track) a device's track by name played at its position, its last track's motion kept */
 boolean h2_cinematics_device_track(long device_index, char const *name, real interpolation_seconds);
 /* (device_set_overlay_track, device_animate_overlay) a device's overlay by name over its track, and its position */

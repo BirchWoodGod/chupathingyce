@@ -7658,10 +7658,16 @@ short h3_outside_objects_find(long *result, short maximum, boolean (*unmarked)(l
 	struct object_iterator iterator;
 	struct object_datum *object;
 	short found = 0;
+	boolean cinematic;
+	boolean h3_campaign_cinematic_playing(void);
+	boolean h3_campaign_cinematic_object(long object_index);
 
 	if (setting == -2)
 		setting = getenv("HALO_H3_OUTSIDE_OBJECTS") ? atoi(getenv("HALO_H3_OUTSIDE_OBJECTS")) : -1;
-	if (!setting || !halo3_mode_active() || (setting < 0 && !h3_menu_scene()))
+	/* (a mission's cutscene playing: its own objects too - its ships and backdrops are set in space under the
+	level, outside every structure BSP) */
+	cinematic = setting < 0 && halo3_mode_active() && !h3_menu_scene() && h3_campaign_cinematic_playing();
+	if (!setting || !halo3_mode_active() || (setting < 0 && !h3_menu_scene() && !cinematic))
 		return 0;
 	{
 		static long calls;
@@ -7690,7 +7696,7 @@ short h3_outside_objects_find(long *result, short maximum, boolean (*unmarked)(l
 				render.camera.position.x, render.camera.position.y, render.camera.position.z, render.camera.z_far);
 
 		if (!TEST_FLAG(object->object.flags, _object_outside_of_map_bit) || object->object.parent_object_index != NONE ||
-			!unmarked(object_index))
+			!unmarked(object_index) || (cinematic && !h3_campaign_cinematic_object(object_index)))
 		{
 			continue;
 		}

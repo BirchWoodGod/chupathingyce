@@ -278,6 +278,17 @@ int h3_frame_atmosphere_enabled(void)
 	return h3_frame_enabled() && frame_state.atmosphere;
 }
 
+/* (a mission's cutscene: a shot whose script switches the atmosphere's fog off - a scene in space, or before a
+backdrop -) the pass draws no atmosphere over the level or the sky while held off; a new map lets go */
+static boolean frame_atmosphere_held_off;
+static unsigned long frame_atmosphere_held_generation;
+
+void h3_frame_atmosphere_hold_off(int off)
+{
+	frame_atmosphere_held_off = off != 0;
+	frame_atmosphere_held_generation = halo_map_generation;
+}
+
 static double frame_seconds(void)
 {
 	return (double)system_milliseconds() * 0.001;
@@ -1052,6 +1063,11 @@ void h3_frame_render(void)
 	if (!frame_state.atmosphere)
 		parameters.level.on = FALSE;
 	parameters.sky_inscatter = frame_state.atmosphere && f->sky.on ? f->sky_inscatter : 0;
+	if (frame_atmosphere_held_off && frame_atmosphere_held_generation == halo_map_generation)
+	{
+		parameters.level.on = FALSE;
+		parameters.sky_inscatter = 0;
+	}
 	memcpy(parameters.sky_radius, f->sky_radius, sizeof(parameters.sky_radius));
 	memcpy(parameters.sky_ground, frame_sky_ground, sizeof(parameters.sky_ground));
 	if (!frame_state.atmosphere || !parameters.level.on)

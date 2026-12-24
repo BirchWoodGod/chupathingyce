@@ -3954,6 +3954,40 @@ H2_ALIGN struct h2_animation_source *h2_animation_source_open(struct h2_cache *c
 	return s;
 }
 
+/* a source over an animation's data already read (a Halo 3 graph's, from its
+resource pages: the codec blocks are Halo 2's): the static block, the animated
+block, then their flags, copied */
+H2_ALIGN struct h2_animation_source *h2_animation_source_from_data(struct h2_animation_data const *data, short node_count, short frame_count,
+	short type)
+{
+	struct h2_animation_source *s;
+	unsigned long size;
+	long i;
+
+	if (!data || !data->bytes || node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_NODES || frame_count < 1 || frame_count > MAXIMUM_FRAMES ||
+		!data->animated_flags || (data->animated_flags % 3) || (data->static_flags % 3))
+	{
+		return NULL;
+	}
+	size = data->static_size + data->animated_size + data->static_flags + data->animated_flags;
+	if (size > 8UL * MAXIMUM_ANIMATION_BYTES)
+		return NULL;
+	s = calloc(1, sizeof(*s));
+	if (!s || !(s->data = malloc(size ? size : 1)))
+	{
+		free(s);
+		return NULL;
+	}
+	memcpy(s->data, data->bytes, size);
+	s->size = size, s->dd = data->static_size, s->comp = data->animated_size, s->sf = data->static_flags, s->af = data->animated_flags;
+	s->frame_count = frame_count;
+	s->node_count = node_count;
+	s->type = type;
+	for (i = 0; i < node_count; i++)
+		s->map[i] = (short)i;
+	return s;
+}
+
 H2_ALIGN struct h2_animation_source *h2_animation_source_copy(struct h2_animation_source const *from)
 {
 	struct h2_animation_source *s = from ? malloc(sizeof(*s)) : NULL;
