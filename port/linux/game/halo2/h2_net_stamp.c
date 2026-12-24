@@ -13,9 +13,12 @@ modes' own message kinds by their layouts. Two builds that differ in either
 joined each other and disagreed without a word: props that never move,
 weapons and vehicles where the other machine has something else.
 
-H2_NET_BUILD_STAMP is one number for both: raise it with any change to what
-the level builders make (objects, their order, their tags) and with any
-change to the layout or meaning of a Halo 2 or Halo 3 mode's message kind.
+Each title has its own number, so that a change to one title's levels does
+not turn the other title's players away: H2_NET_BUILD_STAMP is Halo 2's and
+H3_NET_BUILD_STAMP is Halo 3's. Raise a title's number with any change to
+what its level builder makes (objects, their order, their tags) and with any
+change to the layout or meaning of a message kind its games carry; a kind
+both titles carry raises both.
 The host sends it to a machine when that machine has loaded
 (_distributed_message_h2_build_stamp, reliably: a version byte, the title,
 the stamp as 16 bits little endian, four bytes of 0). A joiner whose stamp
@@ -43,8 +46,9 @@ refusal with one build.
 #include <string.h>
 #include <stdio.h>
 
-/* raise with the level builders' output and the modes' message layouts */
+/* raise with the title's level builder's output and its games' message layouts */
 #define H2_NET_BUILD_STAMP 1
+#define H3_NET_BUILD_STAMP 1
 
 enum
 {
@@ -86,17 +90,20 @@ static struct
 	boolean gave_up;
 } h2_net_stamp;
 
+/* this copy's stamp for the title it plays (the test's number, whatever the title) */
 static unsigned int h2_net_stamp_own(void)
 {
-	static long own = -1;
+	static long test_stamp = -1;
 
-	if (own < 0)
+	if (test_stamp < 0)
 	{
 		char const *test = getenv("HALO_H2_BUILD_STAMP_TEST");
 
-		own = test && atoi(test) > 0 ? atoi(test) & 0xFFFF : H2_NET_BUILD_STAMP;
+		test_stamp = test && atoi(test) > 0 ? atoi(test) & 0xFFFF : 0;
 	}
-	return (unsigned int)own;
+	if (test_stamp > 0)
+		return (unsigned int)test_stamp;
+	return halo2_mode_game() == 3 ? H3_NET_BUILD_STAMP : H2_NET_BUILD_STAMP;
 }
 
 unsigned short h2_net_stamp_entry_size(void)

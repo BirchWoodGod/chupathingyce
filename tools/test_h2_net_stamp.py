@@ -28,6 +28,18 @@ def function(text, start):
 
 def test_the_stamp_is_a_number_from_1():
     assert int(re.search(r"#define H2_NET_BUILD_STAMP (\d+)", read(STAMP)).group(1)) >= 1
+    assert int(re.search(r"#define H3_NET_BUILD_STAMP (\d+)", read(STAMP)).group(1)) >= 1
+
+
+def test_each_title_has_its_own_stamp():
+    # (a Halo 3 game compares Halo 3's number, a Halo 2 game Halo 2's: a change
+    # to one title's levels does not turn the other title's players away)
+    own = function(read(STAMP), "static unsigned int h2_net_stamp_own(void)")
+    assert "halo2_mode_game() == 3 ? H3_NET_BUILD_STAMP : H2_NET_BUILD_STAMP" in own
+    # (the test's number still wins, for a refusal shown with one build)
+    assert "HALO_H2_BUILD_STAMP_TEST" in own
+    send = function(read(STAMP), "void h2_net_stamp_send(long machine_index)")
+    assert "h2_net_stamp_own()" in send and "halo2_mode_game()" in send
 
 
 def test_the_host_tells_a_machine_that_has_loaded():
