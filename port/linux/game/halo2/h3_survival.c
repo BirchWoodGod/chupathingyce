@@ -59,7 +59,7 @@ static boolean log_on(void)
 
 boolean h3_survival_asked(void)
 {
-	char const *setting = getenv("HALO_H3_SURVIVAL");
+	char const *setting = HALO_ENV_TICK("HALO_H3_SURVIVAL");
 
 	return setting && atoi(setting) != 0 && h3_level_odst();
 }
