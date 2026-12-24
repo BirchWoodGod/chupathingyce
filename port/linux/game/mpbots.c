@@ -4806,6 +4806,17 @@ static boolean mpbots_is_enemy(struct player_datum *player, struct player_datum 
 		return FALSE;
 	if (game_engine_has_teams() && player->team_index == other->team_index)
 		return FALSE;
+#ifdef HALO_HALO2
+	/* (Juggernaut on a Halo 2 level: only the juggernaut is anyone's enemy,
+	and everyone is his; a kill between the others loses a point -
+	h2_rules.c) */
+	{
+		extern boolean h2_rules_juggernaut_allies(long unit_index, long other_unit_index);
+
+		if (h2_rules_juggernaut_allies(player->unit_index, other->unit_index))
+			return FALSE;
+	}
+#endif
 	return TRUE;
 }
 
