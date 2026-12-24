@@ -317,7 +317,11 @@ boolean h3_spec_carrier_refuses_seat(long unit_index, long target_unit_index, sh
 /* ---------- falls */
 
 /* measured: multiplayer (Slayer defaults) takes no falling
-damage (landings up to 11.4 wu/s did nothing) */
+damage (landings up to 11.4 wu/s did nothing) and has no deadly falling
+speed (15.4 wu/s down did nothing). Asked by the biped's landing and by the
+engine's kill of a fast-falling vehicle's riders (vehicles.c: a made Banshee
+or Hornet carries that flag, and a stalled one falling from 11 wu killed its
+pilot in the air) */
 boolean h3_spec_no_falling_damage(void)
 {
 	return h3_spec_multiplayer();
