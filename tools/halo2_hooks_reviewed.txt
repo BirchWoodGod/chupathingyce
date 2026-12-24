@@ -427,6 +427,7 @@ source/items/weapons.c 8e0efb4e988e45f3
 source/items/weapons.c 97337fd07c813702
 source/items/weapons.c 9a5fc877d411eda2
 source/items/weapons.c aa233f7fe5184093
+source/items/weapons.c abfbb885e51b02b8
 source/items/weapons.c b0c9dc6122e34943
 source/items/weapons.c b17a2ce22a1c6a1c
 source/items/weapons.c ba58a0865024af62
@@ -434,6 +435,7 @@ source/items/weapons.c c163c6090982bd31
 source/items/weapons.c c2fa701093fdc18d
 source/items/weapons.c c5a03ba289cc8223
 source/items/weapons.c c5d55c3d7b3ae1b9
+source/items/weapons.c cd7e076c0a80e6b2
 source/items/weapons.c d4b09a43b00fa4e0
 source/items/weapons.c f11a26511951c3af
 source/items/weapons.c f52465d4439e5333
@@ -444,6 +446,7 @@ source/main/main.c 1b856aa9625bfea4
 source/main/main.c 230b9c0443ac1445
 source/main/main.c 2b57c068b261990b
 source/main/main.c 34c9c636e77ca345
+source/main/main.c 3d2085239e1350df
 source/main/main.c 44e5b0843bda50fe
 source/main/main.c 478239c03e57f907
 source/main/main.c 843af841ec6d6f8a
