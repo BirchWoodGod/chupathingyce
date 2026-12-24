@@ -124,6 +124,7 @@ enum
 	/* the state messages (player->state_message): past the game's and King's */
 	/* a Halo 3 level's game: its rounds, a round's ticks, the pause between two, the team that defends in the first */
 	H3T_ROUNDS = 4,
+	H3T_ROUNDS_MAXIMUM = 15,
 	H3T_ROUND_TICKS = 4 * 60 * TICKS_PER_SECOND,
 	H3T_ROUND_PAUSE_TICKS = 5 * TICKS_PER_SECOND,
 	H3T_FIRST_DEFENDERS = 1,
@@ -153,7 +154,8 @@ struct territories_variant
 	MAXIMUM_TERRITORIES) and the magic */
 	byte version;
 	byte territory_count;
-	byte reserved;
+	/* (a Halo 3 level's game: its rounds, 1 to H3T_ROUNDS_MAXIMUM; 0: Halo 3's own four) */
+	byte rounds;
 	unsigned long magic;
 	/* seconds to undo an enemy's control of a territory, and to take a
 	neutral one (1 to 600 each) */
@@ -270,7 +272,7 @@ void territories_variant_clamp(
 	settings.moving_hill = FALSE;
 	settings.version = TERRITORIES_VARIANT_VERSION;
 	settings.territory_count = (byte)PIN(settings.territory_count, 1, MAXIMUM_TERRITORIES);
-	settings.reserved = 0;
+	settings.rounds = (byte)MIN(settings.rounds, H3T_ROUNDS_MAXIMUM);
 	settings.contest_seconds = (short)PIN(settings.contest_seconds, 1, 600);
 	settings.control_seconds = (short)PIN(settings.control_seconds, 1, 600);
 	memcpy(&variant->game_engine_variant, &settings, sizeof(settings));
@@ -460,6 +462,30 @@ void territories_variant_set(
 	settings.contest_seconds = (short)PIN(contest_seconds, 1, 600);
 	settings.control_seconds = (short)PIN(control_seconds, 1, 600);
 	memcpy(&variant->game_engine_variant, &settings, sizeof(settings));
+}
+
+/* (h3_net.c, the lobby's NUMBER OF ROUNDS; h3_gametypes.c) a Halo 3 level's game's rounds, 1 to 15 (0: Halo 3's own
+four) */
+void territories_variant_set_rounds(
+	struct game_variant *variant,
+	long rounds)
+{
+	struct territories_variant settings;
+
+	if (!territories_variant(variant))
+		return;
+	memcpy(&settings, &variant->game_engine_variant, sizeof(settings));
+	settings.rounds = (byte)PIN(rounds, 0, H3T_ROUNDS_MAXIMUM);
+	memcpy(&variant->game_engine_variant, &settings, sizeof(settings));
+}
+
+/* the game's rounds: the variant's, on every machine */
+static long h2t_h3_rounds(void)
+{
+	struct territories_variant settings;
+
+	memcpy(&settings, &game_engine_get_variant()->game_engine_variant, sizeof(settings));
+	return settings.rounds >= 1 && settings.rounds <= H3T_ROUNDS_MAXIMUM ? settings.rounds : H3T_ROUNDS;
 }
 
 /* ---------- the players */
@@ -1002,7 +1028,7 @@ static void h2t_h3_start_round(void)
 	if (h2t.h3_round > 1)
 		h2t_h3_players_home();
 	h2t_h3_show_holders();
-	platform_log("territories: round %ld of %d starts at tick %ld: team %ld defends, team %ld attacks", h2t.h3_round, (int)H3T_ROUNDS,
+	platform_log("territories: round %ld of %d starts at tick %ld: team %ld defends, team %ld attacks", h2t.h3_round, (int)h2t_h3_rounds(),
 		(long)game_time_get(), h2t.h3_defenders, 1 - h2t.h3_defenders);
 }
 
@@ -1089,7 +1115,7 @@ static void h2t_h3_update_round(void)
 	{
 		if (now < h2t.h3_next_round_tick)
 			return;
-		if (h2t.h3_round >= H3T_ROUNDS)
+		if (h2t.h3_round >= h2t_h3_rounds())
 		{
 			platform_log("territories: the last round is over: team 0 took %ld, team 1 took %ld: the game is over", h2t.team_score[0],
 				h2t.team_score[1]);
@@ -1665,7 +1691,7 @@ boolean territories_read_network_state(
 	csmemcpy(&state, buffer, sizeof(state));
 	if (state.version != H2T_NETWORK_STATE_VERSION || state.count != h2t.count)
 		return h2t_refuse(1, "its version or territory count");
-	if (state.round > H3T_ROUNDS || (state.round_flags & ~(H2T_ROUND_FLAG_PAUSE | H2T_ROUND_FLAG_SECOND_DEFENDS)) ||
+	if (state.round > H3T_ROUNDS_MAXIMUM || (state.round_flags & ~(H2T_ROUND_FLAG_PAUSE | H2T_ROUND_FLAG_SECOND_DEFENDS)) ||
 		state.round_end_tick < 0 || state.round_end_tick > H2T_MAXIMUM_SCORE)
 	{
 		return h2t_refuse(4, "its round");
@@ -1710,7 +1736,7 @@ boolean territories_read_network_state(
 	csmemcpy(h2t.team_score, state.team_score, sizeof(h2t.team_score));
 	if (h2t.h3_round != state.round && state.round)
 		platform_log("territories: the host says round %d of %d (team %d defends), its time up at tick %ld", (int)state.round,
-			(int)H3T_ROUNDS, (state.round_flags & H2T_ROUND_FLAG_SECOND_DEFENDS) ? 1 : 0, (long)state.round_end_tick);
+			(int)h2t_h3_rounds(), (state.round_flags & H2T_ROUND_FLAG_SECOND_DEFENDS) ? 1 : 0, (long)state.round_end_tick);
 	h2t.h3_round = state.round;
 	h2t.h3_defenders = (state.round_flags & H2T_ROUND_FLAG_SECOND_DEFENDS) ? 1 : 0;
 	h2t.h3_pause = (state.round_flags & H2T_ROUND_FLAG_PAUSE) != 0;

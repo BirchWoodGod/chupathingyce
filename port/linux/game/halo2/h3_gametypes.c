@@ -310,6 +310,14 @@ boolean h3_gametypes_variant_by_name(char const *name, struct game_variant *vari
 		build_game_variant_territories(variant);
 		territories_variant_set(variant, MAXIMUM_TERRITORIES, 30, 30);
 		variant->universal_variant.suicide_penalty = 10 * TICKS_PER_SECOND;
+		/* (HALO_H3_TERRITORIES_ROUNDS: the game's rounds, 1 to 15 - a dedicated server's, whose game type files have
+		no such setting, and a test's; the lobby's NUMBER OF ROUNDS is set after this, h3_net.c) */
+		if (getenv("HALO_H3_TERRITORIES_ROUNDS") && atoi(getenv("HALO_H3_TERRITORIES_ROUNDS")) > 0)
+		{
+			void territories_variant_set_rounds(struct game_variant *variant, long rounds);
+
+			territories_variant_set_rounds(variant, atoi(getenv("HALO_H3_TERRITORIES_ROUNDS")));
+		}
 	}
 	else
 		return FALSE;

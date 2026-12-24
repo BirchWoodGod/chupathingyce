@@ -46,7 +46,7 @@ static short const h3o_time_limits[] = { 0, 1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30
 static char const *const h3o_skills[] = { "easy", "normal", "heroic", "legendary" };
 
 /* OPTIONS' rows, in pages as Halo 3's: the first SCORE TO WIN, TEAM <TYPE> and its categories (GENERAL SETTINGS, and
-this port's BOTS); GENERAL SETTINGS' NUMBER OF ROUNDS (one round here, this engine plays no more), TIME LIMIT, FRIENDLY
+this port's BOTS); GENERAL SETTINGS' NUMBER OF ROUNDS (Territories' rounds, 1 to 15; one round in the other games, shown and not changed), TIME LIMIT, FRIENDLY
 FIRE (Xenia's page also has BASE PLAYER TRAITS, RESPAWN SETTINGS, TEAM CHANGING and BETRAYAL BOOTING: not offered); BOTS'
 BOTS and BOT SKILL. (<TYPE> SETTINGS and WEAPONS AND VEHICLES: not offered) */
 enum
@@ -75,6 +75,8 @@ static struct
 	boolean teams[H3O_GAMES];
 	short time_limit;
 	boolean no_friendly_fire;
+	/* (NUMBER OF ROUNDS, a round game's: Territories') */
+	short rounds;
 	/* OPTIONS' rows for the game: its page's */
 	short rows[NUMBER_OF_H3O_ROWS];
 	short row_count;
@@ -99,6 +101,8 @@ static void h3o_defaults(void)
 	h3o.sub = NONE;
 	for (g = 0; g < H3O_GAMES; g++)
 		h3o.score[g] = h3o_default_scores[g][0];
+	/* (Halo 3's Territories: four rounds) */
+	h3o.rounds = 4;
 }
 
 /* the game's variant, this engine's name (the team games where the type has one) */
@@ -124,6 +128,12 @@ static boolean h3o_team_game(short game)
 	return game == 1 || game == 4 || game == 5 || game == 7 || game == 8 || (game >= 0 && game < H3O_GAMES && h3o.teams[game]);
 }
 
+/* a game played in rounds whose number the game engine takes: Territories (One Flag and One Bomb are not played here) */
+static boolean h3o_round_game(short game)
+{
+	return game == 5;
+}
+
 /* the lobby's game as h3_net.c sets it on the server */
 static void h3o_game(struct h3_net_game *out)
 {
@@ -137,6 +147,7 @@ static void h3o_game(struct h3_net_game *out)
 	out->time_limit = h3o.time_limit;
 	out->teams = h3o_team_game(game);
 	out->no_friendly_fire = h3o.no_friendly_fire;
+	out->rounds = (short)(h3o_round_game(game) ? h3o.rounds : 0);
 }
 
 /* (the host's lobby: its game set again as it is chosen) */
@@ -178,12 +189,13 @@ static void h3o_rows_make(boolean forge)
 	h3o.rows[h3o.row_count++] = _h3o_bots_page;
 }
 
-/* whether a row's value is changed with left and right (its arrows drawn): not a category's, not NUMBER OF ROUNDS */
+/* whether a row's value is changed with left and right (its arrows drawn): not a category's, and NUMBER OF ROUNDS in a
+round game only */
 static boolean h3o_row_changes(short row)
 {
 	short which = row >= 0 && row < h3o.row_count ? h3o.rows[row] : NONE;
 
-	return which != NONE && which != _h3o_general && which != _h3o_bots_page && which != _h3o_rounds;
+	return which != NONE && which != _h3o_general && which != _h3o_bots_page && (which != _h3o_rounds || h3o_round_game(h3m.game));
 }
 
 /* OPTIONS' A on a row: a category's page opened (TRUE), else the row's value one on */
@@ -255,7 +267,7 @@ static void h3o_row_value(short row, wchar_t *out, long size)
 	{
 	case _h3o_score: snprintf(made, sizeof(made), "%ld", h3o.score[game]); break;
 	case _h3o_teams: snprintf(made, sizeof(made), "%s", h3o.teams[game] ? "ENABLED" : "DISABLED"); break;
-	case _h3o_rounds: snprintf(made, sizeof(made), "1"); break;
+	case _h3o_rounds: snprintf(made, sizeof(made), "%d", h3o_round_game(game) ? (int)h3o.rounds : 1); break;
 	/* (a category: Xenia's triangle, drawn as ">") */
 	case _h3o_general: case _h3o_bots_page: snprintf(made, sizeof(made), ">"); break;
 	case _h3o_friendly_fire: snprintf(made, sizeof(made), "%s", h3o.no_friendly_fire ? "DISABLED" : "ENABLED"); break;
@@ -336,6 +348,11 @@ static void h3o_change(short row, short delta)
 	case _h3o_friendly_fire:
 		h3o.no_friendly_fire = (boolean)!h3o.no_friendly_fire;
 		break;
+	case _h3o_rounds:
+		/* (1 to 15, as Halo 3's) */
+		if (h3o_round_game(game))
+			h3o.rounds = (short)((h3o.rounds - 1 + delta + 15) % 15 + 1);
+		break;
 	case _h3o_teams:
 		/* (as Halo 3's OPTIONS: the score to win kept - Xenia's TEAM KING OF THE HILL turned DISABLED keeps 150; the
 		variant picked in SELECT GAME TYPE sets the default, h3_menu.c) */
@@ -363,8 +380,8 @@ static void h3o_change(short row, short delta)
 			"written" : "not written");
 		break;
 	}
-	platform_log("h3 menu: options: %s, score to win %ld, %s, time limit %d", h3o_variant(game), h3o.score[game],
-		h3o_team_game(game) ? "teams" : "free for all", (int)h3o.time_limit);
+	platform_log("h3 menu: options: %s, score to win %ld, %s, time limit %d, rounds %d", h3o_variant(game), h3o.score[game],
+		h3o_team_game(game) ? "teams" : "free for all", (int)h3o.time_limit, h3o_round_game(game) ? (int)h3o.rounds : 1);
 	h3o_sync();
 }
 

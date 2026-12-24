@@ -272,6 +272,13 @@ static void game_apply(void)
 		game_engine_get_variant_by_name(&variant, "slayer");
 	if (h3n.game.score_to_win > 0)
 		variant.universal_variant.score_to_win = h3n.game.score_to_win;
+	/* (a round game's rounds: Territories') */
+	if (h3n.game.rounds > 0)
+	{
+		void territories_variant_set_rounds(struct game_variant *variant, long rounds);
+
+		territories_variant_set_rounds(&variant, h3n.game.rounds);
+	}
 	game_variant_options_default(&variant, &options);
 	options.time_limit = h3n.game.time_limit;
 	options.friendly_fire = h3n.game.no_friendly_fire ? _friendly_fire_off : _friendly_fire_on;
