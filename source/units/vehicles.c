@@ -2766,7 +2766,7 @@ boolean vehicle_update(
 			&scenario_get_game_globals()->falling_damage, 0, struct game_globals_falling_damage);
 
 		if (vehicle->object.translational_velocity.k<
-			-falling_damage->runtime_maximum_falling_velocity)
+			-falling_damage->runtime_maximum_falling_velocity HALO2(&& !__extension__ ({ boolean h3_spec_no_falling_damage(void); /* port: no deadly falling speed in Halo 3 multiplayer, for a falling vehicle's riders either */ h3_spec_no_falling_damage(); })))
 		{
 			long child_index = vehicle->object.first_child_object_index;
 
