@@ -232,6 +232,14 @@ static boolean h3g_log(void)
 	return getenv("HALO_H3_GRENADE_LOG") != NULL;
 }
 
+/* (HALO_H3_GRENADE_GROUND=0: fires thrown as before, h3g_ground_under) */
+static boolean h3g_ground_on(void)
+{
+	char const *setting = getenv("HALO_H3_GRENADE_GROUND");
+
+	return !(setting && !atoi(setting));
+}
+
 static void h3g_damage_read(struct h3_cache *cache, long tag, struct h3g_damage *damage)
 {
 	struct h3_cache_tag t;
@@ -700,6 +708,43 @@ static void h3g_fan(real_vector3d const *axis, float angle, float fraction, real
 	out->k = a.k * cosf(angle) + (u.k * cosf(phi) + v.k * sinf(phi)) * sinf(angle);
 }
 
+/* a loose grenade that throws fires and met no surface along its last way -
+it burst on a unit, which that test passes through, or in the air -: its
+fires thrown from the ground under it, as from a surface it hit, when that
+ground lies within the farthest a fire thing of its flies (its range). From
+where it was they left a unit's chest height at 20 degrees over the floor:
+on Guardian's middle walkway four of the eight cleared its curbs (0.45 high)
+and fell to the bottom of the level, 70 units down. Ground steeper than a
+fire lands on (its normal's up part 0.4 or less): where it was, as before.
+HALO_H3_GRENADE_GROUND=0: always where it was, as before */
+static void h3g_ground_under(struct h3g_type const *type, struct h3g_watched const *w, real_point3d *at, real_vector3d *axis)
+{
+	real_vector3d down = { 0.0f, 0.0f, 0.0f };
+	struct collision_result hit;
+	short k;
+
+	if (!h3g_ground_on())
+		return;
+	for (k = 0; k < type->kind_count; k++)
+	{
+		if (type->kinds[k].fire && type->kinds[k].count > 0 && type->kinds[k].range > -down.k)
+			down.k = -type->kinds[k].range;
+	}
+	if (!(down.k < 0.0f))
+		return;
+	memset(&hit, 0, sizeof(hit));
+	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_vehicles_bit) | FLAG(_collision_test_objects_machines_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+		at, &down, w->object_index, &hit) && hit.plane.n.k > 0.4f)
+	{
+		if (h3g_log())
+			platform_log("h3 grenades: %s burst at %.2f %.2f %.2f with no surface along its way: its fires from the ground %.2f under it",
+				type->made, at->x, at->y, at->z, at->z - hit.point.z);
+		*at = hit.point;
+		*axis = hit.plane.n;
+	}
+}
+
 /* a watched grenade gone: what its detonation throws, from where it was */
 static void h3g_detonated(struct h3g_watched const *w)
 {
@@ -727,6 +772,8 @@ static void h3g_detonated(struct h3g_watched const *w)
 			at = hit.point;
 			axis = hit.plane.n;
 		}
+		else
+			h3g_ground_under(type, w, &at, &axis);
 	}
 	at.x += axis.i * 0.05f, at.y += axis.j * 0.05f, at.z += axis.k * 0.05f;
 	for (k = 0; k < type->kind_count; k++)
