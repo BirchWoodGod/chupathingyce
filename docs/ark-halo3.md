@@ -110,6 +110,9 @@ why.
 `h3_x360_tags.inc` is generated: field offsets, sizes and byte-swap kinds of
 each tag group on the 360 and in MCC, lined up by field name, from the
 public Assembly plugins (XboxChaos/Assembly, used as a data-format map only).
+Where a flags field's bits lie at other places in MCC's layout (an object's,
+a unit's, an item's, a weapon's, a scenario placement's, an effect's), the
+tables hold a bit map too, and the reader writes each bit at MCC's place.
 `tools/h3_x360_tables.py` makes it again from Assembly at fd14ef3, byte for
 byte (its docstring has the commands). Don't edit the file by hand: change the
 generator, or the plugins' commit, and check the maps still read.
