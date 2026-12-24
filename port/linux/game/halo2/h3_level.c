@@ -2214,10 +2214,16 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 		unsigned long tiled = stored_linear ? h3x_linear_size((top_w + side - 1) / side, (top_h + side - 1) / side, block) :
 			h3x_tiled_extent((top_w + side - 1) / side, (top_h + side - 1) / side, block);
 		/* (a small texture's - its shorter side 16 texels or less, with smaller levels -: the 360 packs its levels in one
-		tile, each at its own place - the top level beside the others, its own width (in blocks for a block format) to
-		the right where it is as tall as wide or taller, its own height down where it is wider. Read at the level's own
+		tile, each at its own place - the top level beside the others, 16 texels (four blocks of a block format) to
+		the right where it is as tall as wide or taller, 16 texels down where it is wider. Read at the level's own
 		place before, 32 bytes of an 8 x 8 DXT1 - color_black came out grey-brown (0.20 0.18 0.10, alpha 0.33; MCC's 0 0 0
-		1), every such map so. The places are those of the 360's 16-pixel cube faces, h3_cube.inc's) */
+		1), every such map so. The places are those of the 360's 16-pixel cube faces, h3_cube.inc's.
+		The 16 texels are the same for every size: the bytes the disc holds for such a map end exactly where its top
+		level ends at that place - 184 for the 4 x 4 A8Y8 gray_50_percent, 288 for the 8 x 8 DXT1 color_black - and
+		there the first is one grey, 128, all over (MCC's 64 on its linear curve: the same light) and the second black.
+		Taken at the map's own width along, right only for a 16-texel map, a 4- or 8-texel map was one smaller level's
+		texel and the disc's fill: gray_50_percent's mean 0.79 made every material that draws it as its base too
+		bright - Epitaph's jump pads' light columns white where MCC's files give a soft grey) */
 		unsigned char packed[2] = { 0, 0 };
 
 		if (!stored_linear && levels > 1 && (top_w <= 16 || top_h <= 16) && top_w >= 4 && top_h >= 4)
@@ -2225,9 +2231,9 @@ H3_ALIGN static long bitmap_for_mode(struct build *build, long tag, short mode)
 			unsigned long bw = (top_w + side - 1) / side, bh = (top_h + side - 1) / side;
 
 			if (top_w > top_h)
-				packed[1] = (unsigned char)bh;
+				packed[1] = (unsigned char)(16 / side);
 			else
-				packed[0] = (unsigned char)bw;
+				packed[0] = (unsigned char)(16 / side);
 			tiled = h3x_tiled_extent(bw + packed[0], bh + packed[1], block);
 		}
 
