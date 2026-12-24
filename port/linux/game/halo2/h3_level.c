@@ -14674,6 +14674,23 @@ H3_ALIGN static void bitmap_untile(struct bitmap const *b, unsigned char *p)
 			b->height, b->format, b->size);
 		memset(p, 0, linear);
 	}
+	/* An A8Y8 map (format 3) of the "xRGB" curve (1) holds its alpha through a 2.2 gamma on the 360. MCC's file of the
+	same map is A8R8G8B8 with the grey bytes equal and the alpha floor(255 (a / 255)^2.2) of the 360's - for each of
+	the 247 alpha values Epitaph's maps hold, without exception -, and a "linear" (3) A8Y8 map's alpha is the same
+	byte in both. Read as it lies the 360's alpha was too high - a code of 128 was 0.50 where MCC's 55 is 0.22 - and
+	what it masks too bright: Epitaph's light columns' plasma (its mask's alpha a mean 0.27 for MCC's 0.14) and its
+	trims' highlights. Made MCC's here, as the map arrives. An A8Y8 map of another curve is left as it lies: none
+	was seen to tell. HALO_H3_A8Y8_ALPHA=0: as before */
+	else if (b->format == 3 && b->curve == 1 && linear >= 2 && !(getenv("HALO_H3_A8Y8_ALPHA") && !atoi(getenv("HALO_H3_A8Y8_ALPHA"))))
+	{
+		unsigned char table[256];
+		unsigned long i;
+
+		for (i = 0; i < 256; i++)
+			table[i] = (unsigned char)(255.0 * pow((double)i / 255.0, 2.2));
+		for (i = 1; i < linear; i += 2)
+			p[i] = table[p[i]];
+	}
 	free(tiled);
 }
 
