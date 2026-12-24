@@ -93,6 +93,51 @@ static float h3sb_end(float end)
 	return h3sb_again_from + (H3LP_GATHERED_AGAIN - h3sb_again_from) * (end - H3LP_SKY) / (H3LP_EFFECTS - H3LP_SKY);
 }
 
+/* The effects' sprite sheets, filled up to the table's size with one-texel bitmaps.
+
+How many sheets a level's effects bake is not the same on every machine: a sheet is kept apart from another by what
+is baked into it, and that follows the level's bake exposure, which is the frame pass's on a machine that draws it and
+1 on one that does not (a dedicated server, a renderer without the pass). The sheets are bitmaps of the build, and
+the tags laid out after the bitmaps - the models, the players' own bipeds, the effects, the decals - are numbered past
+them. A network game names an object's definition by its tag's number (the host's biped for a player is made on each
+joined machine from that number), so with 34 sheets more on a dedicated server than on its clients no joined machine
+could make the Elite's biped: the Elite's player had no unit on any of them. With the sheets always as many, every
+machine numbers the tags after them alike, whatever it bakes. A filler is 16 texels: never drawn, never loaded */
+H2_ALIGN static void h3sb_sheets_fill(struct build *build)
+{
+	long i, sheets = 0, filled = 0;
+
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		if (!strncmp(build->bitmaps[i].path, "h3\\fx\\", 6))
+			sheets++;
+	}
+	for (; sheets < H2FX_MAXIMUM_SHEETS; sheets++)
+	{
+		unsigned char *rgba = calloc(16, 4), *encoded = NULL;
+		unsigned long encoded_size = 0;
+		unsigned short format = 0, mipmaps = 0;
+		char path[64];
+		boolean made = rgba && h3_level_image_encode(rgba, 4, 4, &encoded, &encoded_size, &format, &mipmaps);
+
+		free(rgba);
+		snprintf(path, sizeof(path), "h3\\fx\\unused %ld", sheets);
+		if (!made || bitmap_made(build, path, 4, 4, format, mipmaps, 0, encoded, encoded_size) == NONE)
+		{
+			platform_log("h3 sandbox: the effects' sheets not filled past %ld: this machine's tags after them are numbered apart from "
+				"another's, and a network game's objects made from them (the Elite) may be missing", sheets);
+			return;
+		}
+		filled++;
+	}
+	if (sheets > H2FX_MAXIMUM_SHEETS)
+		platform_log("h3 sandbox: %ld effects' sheets, more than the %d kept room for: the tags after them are numbered apart from "
+			"another machine's", sheets, (int)H2FX_MAXIMUM_SHEETS);
+	else
+		platform_log("h3 sandbox: the effects' sheets filled to %d (%ld one-texel fillers): the tags after them are numbered the same "
+			"on every machine", (int)H2FX_MAXIMUM_SHEETS, filled);
+}
+
 struct h3_sandbox *h3_sandbox_gather(char const *maps_directory, char const *name, struct h3_cache *cache,
 	struct h3_sandbox_palettes const *palettes, unsigned char *kit)
 {
@@ -159,6 +204,7 @@ struct h3_sandbox *h3_sandbox_gather(char const *maps_directory, char const *nam
 	among the build's bitmaps) */
 	h3_load_make_step("effects", h3sb_end(H3LP_EFFECTS), 1500.0f);
 	sb->effects = h3_effects_gather(build, cache);
+	h3sb_sheets_fill(build);
 	h3_weapons_level_end();
 	sb->grenades = h3_weapons_grenades_h3();
 	if (!h2w.count && !h2v.count && !sb->grenades && !h3c_tag_count())
