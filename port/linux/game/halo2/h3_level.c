@@ -19192,14 +19192,33 @@ H3_ALIGN static boolean slot_dropship_name(struct build const *build, long slot,
 }
 
 /* (Halo 3 Forge) whether the Map Variant palettes'
-kinds no placement makes are made too: a multiplayer map's (scnr type 1)
-with Forge on (game.forge); HALO_H3_FORGE_KINDS=0 never */
+kinds no placement makes are made too: every multiplayer map's (scnr type 1),
+Forge on or not; HALO_H3_FORGE_KINDS=0 never.
+
+They were made with Forge on (game.forge) alone. That is a setting of each
+machine - on by default on the computers, off on the dedicated server - and
+these kinds are tags of the level, laid out before the weapons' and the
+vehicles'. A network game names an object's definition by its tag's number
+(network_objects.c), so a host and a joined machine whose settings differed
+numbered every weapon and vehicle apart (139 on Valhalla): the joined machine
+could make none of the host's weapons, and its player spawned with empty
+hands on a dedicated server. The level's tags follow the level's files alone
+now, the same on every machine that makes them. The kinds are also what a
+player's Halo 3 equipment deploys (the trip mine, the grav lift...), which a
+machine with Forge off could not make.
+
+The builds short of memory (the Vita's) keep the setting's rule, as for the
+weapon palette's kinds below */
 int config_boolean(char const *name);
 H3_ALIGN static boolean h3_forge_kinds_wanted(struct build *build)
 {
 	if (getenv("HALO_H3_FORGE_KINDS") && !atoi(getenv("HALO_H3_FORGE_KINDS")))
 		return FALSE;
-	return h3_cache_read16(build->cache, build->scenario) == 1 && config_boolean("game.forge") != 0;
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	if (!config_boolean("game.forge"))
+		return FALSE;
+#endif
+	return h3_cache_read16(build->cache, build->scenario) == 1;
 }
 
 /* (mp-gaps) whether a multiplayer map's Map Variant weapon palette's kinds are made whether Forge is on or not: the
@@ -20569,7 +20588,7 @@ H3_ALIGN static void props_find(struct build *build)
 	teleporter and equipment palettes' kinds no placement makes - Halo 3
 	Forge's boxes, walls, barricades, fusion coils, bubble shields... -: props
 	of no placements, made kinds Forge spawns (h3_forge.h). Only on a
-	multiplayer map (scnr type 1) with Forge on (game.forge);
+	multiplayer map (scnr type 1), Forge on or not: h3_forge_kinds_wanted;
 	HALO_H3_FORGE_KINDS=0: none) */
 	if (h3_forge_kinds_wanted(build))
 	{
