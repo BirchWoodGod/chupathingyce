@@ -6233,6 +6233,21 @@ Halo 2's is) */
 		pushes a neighbour apart at spawn) */
 		if (getenv("HALO_H3_NO_VEHICLE_COLLISION") && !strcmp(getenv("HALO_H3_NO_VEHICLE_COLLISION"), v->name))
 			region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 0, 0xFFFFFFFFUL);
+		/* (a Halo 3 vtol - the Hornet: how an AI drives it is its own tag's. The made definition's flags are the
+		stand-in's, a Ghost's - an AI pilot drove it as a ground vehicle and never asked a height. Halo 3's vehicle
+		flags keep the engine's AI bits in the same order, three lower: 3 AI weapon cannot rotate, 4 AI does not
+		require driver, 5 AI driver enable, 6 flying, 7 can sidestep, 8 hovering - the engine's 8, 9 and 11..14.
+		HALO_H3_VTOL_AI=0: the stand-in's, as before) */
+		if (v->physics.has_vtol && !(getenv("HALO_H3_VTOL_AI") && !atoi(getenv("HALO_H3_VTOL_AI"))))
+		{
+			unsigned long flags = (unsigned long)read32(region_at(r, root + 0x2F0)), own = v->physics.vehicle_flags;
+			unsigned long made = (flags & ~0x7B00UL) | ((own >> 3 & 3UL) << 8) | ((own >> 5 & 15UL) << 11);
+
+			write32(region_at(r, root + 0x2F0), made);
+			fprintf(stderr, "h3 vehicles: %s: its AI driving its own tag's (flags %lx:%s%s%s%s); the stand-in's were %lx, now %lx\n", v->name, own,
+				own & 0x20 ? " AI driver enable" : "", own & 0x40 ? " flying" : "", own & 0x80 ? " can sidestep" : "", own & 0x100 ? " hovering" : "",
+				flags, made);
+		}
 		if (h2v_turret(v))
 		{
 			write16(region_at(r, root + 0x2F4), 6);

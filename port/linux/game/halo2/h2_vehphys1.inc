@@ -381,7 +381,10 @@ static int vp1_kind(long definition_index, struct h2vp_definition const *d)
 
 /* a Halo 3 vehicle driven by an AI stays on the older handling (the engine's jeep, the governor): no
 Halo 3 AI driver has run on this model yet (the tests reached none). Player-driven and empty vehicles are this file's.
-HALO_H3_VEHPHYS1_AI=1: AI drivers too */
+HALO_H3_VEHPHYS1_AI=1: AI drivers too. The Hornet is its AI pilot's as well (h3_vtol.inc: the older handling flew it as
+the engine's fighter on values its tag does not have; HALO_H3_VTOL_AI=0: as before) */
+static int vtol_ai_switch(void);
+
 static boolean vp1_ai_driven(long vehicle_index)
 {
 	static int ai = -1;
@@ -394,7 +397,9 @@ static boolean vp1_ai_driven(long vehicle_index)
 	{
 		return FALSE;
 	}
-	return driver->unit.player_index == NONE;
+	if (driver->unit.player_index != NONE)
+		return FALSE;
+	return !(vp1_kind_of_name(tag_get_name(vehicle->definition_index)) == VP1_HORNET && vtol_ai_switch());
 }
 
 /* (h3_spec_vehicles.c's governor, h2_spec_play.c's caps) whether a vehicle's handling is this file's: those layers

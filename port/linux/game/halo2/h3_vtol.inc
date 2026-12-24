@@ -41,10 +41,22 @@ What the original's Hornet does, and how it is made here:
 - without power (nobody flying it, or stalled) it falls.
 Not made: its engine pods' swivel and propeller speed (the tag's lift angle
 and propeller values), its engine sound's pitch.
-An AI pilot's Hornet stays on the engine's fighter (h3_vehicles.c's
-stand-in values), as the other Halo 3 handling does for AI drivers.
+An AI pilot's Hornet flies the same way, on the same tag values: the stick is
+the throttle his driving gives, along the level part of the facing he asks
+(in the hull's frame: it slides toward a point beside it while it turns to
+it), the turn is toward that facing, and
+his look is that facing too - the direction he means to fly -, through the
+same dead and full lift angles, so he climbs toward a point more than the
+dead angle above him and descends toward one more than the dead angle below
+(STAND-INS: how the original's AI pilots steer and how they hold and change
+their height is not measured). How the AI drives it is the tag's own flags
+(h2_vehicles.c: AI driver enable, flying, can sidestep). Before, his Hornet
+was the engine's fighter with speeds read from the wrong fields of the block
+(19 wu/s forward - its up acceleration), driven as the stand-in's Ghost: it
+fell to the ground and stayed there.
 
 Switches: HALO_H3_VTOL=0 the Hornet on the engine's fighter as before;
+HALO_H3_VTOL_AI=0 an AI pilot's alone on the engine's fighter as before;
 HALO_H3_VTOL_KEYS=1 the jump button also climbs and the crouch button also
 descends (not the original's: for a keyboard); HALO_VEHPHYS1_LOG=1 logs it every 5 updates, 3 every update.
 */
@@ -74,6 +86,20 @@ much up at a full stick back, 6 banked into a full strafe; the spring and its da
 struct player_control *player_control_get(short local_player_index);
 void player_control_get_debug_camera_input(short local_player_index, real_vector2d *throttle, real_euler_angles2d *facing_delta);
 
+/* (vp1_ai_driven) whether an AI pilot's Hornet is this file's too */
+static int vtol_ai_switch(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		char const *value = getenv("HALO_H3_VTOL_AI");
+
+		on = !(value && !atoi(value));
+	}
+	return on;
+}
+
 static int vtol_switch(void)
 {
 	static int on = -1;
@@ -96,6 +122,14 @@ static real vtol_value(struct h2vp_definition const *d, int which, real low, rea
 	return value >= low && value <= high ? value : otherwise;
 }
 
+/* whether the Hornet's pilot is an AI's unit (no player's) */
+static boolean vp1_pilot_is_ai(struct vehicle_datum const *vehicle)
+{
+	struct unit_datum *driver = vehicle->unit.driver_object_index != NONE ? (struct unit_datum *)object_try_and_get(vehicle->unit.driver_object_index) : NULL;
+
+	return driver && driver->unit.player_index == NONE;
+}
+
 /* what the pilot's look asks of the lift, -1 (full descent) .. 1 (full climb): his look's angle off the hull's
 level, through the tag's dead and full lift angles. A local pilot's look past a dead angle drifts back to it */
 static real vtol_lift_asked(struct h2vp_definition const *d, struct vehicle_datum const *vehicle, struct h2vp_step const *step, real *look)
@@ -109,11 +143,13 @@ static real vtol_lift_asked(struct h2vp_definition const *d, struct vehicle_datu
 
 	if (keys < 0)
 		keys = getenv("HALO_H3_VTOL_KEYS") && atoi(getenv("HALO_H3_VTOL_KEYS"));
-	if (vehicle->unit.driver_object_index == NONE || !(driver = (struct unit_datum *)object_try_and_get(vehicle->unit.driver_object_index)) ||
-		h2vp_normalize(&aim) <= 0.0f)
-	{
+	if (vehicle->unit.driver_object_index == NONE || !(driver = (struct unit_datum *)object_try_and_get(vehicle->unit.driver_object_index)))
 		return 0.0f;
-	}
+	/* (an AI pilot's look: the facing he asks, where he means to fly - his aim is his target's) */
+	if (vp1_pilot_is_ai(vehicle))
+		aim = vehicle->unit.desired_facing_vector;
+	if (h2vp_normalize(&aim) <= 0.0f)
+		return 0.0f;
 	if (dead_up > full_up)
 		dead_up = full_up;
 	if (dead_down < full_down)
@@ -186,6 +222,24 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 	level_velocity.k = 0.0f;
 	if (vehicle->unit.driver_object_index == NONE)
 		stick_forward = stick_left = 0.0f;
+	else if (vp1_pilot_is_ai(vehicle))
+	{
+		/* (an AI pilot's stick: the engine's flying driver gives a throttle along the facing it asks - a fighter's
+		driving, nose first. The Hornet moves any way over the ground, so the throttle is taken along that facing's
+		level part, in the hull's frame: toward a point beside it it slides there while it turns, where nose first
+		at full throttle it circled the point at its turn rate's radius) */
+		real_vector3d want = vehicle->unit.desired_facing_vector;
+		real along, across;
+
+		if (h2vp_normalize(&want) > 0.0f)
+		{
+			along = want.i * heading.i + want.j * heading.j;
+			across = want.i * side.i + want.j * side.j;
+			want.i = stick_forward * along - stick_left * across;
+			want.j = stick_forward * across + stick_left * along;
+			stick_forward = want.i, stick_left = want.j;
+		}
+	}
 
 	/* the left stick's push, against the drag */
 	{
@@ -239,8 +293,8 @@ static void vtol_fly(struct h2vp_vehicle *s, struct vehicle_datum *vehicle, stru
 
 	if (vp1_log_level() && (vp1_log_level() >= 3 || (game_time_get() % 5) == 0) && vehicle->unit.driver_object_index != NONE)
 	{
-		platform_log("h3 vtol %lx t%ld at %.2f %.2f %.2f level %.2f fwd %.2f side %.2f up %.2f | stick %.2f %.2f look %.2f lift %.2f rise %.2f | cam %.1f yaw %.1f pitch %.1f roll %.1f power %.2f",
-			(unsigned long)vehicle_index, (long)game_time_get(), vehicle->object.position.x, vehicle->object.position.y, vehicle->object.position.z,
+		platform_log("h3 vtol %lx%s t%ld at %.2f %.2f %.2f level %.2f fwd %.2f side %.2f up %.2f | stick %.2f %.2f look %.2f lift %.2f rise %.2f | cam %.1f yaw %.1f pitch %.1f roll %.1f power %.2f",
+			(unsigned long)vehicle_index, vp1_pilot_is_ai(vehicle) ? " ai" : "", (long)game_time_get(), vehicle->object.position.x, vehicle->object.position.y, vehicle->object.position.z,
 			h2vp_length(&level_velocity), h2vp_dot(&step->velocity, &heading), h2vp_dot(&step->velocity, &side), step->velocity.k,
 			stick_forward, stick_left, RADIANS_TO_DEGREES(look), asked, s->vtol_rise, RADIANS_TO_DEGREES(angle), RADIANS_TO_DEGREES(yaw_rate), RADIANS_TO_DEGREES(pitch),
 			RADIANS_TO_DEGREES(roll), power);
