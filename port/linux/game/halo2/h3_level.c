@@ -4645,7 +4645,7 @@ H3_ALIGN static float be_float(unsigned char const *p)
 /* a render method's parameter driven by a function of its object - a curve of straight pieces over one of the
 object's values, such as its shield's strength (the function's input, a string at 4 of its entry) -, taken where
 that value is input: kind 0 a value (between its range's ends at 4 and 8), 1 a colour (along its two, three or four
-colours at 4, A R G B a byte each, as the float constants hold them: not squared). The curve: its pieces' count at
+colours at 4, an A R G B word each, as the float constants hold them: not squared). The curve: its pieces' count at
 0x20, a piece 16 bytes from 0x24 - its kind at 0 (4 a line, else its offset held), the end of its span, the line's
 slope and offset. FALSE when no such function drives it, or its input is not the one named */
 H3_ALIGN static boolean shader_object_function_at(struct build *build, unsigned long postprocess, long template_tag, char const *wanted,
@@ -4695,7 +4695,11 @@ H3_ALIGN static boolean shader_object_function_at(struct build *build, unsigned 
 			size = sizeof(d);
 		if (!h3_cache_read(cache, at, size, d) || d[0] != 8)
 			continue;
-		pieces = (unsigned long)d[0x20] << 24 | (unsigned long)d[0x21] << 16 | (unsigned long)d[0x22] << 8 | d[0x23];
+		/* (the count of its pieces is a word in the file set's byte order, as its floats are: be_float. Read
+		big-endian on MCC's files it was 16777216 for one piece, so no function was found there and what it drives
+		was drawn without it - the deployable cover's glow as its plain base map, not its shield's plasma) */
+		pieces = h3_x360 ? (unsigned long)d[0x20] << 24 | (unsigned long)d[0x21] << 16 | (unsigned long)d[0x22] << 8 | d[0x23] :
+			(unsigned long)d[0x23] << 24 | (unsigned long)d[0x22] << 16 | (unsigned long)d[0x21] << 8 | d[0x20];
 		if (pieces < 1 || pieces > 8 || 0x24 + 16 * pieces > size)
 			continue;
 		for (k = 0; k < pieces; k++)
@@ -4726,7 +4730,10 @@ H3_ALIGN static boolean shader_object_function_at(struct build *build, unsigned 
 			}
 			for (c = 0; c < 3; c++)
 			{
-				float x = (float)d[4 + 4 * a + 1 + c] / 255.0f, y = (float)d[4 + 4 * b + 1 + c] / 255.0f;
+				/* (a colour is a word too, A R G B from its top byte: its bytes that way round on the 360's files,
+				B G R A on MCC's) */
+				int channel = h3_x360 ? 1 + c : 2 - c;
+				float x = (float)d[4 + 4 * a + channel] / 255.0f, y = (float)d[4 + 4 * b + channel] / 255.0f;
 
 				value[c] = x + (y - x) * t;
 			}
