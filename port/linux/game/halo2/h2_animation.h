@@ -45,7 +45,9 @@ struct h2_biped_host;
 
 enum
 {
-	H2_ANIMATION_MAXIMUM_NODES = 96,
+	/* (a graph's most nodes: Halo 3's cutscene characters' up to Cortana's 159; Halo 2's most, the
+	Marine's, 75) */
+	H2_ANIMATION_MAXIMUM_NODES = 160,
 };
 
 /* ---------- structures */

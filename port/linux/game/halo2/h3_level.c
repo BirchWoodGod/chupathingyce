@@ -626,13 +626,27 @@ struct model_part_made
 
 /* a model of nodes and its animations, this engine's (prop_animate): the model's
 nodes (0x9C each, the model tag's), the graph's (0x40 each) and each animation's entry (0xB4,
-its frames and defaults written after it) */
-enum { PROP_NODES_MOST = 44, PROP_ANIMATIONS_MOST = 16 };
+its frames and defaults written after it).
+PROP_NODES_MOST is this engine's most nodes a model and its objects hold (model_definitions.h's
+MAXIMUM_NODES_PER_MODEL, 64). PROP_SKINNED_NODES is how many of them the renderer skins at once
+(rasterizer.h's RASTERIZER_MAXIMUM_NODES_PER_MODEL less one, what models.c hands it): a vertex
+on a node past them is put on its nearest ancestor below them (skin_fold). Halo 3's characters
+have 47 to 55 nodes (the Flood stalker, the Brute, the Spartan, the Elite, the Marine), the
+cutscenes' faces more (Lord Hood 116, the Prophet of Truth 133, Miranda 134, Cortana 159), in the
+campaign's and the multiplayer maps alike; Halo 3 lists a model's parents before their children,
+so its first nodes are a whole skeleton, its last the fingers' and the faces' joints.
+PROP_SKIN_FOLD_NODES: the most a Halo 3 vertex can name (a byte). */
+enum { PROP_NODES_MOST = 64, PROP_SKINNED_NODES = 43, PROP_SKIN_FOLD_NODES = 256, PROP_ANIMATIONS_MOST = 16 };
 struct prop_nodes
 {
 	short node_count;
 	unsigned char model_nodes[PROP_NODES_MOST][0x9C];
 	unsigned char graph_nodes[PROP_NODES_MOST][0x40];
+	/* (each of the Halo 3 model's nodes - all of them, also those past the ones kept - the node its
+	vertices are skinned to here: itself below PROP_SKINNED_NODES, else its nearest ancestor below
+	it; skin_fold_count 0: as they are) */
+	short skin_fold_count;
+	unsigned char skin_fold[PROP_SKIN_FOLD_NODES];
 	short animation_count;
 	struct prop_animation
 	{
@@ -1555,6 +1569,10 @@ static boolean model_sources_wanted;
 static boolean model_nodes_wanted;
 static float (*section_skin)[7];
 static long section_skin_count;
+/* (a cutscene's object of more nodes than the renderer skins: each vertex's nodes put where
+prop_nodes' skin_fold says, NULL none) */
+static unsigned char const *section_skin_fold;
+static long section_skin_fold_count;
 /* (a giant prop's render model nodes - its rigid meshes put at their nodes' default places) */
 static unsigned long section_rigid_nodes;
 static long section_rigid_node_count, section_rigid_moved;
@@ -1821,6 +1839,8 @@ H3_ALIGN static boolean section_read(struct build *build, struct geometry *g, lo
 
 				if (skinned && k == 3 && total == 0.0f)
 					node = vb->stride == 32 ? (long)v[24 + 3] : (long)v[36], weight = 1.0f;
+				if (section_skin_fold && node >= 0 && node < section_skin_fold_count)
+					node = section_skin_fold[node];
 				if (weight <= 0.0f || node < 0 || node >= section_skin_count)
 					continue;
 				pose_turn(section_skin[node] + 3, s->positions + 3 * n, turned);
@@ -19789,8 +19809,10 @@ H3_ALIGN static void prop_animate(struct build *build, struct prop *prop, long m
 	why[0] = list[0] = 0;
 	if (h3_cache_tag_get(cache, prop->object_tag, &t) && h3_cache_tag_get(cache, h3_cache_reference(cache, t.address + 0x34), &t))
 		jmad = h3_cache_reference(cache, t.address + 0x20);
+	/* (an equipment's model: a few nodes, no more than the renderer skins - its vertices are written on
+	their own nodes) */
 	if (jmad == NONE || !h3_cache_tag_get(cache, model, &t) ||
-		!h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes) || node_count < 2 || node_count > PROP_NODES_MOST)
+		!h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes) || node_count < 2 || node_count > PROP_SKINNED_NODES)
 	{
 		if (getenv("HALO_H3_PROP_LOG"))
 			platform_log("h3 level: %s: not animated (graph %ld, %ld nodes)", prop->name, jmad, node_count);
@@ -19863,7 +19885,7 @@ H3_ALIGN static void prop_animate(struct build *build, struct prop *prop, long m
 	this engine draws the region's shell) - put on a node of its own at the object's origin, a
 	child of the root, whose scale the animations set. HALO_H3_BUBBLE_DOME=0: none, as before) */
 	p->dome = NONE;
-	if (node_count < PROP_NODES_MOST && env_float("HALO_H3_BUBBLE_DOME", 1.0f) != 0.0f &&
+	if (node_count < PROP_SKINNED_NODES && env_float("HALO_H3_BUBBLE_DOME", 1.0f) != 0.0f &&
 		prop_region_meshes(cache, model, "physical", &p->dome_mesh_first, &p->dome_mesh_count))
 	{
 		unsigned char *o = p->model_nodes[node_count];
@@ -20135,41 +20157,73 @@ H3_ALIGN static boolean prop_marker(struct build *build, struct prop const *prop
 	return FALSE;
 }
 
+/* (h3 campaign) a render model's node count and each node's parent (parents: PROP_SKIN_FOLD_NODES): FALSE
+where it has fewer than 2 or more than PROP_SKIN_FOLD_NODES, or a node's parent does not come before it - then
+its first nodes are not a whole skeleton */
+H3_ALIGN static boolean prop_node_parents(struct h3_cache *cache, long model, short *parents, long *count)
+{
+	struct h3_cache_tag t;
+	long node_count = 0, n;
+	unsigned long nodes = 0;
+
+	*count = 0;
+	if (!h3_cache_tag_get(cache, model, &t) || !h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes))
+		return FALSE;
+	*count = node_count;
+	if (node_count < 2 || node_count > PROP_SKIN_FOLD_NODES)
+		return FALSE;
+	for (n = 0; n < node_count; n++)
+	{
+		unsigned char const *node = h3_cache_at(cache, nodes + 0x60 * (unsigned long)n, 0x60);
+
+		if (!node)
+			return FALSE;
+		parents[n] = read16(node + 4);
+		if (n == 0 ? parents[n] != -1 : parents[n] < 0 || parents[n] >= n)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* (h3 campaign) a cutscene's object's model's nodes read - this engine's, as prop_animate's, with no animations
-of this engine's: the cutscene poses them. Left one node (moved whole) where the model has more nodes than a made
-model's most */
+of this engine's: the cutscene poses them. The first PROP_NODES_MOST of them are kept (each one's parent before
+it: a whole skeleton - a face's joints past the first 64 are left out); each of
+its vertices is skinned to its node, or past PROP_SKINNED_NODES to its nearest ancestor below them (skin_fold).
+Left one node (moved whole) where its nodes are not in that order */
 H3_ALIGN static void prop_cinematic_nodes(struct build *build, struct prop *prop, long model)
 {
 	struct h3_cache *cache = build->cache;
 	struct h3_cache_tag t;
 	struct prop_nodes *p;
-	long node_count = 0, n;
+	long node_count = 0, kept, n;
 	unsigned long nodes = 0;
+	short parents[PROP_SKIN_FOLD_NODES];
 
 	if (prop->animated || prop->skin || !h3_cache_tag_get(cache, model, &t) ||
 		!h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes) || node_count < 2)
 	{
 		return;
 	}
-	if (node_count > PROP_NODES_MOST)
+	if (!prop_node_parents(cache, model, parents, &node_count))
 	{
-		platform_log("h3 level: cutscene object %s: %ld nodes, more than a made model's %d: one node, moved whole", prop->name, node_count,
-			(int)PROP_NODES_MOST);
+		platform_log("h3 level: cutscene object %s: %ld nodes, not in an order a made model keeps: one node, moved whole", prop->name,
+			node_count);
 		return;
 	}
 	if (!(p = calloc(1, sizeof(*p))))
 		return;
+	kept = node_count < PROP_NODES_MOST ? node_count : PROP_NODES_MOST;
 	p->graph = NONE;
 	p->dome = NONE;
 	p->posed = TRUE;
-	p->node_count = (short)node_count;
-	for (n = 0; n < node_count; n++)
+	p->node_count = (short)kept;
+	for (n = 0; n < kept; n++)
 	{
 		unsigned char const *node = h3_cache_at(cache, nodes + 0x60 * (unsigned long)n, 0x60);
 		unsigned char *o = p->model_nodes[n], *g = p->graph_nodes[n];
 		unsigned char copy[0x60];
 		char const *name;
-		short links[3];
+		short child = -1, sibling = -1, k;
 		int c;
 
 		if (!node)
@@ -20181,17 +20235,17 @@ H3_ALIGN static void prop_cinematic_nodes(struct build *build, struct prop *prop
 		name = h3_cache_string(cache, read32(copy));
 		snprintf((char *)o, 32, "%s", name ? name : "node");
 		memcpy(g, o, 32);
-		/* (parent, first child, next sibling: Halo 3's 4, 6, 8; this engine's next sibling 0x20, first child
-		0x22, parent 0x24) */
-		for (c = 0; c < 3; c++)
-		{
-			links[c] = read16(copy + 4 + 2 * c);
-			if (links[c] < -1 || links[c] >= node_count)
-				links[c] = -1;
-		}
-		write16(o + 0x20, links[2]);
-		write16(o + 0x22, links[1]);
-		write16(o + 0x24, links[0]);
+		/* (this engine's next sibling 0x20, first child 0x22, parent 0x24 - made from the parents, among the
+		nodes kept) */
+		for (k = (short)(n + 1); k < kept && child < 0; k++)
+			if (parents[k] == n)
+				child = k;
+		for (k = (short)(n + 1); n > 0 && k < kept && sibling < 0; k++)
+			if (parents[k] == parents[n])
+				sibling = k;
+		write16(o + 0x20, sibling);
+		write16(o + 0x22, child);
+		write16(o + 0x24, parents[n]);
 		memcpy(g + 0x20, o + 0x20, 6);
 		for (c = 0; c < 3; c++)
 			writef(o + 0x28 + 4 * c, readf(copy + 0xC + 4 * c));
@@ -20199,6 +20253,21 @@ H3_ALIGN static void prop_cinematic_nodes(struct build *build, struct prop *prop
 			writef(o + 0x34 + 4 * c, c < 3 ? -readf(copy + 0x18 + 4 * c) : readf(copy + 0x18 + 4 * c));
 		writef(o + 0x44, readf(copy + 0x5C));
 		memcpy(o + 0x68, copy + 0x28, 52);
+	}
+	/* (each node's vertices: on it, or on its nearest ancestor the renderer skins - its parents come first) */
+	if (node_count > PROP_SKINNED_NODES)
+	{
+		for (n = 0; n < node_count; n++)
+		{
+			short up = (short)n;
+
+			while (up >= PROP_SKINNED_NODES)
+				up = parents[up];
+			p->skin_fold[n] = (unsigned char)up;
+		}
+		p->skin_fold_count = (short)node_count;
+		platform_log("h3 level: cutscene object %s: %ld nodes, %ld kept, the vertices of %ld on an ancestor (the renderer skins %d)",
+			prop->name, node_count, kept, node_count - PROP_SKINNED_NODES, (int)PROP_SKINNED_NODES);
 	}
 	prop->animated = p;
 }
@@ -20277,16 +20346,14 @@ H3_ALIGN static void cinematic_props_find(struct build *build)
 					}
 					continue;
 				}
-				/* (a character of more nodes than a made model's most is left out: held in its rest pose and moved
-				whole it would be a statue) */
+				/* (a character whose nodes a made model cannot keep - more than a Halo 3 vertex names, or a node's
+				parent after it - is left out: held in its rest pose and moved whole it would be a statue) */
 				if (ot.group_tag == 'bipd')
 				{
-					struct h3_cache_tag mt;
+					short parents[PROP_SKIN_FOLD_NODES];
 					long node_count = 0;
-					unsigned long nodes = 0;
 
-					if (h3_cache_tag_get(cache, model, &mt) && h3_cache_block(cache, mt.address + H3_MODE_NODES, 0x60, &node_count, &nodes) &&
-						node_count > PROP_NODES_MOST)
+					if (!prop_node_parents(cache, model, parents, &node_count) && node_count > 1)
 					{
 						long q;
 
@@ -20295,8 +20362,8 @@ H3_ALIGN static void cinematic_props_find(struct build *build)
 						if (q == characters_left_count && characters_left_count < 32)
 						{
 							characters_left[characters_left_count++] = object;
-							platform_log("h3 level: cutscene character %s: %ld nodes, more than a made model's %d: not made", h3_cache_tag_name(cache, object),
-								node_count, (int)PROP_NODES_MOST);
+							platform_log("h3 level: cutscene character %s: %ld nodes, not in an order a made model keeps: not made",
+								h3_cache_tag_name(cache, object), node_count);
 						}
 						continue;
 					}
@@ -20326,7 +20393,7 @@ H3_ALIGN static void cinematic_props_find(struct build *build)
 	}
 	if (added || shared || refused || characters_left_count)
 		platform_log("h3 level: cutscenes: %ld objects' kinds made for the scenes (%ld more are scenario objects' kinds; %ld with no model to make; "
-			"%ld characters of too many nodes left out)", added, shared, refused, characters_left_count);
+			"%ld characters whose nodes a made model cannot keep left out)", added, shared, refused, characters_left_count);
 }
 
 H3_ALIGN static void props_find(struct build *build)
@@ -21267,6 +21334,8 @@ H3_ALIGN static boolean prop_model(struct build *build, struct prop *prop, float
 			identity[n][6] = 1.0f;
 		section_skin = identity;
 		section_skin_count = prop->animated->node_count;
+		section_skin_fold = prop->animated->skin_fold_count ? prop->animated->skin_fold : NULL;
+		section_skin_fold_count = prop->animated->skin_fold_count;
 		model_nodes_wanted = TRUE;
 		model->nodes = prop->animated;
 	}
@@ -21635,6 +21704,8 @@ theirs, found by a first pass) */
 	section_rigid_nodes = 0, section_rigid_node_count = 0;
 	section_skin = NULL;
 	section_skin_count = 0;
+	section_skin_fold = NULL;
+	section_skin_fold_count = 0;
 	model_nodes_wanted = FALSE;
 	free(shaders);
 	free(mesh_left_out);
@@ -23136,7 +23207,7 @@ H3_ALIGN static boolean model_make(struct build *build, struct section const *s,
 				{
 					int node = s->skin_nodes[4 * n + j], weight = s->skin_weights[4 * n + j];
 
-					if (weight <= 0 || node >= PROP_NODES_MOST)
+					if (weight <= 0 || node >= PROP_SKINNED_NODES)
 						continue;
 					if (first < 0 || weight > s->skin_weights[4 * n + first])
 						second = first, first = j;
