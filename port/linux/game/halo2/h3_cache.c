@@ -122,6 +122,14 @@ struct h3_cache
 	char *names;
 	unsigned long names_size;
 	long *name_offsets;
+	/* (h3_cache_find_tag) the named tags by their name's hash, each chain in
+	index order, and each group's first tag: made once at the open */
+	unsigned long name_hash_mask;
+	long *name_heads;
+	long *name_next;
+	unsigned long group_first_mask;
+	unsigned long *group_first_groups;
+	long *group_first_tags;
 
 	char *strings;
 	unsigned long strings_size;
@@ -671,6 +679,107 @@ H3_ALIGN static boolean open_x360(struct h3_cache *cache, unsigned char const *h
 	return TRUE;
 }
 
+static unsigned long name_hash(char const *name)
+{
+	unsigned long hash = 2166136261UL;
+
+	while (*name)
+		hash = ((hash ^ (unsigned char)*name++) * 16777619UL) & 0xFFFFFFFFUL;
+	return hash;
+}
+
+static unsigned long group_hash(unsigned long group_tag)
+{
+	return ((group_tag * 2654435761UL) & 0xFFFFFFFFUL) >> 16;
+}
+
+/* (h3_cache_open, its tags and names read) h3_cache_find_tag's index: every
+tag that has data and a name on the chain of its name's hash, lowest index
+first, and the first tag with data of each group. A walk over every tag with
+a string compare was each lookup before, and levels look tags up by name in
+their ticks and frames. Without it (no memory) the lookups walk as before */
+static void find_index_make(struct h3_cache *cache)
+{
+	unsigned long buckets = 1024, groups = 256, b;
+	long i, named = 0, distinct = 0;
+	long *tails;
+
+	if (cache->tag_count <= 0)
+		return;
+	for (i = 0; i < cache->tag_count; i++)
+		named += cache->tag_addresses[i] && *h3_cache_tag_name(cache, i);
+	while (buckets < 2UL * (unsigned long)named)
+		buckets *= 2;
+	cache->name_heads = malloc(buckets * sizeof(long));
+	cache->name_next = malloc((size_t)cache->tag_count * sizeof(long));
+	tails = malloc(buckets * sizeof(long));
+	if (!cache->name_heads || !cache->name_next || !tails)
+	{
+		free(cache->name_heads);
+		free(cache->name_next);
+		free(tails);
+		cache->name_heads = cache->name_next = NULL;
+		return;
+	}
+	for (b = 0; b < buckets; b++)
+		cache->name_heads[b] = tails[b] = NONE;
+	cache->name_hash_mask = buckets - 1;
+	for (i = 0; i < cache->tag_count; i++)
+	{
+		char const *name = h3_cache_tag_name(cache, i);
+
+		cache->name_next[i] = NONE;
+		if (!cache->tag_addresses[i] || !*name)
+			continue;
+		b = name_hash(name) & cache->name_hash_mask;
+		if (tails[b] == NONE)
+			cache->name_heads[b] = i;
+		else
+			cache->name_next[tails[b]] = i;
+		tails[b] = i;
+	}
+	free(tails);
+
+	/* (the groups: open addressing, a quarter full at most; more groups than
+	that and the table is given up, its lookups walk) */
+	for (;;)
+	{
+		cache->group_first_groups = calloc(groups, sizeof(unsigned long));
+		cache->group_first_tags = malloc(groups * sizeof(long));
+		if (!cache->group_first_groups || !cache->group_first_tags)
+			break;
+		cache->group_first_mask = groups - 1;
+		for (b = 0; b < groups; b++)
+			cache->group_first_tags[b] = NONE;
+		distinct = 0;
+		for (i = 0; i < cache->tag_count && 4UL * (unsigned long)distinct <= groups; i++)
+		{
+			if (!cache->tag_addresses[i])
+				continue;
+			b = group_hash(cache->tag_groups[i]) & cache->group_first_mask;
+			while (cache->group_first_tags[b] != NONE && cache->group_first_groups[b] != cache->tag_groups[i])
+				b = (b + 1) & cache->group_first_mask;
+			if (cache->group_first_tags[b] == NONE)
+			{
+				cache->group_first_groups[b] = cache->tag_groups[i];
+				cache->group_first_tags[b] = i;
+				distinct++;
+			}
+		}
+		if (i >= cache->tag_count)
+			return;
+		if (groups >= 65536)
+			break;
+		free(cache->group_first_groups);
+		free(cache->group_first_tags);
+		groups *= 4;
+	}
+	free(cache->group_first_groups);
+	free(cache->group_first_tags);
+	cache->group_first_groups = NULL;
+	cache->group_first_tags = NULL;
+}
+
 /* ---------- public code */
 
 H3_ALIGN boolean h3_cache_file_is_halo3(char const *path)
@@ -898,6 +1007,7 @@ resources:
 			snprintf(cache->shared_names[i], sizeof(cache->shared_names[i]), "%s", base);
 		}
 	}
+	find_index_make(cache);
 	/* (the resource types' names: the zone's first block, a string id at 0x18) */
 	{
 		long zone = h3_cache_find_tag(cache, 'zone', NULL), count;
@@ -945,6 +1055,10 @@ H3_ALIGN void h3_cache_close(struct h3_cache *cache)
 	h3x_section_free(&cache->x);
 	free(cache->names);
 	free(cache->name_offsets);
+	free(cache->name_heads);
+	free(cache->name_next);
+	free(cache->group_first_groups);
+	free(cache->group_first_tags);
 	free(cache->strings);
 	free(cache->string_offsets);
 	free(cache->locale_ids);
@@ -1027,6 +1141,27 @@ H3_ALIGN long h3_cache_find_tag(struct h3_cache const *cache, unsigned long grou
 {
 	long i;
 
+	if (!name && cache->group_first_tags)
+	{
+		unsigned long b = group_hash(group_tag) & cache->group_first_mask;
+
+		for (; cache->group_first_tags[b] != NONE; b = (b + 1) & cache->group_first_mask)
+		{
+			if (cache->group_first_groups[b] == group_tag)
+				return cache->group_first_tags[b];
+		}
+		return NONE;
+	}
+	/* (a tag with no name is on no chain: the empty name walks) */
+	if (name && *name && cache->name_heads)
+	{
+		for (i = cache->name_heads[name_hash(name) & cache->name_hash_mask]; i != NONE; i = cache->name_next[i])
+		{
+			if (cache->tag_groups[i] == group_tag && !strcmp(h3_cache_tag_name(cache, i), name))
+				return i;
+		}
+		return NONE;
+	}
 	for (i = 0; i < cache->tag_count; i++)
 	{
 		if (cache->tag_groups[i] == group_tag && cache->tag_addresses[i] &&
