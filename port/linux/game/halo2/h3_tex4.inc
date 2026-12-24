@@ -855,6 +855,42 @@ H3_ALIGN static void h3t4_terrain_cube_shader(struct build *build, struct shader
 	s->env_terrain = TRUE;
 }
 
+/* a machine that draws no terrain record (a dedicated server; a device without the material passes) makes the terrain's
+reflection cube all the same, drawn by nothing: the bitmap is a tag of the level, and a machine without it numbers every
+tag after it one lower than a machine that draws it. Objects are named over the network by their tags' numbers, so a
+client of such a server made the wrong objects, or none, of Sandtrap's weapons and vehicles. The same cube, layers and
+strength as the record's (h3t4_terrain), read from the material alone */
+H3_ALIGN static void h3t4_terrain_cube_undrawn(struct build *build, unsigned long postprocess, long template_tag, char const *name)
+{
+	static char const *const bases[4] = { "base_map_m_0", "base_map_m_1", "base_map_m_2", "base_map_m_3" };
+	struct h3t4_record r;
+	float scale[2];
+	char path[192];
+	long cube;
+	int i;
+
+	if (shader_texture(build, postprocess, template_tag, "blend_map", scale) == NONE)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.kind = _h3t4_terrain;
+	r.env_cube = NONE;
+	snprintf(r.name, sizeof(r.name), "%s", name);
+	h3t4_terrain_cube_find(build, &r, postprocess, template_tag);
+	for (i = 0; i < 4; i++)
+		if (shader_texture(build, postprocess, template_tag, bases[i], scale) != NONE)
+			r.layers |= (unsigned char)(1 << i);
+	h3t4_terrain_cube_strengths(build, &r, postprocess, template_tag);
+	if (!r.layers || r.env_cube == NONE || !(r.env_strength > 0.0f))
+		return;
+	snprintf(path, sizeof(path), "h3\\bitmaps\\%s reflection %.4f", tag_short_name(h3_cache_tag_name(build->cache, r.env_cube)),
+		r.env_strength);
+	cube = bitmap_generated(build, path, 9);
+	if (cube == NONE)
+		return;
+	build->bitmaps[cube].h3_tag = r.env_cube;
+	build->bitmaps[cube].product_tint[0] = r.env_strength;
+}
+
 /* (shader_index, a terrain made a composite) its record: the blend map and every layer's maps */
 H3_ALIGN static void h3t4_terrain(struct build *build, struct shader *s, unsigned long postprocess, long template_tag, char const *name)
 {
@@ -864,8 +900,13 @@ H3_ALIGN static void h3t4_terrain(struct build *build, struct shader *s, unsigne
 	long blend;
 	int i;
 
-	if (!h3t4_wanted() || !h3t4_switch("HALO_H3_TEX4_TERRAIN", TRUE) || build->menu_level || h3_odst)
+	if (build->menu_level || h3_odst)
 		return;
+	if (!h3t4_wanted() || !h3t4_switch("HALO_H3_TEX4_TERRAIN", TRUE))
+	{
+		h3t4_terrain_cube_undrawn(build, postprocess, template_tag, name);
+		return;
+	}
 	{
 		long found = h3t4_record_find(_h3t4_terrain, name);
 
