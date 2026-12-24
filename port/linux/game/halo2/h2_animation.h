@@ -237,6 +237,9 @@ failed on the Vita's C heap ("cannot be played": the Arbiter, the Grunts
 and Marines of 01b's cutscene stood still or were not there) */
 struct h2_animation_source;
 struct h2_animation_source *h2_animation_source_open(struct h2_cache *cache, long jmad_tag, long animation_index);
+/* (a Halo 3 graph's animation: its data as h3_animation.h's source reads it) */
+struct h2_animation_source *h2_animation_source_from_data(struct h2_animation_data const *data, short node_count, short frame_count,
+	short type);
 struct h2_animation_source *h2_animation_source_copy(struct h2_animation_source const *from);
 void h2_animation_source_close(struct h2_animation_source *source);
 void h2_animation_source_figures(struct h2_animation_source const *source, short *node_count, short *frame_count, short *type,

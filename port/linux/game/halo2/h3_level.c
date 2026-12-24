@@ -644,6 +644,9 @@ struct prop_nodes
 	/* (the bubble shield's dome - its render model's "physical" region's meshes - on a
 	node of its own, made here, that the animations scale: NONE none) */
 	short dome, dome_mesh_first, dome_mesh_count;
+	/* (a cutscene's object: its nodes written with no graph of this engine's - the mission's cutscene poses them
+	from Halo 3's animations as it plays) */
+	boolean posed;
 };
 
 /* an instanced geometry definition made a model */
@@ -943,6 +946,9 @@ struct build
 		struct prop_nodes *animated;
 		/* (h3_objphys_make.inc: a crate's - the scenario's crate block's - Halo 3 object tag; 0 none) */
 		long crate_object;
+		/* (h3 campaign: an object of a cutscene's scene - a ship, a backdrop, a character -: a scenery kind
+		h3_campaign.c makes and animates as the cutscene plays, named by its Halo 3 object tag) */
+		boolean cinematic;
 	} *props;
 	long prop_count;
 
@@ -18616,6 +18622,9 @@ H3_ALIGN static struct collision_bsp const *key_collision(struct build const *bu
 /* a scenario object kept as a prop: not a game type's marker (a spawn
 point, a goal, a hill, a zone: Halo 3 draws them in Forge only), nor a
 Forge stand-in of a triangle or two */
+/* (a cutscene's object: wanted whatever its name and however small - a backdrop is one flat sheet) */
+static __thread boolean prop_wanted_cinematic;
+
 H3_ALIGN static boolean prop_wanted(struct build *build, long object_tag, long model)
 {
 	static char const *const markers[] = { "spawn", "_zone", "_area", "_static", "destination" };
@@ -18631,7 +18640,7 @@ H3_ALIGN static boolean prop_wanted(struct build *build, long object_tag, long m
 		solid - Valhalla's stands are holes in the level without it, and the
 		flags fell through them out of the world. HALO_H3_FLAG_STAND=0: left
 		out, as before; HALO_H3_PROP_KEEP=name: another marker kept, tests) */
-		if (strstr(name, markers[k]) && !(getenv("HALO_H3_PROP_KEEP") && strstr(name, getenv("HALO_H3_PROP_KEEP"))) &&
+		if (strstr(name, markers[k]) && !prop_wanted_cinematic && !(getenv("HALO_H3_PROP_KEEP") && strstr(name, getenv("HALO_H3_PROP_KEEP"))) &&
 			!(!strcmp(name, "ctf_flag_spawn_point") && !(getenv("HALO_H3_FLAG_STAND") && !atoi(getenv("HALO_H3_FLAG_STAND")))))
 			return FALSE;
 	}
@@ -18650,7 +18659,7 @@ H3_ALIGN static boolean prop_wanted(struct build *build, long object_tag, long m
 		for (n = 0; n < part_count; n++)
 			indices += (unsigned short)h3_cache_read16(build->cache, parts + H3_PART_SIZE * n + 6);
 	}
-	return indices >= 12;
+	return indices >= (prop_wanted_cinematic ? 3 : 12);
 }
 
 /* a prop's collision: of each region's first permutation's BSPs, the one
@@ -19182,10 +19191,20 @@ H3_ALIGN static boolean slot_dropship_name(struct build const *build, long slot,
 	long key;
 
 	if (slot < 0 || slot >= build->slot_count || (key = build->slot_key[slot]) < 0 || key >= build->key_count ||
-		build->keys[key].prop == NONE || !build->props[build->keys[key].prop].dropship_palette)
+		build->keys[key].prop == NONE)
 	{
 		return FALSE;
 	}
+	/* (a cutscene's object's kind, at its own size: "h3\\cinematics\\<its Halo 3 object tag>") */
+	if (!build->props[build->keys[key].prop].dropship_palette && build->props[build->keys[key].prop].cinematic &&
+		build->keys[key].scale == SCALE_KEY_UNIT)
+	{
+		*group = slot_group(slot);
+		snprintf(text, size, "h3\\cinematics\\%lx", (unsigned long)build->props[build->keys[key].prop].object_tag);
+		return TRUE;
+	}
+	if (!build->props[build->keys[key].prop].dropship_palette)
+		return FALSE;
 	*group = slot_group(slot);
 	snprintf(text, size, "h3\\dropships\\%d", (int)(build->props[build->keys[key].prop].dropship_palette - 1));
 	return TRUE;
@@ -20065,6 +20084,200 @@ H3_ALIGN static boolean prop_marker(struct build *build, struct prop const *prop
 	return FALSE;
 }
 
+/* (h3 campaign) a cutscene's object's model's nodes read - this engine's, as prop_animate's, with no animations
+of this engine's: the cutscene poses them. Left one node (moved whole) where the model has more nodes than a made
+model's most */
+H3_ALIGN static void prop_cinematic_nodes(struct build *build, struct prop *prop, long model)
+{
+	struct h3_cache *cache = build->cache;
+	struct h3_cache_tag t;
+	struct prop_nodes *p;
+	long node_count = 0, n;
+	unsigned long nodes = 0;
+
+	if (prop->animated || prop->skin || !h3_cache_tag_get(cache, model, &t) ||
+		!h3_cache_block(cache, t.address + H3_MODE_NODES, 0x60, &node_count, &nodes) || node_count < 2)
+	{
+		return;
+	}
+	if (node_count > PROP_NODES_MOST)
+	{
+		platform_log("h3 level: cutscene object %s: %ld nodes, more than a made model's %d: one node, moved whole", prop->name, node_count,
+			(int)PROP_NODES_MOST);
+		return;
+	}
+	if (!(p = calloc(1, sizeof(*p))))
+		return;
+	p->graph = NONE;
+	p->dome = NONE;
+	p->posed = TRUE;
+	p->node_count = (short)node_count;
+	for (n = 0; n < node_count; n++)
+	{
+		unsigned char const *node = h3_cache_at(cache, nodes + 0x60 * (unsigned long)n, 0x60);
+		unsigned char *o = p->model_nodes[n], *g = p->graph_nodes[n];
+		unsigned char copy[0x60];
+		char const *name;
+		short links[3];
+		int c;
+
+		if (!node)
+		{
+			free(p);
+			return;
+		}
+		memcpy(copy, node, sizeof(copy));
+		name = h3_cache_string(cache, read32(copy));
+		snprintf((char *)o, 32, "%s", name ? name : "node");
+		memcpy(g, o, 32);
+		/* (parent, first child, next sibling: Halo 3's 4, 6, 8; this engine's next sibling 0x20, first child
+		0x22, parent 0x24) */
+		for (c = 0; c < 3; c++)
+		{
+			links[c] = read16(copy + 4 + 2 * c);
+			if (links[c] < -1 || links[c] >= node_count)
+				links[c] = -1;
+		}
+		write16(o + 0x20, links[2]);
+		write16(o + 0x22, links[1]);
+		write16(o + 0x24, links[0]);
+		memcpy(g + 0x20, o + 0x20, 6);
+		for (c = 0; c < 3; c++)
+			writef(o + 0x28 + 4 * c, readf(copy + 0xC + 4 * c));
+		for (c = 0; c < 4; c++)
+			writef(o + 0x34 + 4 * c, c < 3 ? -readf(copy + 0x18 + 4 * c) : readf(copy + 0x18 + 4 * c));
+		writef(o + 0x44, readf(copy + 0x5C));
+		memcpy(o + 0x68, copy + 0x28, 52);
+	}
+	prop->animated = p;
+}
+
+/* (h3 campaign) the objects of the scenario's cutscenes' scenes - the ships, backdrops and characters a
+cutscene makes as it plays, placed nowhere in the scenario -: each a prop of no placements, a scenery kind
+h3_campaign.c makes at the scene's anchor and poses from its animation. The cutscenes alone (their names'
+letter after the mission's number an 'l'), not the perspectives' or the moments'; an object the game gives
+(the scene object's flags' bit 1) or an effect's (bit 3) is not made. HALO_H3_CINEMATIC_OBJECTS=0: none */
+H3_ALIGN static void cinematic_props_find(struct build *build)
+{
+	struct h3_cache *cache = build->cache;
+	long count = 0, i, added = 0, shared = 0, refused = 0, characters_left[32], characters_left_count = 0;
+	unsigned long elements = 0;
+
+	if (build->menu_level || h3_odst || env_float("HALO_H3_CINEMATIC_OBJECTS", 1.0f) == 0.0f ||
+		!h3_cache_block(cache, build->scenario + 0x708, 0x10, &count, &elements))
+	{
+		return;
+	}
+	for (i = 0; i < count && i < 64; i++)
+	{
+		long tag = h3_cache_reference(cache, elements + 0x10 * (unsigned long)i), scene_count = 0, k;
+		struct h3_cache_tag t;
+		unsigned long scenes = 0;
+		char const *name;
+
+		if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'cine' || !t.address)
+			continue;
+		name = h3_cache_string(cache, h3_cache_read32(cache, t.address + 0x24));
+		while (name && *name >= '0' && *name <= '9')
+			name++;
+		while (name && *name == '_')
+			name++;
+		if (name && (*name == 'p' || *name == 'c' || *name == 'g'))
+			continue;
+		if (!h3_cache_block(cache, t.address + 0x7C, 0x10, &scene_count, &scenes))
+			continue;
+		for (k = 0; k < scene_count && k < 64; k++)
+		{
+			long scene = h3_cache_reference(cache, scenes + 0x10 * (unsigned long)k), object_count = 0, o;
+			struct h3_cache_tag st;
+			unsigned long objects = 0;
+
+			if (scene == NONE || !h3_cache_tag_get(cache, scene, &st) || st.group_tag != 'cisc' || !st.address ||
+				!h3_cache_block(cache, st.address + 0x3C, 0x74, &object_count, &objects))
+			{
+				continue;
+			}
+			for (o = 0; o < object_count && o < 128; o++)
+			{
+				unsigned long e = objects + 0x74 * (unsigned long)o;
+				long object = h3_cache_reference(cache, e + 0x38), model, p;
+				unsigned long flags = h3_cache_read32(cache, e + 0x48);
+				struct h3_cache_tag ot, h;
+				struct prop *prop = NULL, *grown;
+
+				if (object == NONE || (flags & 0xA) || !h3_cache_tag_get(cache, object, &ot) || !ot.address ||
+					!h3_cache_tag_get(cache, h3_cache_reference(cache, ot.address + 0x34), &h) || h.group_tag != 'hlmt')
+				{
+					continue;
+				}
+				model = h3_cache_reference(cache, h.address);
+				for (p = 0; p < build->prop_count; p++)
+				{
+					if (build->props[p].object_tag == object)
+						prop = &build->props[p];
+				}
+				if (prop)
+				{
+					if (!prop->cinematic)
+					{
+						shared++;
+						prop->cinematic = TRUE;
+						prop_cinematic_nodes(build, prop, model);
+					}
+					continue;
+				}
+				/* (a character of more nodes than a made model's most is left out: held in its rest pose and moved
+				whole it would be a statue) */
+				if (ot.group_tag == 'bipd')
+				{
+					struct h3_cache_tag mt;
+					long node_count = 0;
+					unsigned long nodes = 0;
+
+					if (h3_cache_tag_get(cache, model, &mt) && h3_cache_block(cache, mt.address + H3_MODE_NODES, 0x60, &node_count, &nodes) &&
+						node_count > PROP_NODES_MOST)
+					{
+						long q;
+
+						for (q = 0; q < characters_left_count && characters_left[q] != object; q++)
+							;
+						if (q == characters_left_count && characters_left_count < 32)
+						{
+							characters_left[characters_left_count++] = object;
+							platform_log("h3 level: cutscene character %s: %ld nodes, more than a made model's %d: not made", h3_cache_tag_name(cache, object),
+								node_count, (int)PROP_NODES_MOST);
+						}
+						continue;
+					}
+				}
+				prop_wanted_cinematic = TRUE;
+				if (!prop_wanted(build, object, model) || !(grown = realloc(build->props, (build->prop_count + 1) * sizeof(*grown))))
+				{
+					prop_wanted_cinematic = FALSE;
+					refused++;
+					continue;
+				}
+				prop_wanted_cinematic = FALSE;
+				build->props = grown;
+				prop = &build->props[build->prop_count++];
+				memset(prop, 0, sizeof(*prop));
+				prop->object_tag = object;
+				snprintf(prop->name, sizeof(prop->name), "%s", tag_short_name(h3_cache_tag_name(cache, object)));
+				prop->cinematic = TRUE;
+				prop_shaders_ask(build, model);
+				prop_cinematic_nodes(build, prop, model);
+				added++;
+				if (getenv("HALO_H3_PROP_LOG") || getenv("HALO_H3_CINEMATIC_LOG"))
+					platform_log("h3 level: cutscene object %s (%s): a kind made, %d nodes", h3_cache_tag_name(cache, object), prop->name,
+						prop->animated ? (int)prop->animated->node_count : 1);
+			}
+		}
+	}
+	if (added || shared || refused || characters_left_count)
+		platform_log("h3 level: cutscenes: %ld objects' kinds made for the scenes (%ld more are scenario objects' kinds; %ld with no model to make; "
+			"%ld characters of too many nodes left out)", added, shared, refused, characters_left_count);
+}
+
 H3_ALIGN static void props_find(struct build *build)
 {
 	static struct { unsigned long placements, palette, size; } const blocks[] = {
@@ -20713,6 +20926,7 @@ H3_ALIGN static void props_find(struct build *build)
 			}
 		}
 	}
+	cinematic_props_find(build);
 	/* (h3pc5: the scenario's kill triggers, h3_campaign.c) */
 	h3_kill_volumes_gather(cache, build->scenario);
 	platform_log("h3 level: props: %ld placements of %ld scenario objects (%ld of them Halo 3 equipment, drawn where placed)", total,
@@ -25594,8 +25808,20 @@ of Halo 3's angles, which instance_angles gives back) */
 		{
 			struct object_key *keys;
 
-			if ((!build->props[p].equipment_kind && !build->props[p].dropship_palette && !build->props[p].forge_kind) ||
-				build->props[p].placement_count ||
+			boolean cinematic_only = FALSE;
+
+			/* (a cutscene's object that the scenario places too: a kind at its own size where no placement has made one) */
+			if (build->props[p].cinematic && build->props[p].placement_count)
+			{
+				long q;
+
+				cinematic_only = TRUE;
+				for (q = 0; q < build->key_count; q++)
+					if (build->keys[q].prop == p && build->keys[q].scale == scale_key(1.0f))
+						cinematic_only = FALSE;
+			}
+			if ((!build->props[p].equipment_kind && !build->props[p].dropship_palette && !build->props[p].forge_kind && !build->props[p].cinematic) ||
+				(build->props[p].placement_count && !cinematic_only) ||
 				!(keys = realloc(build->keys, (build->key_count + 1) * sizeof(*keys))))
 			{
 				continue;
@@ -26386,7 +26612,7 @@ H3_ALIGN static long key_extra_nodes(struct build const *build, struct object_ke
 		(getenv("HALO_H3_MACHINE_NODES") && !atoi(getenv("HALO_H3_MACHINE_NODES"))))
 		return 0;
 	model = &build->models[key->model];
-	if (model->nodes && model->nodes->graph != NONE && layout->graph_first != NONE)
+	if (model->nodes && ((model->nodes->graph != NONE && layout->graph_first != NONE) || model->nodes->posed))
 		return 0;
 	return build->props[key->prop].more_collision_count;
 }
@@ -26657,6 +26883,18 @@ models:
 			writef(region_at(tags, root + 0x30), model->scale);
 			writef(region_at(tags, root + 0x34), model->scale);
 			/* (a model of nodes, prop_animate's: its nodes, and its graph) */
+			/* (a cutscene's object's: its nodes alone, no graph of this engine's) */
+			if (model->nodes && model->nodes->posed && !(model->nodes->graph != NONE && layout->graph_first != NONE))
+			{
+				struct prop_nodes const *pn = model->nodes;
+
+				node = region_block(tags, root + 0xB8, pn->node_count, 0x9C);
+				if (tags->b.failed)
+					return;
+				for (k = 0; k < pn->node_count; k++)
+					memcpy(region_at(tags, node + 0x9C * k), pn->model_nodes[k], 0x9C);
+				goto model_nodes_done;
+			}
 			if (model->nodes && model->nodes->graph != NONE && layout->graph_first != NONE)
 			{
 				struct prop_nodes const *pn = model->nodes;
@@ -30215,7 +30453,7 @@ part_things_done:
 		struct prop_nodes *pn = (struct prop_nodes *)build->models[i].nodes;
 
 		if (pn)
-			pn->graph = parts_mode ? NONE : layout.graph_count++;
+			pn->graph = parts_mode || pn->posed ? NONE : layout.graph_count++;
 	}
 	if (layout.graph_count)
 	{

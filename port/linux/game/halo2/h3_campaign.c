@@ -1910,7 +1910,7 @@ plays (0x04: a long's flags each). A scene has its anchor (0x04: a cutscene
 flag's name - scnr 0x428, 0x1C each in MCC's maps: name, position, facing), its objects
 and its shots (0x48, 0xA4 each): a shot's frames (0x94 its count, 0x98 the
 block: 0x44 each - camera position, forward, up in the anchor's space, the
-horizontal field of view in radians) and its dialogue (0x38, 0x24 each: the
+horizontal field of view in degrees) and its dialogue (0x38, 0x24 each: the
 sound, its frame, the subtitle's string id). The mission's script calls the
 cinematic by its name (the 'cine' tag's string id at 0x24: 070la_waypoint_
 arrival, 010la_jungle_intro_01) where its cinematic_skip_start answers yes.
@@ -1945,10 +1945,30 @@ struct h3cin_line
 
 struct h3cin_shot
 {
+	/* (the shot's script's own lines before its camera: the atmosphere's fog and the weather switched off for a
+	shot set in space or before a backdrop, on again for one in the level - 1 on, 0 off, NONE not said: as the
+	shot before left it) */
+	signed char fog, weather;
 	long frame_count;
 	struct h3cin_frame *frames;
 	long line_count;
 	struct h3cin_line *lines;
+};
+
+/* a scene's object (the scene tag's objects, 0x3C: 0x74 each - its name in the scene, its identifier - the stem
+of its animations' names -, its animation graph at 0x28, its object's tag at 0x38, its flags at 0x48, the shots
+it is in at 0x4C, a bit a shot): made a scenery kind of this engine's as the level was made (h3_level.c's
+"h3\\cinematics\\<the tag>"), its animation of each shot - "<identifier>_<the shot's number from 1>" of its own
+graph - read here and kept as it is in the map, decoded as it plays (h2_cinematics.c) */
+struct h3cin_object
+{
+	char name[32], identifier[64], kind[24];
+	long tag;
+	unsigned long flags, shots;
+	short node_count;
+	char (*node_names)[32];
+	struct h2_animation_source *sources[H3CIN_SHOTS];
+	long object;                    /* (its object while its scene plays, NONE) */
 };
 
 struct h3cin_scene
@@ -1959,6 +1979,8 @@ struct h3cin_scene
 	long bsp;                       /* (the structure BSP its anchor is in: switched to as it plays; NONE not known yet, -2 none) */
 	long shot_count;
 	struct h3cin_shot shots[H3CIN_SHOTS];
+	long object_count;
+	struct h3cin_object *objects;
 };
 
 struct h3cin_cinematic
@@ -1980,7 +2002,17 @@ static struct
 	char subtitle[64];
 	long subtitle_until;
 	long played, skipped;
+	long shown_scene, shown_shot;   /* (the scene and shot whose objects are made: NONE) */
+	long set_scene, set_shot;       /* (the shot whose own switches were last taken: NONE) */
 } h3cin = { 0, { { { 0 } } }, NONE };
+
+struct h2_animation_source;
+void h2_animation_source_close(struct h2_animation_source *source);
+long h2_cinematics_object_animation_source(long object_index, struct h2_animation_source const *source, char const (*node_names)[32],
+	char const *name, float const *anchor_position, float anchor_yaw);
+void h2_cinematics_object_frame_set(long object_index, long frame);
+void h2_cinematics_object_stop(long object_index);
+void h2_cinematics_update(void);
 
 boolean h3_level_parts_on(void);
 int h3_level_part_request(long bsp);
@@ -2018,11 +2050,208 @@ static void h3cin_clear(void)
 				free(scene->shots[n].frames);
 				free(scene->shots[n].lines);
 			}
+			for (n = 0; scene && n < scene->object_count; n++)
+			{
+				long a;
+
+				for (a = 0; a < H3CIN_SHOTS; a++)
+					h2_animation_source_close(scene->objects[n].sources[a]);
+				free(scene->objects[n].node_names);
+			}
+			if (scene)
+				free(scene->objects);
 			free(scene);
 		}
 	}
 	memset(&h3cin, 0, sizeof(h3cin));
 	h3cin.playing = NONE;
+	h3cin.shown_scene = h3cin.shown_shot = NONE;
+	h3cin.set_scene = h3cin.set_shot = NONE;
+}
+
+static char h3cin_kind(char const *name);
+void h3_frame_atmosphere_hold_off(int off);
+
+/* a script's calls of a function of one plain argument (render_atmosphere_fog, render_weather): the last one's
+argument, NONE when it has none */
+static void h3cin_switch_find(unsigned long datum, char const *function, signed char *value, int depth)
+{
+	unsigned char const *e = expression_at(datum);
+
+	for (; e && depth < 40; datum = expression_next(e), e = expression_at(datum))
+	{
+		unsigned char const *name, *argument;
+		float number;
+
+		if ((get16(e + 6) & 0xFF) != H3S_EXPRESSION_GROUP)
+		{
+			if (depth == 0)
+				break;
+			continue;
+		}
+		name = expression_at(get32(e + 0x10));
+		if (name && !strcmp(expression_text(name), function) && (argument = expression_at(expression_next(name))) != NULL &&
+			literal_number(argument, &number))
+		{
+			*value = number != 0.0f;
+		}
+		else if (name)
+			h3cin_switch_find(expression_next(name), function, value, depth + 1);
+		if (depth == 0)
+			break;
+	}
+}
+
+/* (h3cin_gather) a scene's shots' switches, from the scenario's script of each shot ("!<scene>_sh<number>") */
+static void h3cin_switches_gather(char const *scene_name, struct h3cin_scene *scene)
+{
+	long n, i;
+
+	for (n = 0; n < scene->shot_count; n++)
+	{
+		char name[96];
+
+		scene->shots[n].fog = scene->shots[n].weather = NONE;
+		snprintf(name, sizeof(name), "!%s_sh%ld", scene_name, n + 1);
+		for (i = 0; i < h3s.script_count; i++)
+		{
+			if (strcmp(h3s.scripts[i].name, name))
+				continue;
+			h3cin_switch_find(h3s.scripts[i].root, "render_atmosphere_fog", &scene->shots[n].fog, 0);
+			h3cin_switch_find(h3s.scripts[i].root, "render_weather", &scene->shots[n].weather, 0);
+			break;
+		}
+	}
+}
+
+/* the scenes' objects made and animated (HALO_H3_CINEMATIC_OBJECTS=0: none - the camera alone, as before) */
+static boolean h3cin_objects_enabled(void)
+{
+	char const *setting = getenv("HALO_H3_CINEMATIC_OBJECTS");
+
+	return !(setting && !atoi(setting));
+}
+
+/* (h3cin_gather) a scene's objects read, and each one's animations of the shots it is in */
+static void h3cin_objects_gather(struct h3_cache *cache, unsigned long scene_address, struct h3cin_scene *scene)
+{
+	long count = 0, o, found = 0, wanted = 0, graphs_failed = 0, skipped = 0;
+	unsigned long objects = 0;
+	char missing[256];
+	int used = 0;
+
+	missing[0] = 0;
+	if (!h3_cache_block(cache, scene_address + 0x3C, 0x74, &count, &objects) || count < 1 || count > 128 ||
+		!(scene->objects = calloc((size_t)count, sizeof(*scene->objects))))
+	{
+		return;
+	}
+	scene->object_count = count;
+	for (o = 0; o < count; o++)
+	{
+		struct h3cin_object *object = &scene->objects[o];
+		unsigned long e = objects + 0x74 * (unsigned long)o, group_tag, address, graph_nodes = 0, animations = 0;
+		long graph = h3_cache_reference(cache, e + 0x28), graph_node_count = 0, animation_count = 0, n, a;
+		char const *identifier = h3_cache_string(cache, h3_cache_read32(cache, e + 0x20));
+		struct h3_cache_tag t;
+		struct h2_graph_source source;
+		struct h3_animation_source *opened;
+		char why[128];
+
+		object->object = NONE;
+		h3_cache_read(cache, e, 31, object->name);
+		snprintf(object->identifier, sizeof(object->identifier), "%s", identifier ? identifier : "");
+		object->tag = h3_cache_reference(cache, e + 0x38);
+		object->flags = h3_cache_read32(cache, e + 0x48);
+		object->shots = h3_cache_read32(cache, e + 0x4C);
+		if (object->tag != NONE && h3_cache_tag_get(cache, object->tag, &t))
+		{
+			char const *path = h3_cache_tag_name(cache, object->tag), *last = path ? strrchr(path, '\\') : NULL;
+
+			snprintf(object->kind, sizeof(object->kind), "%s", last ? last + 1 : path ? path : "");
+		}
+		/* (an object the game gives, or an effect's: not made) */
+		if (object->tag == NONE || (object->flags & 0xA))
+		{
+			skipped++;
+			continue;
+		}
+		why[0] = 0;
+		if (graph == NONE || !(opened = h3_animation_source_open(cache, graph, &source, why, sizeof(why))))
+		{
+			graphs_failed++;
+			if (used < (int)sizeof(missing) - 1)
+				used += snprintf(missing + used, sizeof(missing) - (size_t)used, "%s%s: %s", used ? "; " : "", object->name,
+					graph == NONE ? "no graph" : why);
+			continue;
+		}
+		if (source.tag_get(source.context, graph, &group_tag, &address) &&
+			source.block(source.context, address + source.layout->nodes, source.layout->node_size, &graph_node_count, &graph_nodes) &&
+			source.block(source.context, address + source.layout->animations, source.layout->animation_size, &animation_count, &animations) &&
+			graph_node_count >= 1 && graph_node_count <= H2_ANIMATION_MAXIMUM_NODES &&
+			(object->node_names = calloc((size_t)graph_node_count, 32)) != NULL)
+		{
+			object->node_count = (short)graph_node_count;
+			for (n = 0; n < graph_node_count; n++)
+			{
+				unsigned char const *g = source.at(source.context, graph_nodes + source.layout->node_size * (unsigned long)n, source.layout->node_size);
+				unsigned long id = 0;
+				char text[64] = "";
+
+				if (!g)
+					continue;
+				memcpy(&id, g, 4);
+				source.string(source.context, id, text, sizeof(text));
+				snprintf(object->node_names[n], 32, "%s", text);
+			}
+			for (n = 0; n < scene->shot_count && n < H3CIN_SHOTS && n < 32; n++)
+			{
+				char wanted_name[96];
+
+				if (!(object->shots & (1UL << n)))
+					continue;
+				wanted++;
+				snprintf(wanted_name, sizeof(wanted_name), "%s_%ld", object->identifier, n + 1);
+				for (a = 0; a < animation_count; a++)
+				{
+					unsigned char const *entry = source.at(source.context, animations + source.layout->animation_size * (unsigned long)a,
+						source.layout->animation_size);
+					struct h2_animation_data data;
+					unsigned long id = 0;
+					short frames = 0;
+					char text[96] = "";
+
+					if (!entry)
+						continue;
+					memcpy(&id, entry, 4);
+					memcpy(&frames, entry + source.layout->a_frames, 2);
+					source.string(source.context, id, text, sizeof(text));
+					if (strcmp(text, wanted_name))
+						continue;
+					if (source.animation_data(source.context, animations + source.layout->animation_size * (unsigned long)a, &data))
+						object->sources[n] = h2_animation_source_from_data(&data, (short)graph_node_count, frames, 0);
+					if (!object->sources[n] && used < (int)sizeof(missing) - 1)
+						used += snprintf(missing + used, sizeof(missing) - (size_t)used, "%s%s: its data not read (%d frames, %ld nodes)", used ? "; " : "",
+							wanted_name, (int)frames, graph_node_count);
+					break;
+				}
+				if (a == animation_count && used < (int)sizeof(missing) - 1)
+					used += snprintf(missing + used, sizeof(missing) - (size_t)used, "%s%s: not in its graph", used ? "; " : "", wanted_name);
+				found += object->sources[n] != NULL;
+			}
+		}
+		else
+		{
+			graphs_failed++;
+			if (used < (int)sizeof(missing) - 1)
+				used += snprintf(missing + used, sizeof(missing) - (size_t)used, "%s%s: its graph's nodes or animations not read (%ld nodes)",
+					used ? "; " : "", object->name, graph_node_count);
+		}
+		h3_animation_source_close(opened);
+	}
+	platform_log("h3 cinematics: scene %s: %ld objects (%ld not the scene's to make), %ld of %ld animations read%s%s", scene->name, count, skipped,
+		found, wanted, missing[0] ? "; not read: " : "", missing);
+	(void)graphs_failed;
 }
 
 /* (h3_campaign_gather) the scenario's cinematics read */
@@ -2126,6 +2355,15 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 				c->frames += shot->frame_count;
 				scene->shot_count++;
 			}
+			{
+				char const *short_name = h3_cache_string(cache, h3_cache_read32(cache, st.address));
+
+				if (short_name)
+					h3cin_switches_gather(short_name, scene);
+			}
+			/* (a cutscene's alone: a perspective or a moment is not played from here) */
+			if (h3cin_objects_enabled() && (h3cin_kind(c->name) == 'l' || h3cin_kind(c->name) == 0))
+				h3cin_objects_gather(cache, st.address, scene);
 			c->scenes[c->scene_count++] = scene;
 		}
 		platform_log("h3 cinematics: %s: %ld scenes, %ld frames (%.1f s)%s", c->name, c->scene_count, c->frames, c->frames / 30.0f,
@@ -2145,6 +2383,131 @@ static long h3cin_named(char const *name)
 	return NONE;
 }
 
+/* a scene object's kind in this level (the level's or its part's now): NONE */
+static long h3cin_object_definition(struct h3cin_object const *object)
+{
+	static unsigned long const groups[3] = { 'scen', 'mach', 'lifi' };
+	char name[64];
+	long found = NONE;
+	int g;
+
+	snprintf(name, sizeof(name), "h3\\cinematics\\%lx", (unsigned long)object->tag);
+	for (g = 0; g < 3 && found == NONE; g++)
+		found = tag_loaded((long)groups[g], name);
+	return found;
+}
+
+static void h3cin_object_delete(struct h3cin_object *object)
+{
+	if (object->object != NONE)
+	{
+		h2_cinematics_object_stop(object->object);
+		if (object_try_and_get(object->object))
+			object_delete(object->object);
+	}
+	object->object = NONE;
+}
+
+/* a cinematic's objects deleted (its end, a skip, a map left: every scene's) */
+static void h3cin_objects_delete(long c)
+{
+	long k, o;
+
+	for (k = 0; c >= 0 && c < h3cin.count && k < h3cin.list[c].scene_count; k++)
+	{
+		struct h3cin_scene *scene = h3cin.list[c].scenes[k];
+
+		for (o = 0; scene && o < scene->object_count; o++)
+			h3cin_object_delete(&scene->objects[o]);
+	}
+	h3cin.shown_scene = h3cin.shown_shot = NONE;
+}
+
+/* (h3_menu.c's outside objects, for the renderer) whether the object is one of the playing cutscene's: drawn
+though its scene is set outside every structure BSP of the level (a ship in space under the map) */
+boolean h3_campaign_cinematic_object(long object_index)
+{
+	long k, o;
+
+	if (h3cin.playing == NONE || h3cin.shown_scene == NONE)
+		return FALSE;
+	for (k = 0; k < h3cin.list[h3cin.playing].scene_count; k++)
+	{
+		struct h3cin_scene const *scene = h3cin.list[h3cin.playing].scenes[k];
+
+		for (o = 0; scene && o < scene->object_count; o++)
+			if (scene->objects[o].object == object_index)
+				return TRUE;
+	}
+	return FALSE;
+}
+
+/* (each tick of a cutscene) the shot's objects: as a shot begins, each object of its scene that is in the shot
+made at the scene's anchor where it is not there yet and its animation of the shot started from its first frame;
+one not in the shot taken away; a scene's objects all gone as the next scene begins. Each tick the animation's
+frame is the shot's (a frame a tick; a shorter animation holds its last frame, a longer one is cut by the
+shot's end). An object deleted under the cutscene - the level's part changed - is made again */
+static void h3cin_objects_update(long k, long n, long frame)
+{
+	struct h3cin_cinematic *c = &h3cin.list[h3cin.playing];
+	struct h3cin_scene *scene = c->scenes[k];
+	boolean began = h3cin.shown_scene != k || h3cin.shown_shot != n;
+	long o;
+
+	if (!h3cin_objects_enabled() || !scene)
+		return;
+	if (h3cin.shown_scene != NONE && h3cin.shown_scene != k)
+		h3cin_objects_delete(h3cin.playing);
+	h3cin.shown_scene = k;
+	h3cin.shown_shot = n;
+	for (o = 0; o < scene->object_count; o++)
+	{
+		struct h3cin_object *object = &scene->objects[o];
+		boolean in_shot = n < 32 && (object->shots & (1UL << n)) && n < H3CIN_SHOTS && object->sources[n];
+		boolean there = object->object != NONE && object_try_and_get(object->object) != NULL;
+
+		if (!in_shot)
+		{
+			if (began || !there)
+				h3cin_object_delete(object);
+			continue;
+		}
+		if (!there || began)
+		{
+			long frames;
+
+			if (!there)
+			{
+				struct object_placement_data placement;
+				long definition = h3cin_object_definition(object);
+
+				object->object = NONE;
+				if (definition == NONE)
+				{
+					if (began)
+						run_event("cinematic", "%s: scene object %s (%s): no kind of it made in this level", scene->name, object->name, object->kind);
+					continue;
+				}
+				object_placement_data_new(&placement, definition, NONE);
+				placement.position.x = scene->anchor[0], placement.position.y = scene->anchor[1], placement.position.z = scene->anchor[2];
+				placement.forward.i = cosf(scene->anchor_yaw), placement.forward.j = sinf(scene->anchor_yaw), placement.forward.k = 0.0f;
+				placement.up.i = 0.0f, placement.up.j = 0.0f, placement.up.k = 1.0f;
+				object->object = object_new(&placement);
+				if (object->object == NONE)
+					continue;
+				object_set_automatic_deactivation(object->object, FALSE);
+			}
+			frames = h2_cinematics_object_animation_source(object->object, object->sources[n], (char const (*)[32])object->node_names,
+				object->identifier, scene->anchor, scene->anchor_yaw);
+			if (began && (h3s.log || getenv("HALO_H3_CINEMATIC_LOG")))
+				platform_log("h3 cinematics: scene %s shot %ld: %s (%s) %08lx plays %s_%ld: %ld frames", scene->name, n + 1, object->name,
+					object->kind, (unsigned long)object->object, object->identifier, n + 1, frames);
+		}
+		h2_cinematics_object_frame_set(object->object, frame);
+	}
+	h2_cinematics_update();
+}
+
 static void h3cin_end(boolean skipped)
 {
 	if (h3cin.playing == NONE)
@@ -2155,6 +2518,9 @@ static void h3cin_end(boolean skipped)
 		h3cin.skipped++;
 	if (h3cin.thread >= 0 && h3cin.thread < h3s.script_count)
 		h3s.scripts[h3cin.thread].wake_tick = h3s.clock;
+	h3cin_objects_delete(h3cin.playing);
+	h3_frame_atmosphere_hold_off(FALSE);
+	h3cin.set_scene = h3cin.set_shot = NONE;
 	h3cin.playing = NONE;
 	h3cin.subtitle[0] = 0;
 	cinematic_skip_stop();
@@ -2290,6 +2656,31 @@ static void perspective_skip_update(void)
 	}
 }
 
+/* the playing cinematic's scene, shot and the shot's frame now: FALSE past its end */
+static boolean h3cin_shot_now(long *scene_out, long *shot_out, long *frame_out)
+{
+	struct h3cin_cinematic const *c = &h3cin.list[h3cin.playing];
+	long left = h3cin.frame, k, n;
+
+	for (k = 0; k < c->scene_count; k++)
+	{
+		for (n = 0; n < c->scenes[k]->shot_count; n++)
+		{
+			long frames = c->scenes[k]->shots[n].frame_count;
+
+			if (!frames)
+				continue;
+			if (left < frames)
+			{
+				*scene_out = k, *shot_out = n, *frame_out = left;
+				return TRUE;
+			}
+			left -= frames;
+		}
+	}
+	return FALSE;
+}
+
 static void h3cin_update(void)
 {
 	perspective_skip_update();
@@ -2302,6 +2693,27 @@ static void h3cin_update(void)
 	{
 		h3cin_end(FALSE);
 		return;
+	}
+	{
+		long k, n, frame;
+
+		if (h3cin.frame >= 0 && h3cin_shot_now(&k, &n, &frame))
+		{
+			/* (the shot's own switches as it begins) */
+			if (h3cin.set_scene != k || h3cin.set_shot != n)
+			{
+				struct h3cin_shot const *shot = &h3cin.list[h3cin.playing].scenes[k]->shots[n];
+
+				h3cin.set_scene = k, h3cin.set_shot = n;
+				if (shot->fog != NONE && h3cin_objects_enabled())
+				{
+					h3_frame_atmosphere_hold_off(!shot->fog);
+					if (h3s.log || getenv("HALO_H3_CINEMATIC_LOG"))
+						platform_log("h3 cinematics: scene %ld shot %ld: the atmosphere's fog %s", k + 1, n + 1, shot->fog ? "on" : "off");
+				}
+			}
+			h3cin_objects_update(k, n, frame);
+		}
 	}
 	/* (a test's: HALO_H3_CINEMATIC_BURST=frame:count - a frame burst, main.c's
 	@shots, from that frame of the first cinematic played) */
@@ -2319,6 +2731,14 @@ static void h3cin_update(void)
 			halo_screenshot_burst_index = 0;
 			halo_screenshot_burst_left = atol(strchr(burst, ':') + 1);
 		}
+	}
+	/* (a test's: HALO_H3_CINEMATIC_SHOTS=n - a screenshot each n frames of a cinematic, named for it and the frame) */
+	{
+		char const *shots = getenv("HALO_H3_CINEMATIC_SHOTS");
+		extern char halo_screenshot_name[64];
+
+		if (shots && atol(shots) > 0 && h3cin.frame >= 0 && h3cin.frame % atol(shots) == 0)
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "%.40s_%04ld", h3cin.list[h3cin.playing].name, h3cin.frame);
 	}
 	if (scene && h3_level_parts_on() && !(getenv("HALO_H3_CINEMATIC_BSP") && !atoi(getenv("HALO_H3_CINEMATIC_BSP"))))
 	{
@@ -2403,7 +2823,9 @@ boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	up->i = c * f->up[0] - s * f->up[1];
 	up->j = s * f->up[0] + c * f->up[1];
 	up->k = f->up[2];
-	*field_of_view = f->fov > 0.05f && f->fov < 3.0f ? f->fov : 70.0f * 3.14159265f / 180.0f;
+	/* (the frame's horizontal field of view is in degrees: 15 to 63 in a mission's opening cutscene) */
+	*field_of_view = f->fov >= 3.0f && f->fov < 170.0f ? f->fov * 3.14159265f / 180.0f : f->fov > 0.05f && f->fov < 3.0f ? f->fov :
+		70.0f * 3.14159265f / 180.0f;
 	return fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }
 
@@ -11049,6 +11471,12 @@ void h3_campaign_update(void)
 void h3_level_structure_bsp_leaving(short to)
 {
 	(void)to;
+}
+
+boolean h3_campaign_cinematic_object(long object_index)
+{
+	(void)object_index;
+	return FALSE;
 }
 
 boolean h3_cinematics_camera_frame(void *position, void *forward, void *up, void *field_of_view)

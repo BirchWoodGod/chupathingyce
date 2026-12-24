@@ -191,6 +191,8 @@ struct object_animation
 	the scene's own frame with their vehicle, and carrying them too would
 	move them twice) */
 	boolean anchored_here;
+	/* (a Halo 3 cutscene's object: its last frame held until its scene starts the next or lets it go) */
+	boolean held;
 };
 
 /* ---------- globals */
@@ -909,12 +911,112 @@ H2_ALIGN static boolean track_decode_fresh(long graph_handle, char const *name, 
 	return TRUE;
 }
 
+/* (a Halo 3 mission's cutscene, h3_campaign.c: an animation's source it read from its own map, its graph's
+nodes' names and the scene's anchor, handed to h2_cinematics_object_animation through here) */
+static struct
+{
+	struct h2_animation_source const *source;
+	char const (*node_names)[32];
+	struct place anchor;
+} h3_given;
+
+/* a track over a copy of a source already read: as track_decode_fresh makes one */
+H2_ALIGN static boolean track_from_source(struct h2_animation_source const *given, char const (*node_names)[32], char const *name, struct track *track)
+{
+	struct h2_animation_source *source = h2_animation_source_copy(given);
+	short node_count = 0, frame_count = 0, type = 0;
+	unsigned long bytes = 0;
+	long first;
+	boolean ok = TRUE;
+
+	memset(track, 0, sizeof(*track));
+	if (source)
+		h2_animation_source_figures(source, &node_count, &frame_count, &type, &bytes);
+	if (!source || node_count < 1 || frame_count < 1)
+	{
+		h2_animation_source_close(source);
+		h2_cine.failed++;
+		return FALSE;
+	}
+	track->source = source;
+	track->node_count = node_count;
+	track->frames = calloc((size_t)frame_count, sizeof(struct place));
+	track->poses = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count * WINDOW_FRAMES);
+	track->poses0 = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count);
+	track->sets = calloc((size_t)node_count + 1, 1);
+	track->node_names = malloc(32 * (size_t)node_count);
+	if (node_count > 1 && !(track->frames_done = calloc(((size_t)frame_count / WINDOW_FRAMES + 8) / 8, 1)))
+		ok = FALSE;
+	if (!track->frames || !track->poses || !track->poses0 || !track->sets || !track->node_names)
+		ok = FALSE;
+	for (first = 0; ok && first < frame_count && (first == 0 || !track->frames_done); first += WINDOW_FRAMES)
+	{
+		short window = (short)MIN(WINDOW_FRAMES, frame_count - first);
+		long f, n;
+
+		if (!h2_animation_source_decode(source, (short)first, window, track->poses, track->sets))
+		{
+			ok = FALSE;
+			break;
+		}
+		track->window_first = (short)first;
+		track->window_count = window;
+		if (first == 0)
+			memcpy(track->poses0, track->poses, sizeof(struct h2_animation_pose) * (size_t)node_count);
+		for (f = 0; f < window; f++)
+		{
+			struct h2_animation_pose const *pose = &track->poses[(long)node_count * f];
+
+			place_from_quaternion(pose->rotation, pose->translation, &track->frames[first + f]);
+			if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f && !ENV_NO_SCALE())
+			{
+				track->frames[first + f].scale = pose->scale;
+				track->scaled = TRUE;
+			}
+			for (n = 0; n < node_count && !track->scaled && !ENV_NO_SCALE(); n++)
+			{
+				if ((track->sets[n] & 4) && fabsf(pose[n].scale - 1.0f) > 0.0001f)
+					track->scaled = TRUE;
+			}
+		}
+	}
+	if (!ok)
+	{
+		platform_log("h2 cinematics: %s cannot be played (its data is not of a form this reads)", name ? name : "?");
+		track_free(track);
+		h2_cine.failed++;
+		return FALSE;
+	}
+	if (track->frames_done)
+		track->frames_done[0] |= 1;
+	track->frame_count = frame_count;
+	if (node_count > 1)
+	{
+		memset(track->node_names, 0, 32 * (size_t)node_count);
+		if (node_names)
+			memcpy(track->node_names, node_names, 32 * (size_t)node_count);
+	}
+	else
+	{
+		free(track->poses), track->poses = NULL;
+		free(track->poses0), track->poses0 = NULL;
+		free(track->node_names), track->node_names = NULL;
+		h2_animation_source_close(track->source), track->source = NULL;
+		track->window_first = track->window_count = 0;
+	}
+	h2_cine.decoded++;
+	return TRUE;
+}
+
 /* (the kept copy when there is one: HALO_H2_CINEMATIC_KEPT_CHECK=1 decodes
 it again and compares, byte for byte) */
 H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct track *track)
 {
 	struct h2_cache *cache = h2_scripts_cache();
 	static signed char check = -1;
+
+	if (h3_given.source)
+		return track_from_source(h3_given.source, h3_given.node_names, name, track);
 
 	if (check < 0)
 		check = getenv("HALO_H2_CINEMATIC_KEPT_CHECK") != NULL;
@@ -2527,12 +2629,15 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	/* (its anchor carried by a parent from the next tick: a new anchor) */
 	animation->carrier_index = NONE;
 	animation->anchored_here = FALSE;
+	animation->held = h3_given.source != NULL;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
 		*animation = h2_cine.objects[--h2_cine.object_count];
 		return 0;
 	}
-	if (anchor_flag == H2_CINEMATICS_CAMERA_ANCHOR && !object_try_and_get(anchor_object) && h2_cine.camera_active &&
+	if (h3_given.source)
+		animation->anchor = h3_given.anchor;
+	else if (anchor_flag == H2_CINEMATICS_CAMERA_ANCHOR && !object_try_and_get(anchor_object) && h2_cine.camera_active &&
 		!getenv("HALO_H2_NO_CAMERA_ANCHOR"))
 	{
 		animation->anchor = h2_cine.camera_anchor;
@@ -2673,6 +2778,42 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 			animation->track.frames[0].position.x, animation->track.frames[0].position.y, animation->track.frames[0].position.z);
 	}
 	return animation->track.frame_count;
+}
+
+/* (a Halo 3 mission's cutscene) an object animated from a source its caller read - the caller's still -, its
+graph's nodes' names (node count x 32), relative to an anchor's place and yaw: from its first frame now, its last
+held; its frames (0: none) */
+long h2_cinematics_object_animation_source(long object_index, struct h2_animation_source const *source, char const (*node_names)[32],
+	char const *name, float const *anchor_position, float anchor_yaw)
+{
+	long frames;
+
+	if (!source)
+		return 0;
+	h3_given.source = source;
+	h3_given.node_names = node_names;
+	memset(&h3_given.anchor, 0, sizeof(h3_given.anchor));
+	h3_given.anchor.position.x = anchor_position[0], h3_given.anchor.position.y = anchor_position[1], h3_given.anchor.position.z = anchor_position[2];
+	h3_given.anchor.forward.i = cosf(anchor_yaw), h3_given.anchor.forward.j = sinf(anchor_yaw);
+	h3_given.anchor.left.i = -sinf(anchor_yaw), h3_given.anchor.left.j = cosf(anchor_yaw);
+	h3_given.anchor.up.k = 1.0f;
+	h3_given.anchor.scale = 1.0f;
+	frames = h2_cinematics_object_animation(object_index, 0, name, NONE, NONE, FALSE);
+	h3_given.source = NULL;
+	h3_given.node_names = NULL;
+	return frames;
+}
+
+/* (the same) the frame its animation shows this tick */
+void h2_cinematics_object_frame_set(long object_index, long frame)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index)
+			h2_cine.objects[i].start_time = game_time_get() - frame;
+	}
 }
 
 /* an object's animation, if one plays on it */
@@ -3330,7 +3471,7 @@ void h2_cinematics_update(void)
 		struct place place;
 		long elapsed = game_time_get() - a->start_time;
 
-		if (!object_try_and_get(a->object_index) || (!a->loop && !a->device_driven && elapsed > a->track.frame_count + 30))
+		if (!object_try_and_get(a->object_index) || (!a->loop && !a->device_driven && !a->held && elapsed > a->track.frame_count + 30))
 		{
 			object_animation_release(a);
 			continue;
@@ -3355,8 +3496,9 @@ void h2_cinematics_update(void)
 		}
 		object_animation_follow_carrier(a);
 		place_compose(&a->anchor, track_place(&a->track, a->in_place ? 0 : animation_frame(a)), &place);
-		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
-			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
+		/* (a Halo 3 cutscene's backdrop stands as far off as its scene's author put it: tens of thousands of units) */
+		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < (a->held ? 1000000.0f : 5000.0f) &&
+			fabsf(place.position.y) < (a->held ? 1000000.0f : 5000.0f) && fabsf(place.position.z) < (a->held ? 1000000.0f : 5000.0f))
 		{
 			/* (an object attached to another - 05a's Regret hologram on its
 			projector - keeps its place in its parent node's space: the world
