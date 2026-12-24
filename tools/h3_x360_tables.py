@@ -26,8 +26,9 @@ the root and each tag block. What MCC has and the 360 does not is left zero
 does not is dropped.
 
 A flags field whose bits lie at other places in MCC's layout gets a bit map
-(FLAG_FIELDS below), and an enum MCC numbers otherwise a list of values
-(ENUM_FIELDS): --maps prints each mapped field and its moved bits or values.
+(FLAG_FIELDS below), an enum MCC numbers otherwise a list of values
+(ENUM_FIELDS), and a time of one tick MCC's tick (TICK_FIELDS): --maps prints
+each mapped field and its moved bits or values.
 
   python3 tools/h3_x360_tables.py ASSEMBLY/src/Assembly/Plugins port/linux/game/ark/h3_x360_tags.inc [--report] [--maps]
 """
@@ -38,7 +39,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 # swap kinds (h3_x360.c's enum, same order)
-K_COPY, K_SWAP2, K_SWAP4, K_REF, K_DATA, K_BLOCK, K_DATUM, K_SWAP8, K_FLAGS, K_ENUM = range(10)
+K_COPY, K_SWAP2, K_SWAP4, K_REF, K_DATA, K_BLOCK, K_DATUM, K_SWAP8, K_FLAGS, K_ENUM, K_TICK = range(11)
 
 # A flags field's bits are not all at the same places in the two layouts: MCC
 # took bits out and put bits in. The fields below are given a map, the 360's
@@ -80,6 +81,17 @@ FLAG_OVERRIDES = {
 ENUM_FIELDS = (
     (re.compile(r'Reporting Type$'), list(range(46)) + [i - 2 for i in range(46, 63)]),
 )
+
+# A time that is one tick of the game the file was built for: an effect
+# event's duration bounds, two floats. An event of one tick has the tick's
+# length there, and the two games do not tick alike: it is a 30th of a second
+# in the 360's files and a 60th in MCC's. In the same effect's 360 and MCC
+# copies (tools/tag_diff.py) every event whose two bounds are a 30th has a
+# 60th for both in MCC's (1,321 of 2,180 events), and no other duration
+# differs: 0.01, 0.03, 0.05 and 0.1 are the same in both, and no delay
+# differs. The reader writes MCC's 60th for the 360's 30th, both bounds
+# together.
+TICK_FIELDS = {'effe/Events/Duration Bounds'}
 
 SIMPLE = {
     # name: (size, kind)
@@ -270,6 +282,9 @@ class Tables:
                         self.enum_maps.append(em)
                     kind, child = K_ENUM, self.enum_maps.index(em)
                     self.mapped.append((path + '/' + xf.name, em))
+            if path + '/' + xf.name in TICK_FIELDS and kind == K_SWAP4 and size == 8 and xf.type == mf.type:
+                kind = K_TICK
+                self.mapped.append((path + '/' + xf.name, None))
             rows.append((mf.offset, xf.offset, kind, size, child))
             covered += xf.size
             last = (xf.offset + xf.size, mf.offset + mf.size)
@@ -369,6 +384,9 @@ def main():
     if '--maps' in sys.argv:
         # the mapped fields: PATH, then 360 bit>MCC bit (x: dropped) for each bit that is not kept in place
         for path, m in t.mapped:
+            if m is None:
+                print('%s: one tick, 1/30 s>1/60 s' % path)
+                continue
             print('%s: %s' % (path, ' '.join('%d>%s' % (i, 'x' if j < 0 else j) for i, j in enumerate(m) if i != j)))
         # (an enum's line has the same form: 360 value>MCC value)
     print('%d groups, %d structs, %d rows' % (len(groups), len(t.structs), len(t.fields)), file=sys.stderr)

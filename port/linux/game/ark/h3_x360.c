@@ -54,6 +54,9 @@ enum
 	K_FLAGS,
 	/* an enum MCC numbers otherwise: child is its list in h3x_enums */
 	K_ENUM,
+	/* two floats, a time's bounds, that are one tick where the game ticks
+	(h3x_tick) */
+	K_TICK,
 };
 
 struct h3x_field
@@ -261,6 +264,22 @@ H3X_ALIGN static void h3x_enum_value(unsigned char *out, unsigned char const *in
 		out[k] = (unsigned char)(value >> (8 * k));
 }
 
+/* a time's bounds (two floats, big-endian) written little-endian, and one
+tick of the 360's 30 a second written as one of MCC's 60: a 30th of a second
+in both bounds is a 60th in MCC's files (an effect event that lasts a tick),
+and every other value is the same in both file sets */
+H3X_ALIGN static void h3x_tick(unsigned char *out, unsigned char const *in)
+{
+	static unsigned char const x360_tick[4] = { 0x3D, 0x08, 0x88, 0x89 }, mcc_tick[4] = { 0x89, 0x88, 0x88, 0x3C };
+
+	swap4_copy(out, in, 8);
+	if (!memcmp(in, x360_tick, 4) && !memcmp(in + 4, x360_tick, 4))
+	{
+		memcpy(out, mcc_tick, 4);
+		memcpy(out + 4, mcc_tick, 4);
+	}
+}
+
 /* one element of structure: at in_at of the input to out_at of the output */
 H3X_ALIGN static void translate_element(struct translation *t, long structure, unsigned long in_at, unsigned long out_at)
 {
@@ -302,6 +321,10 @@ H3X_ALIGN static void translate_element(struct translation *t, long structure, u
 			break;
 		case K_ENUM:
 			h3x_enum_value(t->out + out_at + f->mcc, in, f);
+			break;
+		case K_TICK:
+			if (f->size == 8)
+				h3x_tick(t->out + out_at + f->mcc, in);
 			break;
 		case K_REF:
 			swap4_copy(t->out + out_at + f->mcc, in, 4);

@@ -114,7 +114,9 @@ Where a flags field's bits lie at other places in MCC's layout (an object's,
 a unit's, an item's, a weapon's, a scenario's and its placements', an effect's), the
 tables hold a bit map too, and the reader writes each bit at MCC's place.
 The damage reporting type, an enum MCC numbers otherwise, has a list of MCC's
-values in the same way.
+values in the same way. An effect event that lasts one tick has a 30th of a
+second for its duration in the 360's files and a 60th in MCC's; the reader
+writes MCC's.
 `tools/h3_x360_tables.py` makes it again from Assembly at fd14ef3, byte for
 byte (its docstring has the commands). Don't edit the file by hand: change the
 generator, or the plugins' commit, and check the maps still read.
