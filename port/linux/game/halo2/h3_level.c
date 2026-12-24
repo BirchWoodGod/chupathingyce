@@ -20216,13 +20216,13 @@ H3_ALIGN static void cinematic_props_find(struct build *build)
 					if (build->props[p].object_tag == object)
 						prop = &build->props[p];
 				}
+				/* (a kind the scenario places too: as its placements have it - one node, moved whole) */
 				if (prop)
 				{
 					if (!prop->cinematic)
 					{
 						shared++;
 						prop->cinematic = TRUE;
-						prop_cinematic_nodes(build, prop, model);
 					}
 					continue;
 				}

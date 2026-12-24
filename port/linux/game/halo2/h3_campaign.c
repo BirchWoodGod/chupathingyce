@@ -1943,12 +1943,31 @@ struct h3cin_line
 	char subtitle[64];
 };
 
+/* a shot's sound (its dialogue, 0x38: 0x24 each - the sound, its frame at 0x10; its music and foley, 0x44: 0x18
+each - flags at 0, bit 0 "stop this sound at the frame", the sound at 4, its frame at 0x14): played unplaced as
+its frame comes */
+struct h3cin_sound
+{
+	long frame;
+	boolean stop, music;
+	char name[160];
+};
+
 struct h3cin_shot
 {
+	long sound_count;
+	struct h3cin_sound *sounds;
 	/* (the shot's script's own lines before its camera: the atmosphere's fog and the weather switched off for a
 	shot set in space or before a backdrop, on again for one in the level - 1 on, 0 off, NONE not said: as the
 	shot before left it) */
 	signed char fog, weather;
+	/* (the shot's flags' bit 1: the exposure forced, at these stops, for the shot) */
+	boolean exposure_forced;
+	float exposure;
+	/* (a fade the shot's script has among its own lines - fade_out colour updates -, at the frame of the shot's
+	custom script entry (0x74: 0x18 each, its frame first): NONE none) */
+	long fade_out_frame, fade_out_ticks;
+	float fade_out_colour[3];
 	long frame_count;
 	struct h3cin_frame *frames;
 	long line_count;
@@ -1969,6 +1988,7 @@ struct h3cin_object
 	char (*node_names)[32];
 	struct h2_animation_source *sources[H3CIN_SHOTS];
 	long object;                    /* (its object while its scene plays, NONE) */
+	long definition;                /* (the kind that object was made of) */
 };
 
 struct h3cin_scene
@@ -1985,6 +2005,10 @@ struct h3cin_scene
 
 struct h3cin_cinematic
 {
+	/* (the tag's fade in: its colour at 0x38, its updates at 0x44 - the screen comes from that colour as the
+	cutscene begins) */
+	float fade_in_colour[3];
+	long fade_in_ticks;
 	char name[64];
 	long scene_count;
 	struct h3cin_scene *scenes[H3CIN_SCENES];
@@ -2004,8 +2028,13 @@ static struct
 	long played, skipped;
 	long shown_scene, shown_shot;   /* (the scene and shot whose objects are made: NONE) */
 	long set_scene, set_shot;       /* (the shot whose own switches were last taken: NONE) */
+	long sound_frame;               /* (the frame whose sounds were last started: a held frame starts none twice) */
+	boolean faded_out;              /* (a shot's own fade to its end's colour was begun) */
 } h3cin = { 0, { { { 0 } } }, NONE };
 
+void h3_frame_atmosphere_hold_off(int off);
+void h3_frame_exposure_hold(int on, float stops);
+void h3_frame_exposure_snap(void);
 struct h2_animation_source;
 void h2_animation_source_close(struct h2_animation_source *source);
 long h2_cinematics_object_animation_source(long object_index, struct h2_animation_source const *source, char const (*node_names)[32],
@@ -2049,11 +2078,15 @@ static void h3cin_clear(void)
 			{
 				free(scene->shots[n].frames);
 				free(scene->shots[n].lines);
+				free(scene->shots[n].sounds);
 			}
 			for (n = 0; scene && n < scene->object_count; n++)
 			{
 				long a;
 
+				/* (a map left while its cutscene played: the object is the old map's, its animation let go) */
+				if (scene->objects[n].object != NONE)
+					h2_cinematics_object_stop(scene->objects[n].object);
 				for (a = 0; a < H3CIN_SHOTS; a++)
 					h2_animation_source_close(scene->objects[n].sources[a]);
 				free(scene->objects[n].node_names);
@@ -2063,6 +2096,11 @@ static void h3cin_clear(void)
 			free(scene);
 		}
 	}
+	if (h3cin.playing != NONE)
+	{
+		h3_frame_atmosphere_hold_off(FALSE);
+		h3_frame_exposure_hold(FALSE, 0.0f);
+	}
 	memset(&h3cin, 0, sizeof(h3cin));
 	h3cin.playing = NONE;
 	h3cin.shown_scene = h3cin.shown_shot = NONE;
@@ -2070,7 +2108,6 @@ static void h3cin_clear(void)
 }
 
 static char h3cin_kind(char const *name);
-void h3_frame_atmosphere_hold_off(int off);
 
 /* a script's calls of a function of one plain argument (render_atmosphere_fog, render_weather): the last one's
 argument, NONE when it has none */
@@ -2102,6 +2139,39 @@ static void h3cin_switch_find(unsigned long datum, char const *function, signed 
 	}
 }
 
+/* a script's fade_out call of four plain arguments: its colour and updates (FALSE: none) */
+static boolean h3cin_fade_find(unsigned long datum, float *values, int depth)
+{
+	unsigned char const *e = expression_at(datum);
+
+	for (; e && depth < 40; datum = expression_next(e), e = expression_at(datum))
+	{
+		unsigned char const *name, *argument;
+		int k;
+
+		if ((get16(e + 6) & 0xFF) != H3S_EXPRESSION_GROUP)
+		{
+			if (depth == 0)
+				break;
+			continue;
+		}
+		name = expression_at(get32(e + 0x10));
+		if (name && !strcmp(expression_text(name), "fade_out"))
+		{
+			argument = expression_at(expression_next(name));
+			for (k = 0; k < 4 && argument && literal_number(argument, &values[k]); k++)
+				argument = expression_at(expression_next(argument));
+			if (k == 4)
+				return TRUE;
+		}
+		else if (name && h3cin_fade_find(expression_next(name), values, depth + 1))
+			return TRUE;
+		if (depth == 0)
+			break;
+	}
+	return FALSE;
+}
+
 /* (h3cin_gather) a scene's shots' switches, from the scenario's script of each shot ("!<scene>_sh<number>") */
 static void h3cin_switches_gather(char const *scene_name, struct h3cin_scene *scene)
 {
@@ -2111,6 +2181,8 @@ static void h3cin_switches_gather(char const *scene_name, struct h3cin_scene *sc
 	{
 		char name[96];
 
+		boolean found = FALSE;
+
 		scene->shots[n].fog = scene->shots[n].weather = NONE;
 		snprintf(name, sizeof(name), "!%s_sh%ld", scene_name, n + 1);
 		for (i = 0; i < h3s.script_count; i++)
@@ -2119,8 +2191,22 @@ static void h3cin_switches_gather(char const *scene_name, struct h3cin_scene *sc
 				continue;
 			h3cin_switch_find(h3s.scripts[i].root, "render_atmosphere_fog", &scene->shots[n].fog, 0);
 			h3cin_switch_find(h3s.scripts[i].root, "render_weather", &scene->shots[n].weather, 0);
+			{
+				float values[4];
+
+				if (scene->shots[n].fade_out_frame != NONE && h3cin_fade_find(h3s.scripts[i].root, values, 0) && values[3] >= 0.0f && values[3] < 600.0f)
+				{
+					memcpy(scene->shots[n].fade_out_colour, values, sizeof(scene->shots[n].fade_out_colour));
+					scene->shots[n].fade_out_ticks = (long)values[3];
+				}
+				else
+					scene->shots[n].fade_out_frame = NONE;
+			}
+			found = TRUE;
 			break;
 		}
+		if (!found)
+			scene->shots[n].fade_out_frame = NONE;
 	}
 }
 
@@ -2278,6 +2364,8 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 		memset(c, 0, sizeof(*c));
 		name = h3_cache_string(cache, h3_cache_read32(cache, t.address + 0x24));
 		snprintf(c->name, sizeof(c->name), "%s", name ? name : "");
+		h3_cache_read(cache, t.address + 0x38, 12, c->fade_in_colour);
+		c->fade_in_ticks = (long)h3_cache_read32(cache, t.address + 0x44);
 		if (!h3_cache_block(cache, t.address + 0x7C, 0x10, &scene_count, &scenes))
 			scene_count = 0;
 		for (k = 0; k < scene_count && c->scene_count < H3CIN_SCENES; k++)
@@ -2322,6 +2410,17 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 					scene->shot_count++;
 					continue;
 				}
+				{
+					long custom_count = 0;
+					unsigned long custom = 0;
+
+					/* (the shot's last custom script entry's frame: where a fade of its script's own lines falls) */
+					shot->fade_out_frame = NONE;
+					if (h3_cache_block(cache, shots + 0xA4 * n + 0x74, 0x18, &custom_count, &custom) && custom_count > 0 && custom_count < 64)
+						shot->fade_out_frame = (long)h3_cache_read32(cache, custom + 0x18 * (unsigned long)(custom_count - 1));
+				}
+				shot->exposure_forced = (h3_cache_read32(cache, shots + 0xA4 * n + 0x14) & 2) != 0;
+				shot->exposure = h3_cache_readf(cache, shots + 0xA4 * n + 0x1C);
 				shot->frames = calloc((size_t)frame_count, sizeof(*shot->frames));
 				if (!shot->frames)
 					break;
@@ -2348,6 +2447,35 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 						shot->lines[j].subtitle[0] = 0;
 					}
 					shot->line_count = shot->lines ? line_count : 0;
+				}
+				/* (the shot's sounds: its dialogue, then its music and foley) */
+				{
+					long dialogue_count = 0, music_count = 0, q;
+					unsigned long dialogue = 0, music = 0;
+
+					if (!h3_cache_block(cache, shots + 0xA4 * n + 0x38, 0x24, &dialogue_count, &dialogue) || dialogue_count > 256)
+						dialogue_count = 0;
+					if (!h3_cache_block(cache, shots + 0xA4 * n + 0x44, 0x18, &music_count, &music) || music_count > 256)
+						music_count = 0;
+					if (dialogue_count + music_count > 0 && (shot->sounds = calloc((size_t)(dialogue_count + music_count), sizeof(*shot->sounds))) != NULL)
+					{
+						for (q = 0; q < dialogue_count + music_count; q++)
+						{
+							boolean is_music = q >= dialogue_count;
+							unsigned long e = is_music ? music + 0x18 * (unsigned long)(q - dialogue_count) : dialogue + 0x24 * (unsigned long)q;
+							long sound = h3_cache_reference(cache, e + (is_music ? 4 : 0));
+							char const *path = sound != NONE ? h3_cache_tag_name(cache, sound) : NULL;
+							struct h3cin_sound *out = &shot->sounds[shot->sound_count];
+
+							if (!path || !path[0])
+								continue;
+							out->frame = (long)h3_cache_read32(cache, e + (is_music ? 0x14 : 0x10));
+							out->music = is_music;
+							out->stop = is_music && (h3_cache_read32(cache, e) & 1);
+							snprintf(out->name, sizeof(out->name), "%s", path);
+							shot->sound_count++;
+						}
+					}
 				}
 				/* (every shot is played, one after another. The cinematic's own lists of scenes and shots - its
 				"custom playback" - choose what an editor's preview plays, not the game: they are left as they were last
@@ -2402,7 +2530,7 @@ static void h3cin_object_delete(struct h3cin_object *object)
 	if (object->object != NONE)
 	{
 		h2_cinematics_object_stop(object->object);
-		if (object_try_and_get(object->object))
+		if (object_try_and_get(object->object) && object_get(object->object)->definition_index == object->definition)
 			object_delete(object->object);
 	}
 	object->object = NONE;
@@ -2464,7 +2592,9 @@ static void h3cin_objects_update(long k, long n, long frame)
 	{
 		struct h3cin_object *object = &scene->objects[o];
 		boolean in_shot = n < 32 && (object->shots & (1UL << n)) && n < H3CIN_SHOTS && object->sources[n];
-		boolean there = object->object != NONE && object_try_and_get(object->object) != NULL;
+		/* (its object still its own: the level's part changing deletes its objects, and another may take the index) */
+		boolean there = object->object != NONE && object_try_and_get(object->object) != NULL &&
+			object_get(object->object)->definition_index == object->definition;
 
 		if (!in_shot)
 		{
@@ -2481,7 +2611,10 @@ static void h3cin_objects_update(long k, long n, long frame)
 				struct object_placement_data placement;
 				long definition = h3cin_object_definition(object);
 
+				if (object->object != NONE)
+					h2_cinematics_object_stop(object->object);
 				object->object = NONE;
+				object->definition = definition;
 				if (definition == NONE)
 				{
 					if (began)
@@ -2518,8 +2651,25 @@ static void h3cin_end(boolean skipped)
 		h3cin.skipped++;
 	if (h3cin.thread >= 0 && h3cin.thread < h3s.script_count)
 		h3s.scripts[h3cin.thread].wake_tick = h3s.clock;
+	/* (cut short: its sounds still playing stopped) */
+	if (skipped && h3cin_objects_enabled())
+	{
+		long k, n, q;
+
+		for (k = 0; k < h3cin.list[h3cin.playing].scene_count; k++)
+			for (n = 0; n < h3cin.list[h3cin.playing].scenes[k]->shot_count; n++)
+				for (q = 0; q < h3cin.list[h3cin.playing].scenes[k]->shots[n].sound_count; q++)
+					h3_sound1_stop_named(h3cin.list[h3cin.playing].scenes[k]->shots[n].sounds[q].name, 0.3f);
+	}
 	h3cin_objects_delete(h3cin.playing);
 	h3_frame_atmosphere_hold_off(FALSE);
+	h3_frame_exposure_hold(FALSE, 0.0f);
+	h3_frame_exposure_snap();
+	/* (its own fade to black left the screen black: the level comes back over a second, where the mission's
+	lines after the cutscene do not say otherwise) */
+	if (h3cin.faded_out)
+		hs_compile_and_evaluate("fade_in 0 0 0 30");
+	h3cin.faded_out = FALSE;
 	h3cin.set_scene = h3cin.set_shot = NONE;
 	h3cin.playing = NONE;
 	h3cin.subtitle[0] = 0;
@@ -2579,6 +2729,19 @@ static boolean h3cin_start(long c, long thread)
 	hs_compile_and_evaluate("cinematic_start");
 	hs_compile_and_evaluate("cinematic_show_letterbox 1");
 	hs_compile_and_evaluate("camera_control 1");
+	/* (the cutscene's fade in. HALO_H3_CINEMATIC_FADE=0: none, as before) */
+	h3cin.sound_frame = NONE;
+	h3cin.faded_out = FALSE;
+	if (h3cin_objects_enabled() && h3cin.list[c].fade_in_ticks > 0 && h3cin.list[c].fade_in_ticks < 600 &&
+		!(getenv("HALO_H3_CINEMATIC_FADE") && !atoi(getenv("HALO_H3_CINEMATIC_FADE"))))
+	{
+		char line[96];
+		float const *rgb = h3cin.list[c].fade_in_colour;
+
+		snprintf(line, sizeof(line), "fade_in %.3f %.3f %.3f %ld", rgb[0] >= 0.0f && rgb[0] <= 1.0f ? rgb[0] : 0.0f,
+			rgb[1] >= 0.0f && rgb[1] <= 1.0f ? rgb[1] : 0.0f, rgb[2] >= 0.0f && rgb[2] <= 1.0f ? rgb[2] : 0.0f, h3cin.list[c].fade_in_ticks);
+		hs_compile_and_evaluate(line);
+	}
 	cinematic_skip_start();
 	platform_log("h3 cinematics: %s plays: %ld scenes, %ld frames (tick %ld)", h3cin.list[c].name, h3cin.list[c].scene_count, h3cin.list[c].frames,
 		(long)game_time_get());
@@ -2705,6 +2868,17 @@ static void h3cin_update(void)
 				struct h3cin_shot const *shot = &h3cin.list[h3cin.playing].scenes[k]->shots[n];
 
 				h3cin.set_scene = k, h3cin.set_shot = n;
+				/* (the shot's exposure. A shot forces its own - its flags' bit 1, its stops -, set for lights the scene
+				brings with it (its cinematic lights, not made here): with the scene's objects in this engine's own light the
+				forced stops leave the space and cockpit shots near black. So the meter's exposure is kept, taken at once at
+				each cut; HALO_H3_CINEMATIC_EXPOSURE=1: the shot's forced stops) */
+				if (h3cin_objects_enabled())
+				{
+					if (getenv("HALO_H3_CINEMATIC_EXPOSURE") && atoi(getenv("HALO_H3_CINEMATIC_EXPOSURE")))
+						h3_frame_exposure_hold(shot->exposure_forced && shot->exposure > -8.0f && shot->exposure < 8.0f, shot->exposure);
+					else
+						h3_frame_exposure_snap();
+				}
 				if (shot->fog != NONE && h3cin_objects_enabled())
 				{
 					h3_frame_atmosphere_hold_off(!shot->fog);
@@ -2713,6 +2887,47 @@ static void h3cin_update(void)
 				}
 			}
 			h3cin_objects_update(k, n, frame);
+			/* (the shot's own fade as its frame comes) */
+			{
+				struct h3cin_shot const *shot = &h3cin.list[h3cin.playing].scenes[k]->shots[n];
+
+				if (h3cin_objects_enabled() && shot->fade_out_frame == frame && !h3cin.faded_out &&
+					!(getenv("HALO_H3_CINEMATIC_FADE") && !atoi(getenv("HALO_H3_CINEMATIC_FADE"))))
+				{
+					char line[96];
+					float const *rgb = shot->fade_out_colour;
+
+					snprintf(line, sizeof(line), "fade_out %.3f %.3f %.3f %ld", rgb[0] >= 0.0f && rgb[0] <= 1.0f ? rgb[0] : 0.0f,
+						rgb[1] >= 0.0f && rgb[1] <= 1.0f ? rgb[1] : 0.0f, rgb[2] >= 0.0f && rgb[2] <= 1.0f ? rgb[2] : 0.0f, shot->fade_out_ticks);
+					hs_compile_and_evaluate(line);
+					h3cin.faded_out = TRUE;
+				}
+			}
+			/* (the shot's sounds as their frames come. HALO_H3_CINEMATIC_SOUNDS=0: none) */
+			if (h3cin_objects_enabled() && h3cin.sound_frame != h3cin.frame &&
+				!(getenv("HALO_H3_CINEMATIC_SOUNDS") && !atoi(getenv("HALO_H3_CINEMATIC_SOUNDS"))))
+			{
+				struct h3cin_shot const *shot = &h3cin.list[h3cin.playing].scenes[k]->shots[n];
+				long q;
+
+				h3cin.sound_frame = h3cin.frame;
+				for (q = 0; q < shot->sound_count; q++)
+				{
+					long ticks;
+
+					if (shot->sounds[q].frame != frame)
+						continue;
+					if (shot->sounds[q].stop)
+					{
+						h3_sound1_stop_named(shot->sounds[q].name, 0.5f);
+						continue;
+					}
+					ticks = h3_sound1_play_named(shot->sounds[q].name);
+					if (h3s.log || getenv("HALO_H3_CINEMATIC_LOG"))
+						platform_log("h3 cinematics: scene %ld shot %ld frame %ld: %s %s: %s", k + 1, n + 1, frame, shot->sounds[q].music ? "music" : "dialogue",
+							shot->sounds[q].name, ticks < 0 ? "not played" : "played");
+				}
+			}
 		}
 	}
 	/* (a test's: HALO_H3_CINEMATIC_BURST=frame:count - a frame burst, main.c's
