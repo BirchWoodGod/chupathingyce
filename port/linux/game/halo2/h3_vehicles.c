@@ -1177,6 +1177,8 @@ H2_ALIGN static void h3v_gun_read(struct h3_cache *cache, struct h2v_vehicle *v,
 	{
 		primary = h3_cache_read16(cache, triggers + 8);
 		secondary = h3_cache_read16(cache, triggers + H3W_TRIGGER_SECONDARY_BARREL);
+		v->gun_trigger_behavior = h3_cache_read16(cache, triggers + 6);
+		v->gun2_trigger_behavior = trigger_count > 1 ? h3_cache_read16(cache, triggers + H3W_TRIGGER_SIZE + 6) : NONE;
 		/* (a second trigger's own barrel: the Banshee's bomb, the Hornet's missiles;
 		HALO_H3_VEHICLE_SECOND_TRIGGER=0: none, as before) */
 		if (trigger_count > 1 && secondary == NONE &&
@@ -1764,6 +1766,7 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	v->blip_size = -1;
 	v->gun_sound = NONE;
 	v->gun_damage_tag = v->gun_detonation_tag = v->gun2_impact_tag = v->gun2_projectile = NONE;
+	v->gun_trigger_behavior = v->gun2_trigger_behavior = NONE;
 	v->h2_collision = v->h2_render_model = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	snprintf(h3->h3_name, sizeof(h3->h3_name), "%s", tag_short_name(k->pieces[0].render_model));

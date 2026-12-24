@@ -688,6 +688,7 @@ struct h2v_vehicle
 	float gun2_rate, gun2_velocity, gun2_gravity, gun2_guided;
 	float gun2_range;           /* (a Halo 3 second barrel's projectile: its maximum range; 0 the stand-in's) */
 	long gun2_projectile;       /* (Halo 2's: its damage and effects, h2w_projectile_write) */
+	short gun_trigger_behavior, gun2_trigger_behavior; /* (a Halo 3 vehicle) its triggers' behaviours, Halo 3's: 1 and 4 latch (NONE: unknown) */
 	boolean own_gun;            /* (a Halo 3 vehicle) a gun of its own though its kind has none: the stand-in's copied, as a
 	                               kind's gun is - the Banshee's and the Hornet's, for their second barrel's trigger */
 	float gun_damage[3];
@@ -884,6 +885,9 @@ static struct
 	name>, found by it in h2_scripts.c */
 	long script_damage_count;
 	long script_damages[48];
+	/* (this map's) the made guns' weapon tags with a trigger latched as its Halo 3 tag says */
+	long latch_gun_count;
+	long latch_guns[H2V_MAXIMUM_VEHICLES];
 	long kit_blast;             /* (their base: the kit's frag grenade's explosion - an area damage) */
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
@@ -914,6 +918,43 @@ only there (h2_vehicles_write) */
 H2_ALIGN static boolean h2v_gun_own(struct h2v_vehicle const *v)
 {
 	return h2v_kinds[v->kind].gun != NULL || v->own_gun;
+}
+
+/* whether a Halo 3 vehicle's trigger of that behaviour latches (1 latch, 4 latch
+zoom: one shot a pull); HALO_H3_VEHICLE_LATCH=0: as the stand-in's */
+H2_ALIGN static boolean h2v_trigger_latches(struct h2v_vehicle const *v, short behavior)
+{
+	if (!h2v_kinds[v->kind].h3 || (getenv("HALO_H3_VEHICLE_LATCH") && !atoi(getenv("HALO_H3_VEHICLE_LATCH"))))
+		return FALSE;
+	return behavior == 1 || behavior == 4;
+}
+
+H2_ALIGN static void h2v_latch_gun_note(long tag_index)
+{
+	long g;
+
+	for (g = 0; g < h2v.latch_gun_count; g++)
+	{
+		if (h2v.latch_guns[g] == tag_index)
+			return;
+	}
+	if (h2v.latch_gun_count < (long)(sizeof(h2v.latch_guns) / sizeof(h2v.latch_guns[0])))
+		h2v.latch_guns[h2v.latch_gun_count++] = tag_index;
+}
+
+/* (h3_spec_vehicles.c) whether that weapon tag is a made vehicle gun with a
+trigger latched as its Halo 3 tag says: the Wraith's mortar, the Banshee's
+bomb, the Hornet's missiles */
+H2_ALIGN boolean h2_vehicle_gun_latch_made(long definition_index)
+{
+	long g;
+
+	for (g = 0; g < h2v.latch_gun_count; g++)
+	{
+		if (h2v.latch_guns[g] == (definition_index & 0xFFFF))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* whether the vehicle's second barrel's bomb is made: its tags too */
@@ -3594,6 +3635,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 
 	h2v.count = 0;
 	h2v.script_damage_count = 0;
+	h2v.latch_gun_count = 0;
 	h2v.cache_for_names = build->cache;
 	h2v.kit_rocket = h2v.kit_bolt = h2v.kit_smoke = h2v.kit_fire_explosion = NONE;
 	/* (the players' collision damage limits: a player is what a vehicle
@@ -6221,6 +6263,12 @@ Halo 2's is) */
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 8), 'obje');
 				region_reference(r, weapons - r->link, 'weap', tag_id(index + 1));
 				triggers = h2w_block_copy(r, gun_root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
+				/* (a Halo 3 trigger that latches - the Wraith's mortar: one shot a pull -, as its tag says) */
+				if (triggers && h2v_trigger_latches(v, v->gun_trigger_behavior))
+				{
+					write32(region_at(r, triggers), read32(region_at(r, triggers)) | FLAG(_weapon_trigger_latched_bit));
+					h2v_latch_gun_note(index + 1);
+				}
 				/* (its firing effect: the stand-in chaingun's - its flash, its
 				shells - with Halo 2's gauss cannon's sound in place of the
 				chaingun's, every firing effect of its trigger) */
@@ -6510,6 +6558,16 @@ Halo 2's is) */
 					{
 						memcpy(region_at(r, both), first_trigger, sizeof(first_trigger));
 						memcpy(region_at(r, both + sizeof(struct weapon_trigger_definition)), first_trigger, sizeof(first_trigger));
+						/* (its own latch, as the second trigger's tag says - the Banshee's bomb, the Hornet's missiles: one a pull) */
+						if (h2v_kinds[v->kind].h3 && v->gun2_trigger_behavior != NONE)
+						{
+							unsigned long second = both + sizeof(struct weapon_trigger_definition);
+							unsigned long flags = read32(region_at(r, second)) & ~FLAG(_weapon_trigger_latched_bit);
+
+							write32(region_at(r, second), flags | (h2v_trigger_latches(v, v->gun2_trigger_behavior) ? FLAG(_weapon_trigger_latched_bit) : 0));
+							if (h2v_trigger_latches(v, v->gun2_trigger_behavior))
+								h2v_latch_gun_note(index + 1);
+						}
 						triggers = both;
 						both += sizeof(struct weapon_trigger_definition);
 						/* (its firing effects its own copy: the tag check

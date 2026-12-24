@@ -547,6 +547,33 @@ real h3_spec_vehicle_boost_scale(long vehicle_index)
 		TEST_FLAG(driver->unit.control_flags, _unit_control_throw_grenade_bit) ? rule->boost_top / 5.0f : 1.0f;
 }
 
+/* (weapons.c, a latched trigger's tests) whether the weapon is a Halo 3
+vehicle's gun with a trigger latched as its tag says, fired by a player:
+it then fires once a pull, as a weapon in a player's hands does - the
+engine asks the release only of a weapon a player carries, and a vehicle's
+gun is carried by the vehicle. The Wraith's mortar, the Banshee's bomb, the
+Hornet's missiles. A bot or an AI gunner holds the trigger down: as before.
+On a Halo 3 level only; HALO_H3_VEHICLE_LATCH=0: none made */
+boolean h3_spec_vehicle_gun_latch(long weapon_index)
+{
+	boolean h3_level_direct_loaded(void);
+	boolean h2_vehicle_gun_latch_made(long definition_index);
+	struct object_datum *weapon;
+	struct unit_datum *vehicle, *rider;
+	long rider_index;
+
+	if (!h3_level_direct_loaded() || weapon_index == NONE || !(weapon = (struct object_datum *)object_try_and_get(weapon_index)) ||
+		!h2_vehicle_gun_latch_made(weapon->definition_index) || weapon->object.parent_object_index == NONE ||
+		!(vehicle = (struct unit_datum *)object_try_and_get(weapon->object.parent_object_index)) ||
+		vehicle->object.type != _object_type_vehicle)
+	{
+		return FALSE;
+	}
+	rider_index = vehicle->unit.gunner_object_index != NONE ? vehicle->unit.gunner_object_index : vehicle->unit.driver_object_index;
+	return rider_index != NONE && (rider = (struct unit_datum *)object_try_and_get(rider_index)) != NULL &&
+		rider->unit.player_index != NONE && !mpbots_player_is_bot(rider->unit.player_index);
+}
+
 /* (h2_vehicle_boost.c, a vehicle's boost for its effects) whether its driver holds its boost now */
 boolean h3_spec_vehicle_boosting(long vehicle_index)
 {
@@ -2594,6 +2621,12 @@ real h3_spec_vehicle_boost_scale(long vehicle_index)
 boolean h3_spec_vehicle_boosting(long vehicle_index)
 {
 	(void)vehicle_index;
+	return FALSE;
+}
+
+boolean h3_spec_vehicle_gun_latch(long weapon_index)
+{
+	(void)weapon_index;
 	return FALSE;
 }
 

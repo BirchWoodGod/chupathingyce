@@ -2118,14 +2118,14 @@ static boolean weapon_trigger_can_fire_again(
 			required_ticks;
 	}
 
-	ticks_since_fire = trigger->idle_ticks; HALO2({ extern int h2_burst_can_fire(long, short, real, boolean, boolean); int h2_burst = h2_burst_can_fire(weapon_index, trigger_index, required_ticks, TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit) && TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit), TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit)); if (h2_burst >= 0) return h2_burst != 0; })
+	ticks_since_fire = trigger->idle_ticks; HALO2({ extern int h2_burst_can_fire(long, short, real, boolean, boolean); int h2_burst = h2_burst_can_fire(weapon_index, trigger_index, required_ticks, TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit) && (TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) || __extension__ ({ boolean h3_spec_vehicle_gun_latch(long weapon_index); /* port: a Halo 3 vehicle's latched gun fired by a player (h3_spec_vehicles.c; asks the Halo 3 level itself) */ h3_spec_vehicle_gun_latch(weapon_index); })), TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit)); if (h2_burst >= 0) return h2_burst != 0; })
 	if ((real)ticks_since_fire + 1.0f >= required_ticks)
 		result = TRUE;
 	HALO2({ int h3_spec_weapon_press_rule(long weapon_index, short trigger_index, boolean latched); /* port: a new press of an automatic Halo 3 weapon (h3_spec_weapons.c) */ int h3_press = h3_spec_weapon_press_rule(weapon_index, trigger_index, TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit)); if (h3_press >= 0) result = (boolean)h3_press; })
 
 	HALO2({ boolean h3_spec_weapon_burst_pending(long weapon_index); /* port: a burst's rounds follow its first however the trigger is */ if (trigger_index == 0 && h3_spec_weapon_burst_pending(weapon_index)) return result; })
 	if (TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit) &&
-		TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) &&
+		(TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) HALO2(|| __extension__ ({ boolean h3_spec_vehicle_gun_latch(long weapon_index); /* port: a Halo 3 vehicle's latched gun fired by a player (h3_spec_vehicles.c; asks the Halo 3 level itself) */ h3_spec_vehicle_gun_latch(weapon_index); }))) &&
 		!TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit))
 	{
 		return FALSE;
@@ -3601,7 +3601,7 @@ boolean weapon_update(
 			if (!trigger->state_timer)
 			{
 				if (TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit) &&
-					TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) &&
+					(TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) HALO2(|| __extension__ ({ boolean h3_spec_vehicle_gun_latch(long weapon_index); /* port: a Halo 3 vehicle's latched gun fired by a player (h3_spec_vehicles.c; asks the Halo 3 level itself) */ h3_spec_vehicle_gun_latch(weapon_index); }))) &&
 					!TEST_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit))
 				{
 					weapon_trigger_locked(weapon_index, trigger_index);
