@@ -870,6 +870,7 @@ void physics_compute_new(
 				ground_damp_fraction *= material->physics_ground_damp_fraction_scale;
 
 			normal_velocity = dot_product3d(&mass_point->velocity, &mass_point->ground_plane.n); HALO2(h2_collision_damage_ground(instance->object_index, mass_point_index, normal_velocity, &mass_point->radius, &mass_point->ground_plane.n);)
+			HALO2({ real h3_phys_hull_damp(struct physics_definition const *physics, struct mass_point_definition const *point, real damp); /* port: a Halo 3 vehicle's hull spheres damp as one point, not each as the body (h3_spec_physics.c) */ ground_damp_fraction = h3_phys_hull_damp(physics, mass_point_definition, ground_damp_fraction); })
 			mass_point->normal_force_magnitude = physics->mass*
 				(global_gravity/ground_depth*mass_point->ground_depth - normal_velocity*ground_damp_fraction);
 			scale_vector3d(&mass_point->ground_plane.n, mass_point->normal_force_magnitude, &mass_point->normal_force);

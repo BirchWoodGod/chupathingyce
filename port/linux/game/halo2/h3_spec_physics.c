@@ -50,6 +50,7 @@ Tests only: "@equip gp phys place|ledge|keys|revertland|otrace|object|unitset".
 #include "objects/damage_effect_definitions.h"
 #include "objects/object_definitions.h"
 #include "tag_files/tag_groups.h"
+#include "physics/physics_definitions.h"
 #include "units/units.h"
 #include "units/bipeds.h"
 #include "units/biped_definitions.h"
@@ -1210,4 +1211,37 @@ void h3_phys_probe_update(void)
 			object->object.translational_velocity.k * TICKS_PER_SECOND, TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? 1 : 0,
 			TEST_FLAG(((struct biped_datum *)object)->biped.flags, _biped_airborne_bit) ? 1 : 0, (int)u->unit.animation.state);
 	}
+}
+
+/* (physics.c, a mass point on the ground) the damping a Halo 3 vehicle's hull
+sphere takes. The level maker fills a vehicle's physics model shapes with
+spheres of no mass of their own besides its stand-in's points (the Wraith 15,
+the Banshee its wings), and each point on the ground is pushed as the whole
+body: its spring and its damping, the body's mass times its into-ground speed.
+The springs share a resting load, but the damping does not: a Wraith that
+dropped 3 wu onto a dune met the ground with twenty points at once, their
+summed damping turned its 4.5 wu/s fall into a 6.9 wu/s rise in one tick
+(more than the speed it had) and set it spinning, and its driver was thrown
+off when it came down on its side. The hull spheres together now damp as one
+point: each its share of the body's damping; their springs as before (a
+Banshee rests on its wings). Not a Halo 3 level, a point with mass, or
+HALO_H3_HULL_DAMP=0: as before */
+real h3_phys_hull_damp(struct physics_definition const *physics, struct mass_point_definition const *point, real damp)
+{
+	static int off = -1;
+	long hull_points = 0, i;
+
+	if (off < 0)
+		off = getenv("HALO_H3_HULL_DAMP") && !atoi(getenv("HALO_H3_HULL_DAMP"));
+	if (off || !physics || !point || point->mass != 0.0f || !h3_level_direct_loaded())
+		return damp;
+	/* (counted each time: a few points, and a made level's tags may lie where another's did) */
+	for (i = 0; i < physics->mass_points.count; i++)
+	{
+		struct mass_point_definition const *each = TAG_BLOCK_GET_ELEMENT(&physics->mass_points, i, struct mass_point_definition);
+
+		if (each->mass == 0.0f)
+			hull_points++;
+	}
+	return hull_points > 1 ? damp / (real)hull_points : damp;
 }
