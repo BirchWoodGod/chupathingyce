@@ -3827,6 +3827,45 @@ static void distributed_client_note_unsteered_path(
 	objects_client_unsteered_path[absolute_index].position = *host_position;
 }
 
+#ifdef HALO_HALO2
+/* port: (a Halo 3 level) an item the host has at rest, whose copy here still has the record of an object it last came to
+rest on - a weapon taken from its stand keeps that record while it is carried. Dropped, the copy here lands by its own
+physics, which writes the record anew; but when the host's word that it is at rest comes first, the copy is at rest
+with the old record, and each tick the item's update put it back on the stand it was taken from (items.c, an item at
+rest on an object follows that object), the host's state moving it away again every few seconds: on a joined machine
+the weapon a dead player had carried lay at its spawn. Where that record would put the item far from where the host
+has it, it is dropped; one that agrees with the host (an item riding a platform) stays */
+#define STALE_REST_RECORD_DISTANCE 1.0f
+static void distributed_client_item_rest_record(
+	long item_index,
+	real_point3d const *host_position)
+{
+	boolean halo3_mode_active(void);
+	struct item_datum *item = item_get(item_index);
+	real_point3d origin;
+	real dx, dy, dz;
+
+	if (!halo3_mode_active() || !TEST_FLAG(item->item.flags, _item_on_object_bit))
+		return;
+	/* (one at rest on the structure too follows the structure's surface, not the object: items.c) */
+	if (TEST_FLAG(item->item.flags, _item_on_structure_bit) && item->item.rested_surface_index != NONE &&
+		item->item.bsp_index == global_structure_bsp_index_get())
+	{
+		return;
+	}
+	/* (its object gone: the item's update lets it fall from where it is) */
+	if (!object_try_and_get(item->item.item_on_rest_object_index))
+		return;
+	matrix4x3_transform_point(object_get_node_matrix(item->item.item_on_rest_object_index, 0),
+		&item->item.item_rest_object_offset, &origin);
+	dx = origin.x - host_position->x;
+	dy = origin.y - host_position->y;
+	dz = origin.z - host_position->z;
+	if (!(dx * dx + dy * dy + dz * dz <= STALE_REST_RECORD_DISTANCE * STALE_REST_RECORD_DISTANCE))
+		SET_FLAG(item->item.flags, _item_on_object_bit, FALSE);
+}
+#endif
+
 void network_objects_handle_states(
 	void const *entries,
 	short count)
@@ -3921,6 +3960,7 @@ void network_objects_handle_states(
 		while the host's falls hangs there; but not one this machine drives,
 		which the host's word, a round trip old, would stop as it sets off) */
 		at_rest = TEST_FLAG(state->flags, _distributed_object_at_rest_bit) || distributed_vehicle_unsteered(state->object_index);
+		HALO2(if (at_rest && TEST_FLAG(_object_mask_item, object->object.type)) distributed_client_item_rest_record(state->object_index, &state->position);) /* port: (a Halo 3 level) not held to the object it last rested on here */
 		if (!own_vehicle)
 			SET_FLAG(object->object.flags, _object_at_rest_bit, at_rest);
 		distributed_body_set_at_rest(state->object_index, at_rest);
