@@ -96,6 +96,11 @@ not in the map or nothing played */
 long h3_sound1_play_named(
 	char const *tag_name);
 
+/* (a cutscene cut short) the voices playing that sound stopped, faded out over the seconds */
+void h3_sound1_stop_named(
+	char const *tag_name,
+	float fade_seconds);
+
 /* whether a script function is one of the sound calls played here */
 boolean h3_sound1_script_function(
 	char const *name);

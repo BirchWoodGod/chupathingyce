@@ -4147,6 +4147,25 @@ long h3_sound1_play_named(char const *tag_name)
 	return result;
 }
 
+/* (a cutscene cut short) the voices playing that sound stopped, faded out over the seconds */
+void h3_sound1_stop_named(char const *tag_name, float fade_seconds)
+{
+	unsigned long long t0;
+
+	if (!s1.active || !tag_name || !tag_name[0])
+		return;
+	t0 = entry_lock();
+	{
+		long tag = tag_index_of('snd!', tag_name), sound = tag != NONE ? sound_get(tag) : NONE, i;
+
+		for (i = 0; sound != NONE && i < S1_VOICES; i++)
+		{
+			if (s1.voices[i].used && s1.voices[i].sound == sound && s1.voices[i].loop == NONE)
+				voice_stop(i, fade_seconds);
+		}
+	}
+	entry_unlock(t0, FALSE);
+}
 
 void h3_sound1_checkpoint(int what)
 {

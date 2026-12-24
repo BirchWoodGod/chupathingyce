@@ -283,6 +283,32 @@ backdrop -) the pass draws no atmosphere over the level or the sky while held of
 static boolean frame_atmosphere_held_off;
 static unsigned long frame_atmosphere_held_generation;
 
+/* (the same: a shot that forces the exposure) the frame shown at those stops, the meter left out, while held */
+static boolean frame_exposure_held;
+static float frame_exposure_held_stops;
+static unsigned long frame_exposure_held_generation;
+
+void h3_frame_exposure_hold(int on, float stops)
+{
+	frame_exposure_held = on != 0;
+	frame_exposure_held_stops = stops;
+	frame_exposure_held_generation = halo_map_generation;
+}
+
+/* (the same: a cut to another shot) the meter's exposure taken at once for the next few frames, as a new
+scene's first frames are, not blended from the last shot's */
+static int frame_exposure_snap_frames;
+
+void h3_frame_exposure_snap(void)
+{
+	frame_exposure_snap_frames = 4;
+}
+
+static boolean frame_exposure_is_held(void)
+{
+	return frame_exposure_held && frame_exposure_held_generation == halo_map_generation;
+}
+
 void h3_frame_atmosphere_hold_off(int off)
 {
 	frame_atmosphere_held_off = off != 0;
@@ -716,7 +742,8 @@ static void sky_layer_values(int code, int at)
 
 	memset(v, 0, 6 * sizeof(*v));
 	v[2][3] = v[3][3] = 1.0f;
-	if (code == H3_SKY_LAYER_NONE || !a->on)
+	/* (a cutscene's shot with the atmosphere's fog off: the sky's layers in clear air too) */
+	if (code == H3_SKY_LAYER_NONE || !a->on || (frame_atmosphere_held_off && frame_atmosphere_held_generation == halo_map_generation))
 		return;
 	for (k = 0; k < 3; k++)
 	{
@@ -892,6 +919,8 @@ void h3_frame_render(void)
 	fixed_by_tag = f->exposure_flags != 0 && !(f->exposure_flags & 4) && !setting_on("HALO_H3_FRAME_AUTO_ALWAYS", FALSE);
 	if (frame_state.stops_set)
 		frame_state.stops = frame_state.stops_fixed;
+	else if (frame_exposure_is_held())
+		frame_state.stops = frame_exposure_held_stops;
 	else if (fixed_by_tag)
 	{
 		/* (HALO_H3_FIXED_EXPOSURE_LIFT, 1.2 stops: a STAND-IN for this build's menu scene's light - its
@@ -1344,7 +1373,7 @@ void h3_frame_render(void)
 		HALO_H3_EXPOSURE_AT_LEAST=0: the meter's, as before */
 		if (frame_state.at_least)
 			wanted = least;
-		if (frame_state.automatic && !fixed_by_tag && !frame_state.stops_set && measured[1] > -15.0f)
+		if (frame_state.automatic && !fixed_by_tag && !frame_state.stops_set && !frame_exposure_is_held() && measured[1] > -15.0f)
 		{
 			/* (a level's first lit frames set the exposure at once - the median of the first five lit
 			frames' wanted stops (one frame may be sky alone or a part still loading) - the live exposure from the start,
@@ -1368,8 +1397,15 @@ void h3_frame_render(void)
 					frame_state.history_count = frame_state.history_next = 0;
 				}
 			}
-			if (frame_state.instant)
+			if (frame_state.instant || frame_exposure_snap_frames > 0)
+			{
 				frame_state.stops = wanted;
+				if (frame_exposure_snap_frames > 0)
+				{
+					frame_exposure_snap_frames--;
+					frame_state.history_count = frame_state.history_next = 0;
+				}
+			}
 			else
 			{
 				float interval = f->exposure_delay > 0.001f ? f->exposure_delay : 1.0f / 30.0f;
