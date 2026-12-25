@@ -369,8 +369,15 @@ void h2_state_trace_tick(
 		{
 			struct object_datum *object = object_get(objects.index);
 
+			char const *definition_name = tag_get_name(object->definition_index);
+
+			/* (the definition by its tag's name, not its index: a build that makes one more tag as a
+			level loads moves every later tag's index, and the same game would hash differently) */
 			TRACE_HASH(objects_hash, objects.index);
-			TRACE_HASH(objects_hash, object->definition_index);
+			if (definition_name)
+				objects_hash = state_trace_hash(objects_hash, definition_name, strlen(definition_name));
+			else
+				TRACE_HASH(objects_hash, object->definition_index);
 			TRACE_HASH(objects_hash, object->object.parent_object_index);
 			TRACE_HASH(objects_hash, object->object.position);
 			TRACE_HASH(objects_hash, object->object.translational_velocity);
@@ -381,7 +388,7 @@ void h2_state_trace_tick(
 			TRACE_HASH(objects_hash, object->object.shield_vitality);
 			if (state_trace_globals.objects)
 			{
-				char const *name = tag_get_name(object->definition_index);
+				char const *name = definition_name;
 				char const *slash = name ? strrchr(name, '\\') : NULL;
 
 				/* (the orientation too - yaw of the forward vector, pitch (nose up +), roll (the left vector's
