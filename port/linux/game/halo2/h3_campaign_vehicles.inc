@@ -1013,6 +1013,26 @@ static void vehicles_gather(struct h3_cache *cache, unsigned long scenario)
 						palette = cell_vehicle;
 					if (palette < 0 || palette >= h3sv.palette_count)
 						continue;
+					/* (a cell that asks for the Wraith in its anti-air variant - the cell's 0x14, a string id: the
+					anti-air Wraith h3_vehicles.c makes of that variant, under a palette entry of its own past the
+					scenario's. HALO_H3_WRAITH_AA_CAMPAIGN=0: the mortar Wraith, as before) */
+					if (palette == cell_vehicle && !strcmp(vehicle_short_name(palette), "wraith") &&
+						!(getenv("HALO_H3_WRAITH_AA_CAMPAIGN") && !atoi(getenv("HALO_H3_WRAITH_AA_CAMPAIGN"))))
+					{
+						char const *variant = h3_cache_string(cache, h3_cache_read32(cache, cell + 0x14));
+
+						if (variant && !strcmp(variant, "anti_air"))
+						{
+							short q;
+
+							for (q = 0; q < h3sv.palette_count && strcmp(vehicle_short_name(q), "wraith_anti_air"); q++)
+								;
+							if (q == h3sv.palette_count && h3sv.palette_count < H3SV_MAXIMUM_PALETTE)
+								snprintf(h3sv.palette[h3sv.palette_count++], sizeof(h3sv.palette[0]), "%s_anti_air", h3sv.palette[palette]);
+							if (q < h3sv.palette_count)
+								palette = q;
+						}
+					}
 					o = &h3sv.locations[h3sv.location_count++];
 					o->squad = (short)i;
 					o->location = (short)(location_base + n);

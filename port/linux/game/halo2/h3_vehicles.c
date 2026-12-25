@@ -1734,6 +1734,67 @@ that one. Before, a snow vehicle was no kind: the kit's Halo CE stand-in
 stood there, or nothing (the Scorpion). HALO_H3_VEHICLE_SNOW=0: as before */
 static char h3v_kind_paths[24][128];
 
+#define H3V_WRAITH_PATH "objects\\vehicles\\wraith\\wraith"
+
+/* whether a mission's squads ask for a vehicle in a model variant: a squad's cells (scnr 0x384, 0x40 each: its cells
+0x30, 0x60 each) name a vehicle of the vehicle palette (0xF0; the cell's 0x12) and its variant (a string id, 0x14) */
+H2_ALIGN static boolean h3v_squads_ask_variant(struct h3_cache *cache, char const *vehicle_path, char const *variant)
+{
+	long tags = h3_cache_tag_count(cache), i, palette_count, squad_count, s;
+	unsigned long palette, squads;
+	struct h3_cache_tag t;
+
+	for (i = 0; i < tags; i++)
+	{
+		if (h3_cache_tag_get(cache, i, &t) && t.group_tag == 'scnr' && t.address)
+			break;
+	}
+	if (i == tags || !h3_cache_block(cache, t.address + 0xF0, 0x10, &palette_count, &palette) ||
+		!h3_cache_block(cache, t.address + 0x384, 0x40, &squad_count, &squads))
+	{
+		return FALSE;
+	}
+	for (s = 0; s < squad_count; s++)
+	{
+		long cell_count, k;
+		unsigned long cells;
+
+		if (!h3_cache_block(cache, squads + 0x40UL * (unsigned long)s + 0x30, 0x60, &cell_count, &cells))
+			continue;
+		for (k = 0; k < cell_count; k++)
+		{
+			unsigned long cell = cells + 0x60UL * (unsigned long)k;
+			short vehicle = h3_cache_read16(cache, cell + 0x12);
+			char const *asked = h3_cache_string(cache, h3_cache_read32(cache, cell + 0x14));
+			char const *name;
+
+			if (vehicle < 0 || vehicle >= palette_count || !asked || strcmp(asked, variant))
+				continue;
+			name = h3_cache_tag_name(cache, h3_cache_reference(cache, palette + 0x10UL * (unsigned long)vehicle));
+			if (name && !strcmp(name, vehicle_path))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the anti-air Wraith on a mission level. The campaign's maps have no vehicle tag for it: there it is the Wraith's own
+tag in its model's "anti_air" variant - the anti-air turret and its own anti-infantry turret in the mortar's and the
+plasma turret's places -, which a squad's cell names (The Storm's four, The Ark's two, The Covenant's five). So where a
+mission's squads ask for that variant the kind is made from the Wraith's tag in that variant.
+HALO_H3_WRAITH_AA_CAMPAIGN=0: not made on a mission level, as before */
+H2_ALIGN static boolean h3v_wraith_aa_by_variant(long kind)
+{
+	if (!h3w_level.on || !h3_sandbox_mission_level || strcmp(h2v_kinds[kind].collection, "wraith_anti_air") ||
+		h3w_level_names(h2v_kinds[kind].pieces[0].render_model) || !h3w_level_names(H3V_WRAITH_PATH) ||
+		(getenv("HALO_H3_WRAITH_AA_CAMPAIGN") && !atoi(getenv("HALO_H3_WRAITH_AA_CAMPAIGN"))))
+	{
+		return FALSE;
+	}
+	/* (asked of the map each time - a few times a level's make -: nothing kept between levels) */
+	return h3w_level.cache && h3v_squads_ask_variant(h3w_level.cache, H3V_WRAITH_PATH, "anti_air");
+}
+
 H2_ALIGN static char const *h3v_kind_path(long kind)
 {
 	long slot = kind - H2V_H3_KIND_FIRST;
@@ -1742,6 +1803,8 @@ H2_ALIGN static char const *h3v_kind_path(long kind)
 
 	if (slot < 0 || slot >= 24 || !h3w_level.on)
 		return base;
+	if (h3v_wraith_aa_by_variant(kind))
+		return H3V_WRAITH_PATH;
 	/* (a map pack level's own variant of a kind under its own path, made for the kind where the level has it: Avalanche
 	places hornet_lite - the Hornet with its own gun, its own vehi -, the Hornet's own only in its Forge palette.
 	HALO_H3_VEHICLE_LEVEL_VARIANTS=0: none, as before) */
@@ -1801,6 +1864,9 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	h3->hlmt = hlmt;
 	variant = h3_cache_string(cache, h3_cache_read32(cache, vt.address + H3V_OBJE_DEFAULT_VARIANT));
 	snprintf(h3->variant, sizeof(h3->variant), "%s", variant && variant[0] ? variant : "default");
+	/* (a mission's anti-air Wraith: the Wraith's tag in the variant its squads ask for) */
+	if (h3v_wraith_aa_by_variant(kind))
+		snprintf(h3->variant, sizeof(h3->variant), "anti_air");
 	if (hlmt == NONE || !h3_cache_tag_get(cache, hlmt, &ht) || (mode = h3_cache_reference(cache, ht.address + H3V_HLMT_MODEL)) == NONE)
 	{
 		platform_log("h3 vehicles: %s: no model", v->name);
@@ -2164,13 +2230,10 @@ H2_ALIGN static void h3_vehicles_gather(struct build *build)
 		{
 			continue;
 		}
-		/* (the anti-air Wraith on multiplayer levels only: a campaign level's - its crew, what it fires at - is
-		not tried yet; HALO_H3_WRAITH_AA_CAMPAIGN=1 makes it there too) */
-		if (h3_sandbox_mission_level && !strcmp(h2v_kinds[k].collection, "wraith_anti_air") &&
-			!(getenv("HALO_H3_WRAITH_AA_CAMPAIGN") && atoi(getenv("HALO_H3_WRAITH_AA_CAMPAIGN"))))
-		{
+		/* (the anti-air Wraith on a mission level: only where its squads ask for the Wraith's anti-air variant -
+		h3v_wraith_aa_by_variant, which gives it the Wraith's path) */
+		if (h3_sandbox_mission_level && !strcmp(h2v_kinds[k].collection, "wraith_anti_air") && !h3v_wraith_aa_by_variant(k))
 			continue;
-		}
 		/* (Halo 3's own Ghost on every Halo 3 multiplayer level whose map holds it - Sandtrap's palettes do not name it, so
 		none was made and a Ghost asked for there came out as the kit's stand-in; HALO_H3_VEHPHYS1=0 as before) */
 		if (!getenv("HALO_H2_ALL_VEHICLES") &&
