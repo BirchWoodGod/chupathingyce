@@ -760,6 +760,9 @@ struct h2v_vehicle
 	their cameras alone, h2v_seat_track_tag; their slots after the seats') */
 	long child_seat_count;
 	struct h2v_seat child_seats[4];
+	/* (a Halo 3 vehicle's: the child seat whose gunner fires its gun - the Warthog's turret's warthog_g -; empty: its
+	driver fires it) */
+	char gun_seat[32];
 	long seat_track_count;
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
@@ -3877,6 +3880,25 @@ H2_ALIGN static boolean h2v_own_collision(struct h2v_vehicle const *v)
 	return h2v_kinds[v->kind].own_collision && v->h2_collision != NONE && v->h2_render_model != NONE && v->camera_point_count > 0;
 }
 
+
+/* whether a Halo 3 vehicle's seats as made (its kind's names, and the extra seats') hold one of this label */
+H2_ALIGN static boolean h2v_seat_named(struct h2v_vehicle const *v, char const *label)
+{
+	struct h2v_seat_name const *n;
+
+	for (n = h2v_kinds[v->kind].seat_names; n && n->ce; n++)
+	{
+		if (n->h2 && !strcmp(n->h2, label))
+			return TRUE;
+	}
+	for (n = h2v_kinds[v->kind].extra_seats; n && n->ce; n++)
+	{
+		if (n->h2 && !strcmp(n->h2, label))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* whether a Halo 3 turret somebody mounts - the machine gun, the plasma
 cannon, the Shade - keeps its own collision model: it stops who walks into it
 and what is shot at it, and breaks. HALO_H3_TURRET_SOLID=0: none, walked and
@@ -6664,6 +6686,16 @@ Halo 2's is) */
 					}
 				}
 			}
+		}
+		/* (a Halo 3 vehicle whose gun is its turret's, fired from the turret's own gunner seat, when it has no seat of
+		that name: no gun. Its driver's seat is the stand-in's, which fires the stand-in's gun - the Elephant's driver
+		fired the Scorpion's shell, where the Elephant's driver has none and its turret's gunner fires the chaingun.
+		HALO_H3_GUN_SEAT=0: the stand-in's gun, as before) */
+		if (h2v_kinds[v->kind].h3 && v->gun_seat[0] && h2v_kinds[v->kind].seat_names && !h2v_seat_named(v, v->gun_seat) &&
+			!(getenv("HALO_H3_GUN_SEAT") && !atoi(getenv("HALO_H3_GUN_SEAT"))))
+		{
+			write32(region_at(r, root + offsetof(struct unit_definition, unit.initial_weapons)), 0);
+			platform_log("h2 vehicles: %s: its gun is fired from its turret's seat %s, which is not made: no gun", v->name, v->gun_seat);
 		}
 		/* (its damage sections: the game's, h2_vehicle_damage.c) */
 		if (v->damage)
