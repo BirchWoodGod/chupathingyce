@@ -38,6 +38,15 @@ the firing time the aim is on a target that strafes and on one that just
 turned, the share of the rounds that hit. The aim's delay follows the Halo 2
 bots' rule (h2_bots.c on the Halo 2 bots' branch), with Halo 3's own values.
 
+King of the Hill: the game shows the hill's nav point only to players off
+the hill. A bot that stepped on lost its goal and left at once for a weapon
+or after an enemy, came back when the nav point showed again, and left
+again: the hill changed hands every second or two. A bot on the hill keeps
+the ground under the nav point it was last shown as its goal and fights
+from there (h3_bots_hill_goal; a health pack when hurt still comes first),
+as the Halo 2 bots' King rule does. When the hill moves the nav point shows
+again and it goes to the new one. Territories keeps its own goals.
+
 Footing: Halo 3's levels hang over drops no player survives, or over the
 level's kill volumes (Guardian's middle over its pit, Construct's over the
 shafts). A bot off its path - strafing in a fight, backing off, getting
@@ -60,6 +69,7 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 */
 
 #include "cseries.h"
+#include "game/game_engine.h"
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/objects.h"
@@ -72,6 +82,9 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 #include <stdlib.h>
 
 boolean halo3_mode_active(void);
+/* (game_engine.c's, h2_territories.c's) */
+long game_engine_port_player_goals(long player_index, real_point3d *positions, long maximum);
+boolean territories_active(void);
 /* (h3_campaign.c) */
 boolean h3_kill_volumes_hold(real_point3d const *point);
 void platform_log(char const *format, ...);
@@ -130,6 +143,14 @@ static struct h3_bots_skill const h3_bots_skills[4] =
 };
 
 static struct h3_bots_track h3_bots_tracks[H3_BOTS_TRACKS];
+/* King: the hill's nav point each bot was last shown, and the ground under it
+(surface NONE for none yet) */
+static struct
+{
+	real_point3d nav_point;
+	real_point3d ground;
+	long surface_index;
+} h3_bots_hills[H3_BOTS_TRACKS];
 /* (the minute report's) the off-path moves and jumps held back for want of ground */
 static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out;
 
@@ -163,7 +184,10 @@ void h3_bots_new_map(void)
 	long k;
 
 	for (k = 0; k < H3_BOTS_TRACKS; k++)
+	{
 		h3_bots_track_clear(&h3_bots_tracks[k]);
+		h3_bots_hills[k].surface_index = NONE;
+	}
 	h3_bots_footing_kept = 0;
 	h3_bots_jumps_kept = 0;
 	h3_bots_ways_out = 0;
@@ -391,4 +415,34 @@ boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, l
 		}
 	}
 	return FALSE;
+}
+
+boolean h3_bots_hill_goal(long bot_index, long player_index,
+	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *point, long *surface_index)
+{
+	real_point3d goals[4];
+
+	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS || !surface_below ||
+		game_engine_get_variant()->game_engine_index != game_engine_king || territories_active())
+	{
+		return FALSE;
+	}
+	if (game_engine_port_player_goals(player_index, goals, NUMBEROF(goals)) > 0)
+	{
+		/* (off the hill: where it is, kept; the ground under it looked for
+		again when the nav point has moved) */
+		if (h3_bots_hills[bot_index].surface_index == NONE ||
+			fabs(h3_bots_hills[bot_index].nav_point.x - goals[0].x) + fabs(h3_bots_hills[bot_index].nav_point.y - goals[0].y) +
+			fabs(h3_bots_hills[bot_index].nav_point.z - goals[0].z) > 0.05f)
+		{
+			h3_bots_hills[bot_index].nav_point = goals[0];
+			h3_bots_hills[bot_index].surface_index = surface_below(&goals[0], &h3_bots_hills[bot_index].ground);
+		}
+		return FALSE;
+	}
+	if (h3_bots_hills[bot_index].surface_index == NONE)
+		return FALSE;
+	*point = h3_bots_hills[bot_index].ground;
+	*surface_index = h3_bots_hills[bot_index].surface_index;
+	return TRUE;
 }

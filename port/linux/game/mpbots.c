@@ -6173,6 +6173,20 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 	the game's goals, but for the flag or the ball it carries */
 	if (!bot->held_objective && mpbots_powerup_goal(bot, unit_get(player_get(player_index)->unit_index), position, fighting))
 		return;
+#ifdef HALO_HALO2
+	/* (port, King on a Halo 3 level: on the hill, there still - h3_bots.c) */
+	{
+		real_point3d hill;
+		long hill_surface_index;
+
+		if (h3_bots_hill_goal((long)(bot - mpbots_globals.bots), player_index, mpbots_surface_below, &hill, &hill_surface_index))
+		{
+			mpbots_set_goal(bot, _mpbots_goal_objective, &hill, hill_surface_index);
+			bot->goal_exact = TRUE;
+			return;
+		}
+	}
+#endif
 	/* port: the map's item spawns: a power weapon, an overshield, camouflage
 	(across the map in Slayer), a better weapon near; their next items timed */
 	if (mpbots_spawn_goal(bot, unit_get(player_get(player_index)->unit_index), position, fighting))

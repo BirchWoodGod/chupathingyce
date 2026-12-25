@@ -61,6 +61,16 @@ level, or with nothing seen yet */
 boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, boolean in_sight, long delay_ticks,
 	real_vector3d *offset, real_vector3d *motion);
 
+/* ---------- King of the Hill */
+
+/* a bot in a King game (not Territories) on a Halo 3 level, choosing its
+goal: TRUE when it stands on the hill (the game shows the hill's nav point
+only to those off it), with *point and *surface_index the ground under the
+nav point it was last shown, where it stays. `surface_below` as
+h3_bots_way_out's */
+boolean h3_bots_hill_goal(long bot_index, long player_index,
+	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *point, long *surface_index);
+
 /* ---------- footing */
 
 /* a bot on foot about to walk `direction` (radians) off its path - a strafe,
