@@ -13,7 +13,10 @@ Halo 3 game types played on it keep). A bot fires at any enemy it sees, so a
 carrier let the flag or the ball go within a second of seeing one and took
 it again a moment later, and a flag seldom left its base. A carrier on a
 Halo 3 level does not pull the trigger; it still strikes close up, and goes
-where it went.
+where it went. Nor does a carrier turn aside for an item, an enemy last
+seen or, its way home found shut a moment, a while away from the game's
+goals: carriers that left the flag run for weapons died in the middle of
+the map, and no flag came home (h3_bots_carrier_goes_on).
 
 Skill: the bots' skills are Normal's numbers scaled by the campaign's
 difficulty table, damage with them. On a Halo 3 level that left each skill
@@ -206,6 +209,11 @@ void h3_bots_report(long now)
 }
 
 boolean h3_bots_carrier_holds_fire(void)
+{
+	return h3_bots_active();
+}
+
+boolean h3_bots_carrier_goes_on(void)
 {
 	return h3_bots_active();
 }

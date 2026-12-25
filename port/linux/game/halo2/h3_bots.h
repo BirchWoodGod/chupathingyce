@@ -61,6 +61,11 @@ level, or with nothing seen yet */
 boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, boolean in_sight, long delay_ticks,
 	real_vector3d *offset, real_vector3d *motion);
 
+/* a bot with the game's flag or bomb (not the ball) in hand choosing its goal: TRUE when it
+goes on with the game's goal (home, or the plate) and nothing else - no
+item, no enemy hunted, no rest from a goal it found no way to */
+boolean h3_bots_carrier_goes_on(void);
+
 /* ---------- team-mates */
 
 /* a bot about to fire from `eye` at `aim` (its target's point, `distance`

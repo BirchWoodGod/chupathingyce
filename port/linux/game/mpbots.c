@@ -6310,8 +6310,13 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 	{
 		return;
 	}
-	/* (a while from the game's goals, which it found no way to) */
-	if (now < bot->objective_rest_until_tick)
+	/* (a while from the game's goals, which it found no way to; port, a Halo 3
+	level: not the carrier of the flag or the bomb - h3_bots.c) */
+	if (now < bot->objective_rest_until_tick
+#ifdef HALO_HALO2
+		&& !(bot->held_objective == 1 && h3_bots_carrier_goes_on())
+#endif
+		)
 		goal_count = 0;
 	else
 	{
@@ -6379,6 +6384,12 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 			return;
 		}
 	}
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: the carrier of the flag or the bomb with no way to
+	its goal this moment: no enemy hunted, no item - it asks again - h3_bots.c) */
+	if (bot->held_objective == 1 && h3_bots_carrier_goes_on())
+		return;
+#endif
 	if (!fighting && bot->target_player_index != NONE && bot->target_last_surface_index != NONE &&
 		now - bot->target_seen_tick < TICKS_PER_SECOND * 8 && now >= bot->hunt_rest_until_tick)
 	{
