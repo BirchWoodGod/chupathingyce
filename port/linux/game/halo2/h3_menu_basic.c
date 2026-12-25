@@ -141,6 +141,7 @@ enum
 	_basic_main_profile,
 	_basic_main_campaign,
 	_basic_main_firefight,
+	_basic_main_forge,
 	NUMBER_OF_BASIC_MAIN_ROWS,
 
 	_basic_profile_which = 0,
@@ -292,6 +293,8 @@ struct basic_map
 static struct
 {
 	boolean looked, without_menu_map;
+	/* (the map list opened by FORGE: the map picked starts Halo 3's Forge of it) */
+	boolean forge_pick;
 	boolean maps_read;
 	boolean on;               /* shown this frame: this engine's main menu up, the front end wanted */
 	boolean declined;         /* B on the main screen: this engine's menus till the game is started again */
@@ -1233,6 +1236,41 @@ static void name_keys(void)
 	}
 }
 
+/* FORGE's map picked: Halo 3's Forge of it (forge.c: the map's own palette, budget and screens), as the Xbox 360
+front end's START FORGE starts it. Forge (game.forge) is turned on for this run; config.toml is not changed */
+short forge_map_count(void);
+char const *forge_map_path(short map_index);
+boolean forge_game_start(short map_index, char const *variant_file, char *why, int why_size);
+int config_boolean(char const *name);
+int config_set(char const *name, char const *value);
+
+static boolean forge_start(char const *file)
+{
+	char level[96], why[160];
+	short map_index;
+
+	snprintf(level, sizeof(level), "levels\\multi\\%s\\%s", file, file);
+	for (map_index = 0; map_index < forge_map_count(); map_index++)
+	{
+		char const *path = forge_map_path(map_index);
+
+		if (!path || _stricmp(path, level))
+			continue;
+		if (!config_boolean("game.forge") && config_set("game.forge", "true"))
+			platform_log("h3 menu: basic: FORGE: Forge turned on for this run (game.forge)");
+		why[0] = 0;
+		if (forge_game_start(map_index, NULL, why, sizeof(why)))
+		{
+			platform_log("h3 menu: basic: FORGE: %s started as Halo 3's Forge", level);
+			return TRUE;
+		}
+		platform_log("h3 menu: basic: FORGE: %s did not start (%s)", level, why[0] ? why : "no reason given");
+		return FALSE;
+	}
+	platform_log("h3 menu: basic: FORGE: %s is not a map Forge knows", level);
+	return FALSE;
+}
+
 static void screen_open(short screen)
 {
 	basic.screen = screen;
@@ -1278,6 +1316,9 @@ static short main_rows(short *rows)
 		rows[count++] = _basic_main_find;
 		if (online_offered())
 			rows[count++] = _basic_main_online;
+		/* (Forge: a map picked, then Halo 3's Forge of it - forge.c, its palette and screens the map's own) */
+		if (basic.map_count > 0 && !(getenv("HALO_H3_MENU_FORGE") && !atoi(getenv("HALO_H3_MENU_FORGE"))))
+			rows[count++] = _basic_main_forge;
 	}
 #if BASIC_CONTROLS_PAGE
 	rows[count++] = _basic_main_controls;
@@ -1372,6 +1413,12 @@ static void basic_accept(void)
 			platform_log("h3 menu: basic: ONLINE GAMES");
 			screen_open(_basic_screen_online);
 		}
+		else if (focus == _basic_main_forge)
+		{
+			basic.forge_pick = TRUE;
+			platform_log("h3 menu: basic: FORGE: the maps");
+			screen_open(_basic_screen_maps);
+		}
 		break;
 	case _basic_screen_profile:
 		if (basic.naming)
@@ -1399,6 +1446,18 @@ static void basic_accept(void)
 		}
 		break;
 	case _basic_screen_maps:
+		if (basic.forge_pick)
+		{
+			if (focus >= 0 && focus < basic.map_count)
+			{
+				basic.map = focus;
+				if (forge_start(basic.maps[focus].file))
+					basic.forge_pick = FALSE, basic.screen = _basic_screen_main;
+				else
+					note("Forge could not start on this map.");
+			}
+			break;
+		}
 		if (focus >= 0 && focus < basic.map_count)
 		{
 			basic.map = focus;
@@ -1506,7 +1565,8 @@ static void back(void)
 		screen_open(_basic_screen_main);
 		break;
 	case _basic_screen_maps:
-		basic.screen = _basic_screen_lobby;
+		basic.screen = basic.forge_pick ? _basic_screen_main : _basic_screen_lobby;
+		basic.forge_pick = FALSE;
 		break;
 	case _basic_screen_browser:
 		h3_net_search(FALSE);
@@ -2115,7 +2175,7 @@ void h3_menu_basic_update(void)
 	/* (the lobby's game gone - its host left, the join not reached: the main screen; an invite's game, ONLINE GAMES'
 	or a link's: ONLINE GAMES, with why under its list - the host's refusal when the game was never reached (full,
 	another version, its files), as Halo 3's own XBOX LIVE GAMES says it) */
-	if ((basic.screen == _basic_screen_lobby || basic.screen == _basic_screen_maps) && !h3_net_lobby_kept(NULL))
+	if ((basic.screen == _basic_screen_lobby || (basic.screen == _basic_screen_maps && !basic.forge_pick)) && !h3_net_lobby_kept(NULL))
 	{
 		if (basic.online_lobby && online_offered())
 		{
@@ -2278,7 +2338,7 @@ int h3_menu_basic_draw(void const *bounds)
 	case _basic_screen_main:
 	{
 		static char const *const labels[NUMBER_OF_BASIC_MAIN_ROWS] = { "HOST GAME", "FIND GAME", "ONLINE GAMES", "CONTROLS", "PROFILE",
-			"CAMPAIGN", "FIREFIGHT" };
+			"CAMPAIGN", "FIREFIGHT", "FORGE" };
 		short rows[NUMBER_OF_BASIC_MAIN_ROWS], count = main_rows(rows), k;
 		char name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
 
