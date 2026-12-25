@@ -61,6 +61,13 @@ level, or with nothing seen yet */
 boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, boolean in_sight, long delay_ticks,
 	real_vector3d *offset, real_vector3d *motion);
 
+/* ---------- team-mates */
+
+/* a bot about to fire from `eye` at `aim` (its target's point, `distance`
+away): TRUE when a team-mate of `player_index` stands in the line of fire
+before the target, in a team game on a Halo 3 level (it holds its fire) */
+boolean h3_bots_ally_in_line(long player_index, real_point3d const *eye, real_point3d const *aim, real distance);
+
 /* ---------- King of the Hill */
 
 /* a bot in a King game (not Territories) on a Halo 3 level, choosing its
