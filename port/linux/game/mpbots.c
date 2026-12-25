@@ -980,6 +980,10 @@ struct mpbots_bot
 	long h3_escape_tick;
 	long h3_led_tick;
 	real h3_led_direction;
+	/* ... a pocket its region is (no way from it to its goal): the place
+	about it that leads on, gone to until then (h3_bots_way_out) */
+	real_point3d h3_out_point;
+	long h3_out_until_tick;
 #endif
 	long climb_until_tick;
 	long climb_start_tick;
@@ -3906,6 +3910,9 @@ static void mpbots_search_ask(struct mpbots_bot *bot, long unit_index)
 	real_point3d start;
 	long start_surface_index;
 	long slot;
+#ifdef HALO_HALO2
+	long out_surface_index = NONE;
+#endif
 	/* port: a bot driving searches from where its vehicle is, as wide as
 	the vehicle, the vehicle the search's own object */
 	long vehicle_index = mpbots_unit_vehicle(unit_index);
@@ -3922,6 +3929,38 @@ static void mpbots_search_ask(struct mpbots_bot *bot, long unit_index)
 		return;
 	start_surface_index = vehicle_index != NONE ? vehicle_find_pathfinding_surface_index(vehicle_index, &start) :
 		mpbots_unit_surface(unit_index, &start);
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: no surface of the navigation under it (a stair
+	it misses), or a region with no way from it to the goal (a pocket the
+	navigation does not join): searched from a floor that leads on where it
+	stands at its height, else to a floor about it that leads on, two seconds
+	- h3_bots.c) */
+	if (vehicle_index == NONE && h3_bots_active() && bot->goal_kind != _mpbots_goal_none && bot->goal_surface_index != NONE &&
+		game_time_get() >= bot->h3_out_until_tick + TICKS_PER_SECOND &&
+		(start_surface_index == NONE || !ai_nav_reachable(start_surface_index, bot->goal_surface_index, game_time_get())) &&
+		h3_bots_way_out(&start, bot->goal_surface_index, game_time_get(), mpbots_surface_below, &bot->h3_out_point,
+			&out_surface_index))
+	{
+		real dx = bot->h3_out_point.x - start.x, dy = bot->h3_out_point.y - start.y;
+
+		if (dx * dx + dy * dy < 1.0f && fabs(bot->h3_out_point.z - start.z) < 0.5f)
+		{
+			start = bot->h3_out_point;
+			start_surface_index = out_surface_index;
+		}
+		else
+		{
+			bot->h3_out_until_tick = game_time_get() + TICKS_PER_SECOND * 2;
+			bot->path.valid = FALSE;
+			bot->path_tick = game_time_get();
+			if (getenv("HALO_MPBOT_TRACE"))
+				platform_log("mpbots: trace bot %ld out of a pocket (region %ld) at (%.1f %.1f %.1f) to (%.1f %.1f %.1f) region %ld",
+					(long)(bot - mpbots_globals.bots) + 1, ai_nav_region(start_surface_index), start.x, start.y, start.z,
+					bot->h3_out_point.x, bot->h3_out_point.y, bot->h3_out_point.z, ai_nav_region(out_surface_index));
+			return;
+		}
+	}
+#endif
 	if (start_surface_index == NONE || bot->goal_surface_index == NONE)
 		return;
 	/* (on a surface closed to the searches, whose way out may be closed
@@ -9660,6 +9699,28 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 	}
 	mpbots_profile_part(_mpbots_part_walk, &started);
 #ifdef HALO_HALO2
+	/* port, a Halo 3 level, on foot: out of a pocket to the place that leads
+	on (mpbots_search_ask), jumping up to it close by; there, the search again */
+	if (vehicle_index == NONE && tick.now < bot->h3_out_until_tick && tick.object->object.parent_object_index == NONE)
+	{
+		real dx = bot->h3_out_point.x - tick.position.x, dy = bot->h3_out_point.y - tick.position.y;
+
+		if (dx * dx + dy * dy < 0.3f * 0.3f && fabs(bot->h3_out_point.z - tick.position.z) < 0.6f)
+		{
+			bot->h3_out_until_tick = tick.now;
+			bot->path_tick = tick.now - TICKS_PER_SECOND;
+		}
+		else
+		{
+			tick.move_direction = (real)atan2(dy, dx);
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+			if (bot->h3_out_point.z > tick.position.z + 0.4f && dx * dx + dy * dy < 1.8f * 1.8f)
+				tick.flags |= FLAG(_unit_control_jump_bit);
+			bot->h3_led_tick = tick.now;
+			bot->h3_led_direction = tick.move_direction;
+		}
+	}
 	/* port, a Halo 3 level, on foot, off its path (a strafe, a step back,
 	getting unstuck, straight on where a path ended short): not off the
 	level nor into a kill volume - the way turned to one with ground, or

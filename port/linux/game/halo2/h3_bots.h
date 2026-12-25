@@ -73,6 +73,17 @@ short h3_bots_footing(long unit_index, real_point3d const *position, real *direc
 it: whether there is ground as far as the jump carries it */
 boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real direction);
 
+/* ---------- a way out */
+
+/* a bot on foot whose surface's region has no way to its goal - a pocket
+the level's navigation does not join to the rest: the nearest place within
+a few units on a surface of another region that does lead to the goal, that
+a biped can step, drop or jump to, not in a kill volume, and that surface
+(*out_surface_index). `surface_below` finds the navigation's surface under
+a point and the ground there (mpbots.c's). FALSE: none */
+boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
+	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index);
+
 /* (mpbots.c's minute report) this file's counts */
 void h3_bots_report(long now);
 

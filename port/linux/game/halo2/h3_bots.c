@@ -48,6 +48,14 @@ holds a jump that would carry it off; ground inside a kill volume is none.
 As the Halo 2 bots' footing rule (h2_bots.c on that branch), with the kill
 volumes Halo 3's levels have.
 
+A way out: some of a Halo 3 level's floors are pockets the navigation does
+not join to the rest (The Pit has two beside its middle), and a bot that
+walked or fell in found no way to any goal and stood there for minutes. A
+bot whose region leads nowhere steps, drops or jumps to the nearest floor
+about it that does lead to its goal (h3_bots_way_out). Such a pocket can
+lie over the floor that leads on, at its height (a placed object's floor
+on the level's): a floor that near is searched from as it stands.
+
 HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 */
 
@@ -57,6 +65,7 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 #include "objects/objects.h"
 #include "physics/collisions.h"
 
+#include "ai_nav.h"
 #include "h3_bots.h"
 
 #include <math.h>
@@ -122,7 +131,7 @@ static struct h3_bots_skill const h3_bots_skills[4] =
 
 static struct h3_bots_track h3_bots_tracks[H3_BOTS_TRACKS];
 /* (the minute report's) the off-path moves and jumps held back for want of ground */
-static long h3_bots_footing_kept, h3_bots_jumps_kept;
+static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out;
 
 /* ---------- code */
 
@@ -157,13 +166,14 @@ void h3_bots_new_map(void)
 		h3_bots_track_clear(&h3_bots_tracks[k]);
 	h3_bots_footing_kept = 0;
 	h3_bots_jumps_kept = 0;
+	h3_bots_ways_out = 0;
 }
 
 void h3_bots_report(long now)
 {
 	if (h3_bots_active())
-		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept);
+		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
+			"ways out of a pocket %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -339,4 +349,46 @@ boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real d
 		}
 	}
 	return TRUE;
+}
+
+boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
+	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index)
+{
+	/* (the rings looked at, nearest first, and how many places on each; a
+	biped steps or jumps up 1.2 at most and drops 5.4 unharmed: ai_nav.c) */
+	static real const radii[] = { 0.8f, 1.4f, 2.0f, 2.8f, 3.6f };
+	long const places = 16;
+	long own, ring, k;
+
+	if (!h3_bots_active() || !surface_below || goal_surface_index == NONE)
+		return FALSE;
+	own = ai_nav_region(surface_below(position, NULL));
+	for (ring = 0; ring < (long)NUMBEROF(radii); ring++)
+	{
+		for (k = 0; k < places; k++)
+		{
+			real angle = (real)k * 2.0f * H3_BOTS_PI / (real)places;
+			real_point3d at = *position, ground, standing;
+			long surface_index, region;
+
+			at.x += (real)cos(angle) * radii[ring];
+			at.y += (real)sin(angle) * radii[ring];
+			at.z += 1.2f;
+			surface_index = surface_below(&at, &ground);
+			if (surface_index == NONE || ground.z > position->z + 1.15f || ground.z < position->z - 4.0f)
+				continue;
+			region = ai_nav_region(surface_index);
+			if (region == NONE || region == own || !ai_nav_reachable(surface_index, goal_surface_index, now))
+				continue;
+			standing = ground;
+			standing.z += 0.3f;
+			if (h3_kill_volumes_hold(&standing))
+				continue;
+			*out = ground;
+			*out_surface_index = surface_index;
+			h3_bots_ways_out++;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
