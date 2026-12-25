@@ -2071,13 +2071,14 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	}
 	for (i = 1; i < h3->piece_count && v->child_seat_count < 4; i++)
 	{
-		long q, c;
+		long q, c, first_child_seat;
 
 		if (h3->child_vehi[i] == NONE || !h3_cache_tag_get(cache, h3->child_vehi[i], &ct) ||
 			!h3_cache_block(cache, ct.address + H3V_UNIT_SEATS, H3V_SEAT_SIZE, &count, &block))
 		{
 			continue;
 		}
+		first_child_seat = v->child_seat_count;
 		for (c = 0; c < count && v->child_seat_count < 4; c++)
 		{
 			struct h2v_seat *seat = &v->child_seats[v->child_seat_count];
@@ -2097,7 +2098,16 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 		}
 		/* (the gun: the first child's unit weapon) */
 		if (h3->weapon == NONE && h3_cache_block(cache, ct.address + H3V_UNIT_WEAPONS, 16, &count, &block) && count > 0)
+		{
 			h3v_gun_read(cache, v, h3, h3_cache_reference(cache, block));
+			/* (and who fires it: a gunner's seat of that child's own - the Warthog's turret's, the Elephant's -, not
+			a seat to board by or ride in; with none, the driver - the Wraith's mortar, the Scorpion's cannon) */
+			for (c = first_child_seat; c < v->child_seat_count && !v->gun_seat[0]; c++)
+			{
+				if (!strstr(v->child_seats[c].label, "_b_") && !strstr(v->child_seats[c].label, "_p_"))
+					snprintf(v->gun_seat, sizeof(v->gun_seat), "%s", v->child_seats[c].label);
+			}
+		}
 	}
 	/* (no child with a gun: its own unit weapon - the Ghost's, the Banshee's -
 	unless it is a horn) */
