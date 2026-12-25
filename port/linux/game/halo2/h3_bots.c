@@ -47,6 +47,11 @@ from there (h3_bots_hill_goal; a health pack when hurt still comes first),
 as the Halo 2 bots' King rule does. When the hill moves the nav point shows
 again and it goes to the new one. Territories keeps its own goals.
 
+Team-mates: a bot fired at its target with a team-mate between, and its
+rounds went into the team-mate: in team games a few kills of a side's own in
+every ten minutes, most of them a bot's. A bot holds its fire while a team-
+mate stands in the line of fire before its target (h3_bots_ally_in_line).
+
 Footing: Halo 3's levels hang over drops no player survives, or over the
 level's kill volumes (Guardian's middle over its pit, Construct's over the
 shafts). A bot off its path - strafing in a fight, backing off, getting
@@ -70,6 +75,7 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 
 #include "cseries.h"
 #include "game/game_engine.h"
+#include "game/players.h"
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/objects.h"
@@ -152,7 +158,7 @@ static struct
 	long surface_index;
 } h3_bots_hills[H3_BOTS_TRACKS];
 /* (the minute report's) the off-path moves and jumps held back for want of ground */
-static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out;
+static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held;
 
 /* ---------- code */
 
@@ -191,13 +197,15 @@ void h3_bots_new_map(void)
 	h3_bots_footing_kept = 0;
 	h3_bots_jumps_kept = 0;
 	h3_bots_ways_out = 0;
+	h3_bots_fire_held = 0;
 }
 
 void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out);
+			"ways out of a pocket %ld, ticks of fire held for a team-mate in the line %ld", now, h3_bots_footing_kept,
+			h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -445,4 +453,52 @@ boolean h3_bots_hill_goal(long bot_index, long player_index,
 	*point = h3_bots_hills[bot_index].ground;
 	*surface_index = h3_bots_hills[bot_index].surface_index;
 	return TRUE;
+}
+
+boolean h3_bots_ally_in_line(long player_index, real_point3d const *eye, real_point3d const *aim, real distance)
+{
+	/* (a body's half width and a little: a round passing nearer than this
+	strikes it) */
+	real const near = 0.45f;
+	struct player_datum *shooter;
+	struct data_iterator iterator;
+	struct player_datum *player;
+	real_vector3d line;
+
+	if (!h3_bots_active() || !game_engine_has_teams() || distance < 0.5f)
+		return FALSE;
+	shooter = player_try_and_get(player_index);
+	if (!shooter)
+		return FALSE;
+	line.i = (aim->x - eye->x) / distance;
+	line.j = (aim->y - eye->y) / distance;
+	line.k = (aim->z - eye->z) / distance;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *object;
+		real_vector3d to;
+		real along, dx, dy, dz;
+
+		if (iterator.datum_index == player_index || player->team_index != shooter->team_index || player->unit_index == NONE)
+			continue;
+		object = object_try_and_get(player->unit_index);
+		if (!object)
+			continue;
+		to.i = object->object.bounding_sphere_center.x - eye->x;
+		to.j = object->object.bounding_sphere_center.y - eye->y;
+		to.k = object->object.bounding_sphere_center.z - eye->z;
+		along = to.i * line.i + to.j * line.j + to.k * line.k;
+		if (along < 0.2f || along > distance - 0.3f)
+			continue;
+		dx = to.i - line.i * along;
+		dy = to.j - line.j * along;
+		dz = to.k - line.k * along;
+		if (dx * dx + dy * dy + dz * dz < near * near)
+		{
+			h3_bots_fire_held++;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
