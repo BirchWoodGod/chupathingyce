@@ -73,6 +73,8 @@ enum
 	VP1_WARTHOG,
 	VP1_MONGOOSE,
 	VP1_GHOST,
+	/* (the Hornet: h3_vtol.inc) */
+	VP1_HORNET,
 };
 
 #define VP1_DEG (H2VP_PI / 180.0f)
@@ -340,13 +342,19 @@ static int vp1_kind_of_name(char const *name)
 		return VP1_MONGOOSE;
 	if (!strncmp(slash, "ghost", 5))
 		return VP1_GHOST;
+	if (!strncmp(slash, "hornet", 6))
+		return VP1_HORNET;
 	return VP1_NONE;
 }
 
 /* (h2vp_definition_find) whether a Halo 3 level's vehicle definition is one of this file's, its handling on */
+static int vtol_switch(void);
+
 static boolean vp1_wants(long definition_index)
 {
-	return vp1_kind_of_name(tag_get_name(definition_index)) != VP1_NONE && vp1_switch(TRUE);
+	int kind = vp1_kind_of_name(tag_get_name(definition_index));
+
+	return kind != VP1_NONE && vp1_switch(TRUE) && (kind != VP1_HORNET || vtol_switch());
 }
 
 /* this file's kind of a vehicle whose handling is this file's (the game's switch on, a force model definition of
@@ -360,6 +368,9 @@ static int vp1_kind(long definition_index, struct h2vp_definition const *d)
 	kind = vp1_kind_of_name(tag_get_name(definition_index));
 	if (kind == VP1_NONE || !vp1_switch(halo3_mode_active()))
 		return VP1_NONE;
+	/* (the Hornet: a Halo 3 level's vtol alone) */
+	if (kind == VP1_HORNET)
+		return halo3_mode_active() && d->type == H2VP_VEHICLE_TYPE_FIGHTER && d->has_vtol && vtol_switch() ? kind : VP1_NONE;
 	if (kind == VP1_GHOST ? d->type != H2VP_VEHICLE_TYPE_SCOUT || d->antigrav_count <= 0 :
 		d->type != H2VP_VEHICLE_TYPE_JEEP || d->friction_count <= 0)
 	{
@@ -370,7 +381,10 @@ static int vp1_kind(long definition_index, struct h2vp_definition const *d)
 
 /* a Halo 3 vehicle driven by an AI stays on the older handling (the engine's jeep, the governor): no
 Halo 3 AI driver has run on this model yet (the tests reached none). Player-driven and empty vehicles are this file's.
-HALO_H3_VEHPHYS1_AI=1: AI drivers too */
+HALO_H3_VEHPHYS1_AI=1: AI drivers too. The Hornet is its AI pilot's as well (h3_vtol.inc: the older handling flew it as
+the engine's fighter on values its tag does not have; HALO_H3_VTOL_AI=0: as before) */
+static int vtol_ai_switch(void);
+
 static boolean vp1_ai_driven(long vehicle_index)
 {
 	static int ai = -1;
@@ -383,7 +397,9 @@ static boolean vp1_ai_driven(long vehicle_index)
 	{
 		return FALSE;
 	}
-	return driver->unit.player_index == NONE;
+	if (driver->unit.player_index != NONE)
+		return FALSE;
+	return !(vp1_kind_of_name(tag_get_name(vehicle->definition_index)) == VP1_HORNET && vtol_ai_switch());
 }
 
 /* (h3_spec_vehicles.c's governor, h2_spec_play.c's caps) whether a vehicle's handling is this file's: those layers

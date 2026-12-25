@@ -1415,7 +1415,7 @@ void vehicle_preprocess_node_orientations(
 		return;
 
 	graph = animation_graph_definition_get(
-		definition->unit.object.animation_graph.index);
+		definition->unit.object.animation_graph.index); HALO2(if (HALO2_MODE()) { extern void h3_vtol_node_orientations(long vehicle_index, struct real_orientation *node_orientations); /* port: a Halo 3 vtol's engines and propellers posed by its own overlays (h3_vtol.inc) */ h3_vtol_node_orientations(vehicle_index, node_orientations); })
 
 	if (!graph->vehicle_animations.count)
 		return;
@@ -2766,7 +2766,7 @@ boolean vehicle_update(
 			&scenario_get_game_globals()->falling_damage, 0, struct game_globals_falling_damage);
 
 		if (vehicle->object.translational_velocity.k<
-			-falling_damage->runtime_maximum_falling_velocity)
+			-falling_damage->runtime_maximum_falling_velocity HALO2(&& !__extension__ ({ boolean h3_spec_no_falling_damage(void); /* port: no deadly falling speed in Halo 3 multiplayer, for a falling vehicle's riders either */ h3_spec_no_falling_damage(); })))
 		{
 			long child_index = vehicle->object.first_child_object_index;
 
