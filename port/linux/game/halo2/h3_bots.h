@@ -61,4 +61,19 @@ level, or with nothing seen yet */
 boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, boolean in_sight, long delay_ticks,
 	real_vector3d *offset, real_vector3d *motion);
 
+/* ---------- footing */
+
+/* a bot on foot about to walk `direction` (radians) off its path - a strafe,
+a step back, getting unstuck, straight on where a path ended short: 0 with
+ground to walk onto that way; 1 with none, *direction turned to a way that
+has some; 2 with none any way about it (it stands). Ground inside one of
+the level's kill volumes is none */
+short h3_bots_footing(long unit_index, real_point3d const *position, real *direction);
+/* a bot on foot about to jump as it walks `direction`, on its path or off
+it: whether there is ground as far as the jump carries it */
+boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real direction);
+
+/* (mpbots.c's minute report) this file's counts */
+void h3_bots_report(long now);
+
 #endif
