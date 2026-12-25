@@ -66,6 +66,16 @@ goes on with the game's goal (home, or the plate) and nothing else - no
 item, no enemy hunted, no rest from a goal it found no way to */
 boolean h3_bots_carrier_goes_on(void);
 
+/* a bot whose team-mate carries the enemy flag, `carrier_surface_index` the
+carrier's floor and `stand_surface_index` its team's stand's: TRUE when the
+carrier has no way home but through a shut door a switch opens, and this
+bot (on `surface_index`) can walk to that switch, and no other bot of its
+team (`team_index`) went to open it in the last two seconds: *press is where
+it presses it, *press_surface_index that floor. Looked at once a second a
+bot */
+boolean h3_bots_door_for_carrier(long bot_index, short team_index, long surface_index, long carrier_surface_index,
+	long stand_surface_index, long now, real_point3d *press, long *press_surface_index);
+
 /* ---------- team-mates */
 
 /* a bot about to fire from `eye` at `aim` (its target's point, `distance`

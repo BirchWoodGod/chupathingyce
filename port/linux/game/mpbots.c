@@ -5694,6 +5694,26 @@ static boolean mpbots_ctf_goal(struct mpbots_bot *bot, struct player_datum *play
 	/* port: the enemy flag carried by a teammate: its squad partner and the
 	two bots nearest it go along; the others to their own stand, where the
 	capture is made (mpbots_squads.c) */
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: a team-mate's carrier shut out of home by a switch
+	door this bot can open - to the switch, one bot of the team: h3_bots.c) */
+	if (chase_index == NONE && escort_index != NONE)
+	{
+		real_point3d carrier_ground, mine, press;
+		long stand_surface_index = mpbots_surface_below(&stand, &ground);
+		long carrier_surface_index = mpbots_unit_surface(escort_index, &carrier_ground);
+		long my_surface_index = mpbots_unit_surface(player->unit_index, &mine);
+		long press_surface_index;
+
+		if (h3_bots_door_for_carrier((long)(bot - mpbots_globals.bots), player->team_index, my_surface_index, carrier_surface_index,
+				stand_surface_index, game_time_get(), &press, &press_surface_index))
+		{
+			mpbots_set_goal(bot, _mpbots_goal_objective, &press, press_surface_index);
+			bot->goal_exact = TRUE;
+			return TRUE;
+		}
+	}
+#endif
 	if (chase_index == NONE && escort_index != NONE && !mpbots_ctf_escorts(bot, escort_index, position))
 	{
 		surface_index = mpbots_surface_below(&stand, &ground);
