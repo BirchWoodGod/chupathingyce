@@ -973,6 +973,13 @@ struct mpbots_bot
 	the goal's surface (+ 1, 0 none) a search to the goal itself came back short of */
 	boolean path_guided;
 	long guide_surface;
+	/* port, a Halo 3 level (h3_bots.h): the tick it walked straight on with
+	no path's step under it or escaped, and the tick and the way its path
+	last led it */
+	long h3_straight_tick;
+	long h3_escape_tick;
+	long h3_led_tick;
+	real h3_led_direction;
 #endif
 	long climb_until_tick;
 	long climb_start_tick;
@@ -6535,6 +6542,9 @@ static boolean mpbots_follow_path(struct mpbots_bot *bot, long unit_index, real_
 	if (now < bot->escape_until_tick)
 	{
 		*direction = bot->escape_direction;
+#ifdef HALO_HALO2
+		bot->h3_escape_tick = now;
+#endif
 		return TRUE;
 	}
 	/* port: taking a hop (ai_nav.c) */
@@ -6555,6 +6565,9 @@ static boolean mpbots_follow_path(struct mpbots_bot *bot, long unit_index, real_
 		if (now < bot->climb_until_tick && distance > 1.0f)
 		{
 			*direction = (real)atan2(bot->goal_point.y - position->y, bot->goal_point.x - position->x);
+#ifdef HALO_HALO2
+			bot->h3_straight_tick = now;
+#endif
 			return TRUE;
 		}
 		bot->climb_until_tick = 0;
@@ -6683,6 +6696,9 @@ static boolean mpbots_follow_path(struct mpbots_bot *bot, long unit_index, real_
 				bot->climb_until_tick = now + TICKS_PER_SECOND * 3;
 				bot->climb_best_distance = mpbots_distance3d(&bot->goal_point, position);
 				*direction = (real)atan2(bot->goal_point.y - position->y, bot->goal_point.x - position->x);
+#ifdef HALO_HALO2
+				bot->h3_straight_tick = now;
+#endif
 				return TRUE;
 			}
 			/* (the whole way walked: there, or at the teleporter) */
@@ -6787,6 +6803,9 @@ static boolean mpbots_follow_path(struct mpbots_bot *bot, long unit_index, real_
 	if (mpbots_distance2d(&bot->goal_point, position) < 1.0f)
 		return FALSE;
 	*direction = (real)atan2(bot->goal_point.y - position->y, bot->goal_point.x - position->x);
+#ifdef HALO_HALO2
+	bot->h3_straight_tick = now;
+#endif
 	return TRUE;
 }
 
@@ -7448,6 +7467,10 @@ static void mpbots_bot_walk(struct mpbots_bot *bot, struct mpbots_tick *tick)
 
 		tick->move_direction = direction;
 		tick->moving = TRUE;
+#ifdef HALO_HALO2
+		bot->h3_led_tick = tick->now;
+		bot->h3_led_direction = direction;
+#endif
 		bot->yaw += PIN(off, -turn, turn);
 		bot->pitch += PIN(-bot->pitch, -0.05f, 0.05f);
 		/* (port: not onto a vehicle before it: a bot jumping its way to a
@@ -9606,7 +9629,13 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 			struct object_datum *item;
 
 			if (mpbots_follow_path(bot, tick.player->unit_index, &tick.position, &direction))
+			{
 				tick.move_direction = direction;
+#ifdef HALO_HALO2
+				bot->h3_led_tick = tick.now;
+				bot->h3_led_direction = direction;
+#endif
+			}
 			/* port: (at a powerup: on to it, still fighting) */
 			else if (bot->goal_kind == _mpbots_goal_item &&
 				(item = object_try_and_get_and_verify_type(bot->item_index, _object_mask_item)) != NULL &&
@@ -9630,6 +9659,40 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 		mpbots_bot_unstick(bot, &tick);
 	}
 	mpbots_profile_part(_mpbots_part_walk, &started);
+#ifdef HALO_HALO2
+	/* port, a Halo 3 level, on foot, off its path (a strafe, a step back,
+	getting unstuck, straight on where a path ended short): not off the
+	level nor into a kill volume - the way turned to one with ground, or
+	stood; a strafe goes the other way next, a walk straight on is given up.
+	And no jump that carries it off (h3_bots.c) */
+	if (tick.moving && vehicle_index == NONE && tick.object->object.parent_object_index == NONE && h3_bots_active() &&
+		(bot->h3_led_tick != tick.now || bot->h3_straight_tick == tick.now || bot->h3_escape_tick == tick.now ||
+			tick.move_direction != bot->h3_led_direction))
+	{
+		boolean straight = bot->h3_straight_tick == tick.now && bot->h3_led_tick == tick.now &&
+			tick.move_direction == bot->h3_led_direction;
+		short footing = h3_bots_footing(tick.player->unit_index, &tick.position, &tick.move_direction);
+
+		if (footing)
+		{
+			tick.flags &= ~FLAG(_unit_control_jump_bit);
+			if (tick.fighting)
+			{
+				bot->strafe_sign = -bot->strafe_sign;
+				bot->strafe_until_tick = tick.now + TICKS_PER_SECOND / 2;
+			}
+			if (footing == 2 || straight)
+				tick.moving = FALSE;
+			if (straight && bot->climb_until_tick)
+				bot->climb_until_tick = tick.now;
+		}
+	}
+	if (tick.moving && vehicle_index == NONE && TEST_FLAG(tick.flags, _unit_control_jump_bit) && h3_bots_active() &&
+		!h3_bots_jump_lands(tick.player->unit_index, &tick.position, tick.move_direction))
+	{
+		tick.flags &= ~FLAG(_unit_control_jump_bit);
+	}
+#endif
 
 	if (tick.moving)
 	{
@@ -9823,6 +9886,9 @@ static void mpbots_report(void)
 		mpbots_globals.play.grenades_by_reason[_mpbots_grenade_reason_stick], mpbots_globals.play.grenades_by_reason[_mpbots_grenade_reason_range],
 		mpbots_globals.play.grenades_held_back);
 	ai_nav_report(now);
+#ifdef HALO_HALO2
+	h3_bots_report(now);
+#endif
 	/* port: (the lanes, vantage points and posts: mpbots_tactics.h) */
 	mpbots_tactics_report(now);
 	if (mpbots_profile.enabled > 0)

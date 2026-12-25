@@ -38,6 +38,16 @@ the firing time the aim is on a target that strafes and on one that just
 turned, the share of the rounds that hit. The aim's delay follows the Halo 2
 bots' rule (h2_bots.c on the Halo 2 bots' branch), with Halo 3's own values.
 
+Footing: Halo 3's levels hang over drops no player survives, or over the
+level's kill volumes (Guardian's middle over its pit, Construct's over the
+shafts). A bot off its path - strafing in a fight, backing off, getting
+unstuck, straight on where its path ended short - walked off and fell to
+its death. h3_bots_footing looks for ground the way the bot is about to
+walk, turns it to a way with ground or stops it, and h3_bots_jump_lands
+holds a jump that would carry it off; ground inside a kill volume is none.
+As the Halo 2 bots' footing rule (h2_bots.c on that branch), with the kill
+volumes Halo 3's levels have.
+
 HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 */
 
@@ -45,12 +55,17 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/objects.h"
+#include "physics/collisions.h"
 
 #include "h3_bots.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 boolean halo3_mode_active(void);
+/* (h3_campaign.c) */
+boolean h3_kill_volumes_hold(real_point3d const *point);
+void platform_log(char const *format, ...);
 
 /* ---------- constants */
 
@@ -58,6 +73,24 @@ boolean halo3_mode_active(void);
 and how many bots keep them (mpbots.c's MAXIMUM_BOTS is 15) */
 #define H3_BOTS_SIGHTS 32
 #define H3_BOTS_TRACKS 16
+
+#define H3_BOTS_PI 3.14159265f
+/* a biped's chest over its feet, where the way ahead is looked along */
+#define H3_BOTS_CHEST_HEIGHT 0.4f
+/* how far ahead of a bot the ground is looked for: a few ticks' walk */
+#define H3_BOTS_FOOTING_AHEAD 0.6f
+/* how far below its feet ground still counts: a step or a low ledge it
+walks off and back up; a drop beyond is the path's to plan (ai_nav.c's
+drops), not a strafe's */
+#define H3_BOTS_FOOTING_DROP 1.5f
+/* a jump's reach and how high it clears (a Halo 3 biped jumps 1.14: ai_nav.c),
+and the steps along its reach the ground is looked for at */
+#define H3_BOTS_JUMP_REACH 2.1f
+#define H3_BOTS_JUMP_HEIGHT 1.0f
+#define H3_BOTS_JUMP_STEPS 3
+/* the steepest ground that counts (its normal's height): a biped slides
+down anything steeper */
+#define H3_BOTS_GROUND_NORMAL 0.64f
 
 /* ---------- definitions */
 
@@ -88,6 +121,8 @@ static struct h3_bots_skill const h3_bots_skills[4] =
 };
 
 static struct h3_bots_track h3_bots_tracks[H3_BOTS_TRACKS];
+/* (the minute report's) the off-path moves and jumps held back for want of ground */
+static long h3_bots_footing_kept, h3_bots_jumps_kept;
 
 /* ---------- code */
 
@@ -120,6 +155,15 @@ void h3_bots_new_map(void)
 
 	for (k = 0; k < H3_BOTS_TRACKS; k++)
 		h3_bots_track_clear(&h3_bots_tracks[k]);
+	h3_bots_footing_kept = 0;
+	h3_bots_jumps_kept = 0;
+}
+
+void h3_bots_report(long now)
+{
+	if (h3_bots_active())
+		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld", now,
+			h3_bots_footing_kept, h3_bots_jumps_kept);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -199,5 +243,100 @@ boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, bo
 	motion->i = sight->velocity.i - target->object.translational_velocity.i;
 	motion->j = sight->velocity.j - target->object.translational_velocity.j;
 	motion->k = sight->velocity.k - target->object.translational_velocity.k;
+	return TRUE;
+}
+
+/* ground at a place: something to stand on within `depth` under `from`,
+not too steep, not inside a kill volume */
+static boolean h3_bots_ground_under(long unit_index, real_point3d const *from, real depth)
+{
+	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	real_vector3d down = { 0.0f, 0.0f, -depth };
+	struct collision_result collision;
+	real_point3d standing;
+
+	if (!collision_test_vector(flags, from, &down, unit_index, &collision) || collision.plane.n.k < H3_BOTS_GROUND_NORMAL)
+		return FALSE;
+	standing = collision.point;
+	standing.z += 0.3f;
+	return !h3_kill_volumes_hold(&standing);
+}
+
+/* whether a bot walking `direction` from `position` has ground under it
+`distance` on: a wall before that is ground enough (it walks no further) */
+static boolean h3_bots_ground_ahead(long unit_index, real_point3d const *position, real direction, real distance)
+{
+	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	struct collision_result collision;
+	real_point3d chest = *position, ahead;
+	real_vector3d along = { (real)cos(direction) * distance, (real)sin(direction) * distance, 0.0f };
+
+	chest.z += H3_BOTS_CHEST_HEIGHT;
+	if (collision_test_vector(flags, &chest, &along, unit_index, &collision))
+		return TRUE;
+	ahead.x = chest.x + along.i;
+	ahead.y = chest.y + along.j;
+	ahead.z = chest.z;
+	return h3_bots_ground_under(unit_index, &ahead, H3_BOTS_CHEST_HEIGHT + H3_BOTS_FOOTING_DROP);
+}
+
+short h3_bots_footing(long unit_index, real_point3d const *position, real *direction)
+{
+	/* (the ways tried in turn: a little off the one wanted first, then
+	across, then back) */
+	static real const turns[] = { 0.25f, -0.25f, 0.5f, -0.5f, 0.75f, -0.75f, 1.0f };
+	long turn;
+
+	if (!h3_bots_active() || h3_bots_ground_ahead(unit_index, position, *direction, H3_BOTS_FOOTING_AHEAD))
+		return 0;
+	h3_bots_footing_kept++;
+	for (turn = 0; turn < (long)NUMBEROF(turns); turn++)
+	{
+		real turned = *direction + turns[turn] * H3_BOTS_PI;
+
+		if (h3_bots_ground_ahead(unit_index, position, turned, H3_BOTS_FOOTING_AHEAD))
+		{
+			*direction = turned;
+			return 1;
+		}
+	}
+	return 2;
+}
+
+boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real direction)
+{
+	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	long step;
+
+	if (!h3_bots_active())
+		return TRUE;
+	/* (a jump clears a railing a walk stops at: the ground looked for at
+	each step of its reach, from over the railing's height, until a wall
+	too tall to clear ends the reach) */
+	for (step = 1; step <= H3_BOTS_JUMP_STEPS; step++)
+	{
+		real distance = H3_BOTS_JUMP_REACH * (real)step / (real)H3_BOTS_JUMP_STEPS;
+		real_vector3d along = { (real)cos(direction) * distance, (real)sin(direction) * distance, 0.0f };
+		struct collision_result collision;
+		real_point3d high = *position, over;
+
+		high.z += H3_BOTS_JUMP_HEIGHT;
+		if (collision_test_vector(flags, &high, &along, unit_index, &collision))
+			return TRUE;
+		over.x = high.x + along.i;
+		over.y = high.y + along.j;
+		over.z = high.z;
+		if (!h3_bots_ground_under(unit_index, &over, H3_BOTS_JUMP_HEIGHT + H3_BOTS_FOOTING_DROP))
+		{
+			h3_bots_jumps_kept++;
+			return FALSE;
+		}
+	}
 	return TRUE;
 }
