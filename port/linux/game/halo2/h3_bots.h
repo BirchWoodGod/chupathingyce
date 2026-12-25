@@ -11,14 +11,54 @@ bots are unchanged.
 #define __H3_BOTS_H
 
 #include "cseries.h"
+#include "math/real_math.h"
 
 /* whether the bots play by this file's rules: a Halo 3 level is loaded
 (HALO_H3_BOTS=0: never, to compare) */
 boolean h3_bots_active(void);
 
+/* a map loaded: nothing seen, nothing remembered */
+void h3_bots_new_map(void);
+
+/* ---------- the flag, the ball and the bomb */
+
 /* a bot with the game's flag, ball or bomb in hand: TRUE when it must not
 pull the trigger, which lets the flag, the ball or the bomb go in this
 engine's game types */
 boolean h3_bots_carrier_holds_fire(void);
+
+/* ---------- skill */
+
+/* how a bot reacts, aims and remembers on a Halo 3 level, in mpbots.c's
+terms (its skill definition's fields of these names) */
+struct h3_bots_skill
+{
+	real reaction_seconds;
+	real aim_error_degrees;
+	real aim_settle_seconds;
+	real tremble_scale;
+	real turn_degrees_per_tick;
+	real fire_cone;
+	real lead;
+	real head_chance;
+	/* how many ticks old the sight of its target it aims by is */
+	short sight_delay_ticks;
+	/* how many ticks out of sight make a target a new one, turned to and
+	reacted to again */
+	short memory_ticks;
+};
+
+/* a skill's values (0 easy to 3 legendary) on a Halo 3 level; FALSE
+elsewhere, *values left alone */
+boolean h3_bots_skill(short skill, struct h3_bots_skill *values);
+
+/* a bot fighting a target this tick: where to aim, as the bot saw the
+target `delay_ticks` ago - *offset from the target's centre now to where it
+would be had it gone on as it moved then, *motion from its velocity now to
+its velocity then. With the target out of sight (`in_sight` FALSE) the last
+sight is all there is: where that motion took it. FALSE off a Halo 3
+level, or with nothing seen yet */
+boolean h3_bots_target_seen(long bot_index, long target_unit_index, long now, boolean in_sight, long delay_ticks,
+	real_vector3d *offset, real_vector3d *motion);
 
 #endif

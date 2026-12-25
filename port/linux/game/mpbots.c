@@ -599,6 +599,13 @@ struct mpbots_skill_definition
 	real feet_chance;
 	real damage_to_players;
 	real vitality;
+#ifdef HALO_HALO2
+	/* port, a Halo 3 level's (h3_bots.c's h3_bots_skill; 0 elsewhere): how
+	many ticks old the sight of its target it aims by is, and how many ticks
+	out of sight make a target a new one, turned to and reacted to again */
+	short h3_sight_delay_ticks;
+	short h3_memory_ticks;
+#endif
 };
 
 /* port (players found Easy too tough): the skills scale as Halo CE's own difficulty scales its AI. Normal is the bots'
@@ -742,6 +749,32 @@ static void mpbots_skills_build(void)
 		definition->feet_chance = burst_error > 0.0f ? MIN(normal->feet_chance / burst_error, 1.0f) : 1.0f;
 		definition->damage_to_players = mpbots_difficulty_value(_mpbots_difficulty_enemy_damage, skill);
 		definition->vitality = vitality > 0.0f ? vitality : 1.0f;
+#ifdef HALO_HALO2
+		/* (port, a Halo 3 level: its own reactions, aim and memory, and no
+		more than the game's damage - Easy keeps the table's handicap,
+		Heroic and Legendary lose its bonus: h3_bots.c) */
+		{
+			struct h3_bots_skill h3;
+
+			definition->h3_sight_delay_ticks = 0;
+			definition->h3_memory_ticks = 0;
+			if (h3_bots_skill(skill, &h3))
+			{
+				definition->reaction_seconds = h3.reaction_seconds;
+				definition->aim_error_degrees = h3.aim_error_degrees;
+				definition->aim_settle_seconds = h3.aim_settle_seconds;
+				definition->tremble_scale = h3.tremble_scale;
+				definition->turn_degrees_per_tick = h3.turn_degrees_per_tick;
+				definition->fire_cone = h3.fire_cone;
+				definition->lead = h3.lead;
+				definition->head_chance = h3.head_chance;
+				definition->damage_to_players = MIN(definition->damage_to_players, 1.0f);
+				definition->vitality = MIN(definition->vitality, 1.0f);
+				definition->h3_sight_delay_ticks = h3.sight_delay_ticks;
+				definition->h3_memory_ticks = h3.memory_ticks;
+			}
+		}
+#endif
 	}
 	mpbots_skills_built = TRUE;
 	platform_log("mpbots: skills from the level's difficulty table: %s",
@@ -3571,6 +3604,9 @@ void mpbots_initialize_for_new_map(void)
 	csmemset(&mpbots_globals.play, 0, sizeof(mpbots_globals.play));
 	/* (the skills from this level's difficulty table) */
 	mpbots_skills_built = FALSE;
+#ifdef HALO_HALO2
+	h3_bots_new_map();
+#endif
 	mpbots_powerups.count = 0;
 	mpbots_powerups.found_tick = NONE;
 	mpbots_spawns.prepared = FALSE;
@@ -6693,11 +6729,23 @@ static void mpbots_bot_look(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			long surface_index;
 
 			/* (a new target: the aim's error as it first turns to it) */
-			if (target != bot->target_player_index || tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2)
+			long forgotten_ticks = TICKS_PER_SECOND * 2;
+
+#ifdef HALO_HALO2
+			/* (port, a Halo 3 level: out of mind sooner - h3_bots.c) */
+			if (tick->skill->h3_memory_ticks > 0)
+				forgotten_ticks = tick->skill->h3_memory_ticks;
+#endif
+			if (target != bot->target_player_index || tick->now - bot->target_seen_tick > forgotten_ticks)
 			{
 				real error = tick->skill->aim_error_degrees * MPBOTS_DEGREES;
 
 				bot->target_first_seen_tick = tick->now;
+#ifdef HALO_HALO2
+				/* (the one it was fighting, back in sight: half the reaction) */
+				if (tick->skill->h3_memory_ticks > 0 && target == bot->target_player_index)
+					bot->target_first_seen_tick -= (long)(tick->skill->reaction_seconds * TICKS_PER_SECOND) / 2;
+#endif
 				bot->aim_error_yaw = mpbots_random_signed(bot) * error;
 				bot->aim_error_pitch = mpbots_random_signed(bot) * error * 0.6f;
 			}
@@ -6832,6 +6880,26 @@ static void mpbots_bot_fight(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			aim_point.z += target_object->object.translational_velocity.k * ticks * skill->lead;
 		}
 	}
+#ifdef HALO_HALO2
+	/* port, a Halo 3 level: it aims by the target as it saw it a moment ago -
+	where it was then and how it moved - and with the target out of sight at
+	where that motion left it, not at the target behind the wall (h3_bots.c) */
+	if (skill->h3_sight_delay_ticks > 0)
+	{
+		real_vector3d offset, motion;
+		real lead_ticks = 0.0f;
+
+		if (tick->weapon_index != NONE && skill->lead > 0.0f && mpbots_projectile_speed(tick->weapon_index) > 0.01f)
+			lead_ticks = MIN(tick->target_distance / mpbots_projectile_speed(tick->weapon_index), 30.0f) * skill->lead;
+		if (h3_bots_target_seen((long)(bot - mpbots_globals.bots), target_player->unit_index, now, now - bot->target_seen_tick <= 3,
+				skill->h3_sight_delay_ticks, &offset, &motion))
+		{
+			aim_point.x += offset.i + motion.i * lead_ticks;
+			aim_point.y += offset.j + motion.j * lead_ticks;
+			aim_point.z += offset.k + motion.k * lead_ticks;
+		}
+	}
+#endif
 	dx = aim_point.x - tick->eye.x;
 	dy = aim_point.y - tick->eye.y;
 	dz = aim_point.z - tick->eye.z;
