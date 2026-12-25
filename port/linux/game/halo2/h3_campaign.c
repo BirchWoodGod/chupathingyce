@@ -11152,6 +11152,19 @@ boolean h3_campaign_point_killed(real_point3d const *point)
 	return FALSE;
 }
 
+/* (h3_bots.c) whether a point is inside one of a multiplayer level's kill trigger volumes (where a bot must not walk) */
+boolean h3_kill_volumes_hold(real_point3d const *point)
+{
+	long k;
+
+	if (!h3k.multiplayer)
+		return FALSE;
+	for (k = 0; k < h3k.count; k++)
+		if (kill_volume_holds(&h3k.volumes[k], point))
+			return TRUE;
+	return FALSE;
+}
+
 /* ---------- (h3_ai_round1.c: Halo 3's objectives and tasks) the mission's squads,
 its scripts' values and its trigger volumes as this file has them */
 
@@ -11421,6 +11434,12 @@ void h3_kill_volumes_gather(struct h3_cache *cache, unsigned long scenario)
 
 void h3_kill_volumes_update(void)
 {
+}
+
+boolean h3_kill_volumes_hold(real_point3d const *point)
+{
+	(void)point;
+	return FALSE;
 }
 
 boolean h3_campaign_encounter_commanded(short encounter)
