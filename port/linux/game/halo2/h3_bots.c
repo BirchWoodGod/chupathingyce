@@ -49,6 +49,13 @@ from there (h3_bots_hill_goal; a health pack when hurt still comes first).
 When the hill moves the nav point shows again and it goes to the new one.
 Territories keeps its own goals.
 
+A shut base door: a level's switch door (Orbital's lower base) shuts its
+base's way in, and only a switch on the inside opens it. A carrier of that
+team found no way home with the flag. While a team-mate carries the enemy
+flag and has no way home but through such a door, a bot that can walk to
+its switch goes there and presses it (h3_bots_door_for_carrier; the press
+is the devices' stand-in for a bot beside a switch).
+
 Team-mates: a bot fired at its target with a team-mate between, and its
 rounds went into the team-mate: in team games a few kills of a side's own in
 every ten minutes, most of them a bot's. A bot holds its fire while a team-
@@ -91,6 +98,10 @@ boolean halo3_mode_active(void);
 /* (game_engine.c's, h2_territories.c's) */
 long game_engine_port_player_goals(long player_index, real_point3d *positions, long maximum);
 boolean territories_active(void);
+/* (ai_nav.c's and h3_campaign_devices.inc's: the walk over the searches' surfaces, a switch's door) */
+real ai_nav_guide_walk(long start_surface_index, long goal_surface_index, long now);
+boolean ai_nav_door_opens_way(long door, long start_surface_index, long goal_surface_index, long now);
+boolean h3_campaign_bot_switch(long index, float *place, long *door);
 /* (h3_campaign.c) */
 boolean h3_kill_volumes_hold(real_point3d const *point);
 void platform_log(char const *format, ...);
@@ -158,6 +169,24 @@ static struct
 	long surface_index;
 } h3_bots_hills[H3_BOTS_TRACKS];
 /* (the minute report's) the off-path moves and jumps held back for want of ground */
+/* the shut door a team-mate's carrier waits on: each bot's last look (tick NONE for none) */
+static struct
+{
+	long tick;
+	boolean found;
+	real_point3d press;
+	long surface_index;
+} h3_bots_doors[H3_BOTS_TRACKS];
+static long h3_bots_doors_opened;
+/* ... and the bot of each team that went to open it last, when (NONE for none) */
+#define H3_BOTS_TEAMS 16
+static struct
+{
+	long bot_index;
+	long tick;
+} h3_bots_door_claims[H3_BOTS_TEAMS];
+static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
+	long now);
 static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held;
 
 /* ---------- code */
@@ -193,19 +222,22 @@ void h3_bots_new_map(void)
 	{
 		h3_bots_track_clear(&h3_bots_tracks[k]);
 		h3_bots_hills[k].surface_index = NONE;
+		h3_bots_doors[k].tick = NONE;
+		h3_bots_door_claims[k].bot_index = NONE;
 	}
 	h3_bots_footing_kept = 0;
 	h3_bots_jumps_kept = 0;
 	h3_bots_ways_out = 0;
 	h3_bots_fire_held = 0;
+	h3_bots_doors_opened = 0;
 }
 
 void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, ticks of fire held for a team-mate in the line %ld", now, h3_bots_footing_kept,
-			h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held);
+			"ways out of a pocket %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"opens a carrier's way home %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_doors_opened);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -506,4 +538,81 @@ boolean h3_bots_ally_in_line(long player_index, real_point3d const *eye, real_po
 		}
 	}
 	return FALSE;
+}
+
+boolean h3_bots_door_for_carrier(long bot_index, short team_index, long surface_index, long carrier_surface_index,
+	long stand_surface_index, long now, real_point3d *press, long *press_surface_index)
+{
+	boolean found;
+
+	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS || surface_index == NONE ||
+		carrier_surface_index == NONE || stand_surface_index == NONE)
+	{
+		return FALSE;
+	}
+	/* (one bot of a team at a time: the others go along with the carrier) */
+	if (team_index >= 0 && team_index < H3_BOTS_TEAMS && h3_bots_door_claims[team_index].bot_index != NONE &&
+		h3_bots_door_claims[team_index].bot_index != bot_index && now >= h3_bots_door_claims[team_index].tick &&
+		now - h3_bots_door_claims[team_index].tick < TICKS_PER_SECOND * 2)
+	{
+		return FALSE;
+	}
+	/* (once a second: the searches over the floors are not cheap) */
+	if (h3_bots_doors[bot_index].tick != NONE && now >= h3_bots_doors[bot_index].tick &&
+		now - h3_bots_doors[bot_index].tick < TICKS_PER_SECOND)
+	{
+		found = h3_bots_doors[bot_index].found;
+	}
+	else
+		found = h3_bots_door_look(bot_index, surface_index, carrier_surface_index, stand_surface_index, now);
+	if (found)
+	{
+		*press = h3_bots_doors[bot_index].press;
+		*press_surface_index = h3_bots_doors[bot_index].surface_index;
+		if (team_index >= 0 && team_index < H3_BOTS_TEAMS)
+		{
+			h3_bots_door_claims[team_index].bot_index = bot_index;
+			h3_bots_door_claims[team_index].tick = now;
+		}
+	}
+	return found;
+}
+
+/* (h3_bots_door_for_carrier's look, a second's) */
+static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
+	long now)
+{
+	long index, door;
+	float at[3];
+	real best_walk = 0.0f;
+
+	h3_bots_doors[bot_index].tick = now;
+	h3_bots_doors[bot_index].found = FALSE;
+	/* (the carrier has a way home as the doors stand) */
+	if (ai_nav_guide_walk(carrier_surface_index, stand_surface_index, now) >= 0.0f)
+		return FALSE;
+	for (index = 0; h3_campaign_bot_switch(index, at, &door); index++)
+	{
+		real_point3d place, ground;
+		long surface;
+		real walk;
+
+		if (!ai_nav_door_opens_way(door, carrier_surface_index, stand_surface_index, now))
+			continue;
+		place.x = at[0];
+		place.y = at[1];
+		place.z = at[2] + 0.5f;
+		surface = ai_nav_added_surface(&place, 1.5f, &ground);
+		walk = surface != NONE ? ai_nav_guide_walk(surface_index, surface, now) : -1.0f;
+		if (walk >= 0.0f && (!h3_bots_doors[bot_index].found || walk < best_walk))
+		{
+			h3_bots_doors[bot_index].found = TRUE;
+			h3_bots_doors[bot_index].press = ground;
+			h3_bots_doors[bot_index].surface_index = surface;
+			best_walk = walk;
+		}
+	}
+	if (h3_bots_doors[bot_index].found)
+		h3_bots_doors_opened++;
+	return h3_bots_doors[bot_index].found;
 }
