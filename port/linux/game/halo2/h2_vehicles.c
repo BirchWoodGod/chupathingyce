@@ -710,6 +710,11 @@ struct h2v_vehicle
 	/* Halo 2's driving (h2v_vehicle_make) */
 	float driving[9];
 	boolean has_driving;
+	/* (a Halo 3 vehicle's AI driving: Halo 3 keeps it with the characters, a row a vehicle - h3v_ai_read; has_ai 0 none on
+	the map: sideslip distance, destination radius, avoidance distance, pathfinding radius, charge repeat time, the
+	oversteering bounds, steering maximum, throttle maximum) */
+	float ai[9];
+	boolean has_ai;
 	/* (a Halo 3 vehicle on another's shape - the Mongoose
 	on the Warthog's -) its own collision model made from the disc's: its
 	tag after its body's; h3_collision the Halo 3 map's coll (has_h3_collision
@@ -3877,6 +3882,17 @@ H2_ALIGN static boolean h2v_own_collision(struct h2v_vehicle const *v)
 	return h2v_kinds[v->kind].own_collision && v->h2_collision != NONE && v->h2_render_model != NONE && v->camera_point_count > 0;
 }
 
+
+/* whether a vehicle's own AI driving values are written: an aircraft's - a fighter or a vtol -
+by default (HALO_H3_AI_DRIVING=0 none, 2 every vehicle's) */
+H2_ALIGN static boolean h3v_ai_driving_wanted(struct h2v_vehicle const *v)
+{
+	char const *value = getenv("HALO_H3_AI_DRIVING");
+	int mode = value ? atoi(value) : 1;
+
+	return mode >= 2 || (mode == 1 && v->physics.type == 5)  /* (the force model's fighter type: a Halo 3 fighter or vtol) */;
+}
+
 /* whether a Halo 3 turret somebody mounts - the machine gun, the plasma
 cannon, the Shade - keeps its own collision model: it stops who walks into it
 and what is shot at it, and breaks. HALO_H3_TURRET_SOLID=0: none, walked and
@@ -6237,8 +6253,12 @@ Halo 2's is) */
 		stand-in's, a Ghost's - an AI pilot drove it as a ground vehicle and never asked a height. Halo 3's vehicle
 		flags keep the engine's AI bits in the same order, three lower: 3 AI weapon cannot rotate, 4 AI does not
 		require driver, 5 AI driver enable, 6 flying, 7 can sidestep, 8 hovering - the engine's 8, 9 and 11..14.
-		HALO_H3_VTOL_AI=0: the stand-in's, as before) */
-		if (v->physics.has_vtol && !(getenv("HALO_H3_VTOL_AI") && !atoi(getenv("HALO_H3_VTOL_AI"))))
+		HALO_H3_VTOL_AI=0: the stand-in's, as before. A Halo 3 fighter - the Banshee - the same way: its tag says AI
+		weapon cannot rotate, AI driver enable, flying; on the stand-in's flags its AI pilot drove it as a Ghost and it
+		sat on the ground. HALO_H3_FIGHTER_AI=0: the stand-in's, as before) */
+		if ((v->physics.has_vtol && !(getenv("HALO_H3_VTOL_AI") && !atoi(getenv("HALO_H3_VTOL_AI")))) ||
+			(h2v_kinds[v->kind].h3 && !v->physics.has_vtol && v->physics.type == 5 &&
+			!(getenv("HALO_H3_FIGHTER_AI") && !atoi(getenv("HALO_H3_FIGHTER_AI")))))
 		{
 			unsigned long flags = (unsigned long)read32(region_at(r, root + 0x2F0)), own = v->physics.vehicle_flags;
 			unsigned long made = (flags & ~0x7B00UL) | ((own >> 3 & 3UL) << 8) | ((own >> 5 & 15UL) << 11);
@@ -6247,6 +6267,34 @@ Halo 2's is) */
 			fprintf(stderr, "h3 vehicles: %s: its AI driving its own tag's (flags %lx:%s%s%s%s); the stand-in's were %lx, now %lx\n", v->name, own,
 				own & 0x20 ? " AI driver enable" : "", own & 0x40 ? " flying" : "", own & 0x80 ? " can sidestep" : "", own & 0x100 ? " hovering" : "",
 				flags, made);
+		}
+		/* (a Halo 3 aircraft's AI driving distances its own: Halo 3 keeps them with the characters - a row for each
+		vehicle, h3v_ai_read -, this engine in the vehicle's definition, where the made one had the stand-in Ghost's.
+		The strafing abort range has no row of that name and stays the stand-in's. The steering maximum and the
+		oversteering bounds are a fighter's - the Banshee's - alone: this engine's flying driver holds the facing it
+		asks within the steering maximum of the nose, and the Hornet's flight takes that facing for the way to go - on
+		its row's 7.5 degrees it flew circles round its point at full throttle. Ground vehicles keep the stand-in's:
+		no AI driver of theirs has been checked on these values. HALO_H3_AI_DRIVING=0: the stand-in's, as before;
+		2: every vehicle with a row) */
+		if (v->has_ai && h3v_ai_driving_wanted(v))
+		{
+			static unsigned long const at[9] = { 0x380, 0x384, 0x388, 0x38C, 0x390, 0x398, 0x39C, 0x3A0, 0x3A4 };
+			char before[160], after[160];
+			int q, b = 0, a = 0;
+
+			for (q = 0; q < 9; q++)
+			{
+				b += snprintf(before + b, sizeof(before) - (size_t)b, " %.3g", readf(region_at(r, root + at[q])));
+				if (q >= 5 && q <= 7 && v->physics.has_vtol)
+				{
+					a += snprintf(after + a, sizeof(after) - (size_t)a, " -");
+					continue;
+				}
+				a += snprintf(after + a, sizeof(after) - (size_t)a, " %.3g", v->ai[q]);
+				writef(region_at(r, root + at[q]), v->ai[q]);
+			}
+			fprintf(stderr, "h3 vehicles: %s: its AI driving values its own (sideslip, destination radius, avoidance, pathfinding radius, charge repeat, oversteer bounds, steering maximum, throttle maximum):%s; the stand-in's were%s\n",
+				v->name, after, before);
 		}
 		if (h2v_turret(v))
 		{

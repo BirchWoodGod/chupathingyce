@@ -1210,6 +1210,60 @@ H2_ALIGN static float h3v_barrel_rate(struct h3_cache *cache, unsigned long barr
 	return n / (n / rate + recovery);
 }
 
+
+/* a vehicle's AI driving values. Halo 3 keeps them with the characters, not the vehicle: a character's vehicle
+properties (char 0x198, 0xD0 each) have a row for each vehicle it may drive - the vehicle 0, flags 0x20, pathfinding
+radius 0x24, destination radius 0x28, the oversteering bounds 0x4C, sideslip distance 0x54, avoidance distance 0x58,
+throttle maximum 0x68, charge repeat time 0x94, a fighter's steering maximum 0x3C. On the campaign's levels the rows are
+the root character's alone, which every pilot's character descends from, so the map's first row for the vehicle is
+taken (a second character's row that differed would need the pilot's own: logged). A multiplayer level has no
+characters: none */
+H2_ALIGN static void h3v_ai_read(struct h3_cache *cache, struct h2v_vehicle *v, long vehicle_tag)
+{
+	long count = h3_cache_tag_count(cache), i, k, rows;
+	unsigned long elements;
+	float found[9];
+
+	v->has_ai = FALSE;
+	for (i = 0; i < count; i++)
+	{
+		struct h3_cache_tag t;
+
+		if (!h3_cache_tag_get(cache, i, &t) || t.group_tag != 'char' || !t.address ||
+			!h3_cache_block(cache, t.address + 0x198, 0xD0, &rows, &elements))
+		{
+			continue;
+		}
+		for (k = 0; k < rows; k++)
+		{
+			unsigned long row = elements + 0xD0UL * (unsigned long)k;
+
+			if (h3_cache_reference(cache, row) != vehicle_tag)
+				continue;
+			found[0] = h3_cache_readf(cache, row + 0x54);
+			found[1] = h3_cache_readf(cache, row + 0x28);
+			found[2] = h3_cache_readf(cache, row + 0x58);
+			found[3] = h3_cache_readf(cache, row + 0x24);
+			found[4] = h3_cache_readf(cache, row + 0x94);
+			found[5] = h3_cache_readf(cache, row + 0x4C);
+			found[6] = h3_cache_readf(cache, row + 0x50);
+			found[7] = h3_cache_readf(cache, row + 0x3C);
+			found[8] = h3_cache_readf(cache, row + 0x68);
+			if (!v->has_ai)
+			{
+				memcpy(v->ai, found, sizeof(v->ai));
+				v->has_ai = TRUE;
+				platform_log("h3 vehicles: %s: AI driving row of %s (flags %lx): sideslip %.3g destination %.3g avoidance %.3g pathfinding %.3g charge repeat %.3g oversteer %.3g..%.3g steering %.3g throttle %.3g",
+					v->name, h3_cache_tag_name(cache, i), (unsigned long)h3_cache_read32(cache, row + 0x20), found[0], found[1], found[2], found[3],
+					found[4], found[5], found[6], found[7], found[8]);
+			}
+			else if (memcmp(v->ai, found, sizeof(found)))
+				platform_log("h3 vehicles: %s: %s has an AI driving row of its own, not used", v->name, h3_cache_tag_name(cache, i));
+			break;
+		}
+	}
+}
+
 /* the gun: a vehi's unit weapon (its 0x24C block's weap) read into the
 h2v_vehicle gun values a Gauss Warthog's are (h2v_vehicle_make's gun part),
 with h3_weapons.c's weap, proj and jpt! layouts */
@@ -2097,6 +2151,7 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 	}
 	/* its physics (the model's markers placed: after the model) */
 	h3v_physics_read(cache, v, h3, vt.address);
+	h3v_ai_read(cache, v, vehi);
 	h3v_phmo_read(cache, v, &v->physics, h3_cache_reference(cache, ht.address + H3V_HLMT_PHYSICS));
 	h3v_hull_boxes(v);
 	/* its change colours, the game's object's (obje 0xD4:

@@ -287,6 +287,42 @@ static boolean h2vp_h3_fighter(void)
 	return h2vp.halo3 && on;
 }
 
+/* whether a Halo 3 level's fighter that is no vtol - the Banshee - flies by the force model's fighter, on its own
+tag's values (h3_vehicles.c reads them), while an AI pilot drives it. Only the Warthog, Mongoose, Ghost and Hornet are
+the force model's on a Halo 3 level: the Banshee moves by the engine's type of its stand-in, a Ghost's, which keeps it
+near the ground, so an AI pilot's Banshee sat where it was placed and never climbed. A player's Banshee keeps its own
+handling. HALO_H3_FIGHTER_MODEL=0: the stand-in's type for AI pilots too, as before; 2: a player's Banshee as well */
+static int h2vp_h3_fighter_model(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+	{
+		on = getenv("HALO_H3_FIGHTER_MODEL") ? atoi(getenv("HALO_H3_FIGHTER_MODEL")) : 1;
+		platform_log("h2 vehicle physics: a Halo 3 fighter on the force model's fighter %s", on >= 2 ? "ON (every pilot)" : on ? "ON (AI pilots)" : "OFF (its stand-in's type)");
+	}
+	return on;
+}
+
+/* whether a Halo 3 level's fighter that is no vtol moves by the force model's fighter now: its driver an AI's (any
+driver at HALO_H3_FIGHTER_MODEL=2) */
+static boolean h2vp_h3_fighter_flies(struct vehicle_datum const *vehicle, struct h2vp_definition const *d)
+{
+	struct unit_datum const *driver;
+	int mode;
+
+	if (!h2vp.halo3 || d->type != H2VP_VEHICLE_TYPE_FIGHTER || d->has_vtol || !(mode = h2vp_h3_fighter_model()))
+		return FALSE;
+	if (mode >= 2)
+		return TRUE;
+	if (vehicle->unit.driver_object_index == NONE ||
+		!(driver = (struct unit_datum const *)object_try_and_get(vehicle->unit.driver_object_index)))
+	{
+		return FALSE;
+	}
+	return driver->unit.player_index == NONE;
+}
+
 /* (HALO_H2_VEHICLE_LOG=2: each wheel's compression, normal, side and
 forward force, a mass's) */
 static boolean h2vp_wheel_log;
@@ -337,7 +373,14 @@ static struct h2vp_definition const *h2vp_definition_find_as(long definition_ind
 
 	h2vp_level();
 	if (!h2vp.halo2 && !(made && h2vp.halo3) && (!vehphys1 || !h2vp.halo3 || !vp1_wants(definition_index)))
-		return NULL;
+	{
+		/* (a Halo 3 level's fighter - the Banshee: its made values, as any Halo 3 vehicle's, if they are a fighter's
+		and no vtol's) */
+		if (!vehphys1 || !h2vp.halo3 || !h2vp_h3_fighter_model())
+			return NULL;
+		physics = h2vp_definition_find_as(definition_index, FALSE, TRUE);
+		return physics && physics->type == H2VP_VEHICLE_TYPE_FIGHTER && !physics->has_vtol ? physics : NULL;
+	}
 	for (i = 0; i < h2vp.definition_count; i++)
 	{
 		if (h2vp.definitions[i].definition_index == definition_index)
@@ -1704,7 +1747,7 @@ boolean h2_vehicle_physics_update(
 	vp1 = vp1_ai_driven(vehicle_index) ? VP1_NONE : vp1_kind(vehicle->definition_index, d);
 	/* (on a Halo 3 level only the Halo 3 handling's vehicles are the force model's - a name that matched with
 	the wrong type stays on the engine's jeep, not Halo 2's model) */
-	if (h2vp.halo3 && vp1 == VP1_NONE)
+	if (h2vp.halo3 && vp1 == VP1_NONE && !h2vp_h3_fighter_flies(vehicle, d))
 		return FALSE;
 	object_definition = object_definition_get(vehicle->definition_index);
 	if (object_definition->object.physics.index == NONE)
