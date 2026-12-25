@@ -310,6 +310,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 
 #ifdef HALO_HALO2
 #include "halo2/h3_ai.h"
+#include "halo2/h3_bots.h"
 boolean halo3_mode_active(void);
 #endif
 
@@ -6879,6 +6880,12 @@ static void mpbots_bot_fight(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			tick->flags |= FLAG(_unit_control_weapon_primary_trigger_bit);
 		}
 	}
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: the flag, the ball or the bomb in hand, no
+	trigger, which lets it go - h3_bots.c) */
+	if (bot->held_objective && h3_bots_carrier_holds_fire())
+		tick->flags &= ~FLAG(_unit_control_weapon_primary_trigger_bit);
+#endif
 	/* a blow close up */
 if (tick->target_distance < 1.1f && now >= bot->melee_tick)
 	{
