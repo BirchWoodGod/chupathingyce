@@ -35,17 +35,16 @@ bots, and Halo 3 has no multiplayer bots to measure. They were set by
 measuring the bots against bots that strafe and do not fire (Guardian,
 Valhalla): the time from a new target's sight to the trigger, the share of
 the firing time the aim is on a target that strafes and on one that just
-turned, the share of the rounds that hit. The aim's delay follows the Halo 2
-bots' rule (h2_bots.c on the Halo 2 bots' branch), with Halo 3's own values.
+turned, the share of the rounds that hit.
 
 King of the Hill: the game shows the hill's nav point only to players off
 the hill. A bot that stepped on lost its goal and left at once for a weapon
 or after an enemy, came back when the nav point showed again, and left
 again: the hill changed hands every second or two. A bot on the hill keeps
 the ground under the nav point it was last shown as its goal and fights
-from there (h3_bots_hill_goal; a health pack when hurt still comes first),
-as the Halo 2 bots' King rule does. When the hill moves the nav point shows
-again and it goes to the new one. Territories keeps its own goals.
+from there (h3_bots_hill_goal; a health pack when hurt still comes first).
+When the hill moves the nav point shows again and it goes to the new one.
+Territories keeps its own goals.
 
 Team-mates: a bot fired at its target with a team-mate between, and its
 rounds went into the team-mate: in team games a few kills of a side's own in
@@ -59,8 +58,6 @@ unstuck, straight on where its path ended short - walked off and fell to
 its death. h3_bots_footing looks for ground the way the bot is about to
 walk, turns it to a way with ground or stops it, and h3_bots_jump_lands
 holds a jump that would carry it off; ground inside a kill volume is none.
-As the Halo 2 bots' footing rule (h2_bots.c on that branch), with the kill
-volumes Halo 3's levels have.
 
 A way out: some of a Halo 3 level's floors are pockets the navigation does
 not join to the rest (The Pit has two beside its middle), and a bot that
