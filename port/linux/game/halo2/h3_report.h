@@ -29,6 +29,12 @@ struct h3_report_ui_row
 	char values[H3_REPORT_COLUMNS][24];
 	unsigned long color;    /* 0xRRGGBB */
 	boolean team_row, local, quit;
+	/* (a player's row: a verified Delta profile's, the Delta mark after the name) */
+	boolean verified;
+	/* (a player's row) the player's emblem, its appearance's six numbers (h3_appearance.h, h3_emblem.h); has_emblem
+	FALSE on a team's row */
+	boolean has_emblem;
+	unsigned char emblem[6];
 	/* (the medal page) the medals earned, most first: each its place in the map's list
 	(h3_medals.h) and how many; the total */
 	short medal_count;

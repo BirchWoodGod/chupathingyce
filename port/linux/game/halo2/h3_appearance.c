@@ -34,6 +34,7 @@ the lobby on, for the machines still in it.
 #include "network_distributed.h"
 #include "network_wire.h"
 #include "halo2_mode.h"
+#include "mpbots.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -387,6 +388,28 @@ boolean h3_appearance_player(long player_index, struct h3_appearance *appearance
 	if (known)
 		*appearance = *known;
 	return known != NULL;
+}
+
+boolean h3_appearance_machine(long machine_index, long controller_index, struct h3_appearance *appearance)
+{
+	struct network_game_client *client = global_network_game_client_get();
+	struct h3_appearance const *known;
+	long own = client ? network_game_client_get_machine_index(client) : NONE;
+
+	h3_appearance_default(appearance);
+	if (machine_index == NONE || mpbots_machine_is_bot(machine_index))
+		return FALSE;
+	if ((known = h3_appearance_table_get((int)machine_index, (int)controller_index)) != NULL)
+	{
+		*appearance = *known;
+		return TRUE;
+	}
+	if (own != NONE && machine_index == own)
+	{
+		h3_appearance_local(0, appearance);
+		return TRUE;
+	}
+	return FALSE;
 }
 
 /* ---------- the game */

@@ -51,6 +51,8 @@ struct h3_net_player
 	boolean bot, local, host;
 	/* (its machine and controller in the lobby's game: its nameplate's, h2_nameplate.c; NONE none) */
 	short machine, controller;
+	/* (a verified Delta profile's: the Delta mark after its name, h3_net_player_verified) */
+	boolean verified;
 };
 
 /* a game found on the LAN (SYSTEM LINK GAMES' row) */
@@ -152,6 +154,10 @@ boolean h3_net_join_invite(char const *invite, int open);
 boolean h3_net_outside_join_take(void);
 /* the lobby's players (at most `maximum`), their count */
 long h3_net_players(struct h3_net_player *players, long maximum);
+/* whether a player of the game (its place in the network game's players, as Halo 1's scoreboard counts them) is a
+verified Delta profile's, whose name the lists, lobbies, scoreboard and carnage report mark with the Delta as Halo 1's
+do (profile_names.c's profile_names_verified); never a bot's */
+boolean h3_net_player_verified(long player_index);
 /* LB / RB: this machine's player on the other team */
 boolean h3_net_change_team(void);
 /* whether this machine leads the lobby (hosts it), whether the joined game's start is counting down (seconds, NONE) */

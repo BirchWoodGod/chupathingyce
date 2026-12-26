@@ -1833,6 +1833,8 @@ static short test_press(void)
 #define BASIC_PANEL 0x0B1A30D8u
 #define BASIC_BAR 0x3F6FB4FFu
 #define BASIC_LINE 0x5F8FD060u
+/* (Halo 1's lobby's Delta mark colour: h3_delta_mark.h) */
+#define BASIC_DELTA 0x7CC0FFFFu
 
 static boolean basic_overlay;
 /* (drawn with Halo 3's look, h3_menu_basic_look.c: HALO_H3_BASIC_PLAIN=1 the plain panel) */
@@ -2055,6 +2057,26 @@ static char const *host_game_label(struct h3_net_game const *game)
 	return "CUSTOM GAME";
 }
 
+/* the Delta mark of a verified Delta profile, Halo 1's (its lobby's draw_delta_mark: an outline triangle, drawn as
+its outline's steps), size high, its top left at x, y */
+static void delta_mark_draw(float x, float y, float size, unsigned int rgba)
+{
+	float thickness = size * 0.16f, half = size * 0.5f, step = y;
+	int steps = 6, index;
+
+	for (index = 0; index < steps; index++)
+	{
+		float share = (float)index / (float)steps, next = (float)(index + 1) / (float)steps;
+		float top = y + size * share, bottom = y + size * next;
+		float left = x + half - half * next, right = x + half + half * next - thickness;
+
+		rect_draw(left, top, thickness, bottom - top + 0.3f, rgba);
+		rect_draw(right, top, thickness, bottom - top + 0.3f, rgba);
+		step = bottom;
+	}
+	rect_draw(x, step - thickness, size, thickness, rgba);
+}
+
 static void roster_draw(float x, float y)
 {
 	struct h3_net_player players[16];
@@ -2075,6 +2097,9 @@ static void roster_draw(float x, float y)
 		if (basic_look && players[k].local && !players[k].bot)
 			emblem = h3_menu_basic_look_roster_own(x, top, 200.0f, 18.0f);
 		text_draw(FALSE, 11.0f, x + 8.0f + emblem, top + 3.0f, UI_ALIGN_LEFT, players[k].local ? BASIC_WHITE : BASIC_TEXT, name[0] ? name : "Player");
+		/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's lobby marks it) */
+		if (players[k].verified)
+			delta_mark_draw(x + 8.0f + emblem + text_width(11.0f, name[0] ? name : "Player") + 4.0f, top + 4.5f, 8.0f, BASIC_DELTA);
 		if (players[k].host)
 			text_draw(FALSE, 9.0f, x + 192.0f, top + 4.0f, UI_ALIGN_RIGHT, BASIC_DIM, "HOST");
 	}
@@ -2569,6 +2594,15 @@ int h3_menu_basic_draw(void const *bounds)
 		else
 			snprintf(line, sizeof(line), "%d multiplayer maps in your Halo 3 files.", (int)basic.map_count);
 		text_draw(FALSE, 10.0f, x + 8.0f, y + 22.0f * (float)count + 16.0f, UI_ALIGN_LEFT, BASIC_DIM, line);
+#if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
+		/* (the player's Delta sign-in, Halo 1's line for a profile: "Delta: @handle", "Delta: not linked") */
+		{
+			boolean profile_screen_delta_line(char *text, int size);
+
+			if (profile_screen_delta_line(line, (int)sizeof(line)))
+				text_draw(FALSE, 10.0f, x + 8.0f, y + 22.0f * (float)count + 32.0f, UI_ALIGN_LEFT, BASIC_DELTA, line);
+		}
+#endif
 		break;
 	}
 	case _basic_screen_profile:

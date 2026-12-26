@@ -46,6 +46,7 @@ boolean h3_net_join(long row) { (void)row; return FALSE; }
 boolean h3_net_join_invite(char const *invite, int open) { (void)invite; (void)open; return FALSE; }
 boolean h3_net_outside_join_take(void) { return FALSE; }
 long h3_net_players(struct h3_net_player *players, long maximum) { (void)players; (void)maximum; return 0; }
+boolean h3_net_player_verified(long player_index) { (void)player_index; return FALSE; }
 boolean h3_net_change_team(void) { return FALSE; }
 boolean h3_net_is_host(void) { return FALSE; }
 short h3_net_seconds_to_start(void) { return NONE; }
@@ -1259,9 +1260,59 @@ long h3_net_players(struct h3_net_player *players, long maximum)
 		row->host = player->machine_index == 0;
 		row->machine = (short)player->machine_index;
 		row->controller = (short)player->controller_index;
+		row->verified = !row->bot && h3_net_player_verified(slot);
 		count++;
 	}
 	return count;
+}
+
+#if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
+boolean profile_names_verified(long player_index);
+#endif
+/* (delta_peer_game.c) a machine of the game is a bot's: this machine's own, or on a joined machine as its host's roster
+says */
+int delta_peer_game_machine_is_bot(int machine_index);
+
+boolean h3_net_player_verified(long player_index)
+{
+	struct network_game_client *client = global_network_game_client_get();
+	struct network_game *game = client ? network_game_client_get_game(client) : NULL;
+	struct network_player const *player;
+
+	if (!game || player_index < 0 || player_index >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+		return FALSE;
+	player = &game->players[player_index];
+	if (!network_player_is_valid(player) || delta_peer_game_machine_is_bot((int)player->machine_index))
+		return FALSE;
+#if !defined(HALO_RELEASE)
+	/* (tests, outside release builds: HALO_TEST_H3_VERIFIED "Name,Name" marks those players as verified - "*" every
+	player but the bots -, since no one is verified in a loopback game, which has no Delta sign-in) */
+	{
+		char const *names = getenv("HALO_TEST_H3_VERIFIED");
+
+		if (names && names[0])
+		{
+			char name[16];
+			long c, length;
+			char const *at;
+
+			if (!strcmp(names, "*"))
+				return TRUE;
+			for (c = 0; c < 15 && player->name[c]; c++)
+				name[c] = player->name[c] >= 32 && player->name[c] < 127 ? (char)player->name[c] : '?';
+			name[c] = 0;
+			length = c;
+			for (at = names; length > 0 && (at = strstr(at, name)) != NULL; at += length)
+				if ((at == names || at[-1] == ',') && (at[length] == ',' || !at[length]))
+					return TRUE;
+		}
+	}
+#endif
+#if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
+	return profile_names_verified(player_index);
+#else
+	return FALSE;
+#endif
 }
 
 boolean h3_net_change_team(void)

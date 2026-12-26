@@ -50,6 +50,8 @@ HALO_H3_FORGE_UI_LOG=1: every screen's widgets logged as read.
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "h3_font.h"
+#include "h3_delta_mark.h"
+#include "h3_emblem.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1578,6 +1580,69 @@ static void text_draw(wchar_t const *source, short const *bounds, float const *a
 			while (start < n && text[start] == ' ')
 				start++;
 	}
+}
+
+/* the Delta mark (texture: h3_delta_mark.h's) after a verified player's name drawn as text_draw draws it on one line, in
+the same bounds, flags and font: Halo 1's mark, the capitals' height, a quarter of that after the name, in Halo 1's
+light blue at the text's alpha - after Halo 3's font's text or this engine's, measured as each is drawn */
+static void delta_mark_after(struct bitmap_data *texture, wchar_t const *source, short const *bounds, float alpha, unsigned long flags,
+	short font_id)
+{
+	wchar_t text[H3FU_TEXT];
+	short font;
+	long n;
+	float left = (float)bounds[1], top = (float)bounds[0];
+	float right = bounds[3] > bounds[1] ? (float)bounds[3] : (float)bounds[1] + 600.0f;
+	float width, cap, box, baseline, x, argb[4];
+	short justification = (flags & FLAG(3)) ? 0 : (flags & FLAG(4)) ? 2 : 1;
+	int c;
+
+	if (!texture || alpha <= 0.0f || !source[0])
+		return;
+	for (n = 0; source[n] && source[n] != '\n' && n < (long)NUMBEROF(text) - 1; n++)
+		text[n] = (flags & FLAG(6)) && source[n] >= 'a' && source[n] <= 'z' ? (wchar_t)(source[n] - 'a' + 'A') : source[n];
+	text[n] = 0;
+	font = text_font(font_id, text);
+	if (font != NONE)
+	{
+		width = h3_font_measure(font, text, n);
+		/* (the capitals' height: the ascent's 0.7, as near as Halo 3's fonts' capitals stand) */
+		cap = 0.7f * (float)h3_font_ascent(font);
+		baseline = top + (float)h3_font_ascent(font);
+	}
+	else
+	{
+		/* (this engine's interface font, engine_text_draw's: its bounds in the interface's 480 lines) */
+		long engine_font = interface_get_tag_index(_interface_font_system);
+		float unit = 480.0f / (float)render.camera.viewport_bounds.y1;
+		rectangle2d open = { 0, 0, 480, 16000 }, measured, cursor;
+		real_argb_color color;
+		float high;
+
+		if (engine_font == NONE)
+			engine_font = interface_get_tag_index(_interface_font_terminal);
+		if (engine_font == NONE || unit <= 0.0f || h3fu_scale <= 0.0f)
+			return;
+		color.alpha = color.red = color.green = color.blue = 1.0f;
+		draw_string_set_draw_mode(engine_font, NONE, 0, 0, &color);
+		draw_unicode_string_compute_bounds(&open, text, &measured, &cursor);
+		width = (float)(measured.x1 - measured.x0) / unit / h3fu_scale;
+		high = (float)(measured.y1 - measured.y0) / unit / h3fu_scale;
+		cap = 0.6f * high;
+		baseline = top + 0.8f * high;
+	}
+	x = justification == 0 ? left : justification == 2 ? right - width : left + 0.5f * (right - left - width);
+	box = h3_delta_mark_box(cap);
+	x += width + (float)halo_delta_mark_gap((int)(cap + 0.5f)) + 1.0f;
+	argb[0] = alpha;
+	for (c = 0; c < 3; c++)
+	{
+		float v = (float)((H3_DELTA_MARK_RGB >> (16 - 8 * c)) & 0xFF) / 255.0f;
+
+		argb[1 + c] = ui_linear() ? v * v : v;
+	}
+	quad_draw(texture, h3fu_left + h3fu_scale * x, h3fu_top + h3fu_scale * (baseline - box), h3fu_left + h3fu_scale * (x + box),
+		h3fu_top + h3fu_scale * baseline, 0.0f, 0.0f, 1.0f, 1.0f, argb_of(argb), 0);
 }
 
 static void text_draw_ascii(char const *source, short const *bounds, float const *argb, unsigned long flags, short font_id)

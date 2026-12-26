@@ -29,8 +29,10 @@ The rows: a team game's teams by score, each team's bar and then its players
 by score (a team's players without a place of their own); else the players
 by score. A place is shared by equal scores. The viewer's own row - in a team
 game the viewer's team's row - has the skin's highlight lines; a dead player's emblem is
-under the skin's dead marker. The emblem itself is a stand-in: a square of
-the player's armour colour.
+under the skin's dead marker. The emblem is the player's own, made from the
+map's emblem sheets (h3_emblem.h); where the map makes none, a stand-in square
+of the player's armour colour. A verified Delta profile's name has the Delta
+mark after it, as Halo 1's scoreboard marks it.
 
 HALO_H3_HUD_SCOREBOARD=0: this engine's scoreboard and h3_hud.c's plain
 score bars, as before. HALO_H3_HUD_SCOREBOARD_LOG=1: the tags logged as read.
@@ -57,6 +59,9 @@ score bars, as before. HALO_H3_HUD_SCOREBOARD_LOG=1: the tags logged as read.
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "h3_font.h"
+#include "h3_net.h"
+#include "h3_delta_mark.h"
+#include "h3_emblem.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -176,6 +181,18 @@ static struct
 	struct h3sb_texture textures[H3SB_MAXIMUM_TEXTURES];
 	long texture_count;
 	struct bitmap_data *white;
+	/* (the Delta mark after a verified player's name: h3_delta_mark.h) */
+	struct bitmap_data *delta_mark;
+	/* the players' emblems (h3_emblem.h), one texture for each emblem seen, made as first drawn (NULL: the map makes
+	none - the stand-in square), and the profile colours they are coloured by */
+	struct
+	{
+		unsigned char numbers[H3_EMBLEM_NUMBERS];
+		struct bitmap_data *bitmap;
+	} emblems[H3SB_MAXIMUM_PLAYERS];
+	long emblem_count;
+	unsigned long palette[H3_EMBLEM_PALETTE];
+	long palette_count;
 	/* the interface's text colours (the globals' presets) */
 	long color_count;
 	unsigned long color_ids[32];
@@ -888,6 +905,9 @@ static void h3sb_discard(void)
 	for (k = 0; k < h3sb.texture_count; k++)
 		h3_hud_parts_texture_free(h3sb.textures[k].bitmap);
 	h3_hud_parts_texture_free(h3sb.white);
+	h3_hud_parts_texture_free(h3sb.delta_mark);
+	for (k = 0; k < h3sb.emblem_count; k++)
+		h3_hud_parts_texture_free(h3sb.emblems[k].bitmap);
 	free(h3sb.strings);
 	free(h3sb.string_data);
 	memset(&h3sb, 0, sizeof(h3sb));
@@ -922,6 +942,7 @@ static void h3sb_load(void)
 	h3sb.title_string = string_named(cache, h3sb.screen_strings, "game");
 	colors_read(cache);
 	team_colors_read(cache);
+	h3sb.palette_count = h3_emblem_palette(cache, h3sb.palette, H3_EMBLEM_PALETTE);
 	screen = h3_cache_find_tag(cache, 'scn3', "ui\\halox\\scoreboard\\scoreboard");
 	h3sb.loaded = screen_read(cache, screen);
 	if (h3sb_log())
@@ -934,6 +955,16 @@ static void h3sb_load(void)
 
 		memset(white, 255, sizeof(white));
 		h3sb.white = h3_hud_parts_texture_new(4, 4, white);
+	}
+	{
+		unsigned char *mark = malloc(4 * H3_DELTA_MARK_SIDE * H3_DELTA_MARK_SIDE);
+
+		if (mark)
+		{
+			h3_delta_mark_bgra(mark);
+			h3sb.delta_mark = h3_hud_parts_texture_new(H3_DELTA_MARK_SIDE, H3_DELTA_MARK_SIDE, mark);
+			free(mark);
+		}
 	}
 	platform_log("h3 scoreboard: %s: Halo 3's scoreboard screen %s (%d bitmaps, %d texts, %d rows of %d texts and %d bitmaps, %ld textures, %ld strings)",
 		scenario + 3, h3sb.loaded ? "read" : "NOT read: this engine's scoreboard", (int)h3sb.bitmap_count, (int)h3sb.text_count,
@@ -1007,6 +1038,66 @@ static void player_color(long player_index, float *rgb)
 
 		rgb[k] = c * c;
 	}
+}
+
+/* a player's emblem as a texture (h3_emblem.h), made the first time its emblem is drawn - the map opened for each
+emblem not yet made -; NULL where the map makes none */
+static struct bitmap_data *player_emblem(long player_index)
+{
+	struct h3_appearance appearance;
+	struct h3_cache *cache;
+	unsigned char *rgba, *bgra;
+	unsigned long side = 0, n, i;
+	long k;
+
+	h3_appearance_player(player_index, &appearance);
+	for (k = 0; k < h3sb.emblem_count; k++)
+		if (!memcmp(h3sb.emblems[k].numbers, appearance.emblem, H3_EMBLEM_NUMBERS))
+			return h3sb.emblems[k].bitmap;
+	if (h3sb.emblem_count >= H3SB_MAXIMUM_PLAYERS)
+		return NULL;
+	k = h3sb.emblem_count++;
+	memcpy(h3sb.emblems[k].numbers, appearance.emblem, H3_EMBLEM_NUMBERS);
+	h3sb.emblems[k].bitmap = NULL;
+	/* (the files' mainmenu.map first, where the front end makes the profile's own emblem - a 360 level's sheet has no
+	pixels of its own -, else the level's map) */
+	{
+		char why[H3_CACHE_WHY_SIZE];
+
+		if (!(cache = h3_cache_open(h3_maps_directory_of("mainmenu"), "mainmenu", why, sizeof(why))))
+			cache = h3_hud_parts_cache();
+	}
+	if (!cache)
+		return NULL;
+	rgba = h3_emblem_rgba(cache, appearance.emblem, h3sb.palette, h3sb.palette_count, &side);
+	if (!rgba && strcmp(h3_cache_name(cache), "mainmenu") == 0)
+	{
+		struct h3_cache *level = h3_hud_parts_cache();
+
+		if (level)
+		{
+			rgba = h3_emblem_rgba(level, appearance.emblem, h3sb.palette, h3sb.palette_count, &side);
+			h3_cache_close(level);
+		}
+	}
+	h3_cache_close(cache);
+	if (!rgba)
+		return NULL;
+	n = side * side;
+	if ((bgra = malloc(4 * (size_t)n)) != NULL)
+	{
+		for (i = 0; i < n; i++)
+		{
+			unsigned char *in = rgba + 4 * i, *out = bgra + 4 * i;
+
+			ui_linear_texel(in);
+			out[0] = in[2], out[1] = in[1], out[2] = in[0], out[3] = in[3];
+		}
+		h3sb.emblems[k].bitmap = h3_hud_parts_texture_new((long)side, (long)side, bgra);
+		free(bgra);
+	}
+	h3_emblem_free(rgba);
+	return h3sb.emblems[k].bitmap;
 }
 
 /* the rows: a team game's teams by score, each followed by its players by score; else the
@@ -1265,6 +1356,68 @@ static void cell_draw(char const *name, float top, float left, wchar_t const *te
 	text_draw(text, bounds, argb, t->flags, t->font);
 }
 
+/* the Delta mark after a verified player's name in the skin's text of that name, from the row's corner: drawn where
+text_draw's line of it ends (cut as it cuts it), Halo 1's mark at the capitals' height in Halo 1's light blue */
+static void cell_mark_draw(char const *name, float top, float left, wchar_t const *source, float alpha)
+{
+	struct h3sb_text const *t = skin_text(name);
+	wchar_t text[H3SB_TEXT];
+	float x0, x1, wide, cap, box, baseline, x, argb[4];
+	short justification;
+	long n;
+	int c;
+
+	if (!t || !source[0] || !h3sb.delta_mark || alpha <= 0.0f)
+		return;
+	justification = (t->flags & FLAG(3)) ? 0 : (t->flags & FLAG(4)) ? 2 : 1;
+	x0 = left + (float)t->bounds[1];
+	x1 = left + (float)t->bounds[3];
+	for (n = 0; source[n] && n < (long)NUMBEROF(text) - 1; n++)
+		text[n] = (t->flags & FLAG(6)) && source[n] >= 'a' && source[n] <= 'z' ? (wchar_t)(source[n] - 'a' + 'A') : source[n];
+	text[n] = 0;
+	if (font_has_all(t->font, text))
+	{
+		while (n > 1 && h3_font_measure(t->font, text, n) > x1 - x0)
+			text[--n] = 0;
+		wide = h3_font_measure(t->font, text, n);
+		/* (the capitals' height: the ascent's 0.7, as near as Halo 3's fonts' capitals stand) */
+		cap = 0.7f * (float)h3_font_ascent(t->font);
+		baseline = top + (float)t->bounds[0] + (float)h3_font_ascent(t->font);
+	}
+	else
+	{
+		/* (this engine's interface font, engine_text_draw's: its bounds in the interface's 480 lines) */
+		long font = interface_get_tag_index(_interface_font_system);
+		float unit = 480.0f / (float)render.camera.viewport_bounds.y1, high;
+		rectangle2d open = { 0, 0, 480, 16000 }, measured, cursor;
+		real_argb_color color;
+
+		if (font == NONE)
+			font = interface_get_tag_index(_interface_font_terminal);
+		if (font == NONE || unit <= 0.0f || h3sb_scale <= 0.0f)
+			return;
+		color.alpha = color.red = color.green = color.blue = 1.0f;
+		draw_string_set_draw_mode(font, NONE, 0, 0, &color);
+		draw_unicode_string_compute_bounds(&open, text, &measured, &cursor);
+		wide = (float)(measured.x1 - measured.x0) / unit / h3sb_scale;
+		high = (float)(measured.y1 - measured.y0) / unit / h3sb_scale;
+		cap = 0.6f * high;
+		baseline = top + (float)t->bounds[0] + 0.8f * high;
+	}
+	x = justification == 0 ? x0 : justification == 2 ? x1 - wide : x0 + 0.5f * (x1 - x0 - wide);
+	box = h3_delta_mark_box(cap);
+	x += wide + (float)halo_delta_mark_gap((int)(cap + 0.5f)) + 1.0f;
+	argb[0] = alpha;
+	for (c = 0; c < 3; c++)
+	{
+		float v = (float)((H3_DELTA_MARK_RGB >> (16 - 8 * c)) & 0xFF) / 255.0f;
+
+		argb[1 + c] = v * v;
+	}
+	quad_draw(h3sb.delta_mark, h3sb_left + h3sb_scale * x, h3sb_top + h3sb_scale * (baseline - box), h3sb_left + h3sb_scale * (x + box),
+		h3sb_top + h3sb_scale * baseline, 0.0f, 0.0f, 1.0f, 1.0f, argb_of(argb));
+}
+
 /* a team's name: the map's ("Red Team"), by the team names' order */
 static void team_name(long team_index, wchar_t *out, long size)
 {
@@ -1360,16 +1513,28 @@ static void row_draw(struct h3sb_row const *row, float top, float left, float al
 		}
 		else if (!strcmp(bitmap->name, "player_emblem"))
 		{
-			/* (the emblem's stand-in: a square of the player's armour colour, a dark edge round it) */
+			/* (the player's emblem, made from the map's emblem sheets in its colours, a dark edge round it; where the map
+			makes none, a stand-in: a square of the player's armour colour) */
 			float edge[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, fill[4];
+			struct bitmap_data *emblem;
 
 			if (row->team)
 				continue;
 			edge[0] = 0.6f * alpha;
 			fill[0] = alpha;
-			player_color(row->player_index, fill + 1);
 			rectangle_draw(top + (float)bitmap->bounds[0], left + (float)bitmap->bounds[1], top + (float)bitmap->bounds[2],
 				left + (float)bitmap->bounds[3], edge);
+			if ((emblem = player_emblem(row->player_index)) != NULL)
+			{
+				float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+				white[0] = alpha;
+				quad_draw(emblem, h3sb_left + h3sb_scale * (left + (float)bitmap->bounds[1] + 1.0f),
+					h3sb_top + h3sb_scale * (top + (float)bitmap->bounds[0] + 1.0f), h3sb_left + h3sb_scale * (left + (float)bitmap->bounds[3] - 1.0f),
+					h3sb_top + h3sb_scale * (top + (float)bitmap->bounds[2] - 1.0f), 0.0f, 0.0f, 1.0f, 1.0f, argb_of(white));
+				continue;
+			}
+			player_color(row->player_index, fill + 1);
 			rectangle_draw(top + (float)bitmap->bounds[0] + 1.0f, left + (float)bitmap->bounds[1] + 1.0f, top + (float)bitmap->bounds[2] - 1.0f,
 				left + (float)bitmap->bounds[3] - 1.0f, fill);
 			continue;
@@ -1399,6 +1564,9 @@ static void row_draw(struct h3sb_row const *row, float top, float left, float al
 			text[k] = name[k];
 		text[k] = 0;
 		cell_draw("name", top, left, text, alpha);
+		/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's scoreboard marks it) */
+		if (h3_net_player_verified(DATUM_INDEX_TO_ABSOLUTE_INDEX(row->player_index)))
+			cell_mark_draw("name", top, left, text, alpha);
 	}
 	snprintf(number, sizeof(number), "%ld", row->score);
 	wide_from_ascii(text, H3SB_TEXT, number);

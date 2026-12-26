@@ -10,9 +10,11 @@ words.
 
 The medals are the level's own medal pictures (h3_medals.h), most earned
 first, with their counts: the winner's under the first page's winner, as
-Halo 3's TOP MEDALS, and every player's on the medal page. Not drawn: the players'
-emblems. The pages of what is not counted - KILL BREAKDOWN, FIELD STATS - are
-left out by h3_report.c.
+Halo 3's TOP MEDALS, and every player's on the medal page. Each player's row
+has the player's emblem at its left (h3_emblem.h, from the level's map) and,
+for a verified Delta profile, the Delta mark after the name. The pages of
+what is not counted - KILL BREAKDOWN, FIELD STATS - are left out by
+h3_report.c.
 */
 
 enum
@@ -105,6 +107,141 @@ static struct bitmap_data *h3ru_medal_texture(long medal)
 	h3ru_medals.textures[medal] = texture_new(side, side, bgra);
 	free(bgra);
 	return h3ru_medals.textures[medal];
+}
+
+/* the Delta mark after a verified player's name (h3_delta_mark.h): made when first drawn, let go with the level */
+static struct
+{
+	unsigned long generation;
+	boolean tried;
+	struct bitmap_data *texture;
+} h3ru_mark;
+
+static struct bitmap_data *h3ru_mark_texture(void)
+{
+	unsigned char *bgra;
+
+	if (h3ru_mark.generation != halo_map_generation)
+	{
+		texture_delete(h3ru_mark.texture);
+		memset(&h3ru_mark, 0, sizeof(h3ru_mark));
+		h3ru_mark.generation = halo_map_generation;
+	}
+	if (h3ru_mark.tried)
+		return h3ru_mark.texture;
+	h3ru_mark.tried = TRUE;
+	if ((bgra = malloc(4 * H3_DELTA_MARK_SIDE * H3_DELTA_MARK_SIDE)) != NULL)
+	{
+		h3_delta_mark_bgra(bgra);
+		h3ru_mark.texture = texture_new(H3_DELTA_MARK_SIDE, H3_DELTA_MARK_SIDE, bgra);
+		free(bgra);
+	}
+	return h3ru_mark.texture;
+}
+
+/* the players' emblems (h3_emblem.h): a texture for each emblem seen, made from the level's map when first drawn (NULL
+where it makes none), let go with the level */
+static struct
+{
+	unsigned long generation;
+	long count, palette_count;
+	boolean palette_read;
+	unsigned long palette[H3_EMBLEM_PALETTE];
+	struct
+	{
+		unsigned char numbers[6];
+		struct bitmap_data *texture;
+	} made[H3_REPORT_ROWS];
+} h3ru_emblems;
+
+static struct bitmap_data *h3ru_emblem_texture(unsigned char const *numbers)
+{
+	struct h3_cache *cache;
+	char name[64], why[H3_CACHE_WHY_SIZE];
+	unsigned char *rgba, *bgra;
+	unsigned long side = 0, n, i;
+	long k;
+
+	if (h3ru_emblems.generation != halo_map_generation)
+	{
+		for (k = 0; k < h3ru_emblems.count; k++)
+			texture_delete(h3ru_emblems.made[k].texture);
+		memset(&h3ru_emblems, 0, sizeof(h3ru_emblems));
+		h3ru_emblems.generation = halo_map_generation;
+	}
+	for (k = 0; k < h3ru_emblems.count; k++)
+		if (!memcmp(h3ru_emblems.made[k].numbers, numbers, sizeof(h3ru_emblems.made[k].numbers)))
+			return h3ru_emblems.made[k].texture;
+	if (h3ru_emblems.count >= H3_REPORT_ROWS)
+		return NULL;
+	k = h3ru_emblems.count++;
+	memcpy(h3ru_emblems.made[k].numbers, numbers, sizeof(h3ru_emblems.made[k].numbers));
+	h3ru_emblems.made[k].texture = NULL;
+	/* (the files' mainmenu.map first, where the front end makes the profile's own emblem - a 360 level's sheet has no
+	pixels of its own -, else the level's map) */
+	rgba = NULL;
+	for (i = 0; i < 2 && !rgba; i++)
+	{
+		if (i == 0)
+			snprintf(name, sizeof(name), "mainmenu");
+		else if (!level_map_name(name, sizeof(name)))
+			break;
+		if (!(cache = h3_cache_open(h3_maps_directory_of(name), name, why, sizeof(why))))
+			continue;
+		if (!h3ru_emblems.palette_read)
+		{
+			h3ru_emblems.palette_count = h3_emblem_palette(cache, h3ru_emblems.palette, H3_EMBLEM_PALETTE);
+			h3ru_emblems.palette_read = h3ru_emblems.palette_count > 0;
+		}
+		rgba = h3_emblem_rgba(cache, numbers, h3ru_emblems.palette, h3ru_emblems.palette_count, &side);
+		h3_cache_close(cache);
+	}
+	if (!rgba)
+		return NULL;
+	n = side * side;
+	if ((bgra = malloc(4 * (size_t)n)) != NULL)
+	{
+		for (i = 0; i < n; i++)
+		{
+			unsigned char *in = rgba + 4 * i, *out = bgra + 4 * i;
+
+			out[0] = in[2], out[1] = in[1], out[2] = in[0], out[3] = in[3];
+			if (ui_linear())
+				ui_linear_texel(out);
+		}
+		h3ru_emblems.made[k].texture = texture_new((long)side, (long)side, bgra);
+		free(bgra);
+	}
+	h3_emblem_free(rgba);
+	return h3ru_emblems.made[k].texture;
+}
+
+/* a player's row's emblem: in the row skin's place for it (its bitmap "player_emblem"), else in the plate's part left
+of the name, a dark edge round it */
+static void h3ru_emblem_draw(struct h3_report_ui_row const *row, float top)
+{
+	struct h3fu_list const *list = h3pu_list(&h3fu.screens[0], "player_list");
+	struct bitmap_data *texture;
+	float y0 = top + 4.0f, x0 = (float)(H3RU_LIST_LEFT + 4), y1 = top + 24.0f, x1 = (float)(H3RU_LIST_LEFT + 24), argb[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	short k;
+
+	if (!row->has_emblem || !(texture = h3ru_emblem_texture(row->emblem)))
+		return;
+	for (k = 0; list && k < list->skin_bitmap_count; k++)
+	{
+		struct h3fu_bitmap const *b = &list->skin_bitmaps[k];
+
+		if (strstr(b->name, "emblem") && b->bounds[2] > b->bounds[0] && b->bounds[3] > b->bounds[1])
+		{
+			y0 = top + (float)b->bounds[0], x0 = (float)(H3RU_LIST_LEFT + b->bounds[1]);
+			y1 = top + (float)b->bounds[2], x1 = (float)(H3RU_LIST_LEFT + b->bounds[3]);
+			break;
+		}
+	}
+	argb[0] = row->quit ? 0.4f : 1.0f;
+	h3pu_plain((short)(y0 - 1.0f), (short)(x0 - 1.0f), (short)(y1 + 1.0f), (short)(x1 + 1.0f), 0.6f * argb[0], 0.0f, 0.0f, 0.0f);
+	quad_draw(texture, h3fu_left + h3fu_scale * x0, h3fu_top + h3fu_scale * y0, h3fu_left + h3fu_scale * x1, h3fu_top + h3fu_scale * y1,
+		0.0f, 0.0f, 1.0f, 1.0f, argb_of(argb), 0);
 }
 
 /* the medal's name's string id, by kind: the mainmenu's medal names (and their "..._description"
@@ -454,7 +591,17 @@ static void h3ru_report_draw(struct h3_report_ui_view const *view)
 		long top = H3RU_LIST_TOP + H3RU_ROW_HEIGHT * k;
 
 		h3ru_plate_draw(row, (float)top, columns);
+		h3ru_emblem_draw(row, (float)top);
 		h3ru_text(row->name, top + 3, H3RU_LIST_LEFT + (row->team_row ? 8 : 29), top + 33, H3RU_LIST_LEFT + 207, ink, FLAG(3) | FLAG(18), 1);
+		/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's postgame marks it) */
+		if (row->verified)
+		{
+			short bounds[4];
+
+			bounds[0] = (short)(top + 3), bounds[1] = (short)(H3RU_LIST_LEFT + 29), bounds[2] = (short)(top + 33);
+			bounds[3] = (short)(H3RU_LIST_LEFT + 207);
+			delta_mark_after(h3ru_mark_texture(), row->name, bounds, ink[0], FLAG(3) | FLAG(18), 1);
+		}
 		if (view->medals)
 			h3ru_row_medals_draw(row, (float)top);
 		for (c = 0; c < columns; c++)

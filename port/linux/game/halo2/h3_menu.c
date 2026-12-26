@@ -81,6 +81,8 @@ this front end alone, never to this engine's menus or its Guide).
 #include "h3_font.h"
 #include "h3_frame.h"
 #include "h3_net.h"
+#include "h3_delta_mark.h"
+#include "h3_emblem.h"
 #include "h3_match.h"
 #include "h3_coop.h"
 #include "halo_join_reasons.h"
@@ -815,6 +817,16 @@ static struct
 	unsigned long next_repeat[NUMBER_OF_H3M_INPUTS];
 	unsigned long shown_at;
 	struct bitmap_data *white;
+	/* (the Delta mark after a verified player's name in the roster: h3_delta_mark.h) */
+	struct bitmap_data *delta_mark;
+	/* (the roster's other players' emblems: a texture for each emblem seen, made from the menu's map when first drawn,
+	NULL where it makes none - h3_emblem.h) */
+	struct
+	{
+		unsigned char numbers[H3_EMBLEM_NUMBERS];
+		struct bitmap_data *bitmap;
+	} emblems[16];
+	long emblem_count;
 	/* the animations */
 	struct h3m_animation animations[H3M_MAXIMUM_ANIMATIONS];
 	long animation_count;
@@ -3695,6 +3707,22 @@ static void h3m_discard(void)
 			rasterizer_bitmap_delete(h3m.white);
 		free(h3m.white);
 	}
+	if (h3m.delta_mark)
+	{
+		if (h3m.delta_mark->hardware_format)
+			rasterizer_bitmap_delete(h3m.delta_mark);
+		free(h3m.delta_mark);
+	}
+	h3m.delta_mark = NULL;
+	for (k = 0; k < h3m.emblem_count; k++)
+	{
+		if (h3m.emblems[k].bitmap && h3m.emblems[k].bitmap->hardware_format)
+			rasterizer_bitmap_delete(h3m.emblems[k].bitmap);
+		if (h3m.emblems[k].bitmap)
+			free(h3m.emblems[k].bitmap);
+		h3m.emblems[k].bitmap = NULL;
+	}
+	h3m.emblem_count = 0;
 	free(h3m.strings);
 	free(h3m.string_data);
 	h3m.white = NULL;
@@ -4086,6 +4114,18 @@ static void h3m_load(void)
 		{
 			memcpy(pixels, white, sizeof(white));
 			h3m.white = texture_new(4, 4, pixels);
+			free(pixels);
+		}
+	}
+	{
+		/* (its pixels from the heap, as the white's) */
+		unsigned char *pixels = malloc(4 * H3_DELTA_MARK_SIDE * H3_DELTA_MARK_SIDE);
+
+		h3m.delta_mark = NULL;
+		if (pixels)
+		{
+			h3_delta_mark_bgra(pixels);
+			h3m.delta_mark = texture_new(H3_DELTA_MARK_SIDE, H3_DELTA_MARK_SIDE, pixels);
 			free(pixels);
 		}
 	}
@@ -5193,6 +5233,103 @@ static void text_draw(wchar_t const *source, short const *bounds, float const *o
 		h3_font_transform(NULL);
 }
 
+/* the Delta mark after a verified player's name drawn as text_draw draws it (one line, in the same bounds, flags and
+font): Halo 1's mark, its capitals' height, a quarter of that after the name, in Halo 1's light blue at the text's
+alpha. Nothing where the name is not in Halo 3's fonts (this engine's font draws it: not measured here) */
+static void delta_mark_after(wchar_t const *source, short const *bounds, float const *offset, float alpha, unsigned long flags,
+	short font_id)
+{
+	wchar_t text[64];
+	short font;
+	long n;
+	float left = (float)bounds[1] + offset[0], top = (float)bounds[0] + offset[1];
+	float right = (bounds[3] > bounds[1] ? (float)bounds[3] : (float)bounds[1] + 600.0f) + offset[0];
+	float width, x, cap, box, baseline, argb[4];
+	short justification = (flags & FLAG(3)) ? 0 : (flags & FLAG(4)) ? 2 : 1;
+	int c;
+
+	if (!h3m.delta_mark || alpha <= 0.0f || !source[0])
+		return;
+	for (n = 0; source[n] && source[n] != '\n' && n < (long)NUMBEROF(text) - 1; n++)
+		text[n] = (flags & FLAG(6)) && source[n] >= 'a' && source[n] <= 'z' ? (wchar_t)(source[n] - 'a' + 'A') : source[n];
+	text[n] = 0;
+	if ((font = text_font(font_id, text)) == NONE)
+		return;
+	width = h3_font_measure(font, text, n);
+	x = justification == 0 ? left : justification == 2 ? right - width : left + 0.5f * (right - left - width);
+	/* (the capitals' height: the ascent's 0.7, as near as Halo 3's fonts' capitals stand) */
+	cap = 0.7f * (float)h3_font_ascent(font);
+	box = h3_delta_mark_box(cap);
+	baseline = top + (float)h3_font_ascent(font);
+	x += width + (float)halo_delta_mark_gap((int)(cap + 0.5f)) + 1.0f;
+	argb[0] = alpha;
+	for (c = 0; c < 3; c++)
+	{
+		float v = (float)((H3_DELTA_MARK_RGB >> (16 - 8 * c)) & 0xFF) / 255.0f;
+
+		/* (argb_of takes the interface's linear light where it draws in it) */
+		argb[1 + c] = ui_linear() ? v * v : v;
+	}
+	quad_draw(h3m.delta_mark, h3m_left + h3m_scale * x, h3m_top + h3m_scale_y * (baseline - box), h3m_left + h3m_scale * (x + box),
+		h3m_top + h3m_scale_y * baseline, 0.0f, 0.0f, 1.0f, 1.0f, argb_of(argb), 0);
+}
+
+/* another player's emblem as a texture (h3_emblem.h: the rule the profile's own emblem is made by, from the menu's
+map, in the profile colours), made the first time it is drawn; NULL where the map makes none */
+static struct bitmap_data *roster_emblem(unsigned char const *numbers)
+{
+	struct h3_cache *cache;
+	char why[H3_CACHE_WHY_SIZE];
+	unsigned char *rgba, *bgra;
+	unsigned long side = 0, n, i;
+	long k;
+
+	for (k = 0; k < h3m.emblem_count; k++)
+		if (!memcmp(h3m.emblems[k].numbers, numbers, H3_EMBLEM_NUMBERS))
+			return h3m.emblems[k].bitmap;
+	if (h3m.emblem_count >= (long)NUMBEROF(h3m.emblems))
+		return NULL;
+	k = h3m.emblem_count++;
+	memcpy(h3m.emblems[k].numbers, numbers, H3_EMBLEM_NUMBERS);
+	h3m.emblems[k].bitmap = NULL;
+	if (!(cache = h3_cache_open(h3_maps_directory_of("mainmenu"), "mainmenu", why, sizeof(why))))
+		return NULL;
+	rgba = h3_emblem_rgba(cache, numbers, h3m.profile_colors, h3m.profile_color_count, &side);
+	h3_cache_close(cache);
+	if (!rgba)
+		return NULL;
+	n = side * side;
+	if ((bgra = malloc(4 * (size_t)n)) != NULL)
+	{
+		for (i = 0; i < n; i++)
+		{
+			unsigned char *in = rgba + 4 * i, *out = bgra + 4 * i;
+
+			out[0] = in[2], out[1] = in[1], out[2] = in[0], out[3] = in[3];
+			if (ui_linear())
+				ui_linear_texel(out);
+		}
+		h3m.emblems[k].bitmap = texture_new((long)side, (long)side, bgra);
+		free(bgra);
+	}
+	h3_emblem_free(rgba);
+	platform_log("h3 menu: roster emblem %d %d %d %d %d %d made (%lu texels a side)", numbers[0], numbers[1], numbers[2], numbers[3], numbers[4],
+		numbers[5], side);
+	return h3m.emblems[k].bitmap;
+}
+
+/* a texture in a bitmap widget's place: its bounds' size, from the frame's (top, left), tinted by argb */
+static void texture_in_widget_draw(struct h3m_bitmap const *b, struct bitmap_data *bitmap, float top, float left, float const *argb)
+{
+	float wide = (float)(b->bounds[3] - b->bounds[1]), high = (float)(b->bounds[2] - b->bounds[0]);
+	float x0 = h3m_left + h3m_scale * left, y0 = h3m_top + h3m_scale_y * top;
+
+	extra_reset();
+	if (!bitmap || argb[0] <= 0.0f || wide <= 0.0f || high <= 0.0f)
+		return;
+	quad_draw(bitmap, x0, y0, x0 + h3m_scale * wide, y0 + h3m_scale_y * high, 0.0f, 0.0f, 1.0f, 1.0f, argb_of(argb), blend_function_of(b->blend));
+}
+
 /* whether a widget of a row's group is shown: its group the focused row's (a settings pane's
 sidebar row "controls_settings" shows the group of that name, "appearance" appearance_settings) */
 static boolean group_shown(short which, short focus, char const *group)
@@ -5610,6 +5747,26 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 					text[n++] = local[j];
 				text[n] = 0;
 			}
+#if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
+			/* (the player's Delta sign-in, Halo 1's line for a profile - "Delta: @handle", "Delta: not linked" -, under the
+			party's status, where the 360 says how the party plays on Xbox LIVE) */
+			{
+				boolean profile_screen_delta_line(char *line, int size);
+				char line[96];
+				long j;
+
+				if ((which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) && profile_screen_delta_line(line, (int)sizeof(line)))
+				{
+					for (n = 0; text[n]; n++)
+						;
+					if (n < H3M_TEXT - 2)
+						text[n++] = '\n';
+					for (j = 0; line[j] && n < H3M_TEXT - 1; j++)
+						text[n++] = (wchar_t)(unsigned char)line[j];
+					text[n] = 0;
+				}
+			}
+#endif
 		}
 		else if (!strcmp(t->name, "postgame_stats"))
 			continue;
@@ -6470,6 +6627,18 @@ static void screen_draw(short which, short focus)
 				h3m_plate_bar = 0;
 				continue;
 			}
+			/* (another player's emblem - a bot's, another machine's, this machine's guest's -: its own, by the appearance its
+			machine told the host, h3_appearance.h; the profile's own emblem is the skin's picture, made in textures_read) */
+			if (!strncmp(drawn[q]->name, "player_emblem", 13) && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
+				!(players[r].local && !players[r].bot && players[r].controller <= 0))
+			{
+				struct h3_appearance appearance;
+
+				h3_appearance_machine(players[r].bot ? NONE : players[r].machine, players[r].controller, &appearance);
+				texture_in_widget_draw(drawn[q], roster_emblem(appearance.emblem), (float)(top + drawn[q]->bounds[0]) + offset[1],
+					(float)(left + drawn[q]->bounds[1]) + offset[0], color);
+				continue;
+			}
 			/* (the rank: the sheets' first sprite - a new profile's, this engine keeps no rank) */
 			bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1,
 				strstr(drawn[q]->name, "skill") || strstr(drawn[q]->name, "experience") ? 0 : NONE, color);
@@ -6510,6 +6679,10 @@ static void screen_draw(short which, short focus)
 				color[0] = 1.0f;
 			text_color(t, color, argb);
 			text_draw(text, bounds, offset, argb, t->flags | FLAG(18), t->font);
+			/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's lobby marks it) */
+			if (players[r].verified && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
+				(!strcmp(t->name, "name") || !strcmp(t->name, "name_hilite")))
+				delta_mark_after(text, bounds, offset, argb[0], t->flags | FLAG(18), t->font);
 		}
 		}
 	}
