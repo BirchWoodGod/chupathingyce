@@ -106,7 +106,11 @@ h3_bots_weapon_busy).
 A floor the navigation has in none of its regions (The Pit's floor under its
 stairs' landings: a bot that dropped through the stair stood there) is left
 as a pocket is, and only for a place it can reach in a straight line - not
-the stair over its head (h3_bots_off_navigation).
+the stair over its head (h3_bots_off_navigation). And where bots give up
+again and again below a path step they cannot walk up to - a stair too steep
+for the biped, Valhalla's before one base on the Xbox 360 files - that step
+and the treads about it are closed to their searches for the map
+(h3_bots_no_way_up), so they go another way.
 
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
@@ -211,6 +215,14 @@ a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
 The Pit's stairs - is objects to a ray) */
 #define H3_BOTS_SOLID_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | \
 	FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit))
+/* a path step this much higher than a bot, no further than this, is one it
+could not walk up to when it gives its goal up there */
+#define H3_BOTS_NO_WAY_RISE 0.6f
+#define H3_BOTS_NO_WAY_NEAR 3.0f
+/* ... and how far about that step its treads are closed with it */
+#define H3_BOTS_NO_WAY_AROUND 2.0f
+/* ... nor when a floor hangs this near over the bot */
+#define H3_BOTS_NO_WAY_SKY 2.5f
 /* how far ahead a riser is looked for, and the least rise that is one (a
 biped walks up less: a stand-in) */
 #define H3_BOTS_RISER_AHEAD 0.5f
@@ -379,6 +391,15 @@ static struct
 	unsigned short walk[H3_BOTS_DECK_CELLS];
 } h3_bots_deck_leaves[H3_BOTS_TRACKS];
 static long h3_bots_deck_left;
+/* the surfaces bots gave up below, how often (a map's) */
+#define H3_BOTS_NO_WAY_SURFACES 32
+#define H3_BOTS_NO_WAY_TIMES 3
+static struct
+{
+	long surface_index;
+	long times;
+} h3_bots_no_ways[H3_BOTS_NO_WAY_SURFACES];
+static long h3_bots_no_way_count, h3_bots_no_ways_closed;
 /* CTF: each bot's hold on its way to the other team's flag this life, and
 the counts (ticks held, ticks an escort went ahead of a carrier) */
 static struct
@@ -441,6 +462,8 @@ void h3_bots_new_map(void)
 	h3_bots_deck_left = 0;
 	h3_bots_escorts_ahead = 0;
 	h3_bots_deck_count = 0;
+	h3_bots_no_way_count = 0;
+	h3_bots_no_ways_closed = 0;
 	h3_bots_deck_boards = 0;
 	h3_bots_deck_ticks = 0;
 	h3_bots_footing_kept = 0;
@@ -457,10 +480,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, reloads held for want of rounds %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_reloads_held, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -1868,4 +1891,51 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 	}
 	*direction = (real)atan2(to.y - position->y, to.x - position->x);
 	return TRUE;
+}
+
+/* ---------- no way up */
+
+void h3_bots_no_way_up(real_point3d const *position, real_point3d const *step, long surface_index, long now)
+{
+	real dx = step->x - position->x, dy = step->y - position->y;
+	long k;
+
+	(void)now;
+	if (!h3_bots_active() || surface_index == NONE || step->z - position->z < H3_BOTS_NO_WAY_RISE ||
+		dx * dx + dy * dy > H3_BOTS_NO_WAY_NEAR * H3_BOTS_NO_WAY_NEAR)
+	{
+		return;
+	}
+	/* (not one under a floor - a stair's landing - whose step is that floor
+	over its head: there is a way up, from elsewhere) */
+	{
+		real_point3d feet = *position;
+		real_vector3d up = { 0.0f, 0.0f, H3_BOTS_NO_WAY_SKY };
+		struct collision_result collision;
+
+		feet.z += 0.1f;
+		if (collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit) |
+			FLAG(_collision_test_back_facing_surfaces_bit), &feet, &up, NONE, &collision))
+		{
+			return;
+		}
+	}
+	for (k = 0; k < h3_bots_no_way_count && h3_bots_no_ways[k].surface_index != surface_index; k++)
+		;
+	if (k == h3_bots_no_way_count)
+	{
+		if (h3_bots_no_way_count >= H3_BOTS_NO_WAY_SURFACES)
+			return;
+		h3_bots_no_ways[h3_bots_no_way_count].surface_index = surface_index;
+		h3_bots_no_ways[h3_bots_no_way_count].times = 0;
+		h3_bots_no_way_count++;
+	}
+	if (++h3_bots_no_ways[k].times == H3_BOTS_NO_WAY_TIMES)
+	{
+		/* (the step's surface and the treads about it over the bot's feet: a
+		stair's each its own surface) */
+		ai_nav_close_surface(surface_index, "bots gave up below it again and again");
+		ai_nav_close_surfaces_near(step, H3_BOTS_NO_WAY_AROUND, position->z + 0.3f, "bots gave up below a step there again and again");
+		h3_bots_no_ways_closed++;
+	}
 }

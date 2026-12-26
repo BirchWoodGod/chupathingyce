@@ -199,6 +199,13 @@ the way over the deck to its edge nearest the way to its goal, and off it
 boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_point3d const *goal_point, long now,
 	real *direction, boolean *jump);
 
+/* a bot that gave its goal up, stuck at `position` below its path's step
+`step` (on `surface_index`): when the step is higher over it than a step
+up and near, counted for that surface; the third time on a map (any bots)
+the surface is closed to the bots' searches for the map (a stair too steep
+for the biped to walk up: Valhalla's before one base, on the 360 files) */
+void h3_bots_no_way_up(real_point3d const *position, real_point3d const *step, long surface_index, long now);
+
 /* how near the foot of a ledge up a bot getting out of a pocket jumps (a
 unit: from further out the jump fell short of the lip) */
 #define H3_BOTS_LEDGE_JUMP_REACH 1.0f

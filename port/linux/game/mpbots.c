@@ -8154,6 +8154,21 @@ static void mpbots_goal_give_up(struct mpbots_bot *bot, struct mpbots_tick *tick
 	default:
 		break;
 	}
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: given up below a path step it could not walk up
+	to - a stair too steep for the biped, Valhalla's on the 360 files: told,
+	and that step and its stair closed once bots keep giving up there; the
+	stuck walk has just dropped the path, its steps are still those it
+	walked - h3_bots.c) */
+	if (bot->path.step_index >= 0 && bot->path.step_index < bot->path.step_count)
+	{
+		real_point3d const *step = &bot->path.steps[(long)bot->path.step_index].point;
+		real_point3d ground;
+		long surface_index = mpbots_surface_below(step, &ground);
+
+		h3_bots_no_way_up(&tick->position, step, surface_index, now);
+	}
+#endif
 	bot->avoid_point = bot->goal_point;
 	bot->avoid_until_tick = now + TICKS_PER_SECOND * 20;
 	bot->goal_kind = _mpbots_goal_none;
