@@ -76,6 +76,13 @@ bot */
 boolean h3_bots_door_for_carrier(long bot_index, short team_index, long surface_index, long carrier_surface_index,
 	long stand_surface_index, long now, real_point3d *press, long *press_surface_index);
 
+/* ---------- sight */
+
+/* the collision flags of a bot's sight test: on a Halo 3 level, `flags`
+without the one that lets the line through two-sided surfaces (a shot stops
+at them); elsewhere `flags` */
+unsigned long h3_bots_sight_flags(unsigned long flags);
+
 /* ---------- team-mates */
 
 /* a bot about to fire from `eye` at `aim` (its target's point, `distance`

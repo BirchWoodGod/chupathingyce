@@ -77,6 +77,13 @@ about it that does lead to its goal (h3_bots_way_out). Such a pocket can
 lie over the floor that leads on, at its height (a placed object's floor
 on the level's): a floor that near is searched from as it stands.
 
+Sight: the bots' sight test lets its line through two-sided surfaces, which
+in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
+grates and thin panels (Guardian's middle), and a shot stops at them: a bot
+saw, turned to and fired at players it could not hit, and ones a player
+behind such a panel could not have seen. On a Halo 3 level the sight line
+stops where a shot does (h3_bots_sight_flags).
+
 HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 */
 
@@ -490,6 +497,13 @@ boolean h3_bots_hill_goal(long bot_index, long player_index,
 	*point = h3_bots_hills[bot_index].ground;
 	*surface_index = h3_bots_hills[bot_index].surface_index;
 	return TRUE;
+}
+
+unsigned long h3_bots_sight_flags(unsigned long flags)
+{
+	if (!h3_bots_active())
+		return flags;
+	return flags & ~FLAG(_collision_test_ignore_two_sided_surfaces_bit);
 }
 
 boolean h3_bots_ally_in_line(long player_index, real_point3d const *eye, real_point3d const *aim, real distance)
