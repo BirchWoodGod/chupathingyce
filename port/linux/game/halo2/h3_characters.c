@@ -1621,6 +1621,11 @@ H2_ALIGN static void h3c_odst_squad(struct build *build, struct h3_cache *cache,
 	static struct h3c_squad spare;
 	float drop_moved[3] = { 0.0f, 0.0f, 0.0f };
 	boolean drop_on = FALSE;
+	/* (a level made in parts gathers the whole mission's squads, not one structure BSP's - Kizingo has 283 -: those past
+	the encounters' limit kept as spares, their characters made - else the last fights' squads, the brute chieftain's,
+	were never made. Not Halo 3's scripts-place-it test: ODST's scripts place many squads another way - ai_place_in_limbo
+	-, Kikowani's Hunters and Drones among them. HALO_ODST_PART_SQUADS=0: in order, as before) */
+	boolean mission = !firefight && !palettes->in_level && !(getenv("HALO_ODST_PART_SQUADS") && !atoi(getenv("HALO_ODST_PART_SQUADS")));
 
 	if (!h3_cache_read(cache, squad, 32, name))
 		return;
@@ -1634,7 +1639,7 @@ H2_ALIGN static void h3c_odst_squad(struct build *build, struct h3_cache *cache,
 		h3c.squads_unnamed++;
 		return;
 	}
-	if (h3c.squad_count >= H3C_MAXIMUM_SQUADS && !firefight && !(getenv("HALO_ODST_SQUAD_LOG") && atoi(getenv("HALO_ODST_SQUAD_LOG"))))
+	if (h3c.squad_count >= H3C_MAXIMUM_SQUADS && !firefight && !mission && !(getenv("HALO_ODST_SQUAD_LOG") && atoi(getenv("HALO_ODST_SQUAD_LOG"))))
 		return;
 	/* (the designer's cells, else the squad template's) */
 	if (!h3_cache_block(cache, squad + 0x54, 0x84, &cell_count, &cells) || cell_count < 1)
@@ -1675,7 +1680,7 @@ H2_ALIGN static void h3c_odst_squad(struct build *build, struct h3_cache *cache,
 			(int)h3_cache_read16(cache, squad + 0x26), (int)h3_cache_read16(cache, squad + 0x28), designer, templated, point_count,
 			formation_count, line);
 	}
-	if (h3c.squad_count >= H3C_MAXIMUM_SQUADS && !firefight)
+	if (h3c.squad_count >= H3C_MAXIMUM_SQUADS && !firefight && !mission)
 		return;
 	s = h3c.squad_count >= H3C_MAXIMUM_SQUADS ? &spare : &h3c.squads[h3c.squad_count];
 	memset(s, 0, sizeof(*s));
