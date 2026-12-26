@@ -148,6 +148,33 @@ a point and the ground there (mpbots.c's). FALSE: none */
 boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
 	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index);
 
+/* ---------- a goal on a vehicle's deck */
+
+/* a bot (on foot at `position`) given an objective at `goal`: TRUE when the
+goal lies on a big vehicle's deck (Sandtrap's flag and bomb stands, on its
+Elephants), *board the level's ground beside the hull it boards from, its
+way on over the deck to the goal kept for h3_bots_deck_walk. FALSE: not on
+a deck (the bot's deck goal dropped) */
+boolean h3_bots_deck_goal(long bot_index, real_point3d const *goal, real_point3d const *position, long now,
+	real_point3d *board);
+/* a bot on foot whose goal (`goal_point`) is the ground h3_bots_deck_goal
+gave: TRUE when it is beside the hull there or on the deck - *direction the
+way it walks on to the goal over the deck, *jump when the next step is
+higher than a step, *arrived at the goal */
+boolean h3_bots_deck_walk(long bot_index, real_point3d const *position, real_point3d const *goal_point, long now,
+	real *direction, boolean *jump, boolean *arrived);
+
+/* a vehicle as big as a base (an Elephant): its deck is boarded and its
+turrets manned, but no bot drives it (off with the stands it carries) */
+boolean h3_bots_vehicle_is_deck(long vehicle_index);
+
+/* a bot on foot up on a vehicle's deck whose goal (`goal_point`) is not on
+it - a carrier on the enemy's Elephant with the flag: TRUE with *direction
+the way over the deck to its edge nearest the way to its goal, and off it
+(*jump at a high edge) */
+boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_point3d const *goal_point, long now,
+	real *direction, boolean *jump);
+
 /* how near the foot of a ledge up a bot getting out of a pocket jumps (a
 unit: from further out the jump fell short of the lip) */
 #define H3_BOTS_LEDGE_JUMP_REACH 1.0f

@@ -5744,6 +5744,20 @@ static boolean mpbots_ctf_goal(struct mpbots_bot *bot, struct player_datum *play
 				}
 			}
 		}
+#ifdef HALO_HALO2
+		/* (port, a Halo 3 level: its stand on a vehicle's deck - h3_bots.c) */
+		{
+			real_point3d board;
+
+			if (h3_bots_deck_goal((long)(bot - mpbots_globals.bots), &stand, position, game_time_get(), &board) &&
+				(surface_index = mpbots_surface_below(&board, &ground)) != NONE)
+			{
+				mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+				bot->goal_exact = TRUE;
+				return TRUE;
+			}
+		}
+#endif
 		surface_index = mpbots_surface_below(&stand, &ground);
 		if (surface_index == NONE)
 			return FALSE;
@@ -5997,6 +6011,22 @@ static boolean mpbots_vehicle_goal(struct mpbots_bot *bot, long unit_index)
 	}
 	bot->vehicle_entrance_from = vehicle->object.position;
 	point = bot->vehicle_entrance;
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: a seat whose entrance is on a vehicle's deck -
+	the Elephant's driver's: boarded from the ground beside the hull, and on
+	over the deck - h3_bots.c) */
+	{
+		real_point3d board;
+
+		if (!bot->vehicle_flip && h3_bots_deck_goal((long)(bot - mpbots_globals.bots), &point,
+				&object_get(unit_index)->object.position, game_time_get(), &board) &&
+			(surface_index = mpbots_surface_below(&board, &ground)) != NONE)
+		{
+			mpbots_set_goal(bot, _mpbots_goal_vehicle, &ground, surface_index);
+			return TRUE;
+		}
+	}
+#endif
 	surface_index = mpbots_surface_below(&point, &ground);
 	if (surface_index == NONE)
 	{
@@ -6559,6 +6589,22 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 		{
 			mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
 			return;
+		}
+#endif
+#ifdef HALO_HALO2
+		/* (port, a Halo 3 level: a goal on a vehicle's deck - Sandtrap's
+		stands, on its Elephants: the ground beside the hull it boards from,
+		and on over the deck from there - h3_bots.c) */
+		{
+			real_point3d board;
+
+			if (h3_bots_deck_goal((long)(bot - mpbots_globals.bots), &goals[nearest], position, now, &board) &&
+				(surface_index = mpbots_surface_below(&board, &ground)) != NONE)
+			{
+				mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+				bot->goal_exact = TRUE;
+				return;
+			}
 		}
 #endif
 		/* (a nav point floats above its place) */
@@ -8424,6 +8470,12 @@ static void mpbots_vehicle_consider(struct mpbots_bot *bot, struct mpbots_tick *
 			TEST_FLAG(vehicle->unit.flags, _unit_not_enterable_by_player_bit) ||
 			(iterator.index == bot->vehicle_avoid_index && now < bot->vehicle_avoid_until_tick) ||
 			!mpbots_vehicle_drivable(iterator.index) ||
+#ifdef HALO_HALO2
+			/* (port, a Halo 3 level: a vehicle the size of a base - the
+			Elephant, the stands it carries - is boarded, not driven off with
+			them; its turrets are manned - h3_bots.c) */
+			h3_bots_vehicle_is_deck(iterator.index) ||
+#endif
 			(mpbots_vehicle_failed_rule() && mpbots_vehicle_failed(iterator.index, &vehicle->object.position)))
 		{
 			continue;
@@ -9680,6 +9732,10 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 	real vitality;
 	unsigned long long started = mpbots_profile.enabled > 0 ? mpbots_time_us() : 0;
 	long vehicle_index;
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: walked over a deck this tick, on to its goal on it or off it) */
+	boolean decked;
+#endif
 
 	csmemset(&tick, 0, sizeof(tick));
 	tick.skill = mpbots_skill_get(mpbots_globals.skill);
@@ -9949,6 +10005,51 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 			bot->h3_led_direction = tick.move_direction;
 		}
 	}
+	/* port, a Halo 3 level, on foot: a goal on a vehicle's deck, beside the
+	hull or on it: onto the deck and over it to the goal (h3_bots.c) */
+	decked = FALSE;
+	if (vehicle_index == NONE && tick.object->object.parent_object_index == NONE &&
+		(bot->goal_kind == _mpbots_goal_objective || bot->goal_kind == _mpbots_goal_vehicle))
+	{
+		real direction;
+		boolean jump, arrived;
+
+		if (h3_bots_deck_walk(bot_index, &tick.position, &bot->goal_point, tick.now, &direction, &jump, &arrived))
+		{
+			decked = TRUE;
+			tick.move_direction = direction;
+			tick.moving = !arrived;
+			tick.throttle_scale = 1.0f;
+			if (jump && !mpbots_h3_airborne(tick.player->unit_index))
+			{
+				tick.flags |= FLAG(_unit_control_jump_bit);
+				bot->crouch_from_tick = tick.now + 3;
+				bot->crouch_until_tick = tick.now + 16;
+			}
+			bot->h3_led_tick = tick.now;
+			bot->h3_led_direction = direction;
+		}
+	}
+	/* port, a Halo 3 level, on foot up on a vehicle's deck with its goal
+	elsewhere: over the deck to its edge and off (h3_bots.c) */
+	if (vehicle_index == NONE && tick.object->object.parent_object_index == NONE && bot->goal_kind != _mpbots_goal_none &&
+		!decked)
+	{
+		real direction;
+		boolean jump;
+
+		if (h3_bots_deck_leave(bot_index, &tick.position, &bot->goal_point, tick.now, &direction, &jump))
+		{
+			decked = TRUE;
+			if (jump && !mpbots_h3_airborne(tick.player->unit_index))
+				tick.flags |= FLAG(_unit_control_jump_bit);
+			tick.move_direction = direction;
+			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+			bot->h3_led_tick = tick.now;
+			bot->h3_led_direction = direction;
+		}
+	}
 	/* port, a Halo 3 level, on foot, off its path (a strafe, a step back,
 	getting unstuck, straight on where a path ended short): not off the
 	level nor into a kill volume - the way turned to one with ground, or
@@ -9987,7 +10088,7 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 		bot->crouch_until_tick = MAX(bot->crouch_until_tick, tick.now + 6);
 		tick.flags &= ~FLAG(_unit_control_jump_bit);
 	}
-	if (tick.moving && vehicle_index == NONE && TEST_FLAG(tick.flags, _unit_control_jump_bit) && h3_bots_active() &&
+	if (tick.moving && vehicle_index == NONE && TEST_FLAG(tick.flags, _unit_control_jump_bit) && h3_bots_active() && !decked &&
 		!h3_bots_jump_lands(tick.player->unit_index, &tick.position, tick.move_direction))
 	{
 		tick.flags &= ~FLAG(_unit_control_jump_bit);
