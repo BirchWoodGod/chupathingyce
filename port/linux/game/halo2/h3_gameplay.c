@@ -1793,6 +1793,30 @@ static boolean gp_board_spot_ok(long vehicle_index, real_point3d const *spot)
 	return TRUE;
 }
 
+/* (the entry point, or the nearest spot out from it, away from the vehicle's centre on the level, a player can stand
+at - a turret's entry lies just inside its base; 0.6 wu at most, inside every Halo 3 entry radius, 0.9 the least) */
+static boolean gp_board_spot_out(long vehicle_index, real_point3d const *entry, real_point3d *at)
+{
+	struct object_datum *vehicle = object_get(vehicle_index);
+	real dx = entry->x - vehicle->object.position.x, dy = entry->y - vehicle->object.position.y, d = sqrtf(dx * dx + dy * dy);
+	int step;
+
+	for (step = 0; step <= 6; step++)
+	{
+		*at = *entry;
+		if (d > 0.01f)
+		{
+			at->x += dx / d * 0.1f * step;
+			at->y += dy / d * 0.1f * step;
+		}
+		if (gp_board_spot_ok(vehicle_index, at))
+			return TRUE;
+		if (d <= 0.01f)
+			break;
+	}
+	return FALSE;
+}
+
 static void gp_board(long unit_index, struct unit_datum *unit, long n, short seat_index, long buttons)
 {
 	long vehicle_index = gp_vehicle_nth(n);
@@ -1810,9 +1834,10 @@ static void gp_board(long unit_index, struct unit_datum *unit, long n, short sea
 	gp_homes_note();
 	if (gp.board_entry && seat_index >= 0 && seat_index < unit_definition_get(vehicle->definition_index)->unit.seats.count &&
 		h3_gameplay_seat_entry_point(vehicle_index, TAG_BLOCK_GET_ELEMENT(&unit_definition_get(vehicle->definition_index)->unit.seats,
-			seat_index, struct unit_seat), &at) && gp_board_spot_ok(vehicle_index, &at))
+			seat_index, struct unit_seat), &entry) && gp_board_spot_out(vehicle_index, &entry, &at))
 	{
-		platform_log("gp board: %ld seat %d: at its Halo 3 entry point", n, (int)seat_index);
+		platform_log("gp board: %ld seat %d: at its Halo 3 entry point (%.2f out)", n, (int)seat_index,
+			sqrtf((at.x - entry.x) * (at.x - entry.x) + (at.y - entry.y) * (at.y - entry.y)));
 	}
 	else if (seat_index >= 0 && unit_get_seat_entrance_point(unit_index, vehicle_index, seat_index, &entry, &exit_point, NULL))
 	{
