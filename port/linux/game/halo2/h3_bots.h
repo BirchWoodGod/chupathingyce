@@ -66,6 +66,11 @@ goes on with the game's goal (home, or the plate) and nothing else - no
 item, no enemy hunted, no rest from a goal it found no way to */
 boolean h3_bots_carrier_goes_on(void);
 
+/* a carrier of the flag or the bomb rides home as a passenger (a Warthog's
+or a Mongoose's back), a team-mate driving it: on a Halo 3 level (the game
+seats a carrier as a passenger alone) */
+boolean h3_bots_carrier_rides(void);
+
 /* a bot whose team-mate carries the enemy flag, `carrier_surface_index` the
 carrier's floor and `stand_surface_index` its team's stand's: TRUE when the
 carrier has no way home but through a shut door a switch opens, and this
@@ -82,6 +87,22 @@ boolean h3_bots_door_for_carrier(long bot_index, short team_index, long surface_
 without the one that lets the line through two-sided surfaces (a shot stops
 at them); elsewhere `flags` */
 unsigned long h3_bots_sight_flags(unsigned long flags);
+
+/* CTF on a Halo 3 level: a bot on its way to the other team's flag, which
+no one carries, at `flag`; `heading` the units of its team's other bots
+going for that flag now. TRUE while it holds where it is for one of them
+coming up behind it - a few seconds a life at most (`life_tick`: the tick its
+unit was made), never while it is `fighting` or a living player not of
+`team_index` is near it. And `fighting` near the flag while an enemy lives
+beside it, TRUE as well (a while a life): it fights first, as the flag in
+hand cannot fire */
+boolean h3_bots_ctf_gather(long bot_index, long unit_index, long team_index, boolean fighting, long life_tick, long now,
+	real_point3d const *flag, long const *heading, long heading_count);
+/* ... a team-mate carries the flag: where a bot going along with it goes -
+ahead of the carrier, on the carrier's own way home (`steps`: the steps left
+of the carrier's path). FALSE with no steps, or off a Halo 3 level: to the
+carrier, as before */
+boolean h3_bots_ctf_ahead(real_point3d const *carrier, real_point3d const *steps, long step_count, real_point3d *point);
 
 /* ---------- team-mates */
 

@@ -980,6 +980,12 @@ struct mpbots_bot
 	long h3_escape_tick;
 	long h3_led_tick;
 	real h3_led_direction;
+	/* ... CTF: the tick it last went for the other team's flag at rest
+	(mpbots_h3_ctf_gathers); the tick it last went with its team's carrier,
+	and how far the carrier was from home then (mpbots_vehicle_consider) */
+	long h3_flag_tick;
+	long h3_escort_tick;
+	real h3_escort_home;
 	/* ... a pocket its region is (no way from it to its goal): the place
 	about it that leads on, gone to until then (h3_bots_way_out) */
 	real_point3d h3_out_point;
@@ -5613,6 +5619,78 @@ static boolean mpbots_h3_airborne(long unit_index)
 
 	return biped && TEST_FLAG(biped->biped.flags, _biped_airborne_bit);
 }
+
+/* port, CTF on a Halo 3 level (h3_bots.c): the bot is on its way to the
+other team's flag, which lies at `goal` with no one carrying it; whether it
+holds where it is for a team-mate going there too */
+static boolean mpbots_h3_ctf_gathers(struct mpbots_bot *bot, struct player_datum *player, real_point3d const *goal)
+{
+	struct object_iterator iterator;
+	long heading[MPBOTS_MAXIMUM];
+	long heading_count = 0, flag_index, flag_position = 0, index, now = game_time_get();
+	real_point3d flag_point;
+	boolean found = FALSE;
+
+	if (!h3_bots_active() || game_engine_get_variant()->game_engine_index != game_engine_ctf || !game_engine_has_teams() ||
+		bot->held_objective)
+	{
+		return FALSE;
+	}
+	mpbots_ctf_flags();
+	object_iterator_new(&iterator, _object_mask_weapon, 0);
+	while (!found && (flag_index = mpbots_ctf_next_flag(&iterator, &flag_position)) != NONE)
+	{
+		struct weapon_datum *flag = weapon_get(flag_index);
+
+		if (weapon_is_flag(flag_index) && flag->object.owner_team_index != player->team_index &&
+			flag->object.parent_object_index == NONE && mpbots_distance3d(&flag->object.position, goal) < 3.0f)
+		{
+			flag_point = flag->object.position;
+			found = TRUE;
+		}
+	}
+	if (!found)
+		return FALSE;
+	bot->h3_flag_tick = now;
+	for (index = 0; index < MPBOTS_MAXIMUM; index++)
+	{
+		struct mpbots_bot const *other = &mpbots_globals.bots[index];
+		struct player_datum *other_player;
+
+		if (other == bot || other->player_index == NONE || other->unit_index == NONE || other->h3_flag_tick <= 0 ||
+			now - other->h3_flag_tick > 8)
+		{
+			continue;
+		}
+		other_player = player_try_and_get(other->player_index);
+		if (other_player && other_player->unit_index != NONE && other_player->team_index == player->team_index)
+			heading[heading_count++] = other_player->unit_index;
+	}
+	return h3_bots_ctf_gather((long)(bot - mpbots_globals.bots), player->unit_index, player->team_index,
+		bot->target_player_index != NONE && now - bot->target_seen_tick <= TICKS_PER_SECOND, bot->spawn_tick, now, &flag_point,
+		heading, heading_count);
+}
+
+/* ... a team-mate's bot carries the flag: the place ahead of it, on its
+path, that those going along with it go to */
+static boolean mpbots_h3_ctf_ahead(long carrier_unit_index, real_point3d *point)
+{
+	long index;
+
+	for (index = 0; index < MPBOTS_MAXIMUM; index++)
+	{
+		struct mpbots_bot const *other = &mpbots_globals.bots[index];
+		real_point3d steps[4];
+		long step, count = 0;
+
+		if (other->player_index == NONE || other->unit_index != carrier_unit_index)
+			continue;
+		for (step = other->path.step_index; other->path.valid && step < other->path.step_count && count < 4; step++)
+			steps[count++] = other->path.steps[step].point;
+		return h3_bots_ctf_ahead(&object_get(carrier_unit_index)->object.position, steps, count, point);
+	}
+	return FALSE;
+}
 #endif
 
 /* CTF's own goals: carrying the enemy flag, its team's stand (mpbots_ctf_stand:
@@ -5739,6 +5817,47 @@ static boolean mpbots_ctf_goal(struct mpbots_bot *bot, struct player_datum *play
 		mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
 		return TRUE;
 	}
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: driving its team's carrier, home; driving with
+	the carrier on foot, to it, to take it aboard - h3_bots.c) */
+	if (chase_index == NONE && escort_index != NONE && h3_bots_carrier_rides())
+	{
+		long vehicle_index = mpbots_unit_vehicle(player->unit_index);
+
+		bot->h3_escort_tick = game_time_get();
+		bot->h3_escort_home = mpbots_distance2d(&object_get(escort_index)->object.position, &stand);
+		if (vehicle_index != NONE && unit_get(vehicle_index)->unit.driver_object_index == player->unit_index)
+		{
+			if (object_get(escort_index)->object.parent_object_index == vehicle_index)
+			{
+				surface_index = mpbots_surface_below(&stand, &ground);
+				if (surface_index != NONE)
+				{
+					mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+					return TRUE;
+				}
+			}
+			else if (object_get(escort_index)->object.parent_object_index == NONE &&
+				(surface_index = mpbots_unit_surface(escort_index, &ground)) != NONE)
+			{
+				/* (not the game's goal: no getting out beside the carrier) */
+				mpbots_set_goal(bot, _mpbots_goal_enemy, &ground, surface_index);
+				return TRUE;
+			}
+		}
+	}
+	/* (port, a Halo 3 level: ahead of the carrier, on its way home - h3_bots.c) */
+	if (chase_index == NONE && escort_index != NONE)
+	{
+		real_point3d ahead;
+
+		if (mpbots_h3_ctf_ahead(escort_index, &ahead) && (surface_index = mpbots_surface_below(&ahead, &ground)) != NONE)
+		{
+			mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+			return TRUE;
+		}
+	}
+#endif
 	if (chase_index == NONE)
 		chase_index = escort_index;
 	if (chase_index != NONE)
@@ -6432,6 +6551,16 @@ static void mpbots_choose_goal(struct mpbots_bot *bot, long player_index, real_p
 			mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
 			return;
 		}
+#ifdef HALO_HALO2
+		/* (port, CTF on a Halo 3 level: the other team's flag at rest: held
+		for a team-mate coming up behind - h3_bots.c) */
+		if (mpbots_h3_ctf_gathers(bot, player_get(player_index), &goals[nearest]) &&
+			(surface_index = mpbots_unit_surface(player_get(player_index)->unit_index, &ground)) != NONE)
+		{
+			mpbots_set_goal(bot, _mpbots_goal_objective, &ground, surface_index);
+			return;
+		}
+#endif
 		/* (a nav point floats above its place) */
 		surface_index = mpbots_surface_below(&goals[nearest], &ground);
 		if (surface_index != NONE)
@@ -8261,12 +8390,24 @@ static void mpbots_vehicle_consider(struct mpbots_bot *bot, struct mpbots_tick *
 	/* (the setting looked at once a second: a configuration lookup) */
 	if (!mpbots_vehicles_enabled())
 		return;
-	if (bot->goal_kind == _mpbots_goal_none || bot->goal_kind == _mpbots_goal_item || bot->held_objective ||
-		(tick->fighting && tick->target_distance < 15.0f))
+	if (bot->goal_kind == _mpbots_goal_none || bot->goal_kind == _mpbots_goal_item ||
+		(bot->held_objective
+#ifdef HALO_HALO2
+		/* (port, a Halo 3 level: the flag or the bomb carried rides home as
+		a passenger - h3_bots.c) */
+		&& !(bot->held_objective == 1 && h3_bots_carrier_rides())
+#endif
+		) || (tick->fighting && tick->target_distance < 15.0f))
 	{
 		return;
 	}
 	goal_distance = mpbots_distance2d(&bot->goal_point, &tick->position);
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: going with its team's carrier, far from home: a
+	vehicle to drive it there in, as if its goal were the carrier's home) */
+	if (!bot->held_objective && h3_bots_carrier_rides() && now - bot->h3_escort_tick <= TICKS_PER_SECOND)
+		goal_distance = MAX(goal_distance, bot->h3_escort_home);
+#endif
 	if (goal_distance < MPBOTS_VEHICLE_GOAL_DISTANCE)
 		return;
 	fresh = now - bot->spawn_tick < TICKS_PER_SECOND * MPBOTS_VEHICLE_FRESH_SECONDS;
@@ -8329,6 +8470,17 @@ static void mpbots_vehicle_consider(struct mpbots_bot *bot, struct mpbots_tick *
 			}
 			else
 			{
+#ifdef HALO_HALO2
+				/* (port, a Halo 3 level: a carrier takes any passenger's seat -
+				a Mongoose's back - and no gun; unit_can_enter_seat keeps it from the
+				others) */
+				if (bot->held_objective == 1)
+				{
+					if (!friendly_driver || (!bot_driver && speed > 0.03f) || seat_kind != _mpbots_seat_passenger)
+						continue;
+				}
+				else
+#endif
 				if (!friendly_driver || (!bot_driver && speed > 0.03f) ||
 					mpbots_vehicle_definition(iterator.index)->vehicle_type != _mpbots_vehicle_type_human_jeep)
 				{

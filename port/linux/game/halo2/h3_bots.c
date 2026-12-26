@@ -94,6 +94,20 @@ saw, turned to and fired at players it could not hit, and ones a player
 behind such a panel could not have seen. On a Halo 3 level the sight line
 stops where a shot does (h3_bots_sight_flags).
 
+Capture the Flag: a bot went for the enemy flag alone and took it in the
+middle of its defenders; a carrier holds its fire, so most were dead within
+seconds of the take (Orbital: every carrier in three games). A bot on its
+way in holds a few seconds for a team-mate coming up behind
+(h3_bots_ctf_gather); fighting by the flag while a defender lives beside it,
+it fights first; and the team-mates that go along with a carrier go ahead
+of it on its way home, where the enemy it will meet is (h3_bots_ctf_ahead).
+A carrier far from home rides as a passenger (the game seats a carrier
+nowhere else), a team-mate going with it driving it there
+(h3_bots_carrier_rides).
+
+These distances and times are this engine's stand-ins, set by measuring
+bot matches: nothing in a map's files says how a team attacks.
+
 HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 */
 
@@ -150,6 +164,25 @@ down anything steeper */
 /* how high over its feet a standing biped's head is, near enough (a stand-in:
 a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
 #define H3_BOTS_HEADROOM 0.75f
+
+/* CTF: how near the flag a bot on its way in still holds for a team-mate
+coming up behind (nearer, it is in the enemy's base), and from how far out;
+how near a team-mate is with it, how far behind one is still waited for,
+for how long a life, and how near a living enemy makes it go on; and how far
+ahead of a carrier, along the carrier's path, those with it go */
+#define H3_BOTS_GATHER_NEAR 6.0f
+#define H3_BOTS_GATHER_FAR 16.0f
+#define H3_BOTS_GATHER_TOGETHER 5.0f
+#define H3_BOTS_GATHER_REACH 20.0f
+#define H3_BOTS_GATHER_TICKS (TICKS_PER_SECOND * 8)
+#define H3_BOTS_GATHER_ENEMY 10.0f
+#define H3_BOTS_AHEAD_WALK 7.0f
+/* ... and, fighting near the flag, how near it a living enemy keeps a bot
+off it (it fights first: with the flag in hand it cannot fire), from how far
+out, and for how long a life at most */
+#define H3_BOTS_CLEAR_ENEMY 8.0f
+#define H3_BOTS_CLEAR_REACH 10.0f
+#define H3_BOTS_CLEAR_TICKS (TICKS_PER_SECOND * 10)
 
 /* ---------- definitions */
 
@@ -208,6 +241,18 @@ static struct
 static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
 	long now);
 static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched;
+/* CTF: each bot's hold on its way to the other team's flag this life, and
+the counts (ticks held, ticks an escort went ahead of a carrier) */
+static struct
+{
+	long life_tick;
+	long held_ticks;
+	long last_tick;
+	/* (the hold off the flag while its defenders live, this life) */
+	long cleared_ticks;
+	long clear_tick;
+} h3_bots_gathers[H3_BOTS_TRACKS];
+static long h3_bots_gathers_held, h3_bots_escorts_ahead, h3_bots_clears_held;
 
 /* ---------- code */
 
@@ -244,7 +289,13 @@ void h3_bots_new_map(void)
 		h3_bots_hills[k].surface_index = NONE;
 		h3_bots_doors[k].tick = NONE;
 		h3_bots_door_claims[k].bot_index = NONE;
+		h3_bots_gathers[k].life_tick = NONE;
+		h3_bots_gathers[k].held_ticks = 0;
+		h3_bots_gathers[k].last_tick = NONE;
 	}
+	h3_bots_gathers_held = 0;
+	h3_bots_clears_held = 0;
+	h3_bots_escorts_ahead = 0;
 	h3_bots_footing_kept = 0;
 	h3_bots_jumps_kept = 0;
 	h3_bots_ways_out = 0;
@@ -258,8 +309,11 @@ void h3_bots_report(long now)
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
 			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, ticks of fire held for a team-mate in the line %ld, "
-			"seconds a bot went to a switch that opens a carrier's way home %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept,
-			h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_fire_held, h3_bots_doors_opened);
+			"seconds a bot went to a switch that opens a carrier's way home %ld; CTF: seconds held for a team-mate on the way in %ld, "
+			"seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_fire_held,
+			h3_bots_doors_opened, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
+			h3_bots_escorts_ahead / TICKS_PER_SECOND);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -268,6 +322,11 @@ boolean h3_bots_carrier_holds_fire(void)
 }
 
 boolean h3_bots_carrier_goes_on(void)
+{
+	return h3_bots_active();
+}
+
+boolean h3_bots_carrier_rides(void)
 {
 	return h3_bots_active();
 }
@@ -676,4 +735,129 @@ static boolean h3_bots_door_look(long bot_index, long surface_index, long carrie
 	if (h3_bots_doors[bot_index].found)
 		h3_bots_doors_opened++;
 	return h3_bots_doors[bot_index].found;
+}
+
+/* ---------- CTF: in together, and out ahead of the carrier */
+
+boolean h3_bots_ctf_gather(long bot_index, long unit_index, long team_index, boolean fighting, long life_tick, long now,
+	real_point3d const *flag, long const *heading, long heading_count)
+{
+	struct object_datum *object;
+	struct data_iterator iterator;
+	struct player_datum *enemy;
+	real mine;
+	long k;
+	boolean coming = FALSE;
+
+	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS || !(object = object_try_and_get(unit_index)))
+		return FALSE;
+	if (h3_bots_gathers[bot_index].life_tick != life_tick)
+	{
+		h3_bots_gathers[bot_index].life_tick = life_tick;
+		h3_bots_gathers[bot_index].held_ticks = 0;
+		h3_bots_gathers[bot_index].last_tick = NONE;
+		h3_bots_gathers[bot_index].cleared_ticks = 0;
+		h3_bots_gathers[bot_index].clear_tick = NONE;
+	}
+	mine = distance3d(&object->object.position, flag);
+	/* (fighting near the flag with a defender alive by it: no taking it yet) */
+	if (fighting && mine < H3_BOTS_CLEAR_REACH && h3_bots_gathers[bot_index].cleared_ticks < H3_BOTS_CLEAR_TICKS)
+	{
+		boolean defended = FALSE;
+
+		data_iterator_new(&iterator, player_data);
+		while (!defended && (enemy = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			struct object_datum *other;
+
+			if (enemy->team_index == team_index || enemy->unit_index == NONE)
+				continue;
+			other = object_try_and_get(enemy->unit_index);
+			defended = other && !TEST_FLAG(other->object.damage_flags, _object_dead_bit) &&
+				distance3d(&other->object.position, flag) < H3_BOTS_CLEAR_ENEMY;
+		}
+		if (defended)
+		{
+			if (h3_bots_gathers[bot_index].clear_tick != NONE && now > h3_bots_gathers[bot_index].clear_tick)
+				h3_bots_gathers[bot_index].cleared_ticks += now - h3_bots_gathers[bot_index].clear_tick;
+			h3_bots_gathers[bot_index].clear_tick = now;
+			h3_bots_gathers[bot_index].last_tick = NONE;
+			h3_bots_clears_held++;
+			return TRUE;
+		}
+	}
+	h3_bots_gathers[bot_index].clear_tick = NONE;
+	if (fighting || h3_bots_gathers[bot_index].held_ticks >= H3_BOTS_GATHER_TICKS || mine < H3_BOTS_GATHER_NEAR ||
+		mine > H3_BOTS_GATHER_FAR)
+	{
+		h3_bots_gathers[bot_index].last_tick = NONE;
+		return FALSE;
+	}
+	/* (an enemy near: no standing about) */
+	data_iterator_new(&iterator, player_data);
+	while ((enemy = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct object_datum *other;
+
+		if (enemy->team_index == team_index || enemy->unit_index == NONE)
+			continue;
+		other = object_try_and_get(enemy->unit_index);
+		if (other && !TEST_FLAG(other->object.damage_flags, _object_dead_bit) &&
+			distance3d(&other->object.position, &object->object.position) < H3_BOTS_GATHER_ENEMY)
+		{
+			h3_bots_gathers[bot_index].last_tick = NONE;
+			return FALSE;
+		}
+	}
+	for (k = 0; k < heading_count; k++)
+	{
+		struct object_datum *other = object_try_and_get(heading[k]);
+		real apart;
+
+		if (!other || heading[k] == unit_index || other->object.parent_object_index != NONE ||
+			TEST_FLAG(other->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		apart = distance3d(&other->object.position, &object->object.position);
+		/* (one with it, or ahead of it: in they go) */
+		if (apart < H3_BOTS_GATHER_TOGETHER || distance3d(&other->object.position, flag) < mine)
+		{
+			h3_bots_gathers[bot_index].last_tick = NONE;
+			return FALSE;
+		}
+		if (apart < H3_BOTS_GATHER_REACH)
+			coming = TRUE;
+	}
+	if (!coming)
+	{
+		h3_bots_gathers[bot_index].last_tick = NONE;
+		return FALSE;
+	}
+	if (h3_bots_gathers[bot_index].last_tick != NONE && now > h3_bots_gathers[bot_index].last_tick)
+		h3_bots_gathers[bot_index].held_ticks += now - h3_bots_gathers[bot_index].last_tick;
+	h3_bots_gathers[bot_index].last_tick = now;
+	h3_bots_gathers_held++;
+	return TRUE;
+}
+
+boolean h3_bots_ctf_ahead(real_point3d const *carrier, real_point3d const *steps, long step_count, real_point3d *point)
+{
+	real_point3d const *from = carrier;
+	real walked = 0.0f;
+	long k;
+
+	if (!h3_bots_active() || step_count <= 0)
+		return FALSE;
+	/* (the step of the carrier's path that far along it, or its last) */
+	for (k = 0; k < step_count; k++)
+	{
+		walked += distance3d(from, &steps[k]);
+		from = &steps[k];
+		if (walked >= H3_BOTS_AHEAD_WALK)
+			break;
+	}
+	*point = *from;
+	h3_bots_escorts_ahead++;
+	return TRUE;
 }
