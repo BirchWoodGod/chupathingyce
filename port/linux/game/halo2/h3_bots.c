@@ -223,6 +223,8 @@ ground walks round the hull to where it boards: the rest of the way the
 level's paths take it */
 #define H3_BOTS_DECK_HULL_NEAR_X 7.0f
 #define H3_BOTS_DECK_HULL_NEAR_Y 5.0f
+/* what a step onto open ground against the hull costs on top of the step */
+#define H3_BOTS_DECK_HULL_COST 40
 
 /* CTF: how near the flag a bot on its way in still holds for a team-mate
 coming up behind (nearer, it is in the enemy's base), and from how far out;
@@ -1157,28 +1159,38 @@ static void h3_bots_deck_route(struct h3_bots_deck const *deck, long goal_cell, 
 	}
 }
 
-/* the walk over the open ground about the hull to a cell of it (a breadth
-first search: the ground's ups and downs are the level's, walked as they come) */
+/* the walk over the open ground about the hull to a cell of it (Dijkstra's
+over the open cells; the ground's ups and downs are the level's, walked as
+they come). A cell against the hull costs more: under a deck's overhang its
+lower hull - an Elephant's tracks - stands out past the top, and a bot
+walking along it there was held fast */
 static void h3_bots_deck_around(struct h3_bots_deck const *deck, long goal_cell, unsigned short *around)
 {
-	static long queue[H3_BOTS_DECK_CELLS];
-	long head = 0, tail = 0, k;
+	static long heap[H3_BOTS_DECK_CELLS * 4];
+	long count = 0, k;
 
 	for (k = 0; k < H3_BOTS_DECK_CELLS; k++)
 		around[k] = H3_BOTS_DECK_FAR;
 	if (goal_cell == NONE || !deck->outside[goal_cell])
 		return;
 	around[goal_cell] = 0;
-	queue[tail++] = goal_cell;
-	while (head < tail)
+	heap[count++] = goal_cell;
+	while (count > 0)
 	{
-		long here = queue[head++], step;
+		long best = 0, here, step;
 
+		for (k = 1; k < count; k++)
+		{
+			if (around[heap[k]] < around[heap[best]])
+				best = k;
+		}
+		here = heap[best];
+		heap[best] = heap[--count];
 		for (step = 0; step < 8; step++)
 		{
-			long beside = h3_bots_deck_beside(here, step);
+			long beside = h3_bots_deck_beside(here, step), cost, near;
 
-			if (beside == NONE || !deck->outside[beside] || around[beside] != H3_BOTS_DECK_FAR)
+			if (beside == NONE || !deck->outside[beside])
 				continue;
 			/* (no corner cut past the hull) */
 			if (step >= 4)
@@ -1188,8 +1200,22 @@ static void h3_bots_deck_around(struct h3_bots_deck const *deck, long goal_cell,
 				if (side_x == NONE || side_y == NONE || !deck->outside[side_x] || !deck->outside[side_y])
 					continue;
 			}
-			around[beside] = (unsigned short)(around[here] + 1);
-			queue[tail++] = beside;
+			cost = step >= 4 ? 14 : 10;
+			for (near = 0; near < 8; near++)
+			{
+				long by = h3_bots_deck_beside(beside, near);
+
+				if (by != NONE && !deck->outside[by])
+				{
+					cost += H3_BOTS_DECK_HULL_COST;
+					break;
+				}
+			}
+			if ((long)around[here] + cost >= (long)around[beside])
+				continue;
+			around[beside] = (unsigned short)(around[here] + cost);
+			if (count < (long)NUMBEROF(heap))
+				heap[count++] = beside;
 		}
 	}
 }
