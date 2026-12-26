@@ -1759,6 +1759,40 @@ static void gp_vehicle_home(long unit_index, long n)
 	platform_log("gp %ld vehhome %ld: %ld put back", (long)game_time_get(), n, moved);
 }
 
+/* (a boarding spot a player can stand at: floor under it within 2 wu, and a line from 1 wu further out from the
+vehicle, at chest height, reaches it - a seat's entry point can lie inside a turret's base or past the edge of a
+vehicle bay's floor, where a player never stands) */
+static boolean gp_board_spot_ok(long vehicle_index, real_point3d const *spot)
+{
+	unsigned long flags = FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) | _collision_test_objects_sight_blocking_flags;
+	struct object_datum *vehicle = object_get(vehicle_index);
+	struct collision_result hit;
+	real_point3d from = *spot;
+	real_vector3d along = { 0.0f, 0.0f, -2.3f };
+	real dx = spot->x - vehicle->object.position.x, dy = spot->y - vehicle->object.position.y, d = sqrtf(dx * dx + dy * dy);
+
+	from.z += 0.3f;
+	if (!collision_test_vector(flags, &from, &along, NONE, &hit))
+	{
+		platform_log("gp board: no floor within 2 wu under %.2f %.2f %.2f", spot->x, spot->y, spot->z);
+		return FALSE;
+	}
+	if (d > 0.01f)
+	{
+		from.x = spot->x + dx / d;
+		from.y = spot->y + dy / d;
+		from.z = spot->z + 0.6f;
+		along.i = -dx / d, along.j = -dy / d, along.k = 0.0f;
+		if (collision_test_vector(flags, &from, &along, NONE, &hit))
+		{
+			platform_log("gp board: %.2f %.2f %.2f is shut in (met something %.2f wu short of it)", spot->x, spot->y, spot->z, 1.0f - hit.t);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 static void gp_board(long unit_index, struct unit_datum *unit, long n, short seat_index, long buttons)
 {
 	long vehicle_index = gp_vehicle_nth(n);
@@ -1776,7 +1810,7 @@ static void gp_board(long unit_index, struct unit_datum *unit, long n, short sea
 	gp_homes_note();
 	if (gp.board_entry && seat_index >= 0 && seat_index < unit_definition_get(vehicle->definition_index)->unit.seats.count &&
 		h3_gameplay_seat_entry_point(vehicle_index, TAG_BLOCK_GET_ELEMENT(&unit_definition_get(vehicle->definition_index)->unit.seats,
-			seat_index, struct unit_seat), &at))
+			seat_index, struct unit_seat), &at) && gp_board_spot_ok(vehicle_index, &at))
 	{
 		platform_log("gp board: %ld seat %d: at its Halo 3 entry point", n, (int)seat_index);
 	}
@@ -1791,6 +1825,12 @@ static void gp_board(long unit_index, struct unit_datum *unit, long n, short sea
 		{
 			at.x += dx / d * gp.board_out;
 			at.y += dy / d * gp.board_out;
+		}
+		/* (no standing room there: the entrance itself) */
+		if (gp.board_entry && !gp_board_spot_ok(vehicle_index, &at))
+		{
+			at = entry;
+			platform_log("gp board: %ld seat %d: at the engine's entrance itself", n, (int)seat_index);
 		}
 	}
 	else
