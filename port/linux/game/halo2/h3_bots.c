@@ -85,7 +85,11 @@ the slope, and stayed there minutes. A bot with a ceiling over it lower
 than a standing biped's head walks crouched and does not jump
 (h3_bots_low_ceiling). And a railing with nothing to stand on past it is no
 wall to push at: a bot whose path ended short pushed at Guardian's middle
-railing toward a goal below (h3_bots_footing).
+railing toward a goal below (h3_bots_footing). A stair whose first riser
+is higher than a biped steps (Valhalla's, before one base, on the Xbox 360
+files) walled a bot's chest with the steps above it, so it was taken for a
+tall wall and walked round for good: a riser no higher than a jump ahead is
+jumped as a low wall is (h3_bots_riser_ahead).
 
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
@@ -180,6 +184,10 @@ down anything steeper */
 /* how high over its feet a standing biped's head is, near enough (a stand-in:
 a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
 #define H3_BOTS_HEADROOM 0.75f
+/* how far ahead a riser is looked for, and the least rise that is one (a
+biped walks up less: a stand-in) */
+#define H3_BOTS_RISER_AHEAD 0.5f
+#define H3_BOTS_RISER_LOW 0.35f
 
 /* decks: a big vehicle's top a goal can lie on (Sandtrap's Elephants carry
 its flag and bomb stands). The height map's cells, how many each way of its
@@ -308,7 +316,7 @@ static struct
 } h3_bots_door_claims[H3_BOTS_TEAMS];
 static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
 	long now);
-static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched;
+static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched, h3_bots_risers;
 /* the decks looked at this map, and each bot's goal on one: the deck (NONE
 for none), the goal in its frame and its cell, the walk from each cell to
 it, the ground it boards from and the cell it steps or jumps onto there */
@@ -410,6 +418,7 @@ void h3_bots_new_map(void)
 	h3_bots_ways_out = 0;
 	h3_bots_fire_held = 0;
 	h3_bots_crouched = 0;
+	h3_bots_risers = 0;
 	h3_bots_doors_opened = 0;
 }
 
@@ -417,10 +426,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -623,6 +632,30 @@ boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real d
 			return FALSE;
 		}
 	}
+	return TRUE;
+}
+
+boolean h3_bots_riser_ahead(long unit_index, real_point3d const *position, real direction)
+{
+	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	real_point3d over = *position;
+	real_vector3d down = { 0.0f, 0.0f, -(H3_BOTS_JUMP_HEIGHT + 0.6f) };
+	struct collision_result collision;
+	real rise;
+
+	if (!h3_bots_active())
+		return FALSE;
+	over.x += (real)cos(direction) * H3_BOTS_RISER_AHEAD;
+	over.y += (real)sin(direction) * H3_BOTS_RISER_AHEAD;
+	over.z += H3_BOTS_JUMP_HEIGHT + 0.2f;
+	if (!collision_test_vector(flags, &over, &down, unit_index, &collision) || collision.plane.n.k < H3_BOTS_GROUND_NORMAL)
+		return FALSE;
+	rise = collision.point.z - position->z;
+	if (rise < H3_BOTS_RISER_LOW || rise > H3_BOTS_JUMP_HEIGHT)
+		return FALSE;
+	h3_bots_risers++;
 	return TRUE;
 }
 

@@ -8206,7 +8206,13 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 		if (bot->slow_ticks >= 5 && now >= bot->probe_tick)
 		{
 			bot->probe_tick = now + TICKS_PER_SECOND / 3;
-			if (mpbots_stuck_obstacle(bot, tick) == _mpbots_obstacle_low)
+			if (mpbots_stuck_obstacle(bot, tick) == _mpbots_obstacle_low
+#ifdef HALO_HALO2
+				/* (port, a Halo 3 level: a riser a biped does not step, the
+				stair on above it walling the chest - h3_bots.c) */
+				|| h3_bots_riser_ahead(tick->player->unit_index, &tick->position, tick->move_direction)
+#endif
+				)
 			{
 				tick->flags |= FLAG(_unit_control_jump_bit);
 				bot->crouch_from_tick = now + 3;
@@ -8223,6 +8229,11 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 			tick->object->object.parent_object_index == NONE && !ladder && !hop)
 		{
 			short obstacle = mpbots_stuck_obstacle(bot, tick);
+#ifdef HALO_HALO2
+			/* (port, a Halo 3 level: as above, jumped as a low wall) */
+			if (obstacle == _mpbots_obstacle_tall && h3_bots_riser_ahead(tick->player->unit_index, &tick->position, tick->move_direction))
+				obstacle = _mpbots_obstacle_low;
+#endif
 			real side = mpbots_random_real(bot) < 0.5f ? -1.0f : 1.0f;
 			real off_direction;
 			boolean beneath = FALSE;

@@ -133,6 +133,12 @@ short h3_bots_footing(long unit_index, real_point3d const *position, real *direc
 it: whether there is ground as far as the jump carries it */
 boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real direction);
 
+/* a bot on foot walking `direction` from `position` and barely moving:
+whether the ground just ahead is a riser higher than a biped steps and no
+higher than a jump (a stair whose first step is too tall to walk: the stair
+on above it walls a bot's chest, so the wall looked tall) */
+boolean h3_bots_riser_ahead(long unit_index, real_point3d const *position, real direction);
+
 /* a bot on foot at `position`: whether a ceiling hangs lower over it than a
 standing biped's head (under a stair or a ramp), so it walks crouched */
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position);
