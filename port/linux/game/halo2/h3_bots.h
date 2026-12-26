@@ -139,6 +139,21 @@ higher than a jump (a stair whose first step is too tall to walk: the stair
 on above it walls a bot's chest, so the wall looked tall) */
 boolean h3_bots_riser_ahead(long unit_index, real_point3d const *position, real direction);
 
+/* ---------- weapons */
+
+/* a bot about to press reload on `weapon_index`: FALSE when it has no
+rounds left to load. And a bot on foot (`unit_index`): TRUE while it is in
+the air, when it neither reloads nor changes weapons. A Halo 3 graph's
+weapon actions (a reload, a change of weapon) leave the unit's animation
+state unset a while, and a landing then halted the game (units.c's
+unit_update_animation, a desired state out of range); a bot held reload on
+an empty weapon with no rounds left, and its state stayed unset as long */
+boolean h3_bots_reload_useful(long weapon_index);
+boolean h3_bots_weapon_waits(long unit_index);
+/* ... and TRUE while its weapon is being reloaded, put away or readied (a
+change of weapons under way): it does not jump then */
+boolean h3_bots_weapon_busy(long unit_index);
+
 /* a bot on foot at `position`: whether a ceiling hangs lower over it than a
 standing biped's head (under a stair or a ramp), so it walks crouched */
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position);

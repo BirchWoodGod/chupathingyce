@@ -91,6 +91,18 @@ files) walled a bot's chest with the steps above it, so it was taken for a
 tall wall and walked round for good: a riser no higher than a jump ahead is
 jumped as a low wall is (h3_bots_riser_ahead).
 
+Weapons in the air: a Halo 3 graph's weapon actions - a reload, a change of
+weapons - leave the unit's animation state unset while they run, and the
+landing update keeps the state it finds (h3_spec_physics.c): a bot that
+landed then, even off a step, halted the game (units.c's
+unit_update_animation: a desired state out of range). Bots stuck at an item
+they could not reach, hopping and changing weapons over and over, or holding
+reload on an empty weapon with no rounds left, met it now and then. A bot
+does not press reload with no rounds left to load, neither reloads nor
+changes weapons in the air, and does not jump while a reload or a change is
+under way (h3_bots_reload_useful, h3_bots_weapon_waits,
+h3_bots_weapon_busy).
+
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
 grates and thin panels (Guardian's middle), and a shot stops at them: a bot
@@ -137,6 +149,10 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
+#include "units/bipeds.h"
+#include "units/units.h"
+#include "items/weapon_definitions.h"
+#include "items/weapons.h"
 #include "tag_files/tag_files.h"
 
 #include "ai_nav.h"
@@ -318,7 +334,8 @@ static struct
 } h3_bots_door_claims[H3_BOTS_TEAMS];
 static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
 	long now);
-static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched, h3_bots_risers;
+static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched, h3_bots_risers,
+	h3_bots_reloads_held;
 /* the decks looked at this map, and each bot's goal on one: the deck (NONE
 for none), the goal in its frame and its cell, the walk from each cell to
 it, the ground it boards from and the cell it steps or jumps onto there */
@@ -421,6 +438,7 @@ void h3_bots_new_map(void)
 	h3_bots_fire_held = 0;
 	h3_bots_crouched = 0;
 	h3_bots_risers = 0;
+	h3_bots_reloads_held = 0;
 	h3_bots_doors_opened = 0;
 }
 
@@ -428,10 +446,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, reloads held for want of rounds %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_reloads_held, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -669,6 +687,50 @@ boolean h3_bots_riser_ahead(long unit_index, real_point3d const *position, real 
 		}
 	}
 	return FALSE;
+}
+
+boolean h3_bots_reload_useful(long weapon_index)
+{
+	struct weapon_datum *weapon;
+	struct weapon_definition *definition;
+
+	if (!h3_bots_active() || !(weapon = weapon_try_and_get(weapon_index)))
+		return TRUE;
+	definition = weapon_definition_get(weapon->definition_index);
+	/* (a battery has no magazine: as before) */
+	if (definition->weapon.magazines.count <= 0)
+		return TRUE;
+	if (weapon->weapon.magazines[0].rounds_total > 0)
+		return TRUE;
+	h3_bots_reloads_held++;
+	return FALSE;
+}
+
+boolean h3_bots_weapon_waits(long unit_index)
+{
+	struct biped_datum *biped;
+
+	if (!h3_bots_active() || !(biped = biped_try_and_get(unit_index)) || !TEST_FLAG(biped->biped.flags, _biped_airborne_bit))
+		return FALSE;
+	return TRUE;
+}
+
+boolean h3_bots_weapon_busy(long unit_index)
+{
+	struct unit_datum *unit;
+	struct weapon_datum *weapon;
+	long weapon_index;
+
+	if (!h3_bots_active() || !(unit = unit_try_and_get(unit_index)))
+		return FALSE;
+	if (unit->unit.desired_weapon_index != NONE && unit->unit.desired_weapon_index != unit->unit.current_weapon_index)
+		return TRUE;
+	weapon_index = unit->unit.current_weapon_index >= 0 && unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT ?
+		unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
+	if (weapon_index == NONE || !(weapon = weapon_try_and_get(weapon_index)))
+		return FALSE;
+	return weapon->weapon.state == _weapon_state_primary_reload || weapon->weapon.state == _weapon_state_secondary_reload ||
+		weapon->weapon.state == _weapon_state_ready || weapon->weapon.state == _weapon_state_put_away;
 }
 
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)

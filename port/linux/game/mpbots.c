@@ -7797,7 +7797,12 @@ static void mpbots_bot_walk(struct mpbots_bot *bot, struct mpbots_tick *tick)
 		}
 	}
 	if (tick->weapon_index != NONE && mpbots_weapon_loaded(tick->weapon_index) < 0.4f &&
-		tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2)
+		tick->now - bot->target_seen_tick > TICKS_PER_SECOND * 2
+#ifdef HALO_HALO2
+		/* (port, a Halo 3 level: not with no rounds left to load - h3_bots.c) */
+		&& h3_bots_reload_useful(tick->weapon_index)
+#endif
+		)
 	{
 		tick->flags |= FLAG(_unit_control_weapon_reload_bit);
 	}
@@ -10173,6 +10178,17 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 		tick.flags &= ~(bot->previous_control_flags & pressed);
 		bot->previous_control_flags = tick.flags;
 	}
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: in the air no reload nor change of weapon - h3_bots.c) */
+	if (vehicle_index == NONE && h3_bots_weapon_waits(tick.player->unit_index))
+	{
+		tick.flags &= ~FLAG(_unit_control_weapon_reload_bit);
+		action->desired_weapon_index = NONE;
+	}
+	/* (... nor a jump while it reloads or changes weapons) */
+	if (vehicle_index == NONE && h3_bots_weapon_busy(tick.player->unit_index))
+		tick.flags &= ~FLAG(_unit_control_jump_bit);
+#endif
 	action->control_flags = tick.flags;
 	action->primary_trigger = TEST_FLAG(tick.flags, _unit_control_weapon_primary_trigger_bit) ? 1.0f : 0.0f;
 	if (TEST_FLAG(tick.flags, _unit_control_weapon_primary_trigger_bit))
