@@ -120,6 +120,10 @@ struct h3_part
 	/* (published: where its records are in the level's, given back to parts.record_spans when it is let go) */
 	long record_base, record_span;
 	boolean publish_later;          /* (its records' room is a let-go part's, not free yet: published on a later ask) */
+	/* (the water splashes' sprites: its own bitmaps' tag datums - h3_water_splash_staged_bitmaps' layout -, put in with it) */
+	long splash[H3_WATER_SPLASH_KINDS * H3_WATER_SPLASH_EMITTERS];
+	short splash_count[H3_WATER_SPLASH_KINDS];
+	boolean splash_kept;
 };
 
 static struct
@@ -168,7 +172,20 @@ static struct
 	long range_count, range_capacity;
 	struct native_bitmap *records;
 	long record_count, record_capacity;
+	/* (the water splashes' sprites read for the part: their emitters' indices in the part's made bitmaps) */
+	long splash[H3_WATER_SPLASH_KINDS * H3_WATER_SPLASH_EMITTERS];
+	short splash_count[H3_WATER_SPLASH_KINDS];
 } make_part;
+
+/* whether a mission made in parts keeps the water splashes' sprites, each
+part its own bitmaps' (HALO_H3_PART_SPLASH_SPRITES=0: left out of every
+part, as before) */
+static boolean part_splash_sprites(void)
+{
+	char const *setting = getenv("HALO_H3_PART_SPLASH_SPRITES");
+
+	return !(setting && !atoi(setting));
+}
 
 /* (debug: a part's state overwritten - found where) */
 #define PARTS_CHECK(where) do { if (make_part.active && (make_part.part->state < 0 || make_part.part->state > 4)) \

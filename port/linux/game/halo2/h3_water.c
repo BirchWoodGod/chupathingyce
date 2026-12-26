@@ -313,6 +313,38 @@ void h3_water_splash_sprites_enable(
 	h3_water_sprites_off = !on;
 }
 
+void h3_water_splash_staged_bitmaps(
+	long *datums,
+	short *counts)
+{
+	int kind;
+	long e;
+
+	for (kind = 0; kind < H3_WATER_SPLASH_KINDS; kind++)
+	{
+		counts[kind] = h3_water_splash_staged_valid[kind] ? h3_water_splash_staged[kind].emitter_count : 0;
+		for (e = 0; e < H3_WATER_SPLASH_EMITTERS; e++)
+			datums[kind * H3_WATER_SPLASH_EMITTERS + e] = e < counts[kind] ? h3_water_splash_staged[kind].emitters[e].bitmap : NONE;
+	}
+}
+
+void h3_water_splash_sprites_put(
+	long const *datums,
+	short const *counts)
+{
+	int kind;
+	long e;
+
+	for (kind = 0; kind < H3_WATER_SPLASH_KINDS; kind++)
+	{
+		boolean same = counts[kind] == h3_water_splash_live[kind].emitter_count;
+
+		for (e = 0; e < h3_water_splash_live[kind].emitter_count && e < H3_WATER_SPLASH_EMITTERS; e++)
+			h3_water_splash_live[kind].emitters[e].bitmap = same ? datums[kind * H3_WATER_SPLASH_EMITTERS + e] : NONE;
+	}
+	h3_water_sprites_off = FALSE;
+}
+
 static boolean h3_water_splashes_on(void)
 {
 	static int on = -1;

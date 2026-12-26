@@ -100,6 +100,8 @@ void h3_level_part_left(long deleted)
 {
 	if (!parts.on || parts.installed == NONE)
 		return;
+	/* (the splashes' sprites name its bitmaps: none until the next part's) */
+	h3_water_splash_sprites_enable(FALSE);
 	texture_cache_flush();
 	parts.objects_pending = FALSE;
 	parts.left_since = TRUE;
@@ -139,9 +141,9 @@ void h3_level_structure_bsp_entered(short index)
 		return;
 	bsp = parts.bsp_of_ce[index];
 	p = &parts.part[bsp];
-	/* (the water's splash sprites: their bitmaps' datums are not the made
-	ones in a mission made in parts - 010 halted at once, 'expected bitm,
-	got jpt!' -: left out, the ripples kept) */
+	/* (the water's splash sprites: left out until the part's own are put
+	in, below - HALO_H3_PART_SPLASH_SPRITES=0: left out of every part, the
+	ripples kept, as before) */
 	h3_water_splash_sprites_enable(FALSE);
 	/* (a revert to a checkpoint in another BSP: the part in was not left
 	through the switch - the texture cache let go of its bitmaps here,
@@ -181,6 +183,9 @@ void h3_level_structure_bsp_entered(short index)
 		memcpy(index_table + 12UL * (unsigned long)parts.table_base, p->index_entries, 12UL * (unsigned long)parts.table_room);
 	}
 	halo_tags_header_register_buffers(parts.table_base, parts.table_room);
+	/* (its water splashes' sprites: its own bitmaps') */
+	if (part_splash_sprites() && p->splash_kept)
+		h3_water_splash_sprites_put(p->splash, p->splash_count);
 	/* (the scenario's skies: one, the part's; its grass's palette) */
 	{
 		unsigned char *scenario = tags + parts.scenario_root;
