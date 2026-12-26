@@ -166,6 +166,9 @@ a few units on a surface of another region that does lead to the goal, that
 a biped can step, drop or jump to, not in a kill volume, and that surface
 (*out_surface_index). `surface_below` finds the navigation's surface under
 a point and the ground there (mpbots.c's). FALSE: none */
+/* whether a surface a bot stands on is in none of the navigation's regions
+(the floor under The Pit's stair landings: no search starts there) */
+boolean h3_bots_off_navigation(long surface_index);
 boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
 	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index);
 

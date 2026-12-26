@@ -3937,13 +3937,15 @@ static void mpbots_search_ask(struct mpbots_bot *bot, long unit_index)
 		mpbots_unit_surface(unit_index, &start);
 #ifdef HALO_HALO2
 	/* (port, a Halo 3 level: no surface of the navigation under it (a stair
-	it misses), or a region with no way from it to the goal (a pocket the
+	it misses; or the level's floor under a stair's landing, which is in no
+	region), or a region with no way from it to the goal (a pocket the
 	navigation does not join): searched from a floor that leads on where it
 	stands at its height, else to a floor about it that leads on, two seconds
 	- h3_bots.c) */
 	if (vehicle_index == NONE && h3_bots_active() && bot->goal_kind != _mpbots_goal_none && bot->goal_surface_index != NONE &&
 		game_time_get() >= bot->h3_out_until_tick + TICKS_PER_SECOND &&
-		(start_surface_index == NONE || !ai_nav_reachable(start_surface_index, bot->goal_surface_index, game_time_get())) &&
+		(start_surface_index == NONE || h3_bots_off_navigation(start_surface_index) ||
+			!ai_nav_reachable(start_surface_index, bot->goal_surface_index, game_time_get())) &&
 		h3_bots_way_out(&start, bot->goal_surface_index, game_time_get(), mpbots_surface_below, &bot->h3_out_point,
 			&out_surface_index))
 	{

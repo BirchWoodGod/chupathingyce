@@ -103,6 +103,11 @@ changes weapons in the air, and does not jump while a reload or a change is
 under way (h3_bots_reload_useful, h3_bots_weapon_waits,
 h3_bots_weapon_busy).
 
+A floor the navigation has in none of its regions (The Pit's floor under its
+stairs' landings: a bot that dropped through the stair stood there) is left
+as a pocket is, and only for a place it can reach in a straight line - not
+the stair over its head (h3_bots_off_navigation).
+
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
 grates and thin panels (Guardian's middle), and a shot stops at them: a bot
@@ -200,6 +205,12 @@ down anything steeper */
 /* how high over its feet a standing biped's head is, near enough (a stand-in:
 a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
 #define H3_BOTS_HEADROOM 0.75f
+/* how high over a bot a ray down looks for a floor it stands under */
+#define H3_BOTS_UNDER_FLOOR_CHECK 1.8f
+/* the level and what is built into it (a Halo 3 level's instanced geometry -
+The Pit's stairs - is objects to a ray) */
+#define H3_BOTS_SOLID_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | \
+	FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit))
 /* how far ahead a riser is looked for, and the least rise that is one (a
 biped walks up less: a stand-in) */
 #define H3_BOTS_RISER_AHEAD 0.5f
@@ -751,6 +762,11 @@ boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)
 	return TRUE;
 }
 
+boolean h3_bots_off_navigation(long surface_index)
+{
+	return h3_bots_active() && surface_index != NONE && ai_nav_map_ready() && ai_nav_region(surface_index) == NONE;
+}
+
 boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
 	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index)
 {
@@ -759,10 +775,22 @@ boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, l
 	static real const radii[] = { 0.8f, 1.4f, 2.0f, 2.8f, 3.6f };
 	long const places = 16;
 	long own, ring, k;
+	boolean under_floor;
 
 	if (!h3_bots_active() || !surface_below || goal_surface_index == NONE)
 		return FALSE;
 	own = ai_nav_region(surface_below(position, NULL));
+	/* (under a floor - a stair's flight or landing, met by a ray down from
+	over the bot that the ray up from its head can miss: no way out upward) */
+	{
+		real_point3d over = *position;
+		real_vector3d down = { 0.0f, 0.0f, -(H3_BOTS_UNDER_FLOOR_CHECK - 0.3f) };
+		struct collision_result collision;
+
+		over.z += H3_BOTS_UNDER_FLOOR_CHECK;
+		under_floor = collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit),
+			&over, &down, NONE, &collision);
+	}
 	for (ring = 0; ring < (long)NUMBEROF(radii); ring++)
 	{
 		for (k = 0; k < places; k++)
@@ -775,8 +803,11 @@ boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, l
 			at.y += (real)sin(angle) * radii[ring];
 			at.z += 1.2f;
 			surface_index = surface_below(&at, &ground);
-			if (surface_index == NONE || ground.z > position->z + 1.15f || ground.z < position->z - 4.0f)
+			if (surface_index == NONE || ground.z > position->z + 1.15f || ground.z < position->z - 4.0f ||
+				(under_floor && ground.z > position->z + 0.3f))
+			{
 				continue;
+			}
 			region = ai_nav_region(surface_index);
 			if (region == NONE || region == own || !ai_nav_reachable(surface_index, goal_surface_index, now))
 				continue;
@@ -784,6 +815,40 @@ boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, l
 			standing.z += 0.3f;
 			if (h3_kill_volumes_hold(&standing))
 				continue;
+			/* (in a straight line from where it stands: not a floor over its head,
+			the stair above a bot under its landing) */
+			{
+				real_point3d chest = *position;
+				real_vector3d to;
+				struct collision_result collision;
+
+				chest.z += 0.5f;
+				to.i = ground.x - chest.x;
+				to.j = ground.y - chest.y;
+				to.k = ground.z + 0.5f - chest.z;
+				if (collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_back_facing_surfaces_bit), &chest, &to, NONE, &collision))
+				{
+					/* (or over a lip, as a jump goes: from a jump's height, with room
+					over the bot to jump - not from inside the stair over its head) */
+					real_point3d feet = *position;
+					real_vector3d rise = { 0.0f, 0.0f, H3_BOTS_JUMP_HEIGHT + 0.3f };
+
+					feet.z += 0.1f;
+					if (collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_back_facing_surfaces_bit), &feet, &rise, NONE, &collision))
+					{
+						continue;
+					}
+					chest.z = position->z + H3_BOTS_JUMP_HEIGHT + 0.3f;
+					to.k = ground.z + 0.5f - chest.z;
+					if (collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_back_facing_surfaces_bit), &chest, &to, NONE, &collision))
+					{
+						continue;
+					}
+				}
+			}
 			*out = ground;
 			*out_surface_index = surface_index;
 			h3_bots_ways_out++;
