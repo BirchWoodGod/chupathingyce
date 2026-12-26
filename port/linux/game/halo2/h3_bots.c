@@ -639,26 +639,36 @@ boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real d
 
 boolean h3_bots_riser_ahead(long unit_index, real_point3d const *position, real direction)
 {
+	/* (straight ahead and a little to each side: a bot walking up beside a
+	stair's edge meets its steep side straight ahead, the riser a step over) */
+	static real const sides[] = { 0.0f, 0.35f, -0.35f };
 	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
 		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
 		FLAG(_collision_test_objects_machines_bit);
-	real_point3d over = *position;
-	real_vector3d down = { 0.0f, 0.0f, -(H3_BOTS_JUMP_HEIGHT + 0.6f) };
-	struct collision_result collision;
-	real rise;
+	long k;
 
 	if (!h3_bots_active())
 		return FALSE;
-	over.x += (real)cos(direction) * H3_BOTS_RISER_AHEAD;
-	over.y += (real)sin(direction) * H3_BOTS_RISER_AHEAD;
-	over.z += H3_BOTS_JUMP_HEIGHT + 0.2f;
-	if (!collision_test_vector(flags, &over, &down, unit_index, &collision) || collision.plane.n.k < H3_BOTS_GROUND_NORMAL)
-		return FALSE;
-	rise = collision.point.z - position->z;
-	if (rise < H3_BOTS_RISER_LOW || rise > H3_BOTS_JUMP_HEIGHT)
-		return FALSE;
-	h3_bots_risers++;
-	return TRUE;
+	for (k = 0; k < (long)NUMBEROF(sides); k++)
+	{
+		real_point3d over = *position;
+		real_vector3d down = { 0.0f, 0.0f, -(H3_BOTS_JUMP_HEIGHT + 0.6f) };
+		struct collision_result collision;
+		real rise;
+
+		over.x += (real)cos(direction) * H3_BOTS_RISER_AHEAD - (real)sin(direction) * sides[k];
+		over.y += (real)sin(direction) * H3_BOTS_RISER_AHEAD + (real)cos(direction) * sides[k];
+		over.z += H3_BOTS_JUMP_HEIGHT + 0.2f;
+		if (!collision_test_vector(flags, &over, &down, unit_index, &collision) || collision.plane.n.k < H3_BOTS_GROUND_NORMAL)
+			continue;
+		rise = collision.point.z - position->z;
+		if (rise >= H3_BOTS_RISER_LOW && rise <= H3_BOTS_JUMP_HEIGHT)
+		{
+			h3_bots_risers++;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)
