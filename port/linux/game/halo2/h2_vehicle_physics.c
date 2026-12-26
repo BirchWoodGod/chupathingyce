@@ -2050,6 +2050,32 @@ boolean h2_vehicle_physics_update(
 			h2_collision_damage_hull(vehicle_index, passive);
 		physics_update_with_forces(vehicle_index, mass_points, passive, touching_mask, H2VP_HULL_FRICTION, &force, &torque);
 		vector_from_points3d((real_point3d *)&before, (real_point3d *)&vehicle->object.translational_velocity, &s->physics_change);
+		if (vp1 != VP1_NONE && vp1_log_level() >= 3 && driver != NONE)
+		{
+			/* (a test's log, each update: the hull points touching, their push in g and its turn about the
+			body's left axis, and the body's pitch rate before and after) */
+			real n_sum = 0.0f, pitch_torque = 0.0f;
+			long hull_touching = 0;
+			real g = physics->mass * global_gravity;
+
+			for (i = 0; i < physics->mass_points.count && i < 32; i++)
+			{
+				real_vector3d moment;
+
+				if (!TEST_FLAG(passive, i) || mass_points[i].ground_depth <= 0.0f)
+					continue;
+				hull_touching++;
+				n_sum += mass_points[i].normal_force_magnitude;
+				h2vp_cross(&mass_points[i].radius, &mass_points[i].normal_force, &moment);
+				pitch_torque += h2vp_dot(&moment, &step.left);
+			}
+			platform_log("vp1diag t%ld: hull %ld push %.2f g, pitch torque %.3f; pitch rate %.3f -> %.3f rad/s, v %.2f %.2f %.2f, up %.3f %.3f %.3f",
+				(long)game_time_get(), hull_touching, g > 0.0f ? n_sum / g : 0.0f, g > 0.0f ? pitch_torque / g : 0.0f,
+				h2vp_dot(&vp1_before_angular, &step.left) * TICKS_PER_SECOND,
+				h2vp_dot(&vehicle->object.angular_velocity, &step.left) * TICKS_PER_SECOND,
+				vehicle->object.translational_velocity.i * TICKS_PER_SECOND, vehicle->object.translational_velocity.j * TICKS_PER_SECOND,
+				vehicle->object.translational_velocity.k * TICKS_PER_SECOND, vehicle->object.up.i, vehicle->object.up.j, vehicle->object.up.k);
+		}
 		/* (Halo 2's collision damage over this tick's contacts, its speed
 		the one before its physics: h2_collision_damage.c) */
 		if (h2vp.halo2)
