@@ -844,3 +844,17 @@ void h3_level_parts_stop(void)
 	parts_worker_join();
 	parts_worker.cancel = 0;
 }
+
+/* (scenario.c's loaded hook, through h3_level_native_bitmaps_warm: a structure BSP of a mission made in parts loaded,
+before the objects are connected to it) the items and empty vehicles of other BSPs left out of the map, and those of
+this one put back (h3_campaign.c) */
+short global_structure_bsp_index_get(void);
+
+void h3_level_parts_loaded(void)
+{
+	short index = global_structure_bsp_index_get();
+
+	if (!parts.on || !h3_level_direct_loaded() || index < 0 || index >= parts.bsp_count)
+		return;
+	h3_campaign_park_objects(parts.bsp_of_ce[index]);
+}

@@ -9943,6 +9943,134 @@ void h3_level_structure_bsp_leaving(short to)
 	h3_level_part_left(deleted);
 }
 
+/* ---------- items and vehicles lying in a structure BSP not put in
+
+A mission made in parts has one structure BSP in at a time. An item or an empty vehicle lying in another (a weapon
+placed on Crow's Nest's floor of BSP 0, the player gone into BSP 5) had no floor under it once its own was out, but
+could stand in one of the new BSP's clusters: it woke and fell out of the world, on every machine, and was gone when its
+BSP came back. Now, as a BSP is put in (h3_level_parts_loaded: loaded, before the objects are connected to it), such
+an object at rest that the point test places in another of the level's BSPs with no floor of the new one under it, is left out of the map - kept as it lies,
+not drawn, not moved - and put back when a part of its own BSP is in again. HALO_H3_PARK_OBJECTS=0: as before. */
+enum { H3S_PARKED_MAXIMUM = 1024 };
+
+static struct
+{
+	void const *scenario;
+	long count;
+	long objects[H3S_PARKED_MAXIMUM];  /* (each object ever left out this level: its datum index) */
+	long parked, returned;
+} h3s_parked;
+
+static boolean park_on(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_H3_PARK_OBJECTS") && !atoi(getenv("HALO_H3_PARK_OBJECTS")) ? 0 : 1;
+	return wanted > 0;
+}
+
+/* an empty vehicle or an item, lying by itself */
+static boolean park_kind(long object_index, struct object_datum *object)
+{
+	struct object_iterator iterator;
+	struct object_datum *other;
+
+	if (object->object.parent_object_index != NONE)
+		return FALSE;
+	if (object->object.type == _object_type_weapon || object->object.type == _object_type_equipment)
+		return TRUE;
+	if (object->object.type != _object_type_vehicle)
+		return FALSE;
+	/* (a vehicle with anyone in it is not left out) */
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((other = object_iterator_next(&iterator)) != NULL)
+	{
+		if (other->object.parent_object_index == object_index)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+void h3_campaign_park_objects(long bsp)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long i, left = 0, back = 0;
+
+	if (!park_on() || bsp < 0)
+		return;
+	if (h3s_parked.scenario != global_scenario_get())
+	{
+		memset(&h3s_parked, 0, sizeof(h3s_parked));
+		h3s_parked.scenario = global_scenario_get();
+	}
+	/* (those left out whose own BSP this is: connected again with the rest) */
+	for (i = 0; i < h3s_parked.count; i++)
+	{
+		long object_index = h3s_parked.objects[i];
+		float place[3];
+
+		if (object_index == NONE || !(object = object_try_and_get(object_index)) ||
+			TEST_FLAG(object->object.flags, _object_connected_to_map_bit) || object->object.parent_object_index != NONE)
+		{
+			continue;
+		}
+		place[0] = object->object.position.x, place[1] = object->object.position.y, place[2] = object->object.position.z;
+		if (h3_level_point_bsp(place, 0xFFFFFFFFUL) == bsp)
+		{
+			SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);
+			back++;
+		}
+	}
+	/* (those at rest in another BSP: left out - objects_reconnect_to_structure_bsp passes over them) */
+	object_iterator_new(&iterator, _object_mask_item | _object_mask_vehicle, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		float place[3];
+		long their;
+
+		if (!TEST_FLAG(object->object.flags, _object_connected_to_map_bit) || !TEST_FLAG(object->object.flags, _object_at_rest_bit) ||
+			!park_kind(iterator.index, object))
+		{
+			continue;
+		}
+		place[0] = object->object.position.x, place[1] = object->object.position.y, place[2] = object->object.position.z;
+		their = h3_level_point_bsp(place, 0xFFFFFFFFUL);
+		if (their == NONE || their == bsp)
+			continue;
+		/* (one with the new BSP's floor under it stays: the BSPs' bounds overlap) */
+		{
+			struct collision_result hit;
+			real_point3d from = object->object.position;
+			real_vector3d down;
+
+			from.z += 0.25f;
+			down.i = 0.0f, down.j = 0.0f, down.k = -1.5f;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit), &from, &down,
+				NONE, &hit))
+			{
+				continue;
+			}
+		}
+		for (i = 0; i < h3s_parked.count && h3s_parked.objects[i] != iterator.index; i++)
+			;
+		if (i == h3s_parked.count)
+		{
+			if (h3s_parked.count == H3S_PARKED_MAXIMUM)
+				continue;
+			h3s_parked.objects[h3s_parked.count++] = iterator.index;
+		}
+		SET_FLAG(object->object.flags, _object_connected_to_map_bit, FALSE);
+		left++;
+	}
+	h3s_parked.parked += left;
+	h3s_parked.returned += back;
+	if (left || back)
+		platform_log("h3 campaign: structure BSP %ld in: %ld items and empty vehicles of other BSPs left out of the map, %ld of its own put back",
+			bsp, left, back);
+}
+
 /* (each tick) the part put in: its objects made */
 static void parts_objects_make(void)
 {
@@ -11838,6 +11966,11 @@ boolean h3_campaign_net_sound_entry(int which, unsigned char *entry)
 void h3_campaign_net_sound_told(unsigned char const *entry)
 {
 	(void)entry;
+}
+
+void h3_campaign_park_objects(long bsp)
+{
+	(void)bsp;
 }
 
 boolean h3_campaign_net_group_entry(int which, unsigned char *entry)
