@@ -654,6 +654,16 @@ void platform_show_message(const char *title, const char *message)
 	platform_log("%s: %s", title, message);
 }
 
+/* (shell_xbox.c) the server's start failed (the lines above say why): the
+run ends with a failure, not as a quit (the 64-bit builds) */
+#ifdef HALO_64BIT
+void platform_start_failed(void)
+{
+	platform_log("start: FAILED: the server could not start (the lines above say why): exiting with a failure");
+	exit(EXIT_FAILURE);
+}
+#endif
+
 void platform_open_url(const char *url)
 {
 	(void)url;

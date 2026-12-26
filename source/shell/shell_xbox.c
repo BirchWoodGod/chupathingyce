@@ -174,6 +174,16 @@ int main(
 			xbox_boot_log("shell_initialize FAILED (Direct3D or the sound: the lines above), %lu KB free",
 				xbox_memory_free() >> 10);
 		}
+#elif defined(HALO_64BIT) && !defined(HALO_CONSOLE)
+		/* port: a start that failed said so, and the run ends with a failure,
+		not as a quit (port/linux/src/sdl_platform.c, the server's
+		server_platform.c; the 32-bit builds keep the original's return) */
+		else
+		{
+			extern void platform_start_failed(void);
+
+			platform_start_failed();
+		}
 #endif
 	}
 	__except (generic_exception_filter(GetExceptionCode(), GetExceptionInformation()))

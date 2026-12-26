@@ -4180,6 +4180,24 @@ static char platform_message_title[80];
 static char platform_message_text[600];
 static BOOL platform_message_pending;
 
+/* (shell_xbox.c) the game's start failed - Direct3D, the sound or their
+memory, debug.txt's lines above say which -: said plainly, in a box unless
+nobody is watching, and the run ends with a failure, not as a quit (the
+64-bit builds: the 32-bit ones keep the original's return) */
+#ifdef HALO_64BIT
+void platform_start_failed(void)
+{
+	char message[1400];
+
+	snprintf(message, sizeof(message), "Chupathingy could not start the game. The log says why:\n\n%s/debug.txt",
+		platform_folder(_port_folder_logs));
+	platform_log("start: FAILED: the game could not start (the lines above say why): exiting with a failure");
+	if (!platform_run_is_quiet())
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Chupathingy", message, NULL);
+	exit(EXIT_FAILURE);
+}
+#endif
+
 /* shows the player a message in a box of its own (the network code's: a
 host of another version), and logs it */
 void platform_show_message(const char *title, const char *message)
