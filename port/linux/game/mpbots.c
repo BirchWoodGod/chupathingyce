@@ -10132,6 +10132,17 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 	{
 		tick.flags &= ~FLAG(_unit_control_jump_bit);
 	}
+	/* (port, a Halo 3 level: not moved at all for seconds as it walks - held
+	fast in the level or a vehicle, out of a Mongoose stuck against a wall -:
+	stood up and jumping, every other half second - h3_bots.c) */
+	if (vehicle_index == NONE && h3_bots_wedged(bot_index, tick.player->unit_index, &tick.position,
+		tick.moving && tick.object->object.parent_object_index == NONE, tick.now))
+	{
+		bot->crouch_until_tick = tick.now;
+		tick.flags &= ~FLAG(_unit_control_crouch_modifier_bit);
+		if ((tick.now / (TICKS_PER_SECOND / 2)) % 2 == 0)
+			tick.flags |= FLAG(_unit_control_jump_bit);
+	}
 #endif
 
 	if (tick.moving)

@@ -114,6 +114,10 @@ and the treads about it are closed to their searches for the map
 too near over it to stand at it (Valhalla's beside its flag platforms) is
 left alone (h3_bots_item_buried): bots stood over it for minutes.
 
+A bot that walks for seconds without moving at all is held
+fast (out of a Mongoose stuck against a wall on Valhalla, it never moved
+again): it stands up and jumps (h3_bots_wedged).
+
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
 grates and thin panels (Guardian's middle), and a shot stops at them: a bot
@@ -404,6 +408,14 @@ static struct
 	long times;
 } h3_bots_no_ways[H3_BOTS_NO_WAY_SURFACES];
 static long h3_bots_no_way_count, h3_bots_no_ways_closed;
+/* each bot's last place moved to, when, and whether held fast there was told */
+static struct
+{
+	real_point3d at;
+	long since;
+	boolean told;
+} h3_bots_stills[H3_BOTS_TRACKS];
+static long h3_bots_wedged_ticks;
 /* CTF: each bot's hold on its way to the other team's flag this life, and
 the counts (ticks held, ticks an escort went ahead of a carrier) */
 static struct
@@ -468,6 +480,9 @@ void h3_bots_new_map(void)
 	h3_bots_deck_count = 0;
 	h3_bots_no_way_count = 0;
 	h3_bots_no_ways_closed = 0;
+	h3_bots_wedged_ticks = 0;
+	for (k = 0; k < H3_BOTS_TRACKS; k++)
+		h3_bots_stills[k].since = NONE;
 	h3_bots_deck_boards = 0;
 	h3_bots_deck_ticks = 0;
 	h3_bots_footing_kept = 0;
@@ -485,10 +500,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds held fast and jumping %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_wedged_ticks / TICKS_PER_SECOND, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -1963,4 +1978,64 @@ void h3_bots_no_way_up(real_point3d const *position, real_point3d const *step, l
 		ai_nav_close_surfaces_near(step, H3_BOTS_NO_WAY_AROUND, position->z + 0.3f, "bots gave up below a step there again and again");
 		h3_bots_no_ways_closed++;
 	}
+}
+
+/* ---------- held fast
+
+A bot on Valhalla got off a Mongoose stuck against the wall by team 0's
+flag platform and never moved again: the rest of a ten-minute game in one
+place, walking, crouched (a ceiling over it: the low-ceiling rule, which
+holds its jumps). One that has walked three seconds without moving a tenth
+of a unit is held fast: it stands up and jumps - under a ceiling lower than
+a standing biped, where it crouches to fit (under The Pit's stairs), only
+after eight. */
+
+#define H3_BOTS_WEDGED_TICKS (3 * TICKS_PER_SECOND)
+/* ... under a ceiling lower than a standing biped (crouched under a stair,
+where it must stay crouched to fit): only after this long */
+#define H3_BOTS_WEDGED_ROOFED_TICKS (8 * TICKS_PER_SECOND)
+
+boolean h3_bots_wedged(long bot_index, long unit_index, real_point3d const *position, boolean walking, long now)
+{
+	struct biped_datum *biped;
+	real dx, dy, dz;
+
+	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS)
+		return FALSE;
+	dx = position->x - h3_bots_stills[bot_index].at.x;
+	dy = position->y - h3_bots_stills[bot_index].at.y;
+	dz = position->z - h3_bots_stills[bot_index].at.z;
+	if (!walking || h3_bots_stills[bot_index].since == NONE || dx * dx + dy * dy + dz * dz > 0.1f * 0.1f ||
+		now < h3_bots_stills[bot_index].since)
+	{
+		h3_bots_stills[bot_index].at = *position;
+		h3_bots_stills[bot_index].since = walking ? now : NONE;
+		h3_bots_stills[bot_index].told = FALSE;
+		return FALSE;
+	}
+	if (now - h3_bots_stills[bot_index].since < H3_BOTS_WEDGED_TICKS)
+		return FALSE;
+	if (now - h3_bots_stills[bot_index].since < H3_BOTS_WEDGED_ROOFED_TICKS)
+	{
+		real_point3d feet = *position;
+		real_vector3d up = { 0.0f, 0.0f, H3_BOTS_HEADROOM };
+		struct collision_result collision;
+
+		feet.z += 0.1f;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+			FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+			FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &feet, &up, unit_index, &collision))
+		{
+			return FALSE;
+		}
+	}
+	h3_bots_wedged_ticks++;
+	if (!h3_bots_stills[bot_index].told && (biped = biped_try_and_get(unit_index)) != NULL)
+	{
+		h3_bots_stills[bot_index].told = TRUE;
+		platform_log("mpbots: trace bot %ld held fast at (%.1f %.1f %.1f) for %ld s: airborne %d, crouching %.2f",
+			bot_index, position->x, position->y, position->z, (now - h3_bots_stills[bot_index].since) / TICKS_PER_SECOND,
+			TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ? 1 : 0, biped->biped.crouch);
+	}
+	return TRUE;
 }

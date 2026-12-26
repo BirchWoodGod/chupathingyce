@@ -211,6 +211,11 @@ the surface is closed to the bots' searches for the map (a stair too steep
 for the biped to walk up: Valhalla's before one base, on the 360 files) */
 void h3_bots_no_way_up(real_point3d const *position, real_point3d const *step, long surface_index, long now);
 
+/* bot `bot_index` (its unit, where it is, whether it walks on foot this
+tick): whether it has not moved at all for seconds as it walks (held fast:
+it stands up and jumps) */
+boolean h3_bots_wedged(long bot_index, long unit_index, real_point3d const *position, boolean walking, long now);
+
 /* how near the foot of a ledge up a bot getting out of a pocket jumps (a
 unit: from further out the jump fell short of the lip) */
 #define H3_BOTS_LEDGE_JUMP_REACH 1.0f
