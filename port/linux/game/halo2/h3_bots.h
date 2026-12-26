@@ -154,6 +154,11 @@ boolean h3_bots_weapon_waits(long unit_index);
 change of weapons under way): it does not jump then */
 boolean h3_bots_weapon_busy(long unit_index);
 
+/* whether an item lies under a floor nearer over it than a biped could
+crouch under (Valhalla's weapons beside its flag platforms, under its edge):
+no bot can pick it up; bots stood over it hopping for minutes */
+boolean h3_bots_item_buried(long item_index);
+
 /* a bot on foot at `position`: whether a ceiling hangs lower over it than a
 standing biped's head (under a stair or a ramp), so it walks crouched */
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position);

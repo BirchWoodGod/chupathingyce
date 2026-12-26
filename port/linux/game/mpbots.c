@@ -2480,6 +2480,12 @@ static boolean mpbots_item_unreachable(struct mpbots_bot const *bot, long item_i
 {
 	long index;
 
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: one lying under a floor too near over it to
+	stand at it - h3_bots.c) */
+	if (h3_bots_item_buried(item_index))
+		return TRUE;
+#endif
 	for (index = 0; index < MPBOTS_UNREACHABLE_ITEMS; index++)
 	{
 		if (bot->unreachable_item_indices[index] == item_index && game_time_get() < bot->unreachable_item_until_ticks[index])

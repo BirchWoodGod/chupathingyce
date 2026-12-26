@@ -110,7 +110,9 @@ the stair over its head (h3_bots_off_navigation). And where bots give up
 again and again below a path step they cannot walk up to - a stair too steep
 for the biped, Valhalla's before one base on the Xbox 360 files - that step
 and the treads about it are closed to their searches for the map
-(h3_bots_no_way_up), so they go another way.
+(h3_bots_no_way_up), so they go another way. An item lying under a floor
+too near over it to stand at it (Valhalla's beside its flag platforms) is
+left alone (h3_bots_item_buried): bots stood over it for minutes.
 
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
@@ -209,6 +211,8 @@ down anything steeper */
 /* how high over its feet a standing biped's head is, near enough (a stand-in:
 a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
 #define H3_BOTS_HEADROOM 0.75f
+/* a floor this near over an item: none can stand at it */
+#define H3_BOTS_ITEM_ROOF 0.6f
 /* how high over a bot a ray down looks for a floor it stands under */
 #define H3_BOTS_UNDER_FLOOR_CHECK 1.8f
 /* the level and what is built into it (a Halo 3 level's instanced geometry -
@@ -358,7 +362,7 @@ static struct
 static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
 	long now);
 static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched, h3_bots_risers,
-	h3_bots_reloads_held;
+	h3_bots_reloads_held, h3_bots_items_buried;
 /* the decks looked at this map, and each bot's goal on one: the deck (NONE
 for none), the goal in its frame and its cell, the walk from each cell to
 it, the ground it boards from and the cell it steps or jumps onto there */
@@ -473,6 +477,7 @@ void h3_bots_new_map(void)
 	h3_bots_crouched = 0;
 	h3_bots_risers = 0;
 	h3_bots_reloads_held = 0;
+	h3_bots_items_buried = 0;
 	h3_bots_doors_opened = 0;
 }
 
@@ -480,10 +485,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -765,6 +770,26 @@ boolean h3_bots_weapon_busy(long unit_index)
 		return FALSE;
 	return weapon->weapon.state == _weapon_state_primary_reload || weapon->weapon.state == _weapon_state_secondary_reload ||
 		weapon->weapon.state == _weapon_state_ready || weapon->weapon.state == _weapon_state_put_away;
+}
+
+boolean h3_bots_item_buried(long item_index)
+{
+	struct object_datum *item;
+	real_point3d at;
+	real_vector3d up = { 0.0f, 0.0f, H3_BOTS_ITEM_ROOF };
+	struct collision_result collision;
+
+	if (!h3_bots_active() || !(item = object_try_and_get(item_index)) || item->object.parent_object_index != NONE)
+		return FALSE;
+	at = item->object.position;
+	at.z += 0.05f;
+	if (!collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_back_facing_surfaces_bit), &at, &up, NONE, &collision))
+	{
+		return FALSE;
+	}
+	h3_bots_items_buried++;
+	return TRUE;
 }
 
 boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)
