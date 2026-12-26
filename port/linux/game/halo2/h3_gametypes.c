@@ -112,6 +112,7 @@ gravity; it has the VIPs from the host in the Slayer state's target bytes.
 
 #include "h2_port.h"
 #include "h3_variants.h"
+#include "../host_rules.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -655,7 +656,9 @@ static boolean h3gt_living(struct player_datum const *player)
 	return unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit);
 }
 
-/* the players in the game (not quit), of a team (NONE: any), living only or not */
+/* the players in the game (not quit), of a team (NONE: any), living only or not. A host's own player that only watches
+(network.host_spectates) never spawns and is none of them: counted, it was a human never infected, and an Infection
+round never ended */
 static long h3gt_players(long *out, long maximum, long team, boolean living)
 {
 	struct data_iterator iterator;
@@ -665,8 +668,11 @@ static long h3gt_players(long *out, long maximum, long team, boolean living)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		if (player->quit_out_of_game || (team != NONE && player->team_index != team) || (living && !h3gt_living(player)))
+		if (player->quit_out_of_game || (team != NONE && player->team_index != team) || (living && !h3gt_living(player)) ||
+			host_rules_host_spectates(iterator.datum_index))
+		{
 			continue;
+		}
 		if (count < maximum)
 			out[count] = iterator.datum_index;
 		count++;
