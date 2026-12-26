@@ -14106,6 +14106,13 @@ H3_ALIGN static boolean direct_range_keep(unsigned long offset, unsigned char *d
 	return direct_range_add(offset, size, _direct_range_memory, data, 0);
 }
 
+/* (bitmap_jobs_finish) the Xbox 360 bitmaps being made beside this thread's make, still to be put in its stream: put
+there before anything else is, or its offset read, so the stream is as if each had been put as it was read */
+static __thread long bitmap_jobs_waiting;
+static __thread boolean bitmap_jobs_placing;
+H3_ALIGN static void bitmap_jobs_finish(void);
+#define STREAM_BITMAPS_FIRST() do { if (bitmap_jobs_waiting && !bitmap_jobs_placing) bitmap_jobs_finish(); } while (0)
+
 struct stream
 {
 	unsigned long total;
@@ -14119,6 +14126,7 @@ H3_ALIGN static unsigned long stream_offset(struct stream const *s);
 kept nowhere) */
 H3_ALIGN static void stream_put(struct stream *s, void const *data, unsigned long size)
 {
+	STREAM_BITMAPS_FIRST();
 	if (s->failed)
 		return;
 	if (data && size)
@@ -14169,6 +14177,7 @@ H3_ALIGN static void stream_put(struct stream *s, void const *data, unsigned lon
 stream's end, read from the pack when asked */
 H3_ALIGN static void stream_put_pack(struct stream *s, unsigned long pack_offset, unsigned long size)
 {
+	STREAM_BITMAPS_FIRST();
 	if (!s->failed && !direct_range_add(stream_offset(s), size, _direct_range_pack, NULL, pack_offset))
 		s->failed = TRUE;
 	s->total += size;
@@ -14178,6 +14187,7 @@ H3_ALIGN static void stream_put_pack(struct stream *s, unsigned long pack_offset
 made from the map when asked */
 H3_ALIGN static void stream_put_native(struct stream *s, long record, unsigned long size)
 {
+	STREAM_BITMAPS_FIRST();
 	if (!s->failed && !direct_range_add(stream_offset(s), size, _direct_range_native_bitmap, NULL, (unsigned long)record))
 		s->failed = TRUE;
 	s->total += size;
@@ -14185,12 +14195,14 @@ H3_ALIGN static void stream_put_native(struct stream *s, long record, unsigned l
 
 H3_ALIGN static void stream_pad(struct stream *s, unsigned long alignment)
 {
+	STREAM_BITMAPS_FIRST();
 	while (stream_offset(s) & (alignment - 1))
 		s->total++;
 }
 
 H3_ALIGN static unsigned long stream_offset(struct stream const *s)
 {
+	STREAM_BITMAPS_FIRST();
 	return (s->base ? s->base : CACHE_HEADER_SIZE) + s->total;
 }
 
@@ -14678,7 +14690,7 @@ H3_ALIGN static unsigned char *bitmap_made(struct bitmap *b, float const *scale_
 		boolean decoded = rgba && resized && (b->mode == 7 && b->format == 33 && !dxn_unsigned ? bc5_signed_decode(b->width, b->height, p, got, rgba) :
 			image_decode(b->format, b->width, b->height, p, got, rgba));
 
-		make_times.decode += vita_host_time_us() - at;
+		__atomic_fetch_add(&make_times.decode, vita_host_time_us() - at, __ATOMIC_RELAXED);
 		/* (tests: HALO_H3_BITMAP_PPM=part-of-a-path - each such bitmap's
 		decoded top level written as it was read, PPM, in the working
 		directory, its format logged) */
@@ -14718,7 +14730,7 @@ H3_ALIGN static unsigned char *bitmap_made(struct bitmap *b, float const *scale_
 
 			at = vita_host_time_us();
 			image_resize(rgba, b->width, b->height, resized, b->made_width, b->made_height);
-			make_times.resize += vita_host_time_us() - at;
+			__atomic_fetch_add(&make_times.resize, vita_host_time_us() - at, __ATOMIC_RELAXED);
 			{
 				unsigned char tables[3][256];
 
@@ -15162,9 +15174,24 @@ static long h3o8_asking_object = NONE;
 #include "h3_sky_maps.inc"
 #include "h3_cube.inc"
 
-H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned char *p)
+/* (bitmap_got, bitmap_job_place) a bitmap's made bytes put in the file */
+H3_ALIGN static void bitmap_place(struct build *build, struct bitmap *b, unsigned char const *bytes, unsigned long got)
 {
 	struct stream *stream = build->stream;
+
+	stream_pad(stream, 0x80);
+	b->file_offset = stream_offset(stream);
+	h3t4_substitute_offset(build, b, b->file_offset);
+	b->file_size = got;
+	stream_put(stream, bytes, got);
+	b->written = TRUE;
+	build->result->bitmap_bytes += got;
+	if (getenv("HALO_H3_DEBUG"))
+		fprintf(stderr, "h3 level: bitmap written %lu %ux%u %s (format %d mode %d convert %d)\n", got, b->width, b->height, b->path, (int)b->format, (int)b->mode, (int)b->convert);
+}
+
+H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned char *p)
+{
 	float scale_mean = bitmap_scale_mean(build, b);
 	unsigned char *made = NULL, *bytes;
 	unsigned long got = 0;
@@ -15175,16 +15202,314 @@ H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned 
 	bytes = bitmap_made(b, b->scale_source != NONE ? &scale_mean : NULL, FALSE, p, &got, &made);
 	if (!bytes)
 		return;
-	stream_pad(stream, 0x80);
-	b->file_offset = stream_offset(stream);
-	h3t4_substitute_offset(build, b, b->file_offset);
-	b->file_size = got;
-	stream_put(stream, bytes, got);
+	bitmap_place(build, b, bytes, got);
 	free(made);
-	b->written = TRUE;
-	build->result->bitmap_bytes += got;
-	if (getenv("HALO_H3_DEBUG"))
-		fprintf(stderr, "h3 level: bitmap written %lu %ux%u %s (format %d mode %d convert %d)\n", got, b->width, b->height, b->path, (int)b->format, (int)b->mode, (int)b->convert);
+}
+
+/* ---------- private code: an Xbox 360 level's bitmaps made on workers
+
+An Xbox 360 map's bitmaps are read whole at the make and made there:
+untiled, decoded, resized, put through their curves and encoded again
+(bitmap_made) - on The Covenant about 4.5 s of a part's 6 s make, one
+bitmap after another on the make's thread. Their reads still come one after
+another (the pages' order), and each is untiled and kept as a substitute
+there, as before; its making (bitmap_made) goes to a worker; and what the
+workers made is put in the file on the make's thread in the order of the
+reads, before anything else is put there or its offset read
+(STREAM_BITMAPS_FIRST): the same bytes at the same offsets, so the same
+tags, as when each was made as it was read. A bitmap whose making takes
+another's mean (a lit base's detail) waits for that one first, as it was
+made before it. Not for MCC's files (their bitmaps are read where they are
+used, native_bitmaps_wanted) or the Vita. HALO_H3_BITMAP_WORKERS: how many
+(the processors less two, at most 6; 0: made on the make's thread, as
+before). HALO_H3_BITMAP_JOBS_MB: the most the bitmaps being made may hold
+(96 MB: the reads, the decoded and resized texels, the made bytes) */
+enum { BITMAP_WORKERS_MAXIMUM = 8 };
+
+struct bitmap_job
+{
+	struct build *build;
+	long index;                     /* its bitmap's */
+	struct bitmap b;                /* (made on a copy, given back as it is placed: the bitmaps may move meanwhile) */
+	unsigned char *p;               /* the read's bytes (bitmap_made makes some in place) */
+	float scale_mean;
+	boolean scaled;
+	unsigned long memory;           /* (its share of HALO_H3_BITMAP_JOBS_MB) */
+	unsigned char *bytes, *made;    /* bitmap_made's */
+	unsigned long got;
+	unsigned long long us;
+	int done;                       /* (under bitmap_workers.lock) */
+	struct bitmap_job *next;        /* (the workers' queue) */
+};
+
+static struct
+{
+	pthread_mutex_t lock;           /* the queue, the jobs' done */
+	pthread_cond_t wake, finished;
+	int count;
+	boolean started;
+	struct bitmap_job *head, *tail;
+} bitmap_workers = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
+
+/* (the make's thread's) its jobs in the order of their reads, the first not placed at first */
+static __thread struct
+{
+	struct bitmap_job **jobs;
+	long first, count, capacity;
+	unsigned long memory, budget;
+	/* (the log) */
+	long made;
+	unsigned long long work_us, wait_us;
+} bitmap_jobs;
+
+H3_ALIGN static void *bitmap_worker(void *unused)
+{
+	(void)unused;
+	for (;;)
+	{
+		struct bitmap_job *job;
+		unsigned long long at;
+
+		pthread_mutex_lock(&bitmap_workers.lock);
+		while (!bitmap_workers.head)
+			pthread_cond_wait(&bitmap_workers.wake, &bitmap_workers.lock);
+		job = bitmap_workers.head;
+		bitmap_workers.head = job->next;
+		if (!bitmap_workers.head)
+			bitmap_workers.tail = NULL;
+		pthread_mutex_unlock(&bitmap_workers.lock);
+		at = vita_host_time_us();
+		job->bytes = bitmap_made(&job->b, job->scaled ? &job->scale_mean : NULL, FALSE, job->p, &job->got, &job->made);
+		job->us = vita_host_time_us() - at;
+		pthread_mutex_lock(&bitmap_workers.lock);
+		job->done = TRUE;
+		pthread_cond_broadcast(&bitmap_workers.finished);
+		pthread_mutex_unlock(&bitmap_workers.lock);
+	}
+	return NULL;
+}
+
+H3_ALIGN static int bitmap_workers_wanted(void)
+{
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+	return 0;
+#else
+	char const *setting = getenv("HALO_H3_BITMAP_WORKERS");
+	long processors = sysconf(_SC_NPROCESSORS_ONLN);
+	int count = setting ? atoi(setting) : processors > 2 ? (int)(processors - 2 < 6 ? processors - 2 : 6) : 0;
+
+	return count < 0 ? 0 : count > BITMAP_WORKERS_MAXIMUM ? BITMAP_WORKERS_MAXIMUM : count;
+#endif
+}
+
+/* the workers started (once, kept for the process); FALSE: none */
+H3_ALIGN static boolean bitmap_workers_start(void)
+{
+	int i, wanted;
+
+	pthread_mutex_lock(&bitmap_workers.lock);
+	if (bitmap_workers.started)
+	{
+		pthread_mutex_unlock(&bitmap_workers.lock);
+		return bitmap_workers.count > 0;
+	}
+	bitmap_workers.started = TRUE;
+	wanted = bitmap_workers_wanted();
+	if (wanted <= 0)
+	{
+		pthread_mutex_unlock(&bitmap_workers.lock);
+		return FALSE;
+	}
+	/* (what bitmap_made makes once for every caller made here, before there
+	are several: the curve tables and the bump maker's lookup) */
+	curve_table(3);
+	curve_table(5);
+	{
+		unsigned char flat[4 * 4 * 4];
+		unsigned long size = 0;
+		unsigned short mipmaps = 0;
+		int k;
+
+		for (k = 0; k < 16; k++)
+			flat[4 * k] = flat[4 * k + 1] = 128, flat[4 * k + 2] = flat[4 * k + 3] = 255;
+		free(bump_p8_make(flat, 4, 4, &size, &mipmaps));
+	}
+	for (i = 0; i < wanted; i++)
+	{
+		pthread_t thread;
+		pthread_attr_t attributes;
+
+		pthread_attr_init(&attributes);
+		pthread_attr_setstacksize(&attributes, 1 << 20);
+		pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&thread, &attributes, bitmap_worker, NULL) == 0)
+			bitmap_workers.count++;
+		pthread_attr_destroy(&attributes);
+	}
+	pthread_mutex_unlock(&bitmap_workers.lock);
+	platform_log("h3 level: an Xbox 360 level's bitmaps: %d workers make them", bitmap_workers.count);
+	return bitmap_workers.count > 0;
+}
+
+/* whether this make's bitmaps go to the workers */
+H3_ALIGN static boolean bitmap_jobs_wanted(struct build const *build)
+{
+	return h3_cache_is_x360(build->cache) && bitmap_workers_start();
+}
+
+/* (the make's thread) the first job not placed: waited for, placed, let go */
+H3_ALIGN static void bitmap_job_place_first(void)
+{
+	struct bitmap_job *job = bitmap_jobs.jobs[bitmap_jobs.first];
+
+	pthread_mutex_lock(&bitmap_workers.lock);
+	if (!job->done)
+	{
+		unsigned long long at = vita_host_time_us();
+
+		while (!job->done)
+			pthread_cond_wait(&bitmap_workers.finished, &bitmap_workers.lock);
+		bitmap_jobs.wait_us += vita_host_time_us() - at;
+	}
+	pthread_mutex_unlock(&bitmap_workers.lock);
+	bitmap_jobs.first++;
+	bitmap_jobs_waiting--;
+	if (bitmap_jobs.first == bitmap_jobs.count)
+		bitmap_jobs.first = bitmap_jobs.count = 0;
+	bitmap_jobs.memory -= job->memory;
+	bitmap_jobs.made++;
+	bitmap_jobs.work_us += job->us;
+	job->build->bitmaps[job->index] = job->b;
+	if (job->bytes)
+	{
+		bitmap_jobs_placing = TRUE;
+		bitmap_place(job->build, &job->build->bitmaps[job->index], job->bytes, job->got);
+		bitmap_jobs_placing = FALSE;
+	}
+	free(job->made);
+	free(job->p);
+	free(job);
+}
+
+/* (the make's thread) the jobs at the front already made placed, none waited for */
+H3_ALIGN static void bitmap_jobs_place_made(void)
+{
+	while (bitmap_jobs_waiting)
+	{
+		int done;
+
+		pthread_mutex_lock(&bitmap_workers.lock);
+		done = bitmap_jobs.jobs[bitmap_jobs.first]->done;
+		pthread_mutex_unlock(&bitmap_workers.lock);
+		if (!done)
+			break;
+		bitmap_job_place_first();
+	}
+}
+
+/* (STREAM_BITMAPS_FIRST; level_read, after each pass of reads) every job
+waited for and placed, in their order */
+H3_ALIGN static void bitmap_jobs_finish(void)
+{
+	while (bitmap_jobs_waiting)
+		bitmap_job_place_first();
+}
+
+/* whether bitmap index is a job not placed */
+H3_ALIGN static boolean bitmap_job_waiting(struct build const *build, long index)
+{
+	long i;
+
+	for (i = bitmap_jobs.first; index != NONE && i < bitmap_jobs.count; i++)
+	{
+		if (bitmap_jobs.jobs[i]->build == build && bitmap_jobs.jobs[i]->index == index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* (request_done) a bitmap read: untiled and kept as a substitute here, as
+bitmap_got does, made on a worker; FALSE: not taken (made here, bitmap_got).
+p is the job's from here */
+H3_ALIGN static boolean bitmap_job_add(struct build *build, struct bitmap *b, unsigned char *p)
+{
+	struct bitmap_job *job;
+	float scale_mean;
+
+	if (!p || !bitmap_jobs_wanted(build))
+		return FALSE;
+	if (!bitmap_jobs.budget)
+	{
+		char const *setting = getenv("HALO_H3_BITMAP_JOBS_MB");
+		long mb = setting ? atol(setting) : 96;
+
+		bitmap_jobs.budget = (unsigned long)(mb > 8 ? mb : 8) << 20;
+	}
+	/* (the list's room: the placed ones' entries let go, else more) */
+	if (bitmap_jobs.count >= bitmap_jobs.capacity && bitmap_jobs.first)
+	{
+		memmove(bitmap_jobs.jobs, bitmap_jobs.jobs + bitmap_jobs.first, (size_t)bitmap_jobs_waiting * sizeof(*bitmap_jobs.jobs));
+		bitmap_jobs.count = bitmap_jobs_waiting;
+		bitmap_jobs.first = 0;
+	}
+	if (bitmap_jobs.count >= bitmap_jobs.capacity)
+	{
+		long capacity = bitmap_jobs.capacity ? 2 * bitmap_jobs.capacity : 256;
+		struct bitmap_job **grown = realloc(bitmap_jobs.jobs, (size_t)capacity * sizeof(*grown));
+
+		if (!grown)
+			return FALSE;
+		bitmap_jobs.jobs = grown;
+		bitmap_jobs.capacity = capacity;
+	}
+	job = calloc(1, sizeof(*job));
+	if (!job)
+		return FALSE;
+	/* (its scale's source made first: its mean as it was when this one was made) */
+	if (b->scale_source != NONE && (bitmap_job_waiting(build, b->scale_source) ||
+		(b->scale_source2_plus_one > 0 && bitmap_job_waiting(build, b->scale_source2_plus_one - 1))))
+	{
+		bitmap_jobs_finish();
+	}
+	scale_mean = bitmap_scale_mean(build, b);
+	bitmap_untile(b, p);
+	h3t4_substitute_keep(build, b, p, b->scale_source != NONE ? &scale_mean : NULL);
+	job->build = build;
+	job->index = (long)(b - build->bitmaps);
+	job->b = *b;
+	job->p = p;
+	job->scale_mean = scale_mean;
+	job->scaled = b->scale_source != NONE;
+	/* (what it holds while made: the read, the decoded and resized texels, the made bytes) */
+	job->memory = b->size + 4UL * b->width * b->height + 6UL * (b->made_width ? b->made_width : b->width) *
+		(b->made_height ? b->made_height : b->height);
+	/* (over the budget: the first ones placed until it is not, or none is left) */
+	while (bitmap_jobs_waiting && bitmap_jobs.memory + job->memory > bitmap_jobs.budget)
+		bitmap_job_place_first();
+	bitmap_jobs.memory += job->memory;
+	bitmap_jobs.jobs[bitmap_jobs.count++] = job;
+	bitmap_jobs_waiting++;
+	pthread_mutex_lock(&bitmap_workers.lock);
+	if (bitmap_workers.tail)
+		bitmap_workers.tail->next = job;
+	else
+		bitmap_workers.head = job;
+	bitmap_workers.tail = job;
+	pthread_cond_signal(&bitmap_workers.wake);
+	pthread_mutex_unlock(&bitmap_workers.lock);
+	bitmap_jobs_place_made();
+	return TRUE;
+}
+
+/* (level_read's end) this make's jobs all placed; the log's figures */
+H3_ALIGN static void bitmap_jobs_end(char const *name)
+{
+	bitmap_jobs_finish();
+	if (bitmap_jobs.made)
+		platform_log("h3 level: %s: %ld bitmaps made on %d workers: %.0f ms of making, the make waited %.0f ms for them", name,
+			bitmap_jobs.made, bitmap_workers.count, bitmap_jobs.work_us / 1e3, bitmap_jobs.wait_us / 1e3);
+	free(bitmap_jobs.jobs);
+	memset(&bitmap_jobs, 0, sizeof(bitmap_jobs));
 }
 
 /* ---------- private code: Halo 3's bitmaps read where they are used
@@ -18624,8 +18949,13 @@ H3_ALIGN static void request_done(void *context, struct h3_page_request *r)
 
 			if (build->bitmaps[c->index].native)
 				bitmap_stats_got(build, &build->bitmaps[c->index], r->out);
+			else if (bitmap_job_add(build, &build->bitmaps[c->index], r->out))
+				r->out = NULL;  /* (the job's now) */
 			else
+			{
+				bitmap_jobs_finish();
 				bitmap_got(build, &build->bitmaps[c->index], r->out);
+			}
 			make_times.bitmaps += vita_host_time_us() - at;
 			make_times.bitmap_reads++;
 			make_times.bitmap_read_bytes += r->size;
@@ -22789,6 +23119,13 @@ H3_ALIGN static boolean level_read(struct build *build)
 		unsigned long long at = vita_host_time_us();
 		boolean read = h3_cache_pages_read(cache, requests, request_count, why, sizeof(why), NULL);
 
+		/* (the bitmaps the workers make placed: the second pass takes their means) */
+		{
+			unsigned long long placed = vita_host_time_us();
+
+			bitmap_jobs_finish();
+			make_times.bitmaps += vita_host_time_us() - placed;
+		}
 		make_times.pages += vita_host_time_us() - at;
 		if (!read)
 		{
@@ -22832,9 +23169,12 @@ H3_ALIGN static boolean level_read(struct build *build)
 			n++;
 		}
 		{
-			unsigned long long at = vita_host_time_us();
+			unsigned long long at = vita_host_time_us(), placed;
 
 			read_second = !n || h3_cache_pages_read(cache, second, n, why, sizeof(why), NULL);
+			placed = vita_host_time_us();
+			bitmap_jobs_finish();
+			make_times.bitmaps += vita_host_time_us() - placed;
 			make_times.pages += vita_host_time_us() - at;
 		}
 		if (!read_second)
@@ -22874,6 +23214,7 @@ H3_ALIGN static boolean level_read(struct build *build)
 	ok = TRUE;
 
 done:
+	bitmap_jobs_end(h3_cache_name(build->cache));
 	for (i = 0; i < request_count; i++)
 	{
 		if (!requests[i].got)
