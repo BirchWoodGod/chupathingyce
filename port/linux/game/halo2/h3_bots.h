@@ -112,6 +112,10 @@ short h3_bots_footing(long unit_index, real_point3d const *position, real *direc
 it: whether there is ground as far as the jump carries it */
 boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real direction);
 
+/* a bot on foot at `position`: whether a ceiling hangs lower over it than a
+standing biped's head (under a stair or a ramp), so it walks crouched */
+boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position);
+
 /* ---------- a way out */
 
 /* a bot on foot whose surface's region has no way to its goal - a pocket
@@ -122,6 +126,10 @@ a biped can step, drop or jump to, not in a kill volume, and that surface
 a point and the ground there (mpbots.c's). FALSE: none */
 boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
 	long (*surface_below)(real_point3d const *point, real_point3d *ground), real_point3d *out, long *out_surface_index);
+
+/* how near the foot of a ledge up a bot getting out of a pocket jumps (a
+unit: from further out the jump fell short of the lip) */
+#define H3_BOTS_LEDGE_JUMP_REACH 1.0f
 
 /* (mpbots.c's minute report) this file's counts */
 void h3_bots_report(long now);

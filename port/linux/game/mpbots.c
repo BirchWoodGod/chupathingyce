@@ -5604,6 +5604,17 @@ static boolean mpbots_ctf_escorts(struct mpbots_bot *bot, long carrier_unit_inde
 	return nearer < 2;
 }
 
+#ifdef HALO_HALO2
+/* port, a Halo 3 level: whether the bot's biped is off the ground (a jump
+pressed again in the air does nothing, and would put off the tuck) */
+static boolean mpbots_h3_airborne(long unit_index)
+{
+	struct biped_datum *biped = biped_try_and_get(unit_index);
+
+	return biped && TEST_FLAG(biped->biped.flags, _biped_airborne_bit);
+}
+#endif
+
 /* CTF's own goals: carrying the enemy flag, its team's stand (mpbots_ctf_stand:
 the HUD's nav point is beside it, and a capture needs the carrier on it),
 or, where a capture needs its own flag home (the variant's flag at home to
@@ -9772,8 +9783,16 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 			tick.move_direction = (real)atan2(dy, dx);
 			tick.moving = TRUE;
 			tick.throttle_scale = 1.0f;
-			if (bot->h3_out_point.z > tick.position.z + 0.4f && dx * dx + dy * dy < 1.8f * 1.8f)
+			/* (a ledge up: the jump at its foot, a unit off at most, the
+			feet tucked in the air as a player crouch-jumps onto it - from
+			further out the jump fell short of the lip) */
+			if (bot->h3_out_point.z > tick.position.z + 0.4f && dx * dx + dy * dy < H3_BOTS_LEDGE_JUMP_REACH * H3_BOTS_LEDGE_JUMP_REACH &&
+				!mpbots_h3_airborne(tick.player->unit_index))
+			{
 				tick.flags |= FLAG(_unit_control_jump_bit);
+				bot->crouch_from_tick = tick.now + 3;
+				bot->crouch_until_tick = tick.now + 16;
+			}
 			bot->h3_led_tick = tick.now;
 			bot->h3_led_direction = tick.move_direction;
 		}
@@ -9804,6 +9823,17 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 			if (straight && bot->climb_until_tick)
 				bot->climb_until_tick = tick.now;
 		}
+	}
+	/* port, a Halo 3 level, on foot under a stair or a ramp (The Pit's): a
+	ceiling lower than a standing biped over it - crouched while it walks, so
+	it fits and gets out, and no jump into the ceiling (h3_bots.c) */
+	if (tick.moving && vehicle_index == NONE && tick.object->object.parent_object_index == NONE &&
+		h3_bots_low_ceiling(tick.player->unit_index, &tick.position))
+	{
+		if (tick.now >= bot->crouch_until_tick || tick.now < bot->crouch_from_tick)
+			bot->crouch_from_tick = tick.now;
+		bot->crouch_until_tick = MAX(bot->crouch_until_tick, tick.now + 6);
+		tick.flags &= ~FLAG(_unit_control_jump_bit);
 	}
 	if (tick.moving && vehicle_index == NONE && TEST_FLAG(tick.flags, _unit_control_jump_bit) && h3_bots_active() &&
 		!h3_bots_jump_lands(tick.player->unit_index, &tick.position, tick.move_direction))

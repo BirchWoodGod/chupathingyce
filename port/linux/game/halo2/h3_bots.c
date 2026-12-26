@@ -75,7 +75,17 @@ walked or fell in found no way to any goal and stood there for minutes. A
 bot whose region leads nowhere steps, drops or jumps to the nearest floor
 about it that does lead to its goal (h3_bots_way_out). Such a pocket can
 lie over the floor that leads on, at its height (a placed object's floor
-on the level's): a floor that near is searched from as it stands.
+on the level's): a floor that near is searched from as it stands. A ledge up
+out of one is jumped from its foot, the feet tucked; from further out the
+jump fell short of the lip.
+
+Low ceilings: some of a Halo 3 level's stairs and ramps have room under
+them (The Pit's, four of them): a bot walked in standing, stuck fast under
+the slope, and stayed there minutes. A bot with a ceiling over it lower
+than a standing biped's head walks crouched and does not jump
+(h3_bots_low_ceiling). And a railing with nothing to stand on past it is no
+wall to push at: a bot whose path ended short pushed at Guardian's middle
+railing toward a goal below (h3_bots_footing).
 
 Sight: the bots' sight test lets its line through two-sided surfaces, which
 in Halo CE's levels are panes of glass. A Halo 3 level's are railings,
@@ -137,6 +147,9 @@ and the steps along its reach the ground is looked for at */
 /* the steepest ground that counts (its normal's height): a biped slides
 down anything steeper */
 #define H3_BOTS_GROUND_NORMAL 0.64f
+/* how high over its feet a standing biped's head is, near enough (a stand-in:
+a Halo 3 biped stands some 0.7 tall); a ceiling under it, it crouches */
+#define H3_BOTS_HEADROOM 0.75f
 
 /* ---------- definitions */
 
@@ -194,7 +207,7 @@ static struct
 } h3_bots_door_claims[H3_BOTS_TEAMS];
 static boolean h3_bots_door_look(long bot_index, long surface_index, long carrier_surface_index, long stand_surface_index,
 	long now);
-static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held;
+static long h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_crouched;
 
 /* ---------- code */
 
@@ -236,6 +249,7 @@ void h3_bots_new_map(void)
 	h3_bots_jumps_kept = 0;
 	h3_bots_ways_out = 0;
 	h3_bots_fire_held = 0;
+	h3_bots_crouched = 0;
 	h3_bots_doors_opened = 0;
 }
 
@@ -243,8 +257,9 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
-			"opens a carrier's way home %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_fire_held, h3_bots_doors_opened);
+			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, ticks of fire held for a team-mate in the line %ld, "
+			"seconds a bot went to a switch that opens a carrier's way home %ld", now, h3_bots_footing_kept, h3_bots_jumps_kept,
+			h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_fire_held, h3_bots_doors_opened);
 }
 
 boolean h3_bots_carrier_holds_fire(void)
@@ -363,7 +378,21 @@ static boolean h3_bots_ground_ahead(long unit_index, real_point3d const *positio
 
 	chest.z += H3_BOTS_CHEST_HEIGHT;
 	if (collision_test_vector(flags, &chest, &along, unit_index, &collision))
-		return TRUE;
+	{
+		/* (a wall is ground enough - it walks no further - but for a low one,
+		a railing a jump clears, with nothing to stand on past it: Guardian's
+		middle over its pit, a bot pushing at the railing toward a goal below) */
+		real_point3d high = *position, past;
+		real_vector3d further = { along.i * 1.6f, along.j * 1.6f, 0.0f };
+
+		high.z += H3_BOTS_JUMP_HEIGHT;
+		if (collision_test_vector(flags, &high, &further, unit_index, &collision))
+			return TRUE;
+		past.x = high.x + further.i;
+		past.y = high.y + further.j;
+		past.z = high.z;
+		return h3_bots_ground_under(unit_index, &past, H3_BOTS_JUMP_HEIGHT + H3_BOTS_FOOTING_DROP);
+	}
 	ahead.x = chest.x + along.i;
 	ahead.y = chest.y + along.j;
 	ahead.z = chest.z;
@@ -424,6 +453,24 @@ boolean h3_bots_jump_lands(long unit_index, real_point3d const *position, real d
 			return FALSE;
 		}
 	}
+	return TRUE;
+}
+
+boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)
+{
+	unsigned long flags = FLAG(_collision_test_structure_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+		FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+		FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit);
+	real_point3d feet = *position;
+	real_vector3d up = { 0.0f, 0.0f, H3_BOTS_HEADROOM };
+	struct collision_result collision;
+
+	if (!h3_bots_active())
+		return FALSE;
+	feet.z += 0.1f;
+	if (!collision_test_vector(flags, &feet, &up, unit_index, &collision))
+		return FALSE;
+	h3_bots_crouched++;
 	return TRUE;
 }
 
