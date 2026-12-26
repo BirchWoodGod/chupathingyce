@@ -232,6 +232,20 @@ int halo2_mode_game(
 #endif
 }
 
+#ifdef HALO_HALO2
+boolean halo2_mode_start_picked(
+	void)
+{
+	char const *value = config_string("game.pack_menus");
+
+	if (halo2_files_pick(value, NULL))
+		return TRUE;
+	/* (ODST without its files plays Halo, halo2_mode_game) */
+	return value && (!_stricmp(value, HALO3ODST_MODE_PACK_ID) || !_stricmp(value, HALO3ODST_MODE_FOLDER)) &&
+		halo3odst_files_folder(NULL, 1024);
+}
+#endif
+
 boolean halo2_mode_active(
 	void)
 {

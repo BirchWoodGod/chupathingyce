@@ -90,6 +90,13 @@ static int heap_name_starts(const char *name, const char *prefix, int count)
 	return count >= 0 || !*name;
 }
 #define HEAP_IS_SPV3(name) heap_name_starts((name), "maps_spv3", -1)
+#ifdef HALO_HALO2
+/* (halo2_mode.h's boolean, cseries.h's byte) */
+unsigned char halo2_mode_start_picked(void);
+#define heap_halo2_mode_start() halo2_mode_start_picked()
+#else
+#define heap_halo2_mode_start() 0
+#endif
 
 /* an OpenSauce mod's folder (one with its menus, ui.yelo) among folder's
 folders: by the name the game's paths give it (maps_<pack>) into on_disk.
@@ -210,8 +217,18 @@ static BOOL heap_initialize(void)
 	{
 		char on_disk[64];
 		const char *root = platform_data_root();
+		int found = root && root[0] && heap_opensauce_folder(root, on_disk, sizeof(on_disk));
 
-		if (root && root[0] && heap_opensauce_folder(root, on_disk, sizeof(on_disk)))
+		/* (Halo 2, Halo 3 and ODST read no OpenSauce map, and Halo 3 has no
+		room for the larger texture cache beside its own buffers: the window
+		is Halo's alone) */
+		if (found && heap_halo2_mode_start())
+		{
+			platform_log("%s: %s is in the data folder, but this start is Halo 2's, Halo 3's or ODST's: "
+				"OpenSauce's tag window is not mapped, the texture cache stays at its standard size",
+				HEAP_IS_SPV3(on_disk) ? "SPV3" : "OpenSauce", on_disk);
+		}
+		else if (found)
 		{
 			void *window = xbox_pointer(XBOX_HEAP_BASE);
 

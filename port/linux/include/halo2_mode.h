@@ -39,6 +39,11 @@ gives ODST's folder for them). Offline only */
 /* which of Project Ark's games' modes is on: 2 Halo 2's, 3 Halo 3's, 0 none
 (picked, in this build, with the player's files here) */
 int halo2_mode_game(void);
+/* (xbox_heap.c, as the heap starts, before the mode is decided) whether the
+start is Halo 2's, Halo 3's or ODST's - a pick halo2_mode_game turns on, or
+refuses for want of its files, never Halo in its place -, deciding nothing
+and saying nothing (builds with the modes: HALO_HALO2) */
+boolean halo2_mode_start_picked(void);
 /* (h2_menu.c, h3_menu.c) the game's button layout changed on its own menu:
 every controller's buttons made again (controller_layout.c) */
 void halo2_mode_controls_changed(void);
