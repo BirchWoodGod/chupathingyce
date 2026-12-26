@@ -74,6 +74,7 @@ boolean h2_effect_marker_forward(char const *name, short count, char const *cons
 	real_vector3d *forward);
 void h2_projectile_surface_hit(long projectile_index, real_vector3d const *normal);
 void h2_projectile_surface_normal(long projectile_index, real_vector3d *normal);
+void h3_projectile_surface_normal(long projectile_index, real_vector3d *normal);
 int h2_particle_rules(void);   /* (h2_particle_draw.c) */
 
 /* ---------- globals */
@@ -467,6 +468,24 @@ void h2_projectile_surface_hit(
 {
 	h2_surface_hits[projectile_index & 255].projectile_index = projectile_index;
 	h2_surface_hits[projectile_index & 255].normal = *normal;
+}
+
+/* (a Halo 3 level's: the surface a projectile last hit, up when none - its detonation effect's "normal", where a
+rocket's screen effect plays (its strength falls with the angle from that way: h3_frame.c); nothing on another level.
+HALO_H3_DETONATION_NORMAL=0: the projectile's way, as before) */
+void h3_projectile_surface_normal(
+	long projectile_index,
+	real_vector3d *normal)
+{
+	boolean halo3_mode_active(void);
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = !getenv("HALO_H3_DETONATION_NORMAL") || atoi(getenv("HALO_H3_DETONATION_NORMAL")) != 0;
+	if (!wanted || !halo3_mode_active())
+		return;
+	*normal = h2_surface_hits[projectile_index & 255].projectile_index == projectile_index ?
+		h2_surface_hits[projectile_index & 255].normal : *global_up3d;
 }
 
 void h2_projectile_surface_normal(
