@@ -13110,6 +13110,10 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			s = &cluster_surfaces[c][cluster_surface_counts[c]++];
 			s->surface = material_first[i] + t;
 			memcpy(s->bounds, bounds + 6 * t, sizeof(s->bounds));
+			/* (as the triangle's first cluster's entry: unset, it was what the heap held there, and the
+			cluster's sort put such a surface last or not by chance) */
+			s->last = menu_decorators_last(build) && m->shader >= 0 &&
+				!strncmp(build->shaders[m->shader].path, "h3\\shaders\\decorator", 19);
 		}
 		bytes_free(&m->more_clusters);
 		bytes_free(&m->clusters);
