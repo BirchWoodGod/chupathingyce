@@ -8021,6 +8021,13 @@ static short mpbots_stuck_obstacle(struct mpbots_bot *bot, struct mpbots_tick *t
 	if (low && mpbots_collision_vehicle(&collision))
 		return _mpbots_obstacle_tall;
 	high = collision_test_vector(MPBOTS_OBSTACLE_FLAGS, &chest, &vector, tick->player->unit_index, &collision);
+#ifdef HALO_HALO2
+	/* (port, a Halo 3 level: the side of its instanced geometry, met again
+	and again where a path runs into it - Orbital's middle: the floor past
+	it closed to the searches - h3_bots.c) */
+	if (high && collision.type == _collision_result_object)
+		h3_bots_instance_in_way(collision.object_index, &collision.point, &vector, &tick->position, tick->now, mpbots_surface_below);
+#endif
 	return high ? _mpbots_obstacle_tall : low ? _mpbots_obstacle_low : _mpbots_obstacle_none;
 }
 

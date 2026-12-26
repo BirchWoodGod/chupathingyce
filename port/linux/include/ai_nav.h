@@ -158,6 +158,10 @@ void ai_nav_close_surface(long surface_index, char const *why);
 /* ... the walkable surfaces about a point (their middles within `radius`
 of it across, higher than `above`): a stair's treads, each its own surface */
 void ai_nav_close_surfaces_near(real_point3d const *point, real radius, real above, char const *why);
+/* ... the copies' surface count (0 with none for this structure), and
+whether one is walkable in them */
+long ai_nav_walkable_surface_count(void);
+boolean ai_nav_surface_walkable(long surface_index);
 #endif
 /* a vehicle stuck with the level before it (a bank a biped walks up, a
 ledge's foot): the walkable surfaces just before it (point) closed to the

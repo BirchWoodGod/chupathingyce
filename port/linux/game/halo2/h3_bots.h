@@ -211,6 +211,14 @@ the surface is closed to the bots' searches for the map (a stair too steep
 for the biped to walk up: Valhalla's before one base, on the 360 files) */
 void h3_bots_no_way_up(real_point3d const *position, real_point3d const *step, long surface_index, long now);
 
+/* a stuck bot at `position` whose chest met `object_index` at `point`,
+walking along `direction`: when the object is the level's instanced
+geometry, counted for that place; the third time on a map (any bots) the
+walkable surface just past its side, under it, is closed to the bots'
+searches (a path that runs into an instance's side: Orbital's middle) */
+void h3_bots_instance_in_way(long object_index, real_point3d const *point, real_vector3d const *direction,
+	real_point3d const *position, long now, long (*surface_below)(real_point3d const *point, real_point3d *ground));
+
 /* bot `bot_index` (its unit, where it is, whether it walks on foot this
 tick): whether it has not moved at all for seconds as it walks (held fast:
 it stands up and jumps) */

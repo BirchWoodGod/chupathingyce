@@ -2715,6 +2715,19 @@ void ai_nav_close_surface(long surface_index, char const *why)
 	platform_log("ai nav: %s: walkable surface %ld closed", why, surface_index);
 }
 
+long ai_nav_walkable_surface_count(void)
+{
+	if (!ai_nav_paths.walkable || ai_nav_paths.source != global_structure_bsp_get())
+		return 0;
+	return MIN(ai_nav_paths.structure.pathfinding_surfaces.count, ai_nav_paths.vehicle_structure.pathfinding_surfaces.count);
+}
+
+boolean ai_nav_surface_walkable(long surface_index)
+{
+	return surface_index >= 0 && surface_index < ai_nav_walkable_surface_count() &&
+		TEST_FLAG(ai_nav_paths.walkable[surface_index], AI_NAV_WALKABLE_FLAG_BIT);
+}
+
 void ai_nav_close_surfaces_near(real_point3d const *point, real radius, real above, char const *why)
 {
 	struct collision_bsp const *bsp;

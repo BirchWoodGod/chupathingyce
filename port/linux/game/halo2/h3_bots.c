@@ -114,7 +114,10 @@ and the treads about it are closed to their searches for the map
 too near over it to stand at it (Valhalla's beside its flag platforms) is
 left alone (h3_bots_item_buried): bots stood over it for minutes.
 
-A bot that walks for seconds without moving at all is held
+Where bots walk into the side of the level's instanced geometry again and
+again, the floor just past it is closed to their searches too
+(h3_bots_instance_in_way: Orbital's middle), and a floor closed so is left
+as a pocket is. A bot that walks for seconds without moving at all is held
 fast (out of a Mongoose stuck against a wall on Valhalla, it never moved
 again): it stands up and jumps (h3_bots_wedged).
 
@@ -172,6 +175,7 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 
 #include "ai_nav.h"
 #include "h3_bots.h"
+#include "h3_ai.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -408,6 +412,17 @@ static struct
 	long times;
 } h3_bots_no_ways[H3_BOTS_NO_WAY_SURFACES];
 static long h3_bots_no_way_count, h3_bots_no_ways_closed;
+/* the places bots walked into an instance's side, how often (a map's) */
+#define H3_BOTS_INSTANCE_PLACES 32
+#define H3_BOTS_INSTANCE_TIMES 3
+static struct
+{
+	long object_index;
+	real_point3d at;
+	long times;
+	long last_tick;
+} h3_bots_instance_places[H3_BOTS_INSTANCE_PLACES];
+static long h3_bots_instance_place_count, h3_bots_instance_closed;
 /* each bot's last place moved to, when, and whether held fast there was told */
 static struct
 {
@@ -481,6 +496,8 @@ void h3_bots_new_map(void)
 	h3_bots_no_way_count = 0;
 	h3_bots_no_ways_closed = 0;
 	h3_bots_wedged_ticks = 0;
+	h3_bots_instance_place_count = 0;
+	h3_bots_instance_closed = 0;
 	for (k = 0; k < H3_BOTS_TRACKS; k++)
 		h3_bots_stills[k].since = NONE;
 	h3_bots_deck_boards = 0;
@@ -500,10 +517,10 @@ void h3_bots_report(long now)
 {
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
-			"ways out of a pocket %ld, seconds held fast and jumping %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
+			"ways out of a pocket %ld, seconds held fast and jumping %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, surfaces closed past an instance's side %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
 			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
-			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_wedged_ticks / TICKS_PER_SECOND, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
+			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_wedged_ticks / TICKS_PER_SECOND, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_instance_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
 			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
@@ -827,7 +844,10 @@ boolean h3_bots_low_ceiling(long unit_index, real_point3d const *position)
 
 boolean h3_bots_off_navigation(long surface_index)
 {
-	return h3_bots_active() && surface_index != NONE && ai_nav_map_ready() && ai_nav_region(surface_index) == NONE;
+	/* (or one closed to the bots' searches since: past an instance's side,
+	below a stair they cannot walk up - below) */
+	return h3_bots_active() && surface_index != NONE && ai_nav_map_ready() &&
+		(ai_nav_region(surface_index) == NONE || !ai_nav_surface_walkable(surface_index));
 }
 
 boolean h3_bots_way_out(real_point3d const *position, long goal_surface_index, long now,
@@ -2038,4 +2058,81 @@ boolean h3_bots_wedged(long bot_index, long unit_index, real_point3d const *posi
 			TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ? 1 : 0, biped->biped.crouch);
 	}
 	return TRUE;
+}
+
+/* ---------- an instance's side in the way
+
+The level-load pass closes the walkable surfaces an instance stands on when
+their middle, or most of them, is filled (h3_level.c). A surface it stands
+only partly on stays walkable, and a path can run along it into the
+instance's side: Orbital's middle, where bots walking to and from the
+flags pushed at instance 266's side, the path's next step against it. Met
+three times at the same place (within a unit), the surface under the
+point just past the side is closed to the bots' searches. */
+
+void h3_bots_instance_in_way(long object_index, real_point3d const *point, real_vector3d const *direction,
+	real_point3d const *position, long now, long (*surface_below)(real_point3d const *point, real_point3d *ground))
+{
+	struct object_datum *object;
+	real length;
+	long k;
+
+	if (!h3_bots_active() || !ai_nav_map_ready() || !(object = object_try_and_get(object_index)) ||
+		!h3_ai_nav_object_tested(object->definition_index))
+	{
+		return;
+	}
+	/* (not under a floor - a stair's flight over the bot, The Pit's: the
+	floor about it is the way out, not to be closed) */
+	{
+		real_point3d head = *position;
+		real_vector3d up = { 0.0f, 0.0f, H3_BOTS_UNDER_FLOOR_CHECK };
+		struct collision_result collision;
+
+		head.z += 0.1f;
+		if (collision_test_vector(H3_BOTS_SOLID_FLAGS | FLAG(_collision_test_front_facing_surfaces_bit), &head, &up, NONE, &collision))
+			return;
+	}
+	for (k = 0; k < h3_bots_instance_place_count; k++)
+	{
+		real dx = h3_bots_instance_places[k].at.x - point->x, dy = h3_bots_instance_places[k].at.y - point->y;
+
+		if (h3_bots_instance_places[k].object_index == object_index && dx * dx + dy * dy < 1.0f &&
+			(real)fabs(h3_bots_instance_places[k].at.z - point->z) < 1.0f)
+		{
+			break;
+		}
+	}
+	if (k == h3_bots_instance_place_count)
+	{
+		if (k >= H3_BOTS_INSTANCE_PLACES)
+			return;
+		h3_bots_instance_place_count++;
+		h3_bots_instance_places[k].object_index = object_index;
+		h3_bots_instance_places[k].at = *point;
+		h3_bots_instance_places[k].times = 0;
+		h3_bots_instance_places[k].last_tick = NONE;
+	}
+	/* (once a second at most: one bot pressed there for a while counts once) */
+	if (h3_bots_instance_places[k].last_tick != NONE && now - h3_bots_instance_places[k].last_tick < TICKS_PER_SECOND)
+		return;
+	h3_bots_instance_places[k].last_tick = now;
+	if (++h3_bots_instance_places[k].times != H3_BOTS_INSTANCE_TIMES)
+		return;
+	length = (real)sqrt(direction->i * direction->i + direction->j * direction->j);
+	if (length > 0.0f)
+	{
+		real_point3d past = *point, ground;
+		long surface_index;
+
+		past.x += direction->i / length * 0.25f;
+		past.y += direction->j / length * 0.25f;
+		past.z = position->z + 0.3f;
+		surface_index = surface_below(&past, &ground);
+		if (surface_index != NONE && (real)fabs(ground.z - position->z) < 0.4f && ai_nav_surface_walkable(surface_index))
+		{
+			ai_nav_close_surface(surface_index, "bots walked into an instance's side on it again and again");
+			h3_bots_instance_closed++;
+		}
+	}
 }
