@@ -35,6 +35,7 @@ Xenia:
   @equip gp put X Y Z YAW  the player put at X Y Z exactly, facing YAW degrees
   @equip gp line           one line now
   @equip gp shots          the rounds players have fired so far (a gun fired: the change between two lines)
+  @equip gp seatin N SEAT  the player put straight into vehicle N's seat SEAT, with no RB (a seat RB never offers)
   @equip gp script FILE    FILE's "TICKS COMMAND" lines, each that many ticks on
   @equip gp armed FILE     the same, once the player holds a weapon in a game
   @equip gp hold B N       the pad's buttons B ("@aim pad"'s) held N game ticks
@@ -3903,6 +3904,23 @@ static boolean gp_test_command(char const *command)
 		}
 		else
 			platform_log("gp %ld seatsallowed: no vehicle", (long)game_time_get());
+	}
+	else if (!strncmp(command, "seatin ", 7))
+	{
+		/* ("seatin N SEAT": the player put straight into vehicle N's seat
+		SEAT - a passenger's seat of an empty Mongoose, which RB never gives
+		while the driver's is free - so the seat itself can be tested) */
+		long vehicle_index;
+		int seat = 0;
+
+		sscanf(command + 7, "%ld %d", &n, &seat);
+		vehicle_index = gp_vehicle_nth(n);
+		if (vehicle_index == NONE)
+			platform_log("gp %ld seatin: no vehicle %ld", (long)game_time_get(), n);
+		else
+			platform_log("gp %ld seatin: %s seat %d: %s", (long)game_time_get(),
+				tag_get_name(object_get(vehicle_index)->definition_index), seat,
+				unit_enter_seat(unit_index, vehicle_index, (short)seat) ? "in" : "not in");
 	}
 	else if (!strcmp(command, "shots"))
 	{
