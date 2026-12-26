@@ -34,6 +34,7 @@ Xenia:
   @equip gp heal           shields and body full
   @equip gp put X Y Z YAW  the player put at X Y Z exactly, facing YAW degrees
   @equip gp line           one line now
+  @equip gp shots          the rounds players have fired so far (a gun fired: the change between two lines)
   @equip gp script FILE    FILE's "TICKS COMMAND" lines, each that many ticks on
   @equip gp armed FILE     the same, once the player holds a weapon in a game
   @equip gp hold B N       the pad's buttons B ("@aim pad"'s) held N game ticks
@@ -3902,6 +3903,14 @@ static boolean gp_test_command(char const *command)
 		}
 		else
 			platform_log("gp %ld seatsallowed: no vehicle", (long)game_time_get());
+	}
+	else if (!strcmp(command, "shots"))
+	{
+		/* ("shots": the rounds players have fired so far, one per barrel and
+		shot, so a test can tell a gun fired by the change between two lines) */
+		long h2_aim_player_rounds_fired(void);
+
+		platform_log("gp %ld shots %ld", (long)game_time_get(), h2_aim_player_rounds_fired());
 	}
 	else if (!strncmp(command, "grenades ", 9))
 	{
