@@ -30169,7 +30169,6 @@ H3_ALIGN static boolean level_make(
 	h3_lightprobe_size = H3_LIGHTPROBE_SIZE_STANDARD;
 	h3_lightprobe_step = 1;
 	h3_lightprobe_small_side = 0;
-	h3_odst = FALSE;
 	h3_x360 = h3_cache_is_x360(build->cache);
 	/* (the loading screen's bar: the make's share of it, less an MCC map's
 	native bitmaps' wait after it - h3_level_native_bitmaps_warm) */
@@ -30187,11 +30186,15 @@ H3_ALIGN static boolean level_make(
 	the Pelican) read signed averaged x y -0.2..-0.8 and |xy| 0.9..1.3, no normal map's; unsigned they average 0.005
 	with |xy| 0.04..0.37, as the CTX1 maps beside them. HALO_H3_DXN_UNSIGNED=0: never, =1 always) */
 	dxn_unsigned = h3_x360 && (getenv("HALO_H3_DXN_UNSIGNED") ? atoi(getenv("HALO_H3_DXN_UNSIGNED")) != 0 : TRUE);
+	/* (set once, never cleared first: a part made on the worker sets it again while the game
+	thread reads it - the HUD's, the view's and the sandbox's ODST rules) */
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	h3_odst = (h3_cache_find_tag(build->cache, 'achi', NULL) != NONE || h3_cache_find_tag(build->cache, 'aigl', NULL) != NONE) &&
 		!(getenv("HALO_H3_ODST") && !atoi(getenv("HALO_H3_ODST")));
-	if (h3_odst)
+	if (h3_odst && !make_part.active)
 		platform_log("h3 level: %s is a Halo 3: ODST map: read by ODST's layouts", name);
+#else
+	h3_odst = FALSE;
 #endif
 	{
 		long sbsp = h3_cache_find_tag(build->cache, 'sbsp', NULL);

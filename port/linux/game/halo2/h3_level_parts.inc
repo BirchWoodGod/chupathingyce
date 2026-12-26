@@ -25,8 +25,11 @@ H3_ALIGN static void parts_clear(void)
 	parts.installed = NONE;
 }
 
+boolean h3_survival_asked(void);
+
 /* whether a level is made in parts: a mission (not a multiplayer level, not
-ODST's yet) of more than one structure BSP, on the desktop */
+ODST's Firefight) of more than one structure BSP, on the desktop - Halo 3's and
+ODST's. HALO_ODST_PARTS=0: an ODST mission made whole on each BSP, as before */
 H3_ALIGN static boolean parts_wanted(boolean multiplayer, long bsp_count)
 {
 	char const *setting = getenv("HALO_H3_BSP_SWITCH");
@@ -39,7 +42,8 @@ H3_ALIGN static boolean parts_wanted(boolean multiplayer, long bsp_count)
 #else
 	/* (a level made again on another BSP - a part that could not be made, the
 	way before parts -: one BSP, as before) */
-	return !multiplayer && !h3_odst && bsp_count > 1 && bsp_count <= PARTS_MAXIMUM && !(setting && !atoi(setting)) && !level_segment.pending;
+	return !multiplayer && !(h3_odst && (h3_survival_asked() || (getenv("HALO_ODST_PARTS") && !atoi(getenv("HALO_ODST_PARTS"))))) &&
+		bsp_count > 1 && bsp_count <= PARTS_MAXIMUM && !(setting && !atoi(setting)) && !level_segment.pending;
 #endif
 }
 
