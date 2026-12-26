@@ -4605,7 +4605,15 @@ H2_ALIGN static short h3fx_effect_for(struct build *build, long tag)
 	e->first_emitter = h2fx.emitter_count;
 	e->first_part = h2fx.part_count;
 	snprintf(e->name, sizeof(e->name), "h3\\%s%s", h3_cache_tag_name(cache, tag), h3fx.first_event ? " loop" : "");
-	e->flags = 0;
+	/* (a bit set in the files, not an editor's checkbox, on every effect with a damage or an object part - bit 11 in MCC's
+	files, bit 9 in the 360's (MCC's flags have two more below it: the 360's bit 8 is MCC's 10). Guardian, both file sets:
+	the same 12 effects - all 11 read with a damage or object part, and the EMP drain, a light - and none of the others.
+	This engine's must be deterministic, as Halo 2's own bit 2 (h2fx_effect_for): such an effect runs its parts where any
+	player sees it, not the host's view alone, from the game's random seed. One found by name is never marked
+	(h2fx_effect_write). Not ODST's (not measured). HALO_H3_FX_DETERMINISTIC=0: not read, as before - a written
+	effect's damage, object or light parts still mark it there) */
+	e->flags = !h3fxt_odst() && (h3_cache_read32(cache, t.address + H3FXT_EFFE_FLAGS) & (1UL << (h3fx.x360 ? 9 : 11))) &&
+		h3fx_knob("HALO_H3_FX_DETERMINISTIC") ? H2FX_EFFECT_DETERMINISTIC : 0;
 	e->loop_start = h3_cache_read16(cache, t.address + H3FXT_EFFE_LOOP_START);
 	/* (its loop alone: its events from the loop start, the loop from its first) */
 	if (h3fx.first_event)
