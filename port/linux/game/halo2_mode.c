@@ -44,6 +44,9 @@ mode; the builds without it - Android - stay in the mode they started in) */
 #include "math/real_math.h"
 #include "game/players.h"
 #include "objects/objects.h"
+#include "objects/object_types.h"
+#include "scenario/scenario.h"
+#include "tag_files/tag_groups.h"
 #include "interface/attract_mode.h"
 #include "saved games/player_profile.h"
 #include "interface/player_ui.h"
@@ -1765,9 +1768,30 @@ int halo2_mode_rules_vehicle_placement(void const *placement, int *allowed)
 
 		if (setting && atoi(setting))
 			return 0;
-		if (getenv("HALO_H3_VEHICLE_LOG"))
-			platform_log("halo3: vehicle placement %p allowed", placement);
+		/* (a placement the level makes for symmetric games only or for
+		asymmetric games only is made only in such a game: Avalanche's
+		Banshee and Scorpion are its asymmetric games', its Hornet its
+		symmetric games'. HALO_H3_VEHICLE_SYMMETRY=0: every placement, as
+		before) */
 		*allowed = 1;
+		if (!(getenv("HALO_H3_VEHICLE_SYMMETRY") && !atoi(getenv("HALO_H3_VEHICLE_SYMMETRY"))))
+		{
+			int h3_level_vehicle_placement_games(long index, float const position[3]);
+			boolean h3_gametypes_asymmetric(void);
+			long size = 0;
+			struct tag_block *block = scenario_get_object_type_scenario_datums(global_scenario_get(), _object_type_vehicle, &size);
+			long index = block && size > 0 && block->count > 0 ? (long)(((char const *)placement - (char const *)tag_block_get_element_with_size(block, 0, size)) / size) : NONE;
+			float position[3];
+
+			/* (a scenario object's place: 8 bytes in) */
+			memcpy(position, (char const *)placement + 8, sizeof(position));
+			int games = index != NONE && index < block->count ? h3_level_vehicle_placement_games(index, position) : 0;
+
+			if (games)
+				*allowed = (games == 2) == (h3_gametypes_asymmetric() ? 1 : 0);
+		}
+		if (getenv("HALO_H3_VEHICLE_LOG"))
+			platform_log("halo3: vehicle placement %p %s", placement, *allowed ? "allowed" : "left out (its symmetry)");
 		return 1;
 	}
 	if (halo2_mode_game() != 2 || !h2_rules_level())

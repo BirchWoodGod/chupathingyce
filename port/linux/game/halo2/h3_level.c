@@ -27740,6 +27740,7 @@ struct netgame_placement
 	short path;             /* its palette's path (ng->paths) */
 	short key;              /* (resolved) the collection it places, ng->keys'; NONE left out */
 	short spawn_seconds;    /* an item's own respawn time (its multiplayer properties'), 0 none given */
+	unsigned char games;    /* (a vehicle's) the games it is placed for: 0 every game, 1 symmetric only, 2 asymmetric only */
 };
 
 enum
@@ -28050,6 +28051,21 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 			p.key = NONE;
 			p.path = NONE;
 			p.spawn_seconds = 0;
+			p.games = 0;
+			/* (a vehicle's symmetry word, just before its multiplayer properties as a flag stand's is: 0 every game, 1
+			symmetric games only, 2 asymmetric games only - the MCC and 360 files alike. Avalanche places a Banshee, a
+			Scorpion, two Choppers, a Ghost and a Mongoose for asymmetric games only beside its Hornet, Warthogs and
+			Mongoose for symmetric ones; Foundry's one Ghost is for asymmetric games only) */
+			if (blocks[b].kind == 2 && blocks[b].size >= 0x40)
+			{
+				unsigned char games[4];
+
+				if (h3_cache_read(cache, placements + blocks[b].size * i + blocks[b].size - 0x34, sizeof(games), games) &&
+					read32(games) <= 2)
+				{
+					p.games = (unsigned char)read32(games);
+				}
+			}
 			/* (a weapon's or an equipment's multiplayer properties, the placement's last 0x34 bytes: its respawn time in
 			seconds at 0xC - Guardian's powerups 180, its shotgun 180, its assault rifle 15, its grenades none) */
 			if (blocks[b].kind == 1 && blocks[b].size >= 0x34)
@@ -28440,6 +28456,29 @@ long h3_level_tilted_placements(float const (**placements)[9])
 	return h3_level_tilted_count;
 }
 
+/* each multiplayer vehicle placement made for the level, in the made
+scenario's order: where it is and the games it is placed for (made anew with
+every level) */
+static struct
+{
+	float position[3];
+	unsigned char games;
+} h3_level_vehicle_games[NETGAME_MAXIMUM_ITEMS];
+static long h3_level_vehicle_games_count;
+
+/* the games the made scenario's vehicle placement INDEX at POSITION is placed
+for: 0 every game, 1 symmetric games only, 2 asymmetric games only; 0 when it
+is not one the level gathered there */
+int h3_level_vehicle_placement_games(long index, float const position[3])
+{
+	if (index < 0 || index >= h3_level_vehicle_games_count ||
+		memcmp(h3_level_vehicle_games[index].position, position, sizeof(h3_level_vehicle_games[index].position)))
+	{
+		return 0;
+	}
+	return h3_level_vehicle_games[index].games;
+}
+
 /* every placement given its collection: the sandbox's Halo 3 weapon or
 vehicle where one is made (h3_sandbox.c), else the kit's STAND-IN (logged),
 else left out (logged) */
@@ -28693,9 +28732,17 @@ H3_ALIGN static void netgame_write(struct region *tags, struct netgame const *ng
 	}
 	vehicles = region_block(tags, scenario_root + 0x240, ng->vehicle_count, 120);
 	h3_level_tilted_count = 0;
+	h3_level_vehicle_games_count = 0;
 	for (i = 0; i < ng->vehicle_count && !tags->b.failed; i++)
 	{
 		unsigned char *o = region_at(tags, vehicles + 120 * i);
+
+		if (i < NETGAME_MAXIMUM_ITEMS)
+		{
+			memcpy(h3_level_vehicle_games[i].position, ng->vehicles[i].position, sizeof(h3_level_vehicle_games[i].position));
+			h3_level_vehicle_games[i].games = ng->vehicles[i].games;
+			h3_level_vehicle_games_count = i + 1;
+		}
 
 		write16(o, (short)ng->vehicle_slot[ng->vehicles[i].key]);
 		write16(o + 2, -1);
@@ -30407,6 +30454,8 @@ H3_ALIGN static boolean level_make(
 		build_fail(build, "out of memory");
 		goto done;
 	}
+	/* (every level's vehicle placements gathered anew: none kept from the last level) */
+	h3_level_vehicle_games_count = 0;
 	netgame_gather(build, kit, ng);
 	/* (a mission made in parts: h3_level_parts_state.inc) */
 	parts_mode = parts_wanted(ng->multiplayer, level_clusters.count) && level_clusters.made != NONE;

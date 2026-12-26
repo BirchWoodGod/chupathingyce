@@ -2009,6 +2009,19 @@ static void h3gt_one_flag_starts_exchange(void)
 	h3gt_one_flag.exchanged = !h3gt_one_flag.exchanged;
 }
 
+/* whether the running game is an asymmetric one - one side attacks, the other defends - for the placements a level
+makes for symmetric or asymmetric games only: here One Flag, this engine's one asymmetric game (the same test as the
+One Flag stands'). STAND-IN: which other Halo 3 games count as asymmetric (One Bomb) is not settled; the rest are
+taken as symmetric */
+boolean h3_gametypes_asymmetric(void)
+{
+	struct game_variant const *variant = game_engine_running() ? game_engine_get_variant() : NULL;
+
+	return h3_level_direct_loaded() && variant && variant->game_engine_index == game_engine_ctf &&
+		h3gt_builtin() != _h3gt_builtin_none && h3gt.builtin_settings.ctf_game == _h3_ctf_single_flag &&
+		variant->game_engine_variant.ctf.single_flag_time > 0;
+}
+
 /* (each tick of any game, every machine) */
 static void h3gt_one_flag_update(void)
 {
