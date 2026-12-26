@@ -569,9 +569,20 @@ int h2_aim_find(struct aim_assist_parameters const *parameters, real_point3d con
 
 static long h2_aim_weapon_firing = NONE;
 
+/* (tests) every round a player has fired since the game started, for the
+test probe's "shots": a round that hits within its first tick is never seen
+as an object */
+static long h2_aim_player_rounds;
+
 void h2_aim_shot_weapon(long weapon_index)
 {
 	h2_aim_weapon_firing = weapon_index;
+	h2_aim_player_rounds++;
+}
+
+long h2_aim_player_rounds_fired(void)
+{
+	return h2_aim_player_rounds;
 }
 
 /* player_aim_projectile: the shot from the view ray's hit (from) toward the target (to) by its level; TRUE: done
