@@ -21,6 +21,7 @@ milliseconds (tests).
 #include "halo2_mode.h"
 #include "h3_level.h"
 #include "h3_report.h"
+#include "h3_net.h"
 #include "h3_medals.h"
 #include "h3_sound.h"
 #include "h3_appearance.h"
@@ -328,7 +329,17 @@ static void view_make(struct h3_report_ui_view *view)
 		/* (the report's own name: a player's as the game had it when it was read) */
 		for (c = 0; from->name[c] && c < (long)NUMBEROF(row->name) - 1; c++)
 			row->name[c] = (wchar_t)(unsigned char)from->name[c];
-		(void)player;
+		/* (a verified Delta profile's: marked as Halo 1's postgame marks it, h3_net.h) */
+		row->verified = !from->team_row && player && h3_net_player_verified(DATUM_INDEX_TO_ABSOLUTE_INDEX(from->player_index));
+		/* (the player's emblem, drawn in the plate's place for it) */
+		if (!from->team_row && player)
+		{
+			struct h3_appearance appearance;
+
+			h3_appearance_player(from->player_index, &appearance);
+			memcpy(row->emblem, appearance.emblem, sizeof(row->emblem));
+			row->has_emblem = TRUE;
+		}
 		switch (h3_report.page)
 		{
 		case PAGE_RESULTS:

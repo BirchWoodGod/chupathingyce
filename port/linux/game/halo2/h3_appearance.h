@@ -72,6 +72,9 @@ boolean h3_appearance_profile_set(long profile_index, struct h3_appearance const
 void h3_appearance_local(short local_player_index, struct h3_appearance *appearance);
 /* any player's of the game; FALSE: none known (the default given) */
 boolean h3_appearance_player(long player_index, struct h3_appearance *appearance);
+/* a lobby's player's, by its machine and controller in the network game (the roster's, before the game has players):
+the table's, this machine's own profile's, a bot's the default; FALSE: none known (the default given) */
+boolean h3_appearance_machine(long machine_index, long controller_index, struct h3_appearance *appearance);
 
 /* (players.c, through player_models_unit) the unit a player spawns as on a
 Halo 3 level: the host's choice */
