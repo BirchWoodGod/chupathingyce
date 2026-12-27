@@ -8385,9 +8385,7 @@ static boolean accept(void)
 		/* (a refused join's reason: read) */
 		if (h3o.refusal_on)
 		{
-			h3o.refusal_on = FALSE;
-			h3o.refusal_title[0] = 0;
-			platform_log("h3 menu: dialog read");
+			h3o_refusal_read();
 			screen_close();
 			break;
 		}
@@ -8656,11 +8654,7 @@ static void back(void)
 	}
 	/* (a refused join's dialog: read; a question: left unanswered) */
 	if (h3m.stack[h3m.depth - 1] == _h3m_screen_dialog && h3o.refusal_on)
-	{
-		h3o.refusal_on = FALSE;
-		h3o.refusal_title[0] = 0;
-		platform_log("h3 menu: dialog read");
-	}
+		h3o_refusal_read();
 	if (h3m.stack[h3m.depth - 1] == _h3m_screen_dialog && h3o.question_on)
 	{
 		h3o.question_on = FALSE;

@@ -140,6 +140,14 @@ static struct
 	unsigned long start_asked;
 } h3o;
 
+/* the dialog's refused join (or party line) read: gone, its title with it */
+static void h3o_refusal_read(void)
+{
+	h3o.refusal_on = FALSE;
+	h3o.refusal_title[0] = 0;
+	platform_log("h3 menu: dialog read");
+}
+
 static void h3o_defaults(void)
 {
 	short g;
