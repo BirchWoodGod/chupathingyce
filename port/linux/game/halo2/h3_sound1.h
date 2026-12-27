@@ -3,8 +3,10 @@ H3_SOUND1.H
 
 Halo 3's sound played natively on a Halo 3 level (h3_sound1.c, from the
 original game's sound rules): Halo 3's own sound tags
-(snd!) and looping sounds (lsnd) read from the player's Xbox 360 map, their
-XMA2 decoded at their own rate and channels (FFmpeg, the repo's decoder),
+(snd!) and looping sounds (lsnd) read from the player's map, their
+samples decoded at their own rate and channels - the Xbox 360 map's XMA2
+(FFmpeg, the repo's decoder), MCC's Vorbis from its sound banks
+(h3_sound_banks.c) -,
 played through the port's DirectSound voices (dsound_sdl.c: 3D, stereo or 5.1,
 LFE) at the tags' gains - the level's ambience bed, its sound scenery, the
 mission scripts' sounds, music and dialogue, and the weapons' own sounds.

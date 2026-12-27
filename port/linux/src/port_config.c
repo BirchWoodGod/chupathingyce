@@ -2613,6 +2613,12 @@ static const struct config_setting config_settings[] =
 		_platform_desktop | _platform_when_used,
 		"Halo 3 and ODST: with halo3.film_play, quits at the film's end: 0\n"
 		"when the game stayed in sync with it, 3 when it did not." },
+	/* (h3_sound_banks.c: the samples of MCC's Halo 3 sounds, its FMOD banks) */
+	{ "halo3.mcc_folder", _config_string, "\"\"", "HALO_H3_MCC_FOLDER", _environment_value,
+		_platform_desktop | _platform_when_used,
+		"MCC's install, or its halo3 folder, for the sounds of Halo 3 on MCC's\n"
+		"maps: read from its fmod\\pc banks and halo3.dll, in place. Empty (the\n"
+		"default): beside the maps, else MCC's in a Steam library. From the next map." },
 #endif
 #if defined(HALO_HALO2)
 	/* (h2_materials_render.c's h2_materials_tier, read again as the settings
