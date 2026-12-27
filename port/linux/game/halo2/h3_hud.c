@@ -434,8 +434,7 @@ static struct
 	H3_HUD_INTRO_* */
 	long intro_definitions[6];
 	unsigned long scoreboard_variant_string, scoreboard_time_string;
-	/* (the arming meter's name's string, and its two texts: the multiplayer universal strings' arming_bomb and
-	disarming_bomb) */
+	/* (the arming meter's name's string, and its two texts: arming_bomb and disarming_bomb, arming_texts_read's) */
 	unsigned long scoreboard_arming_string;
 	wchar_t arming_texts[2][48];
 	/* the weapons' definitions: a Halo 3 weapon's name (its tag's last part) and its HUD */
