@@ -1796,8 +1796,8 @@ static short test_press(void)
 		return NONE;
 	if (*p == 'h')
 	{
-		struct h3_net_player players[16];
-		long count = h3_net_players(players, 16), j, others = 0;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long count = h3_net_players(players, H3_NET_PLAYERS), j, others = 0;
 
 		for (j = 0; j < count; j++)
 			others += !players[j].local && !players[j].bot;
@@ -2077,38 +2077,64 @@ static void delta_mark_draw(float x, float y, float size, unsigned int rgba)
 	rect_draw(x, step - thickness, size, thickness, rgba);
 }
 
+/* the roster's rows: 16 in one column, 200 wide, 20 apart; past 16 two columns of 122 (the panel's right edge); past 32
+a page of 32 at a time, the pages taking turns every BASIC_ROSTER_PAGE_MS */
+enum
+{
+	BASIC_ROSTER_COLUMN_ROWS = 16,
+	BASIC_ROSTER_PAGE_MS = 5000,
+};
+
 static void roster_draw(float x, float y)
 {
-	struct h3_net_player players[16];
-	long count = h3_net_players(players, 16), k, bots = 0;
+	struct h3_net_player players[H3_NET_PLAYERS];
+	long count = h3_net_players(players, H3_NET_PLAYERS), k, bots = 0, columns, first = 0, pages, page_rows, per_column;
+	/* (the most: the game's own - a joined machine's its host's -, else the most a game hosted here takes) */
+	long most = h3_net_maximum_players() != NONE ? h3_net_maximum_players() : H3_NET_PLAYERS;
+	float width;
 	char line[64];
 
-	/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (16 max)") */
+	/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (24 max)") */
 	for (k = 0; k < count; k++)
 		bots += players[k].bot ? 1 : 0;
 	if (bots > 0)
-		snprintf(line, sizeof(line), "%ld %s + %ld %s (16 max)", count - bots, count - bots == 1 ? "Player" : "Players", bots,
-			bots == 1 ? "Bot" : "Bots");
+		snprintf(line, sizeof(line), "%ld %s + %ld %s (%ld max)", count - bots, count - bots == 1 ? "Player" : "Players", bots,
+			bots == 1 ? "Bot" : "Bots", most);
 	else
-		snprintf(line, sizeof(line), "%ld %s (16 max)", count, count == 1 ? "Player" : "Players");
-	text_draw(FALSE, 10.0f, x + 200.0f, y, UI_ALIGN_RIGHT, BASIC_TEXT, line);
-	for (k = 0; k < count; k++)
+		snprintf(line, sizeof(line), "%ld %s (%ld max)", count, count == 1 ? "Player" : "Players", most);
+	columns = count > BASIC_ROSTER_COLUMN_ROWS ? 2 : 1;
+	width = columns > 1 ? 122.0f : 200.0f;
+	text_draw(FALSE, 10.0f, x + (columns > 1 ? 248.0f : 200.0f), y, UI_ALIGN_RIGHT, BASIC_TEXT, line);
+	page_rows = columns * BASIC_ROSTER_COLUMN_ROWS;
+	pages = (count + page_rows - 1) / page_rows;
+	if (pages > 1)
+	{
+		long page = (long)((system_milliseconds() / BASIC_ROSTER_PAGE_MS) % (unsigned long)pages);
+
+		first = page * page_rows;
+		snprintf(line, sizeof(line), "Page %ld of %ld", page + 1, pages);
+		text_draw(FALSE, 9.0f, x, y + 2.0f, UI_ALIGN_LEFT, BASIC_DIM, line);
+	}
+	/* (a page's players down the first column, then the second, the columns as even as they go) */
+	per_column = count - first < page_rows ? count - first : page_rows;
+	per_column = (per_column + columns - 1) / columns;
+	for (k = first; k < count && k < first + page_rows; k++)
 	{
 		char name[64];
-		float top = y + 16.0f + 20.0f * (float)k;
-
+		long column = (k - first) / per_column, row = (k - first) % per_column;
+		float left = x + (float)column * (width + 4.0f), top = y + 16.0f + 20.0f * (float)row;
 		float emblem = 0.0f;
 
 		utf8_of_wide(players[k].name, 12, name, sizeof(name));
-		rect_draw(x, top, 200.0f, 18.0f, players[k].team == 0 ? 0x8E2A2AD0u : players[k].team == 1 ? 0x2A4E9AD0u : 0x30405CD0u);
+		rect_draw(left, top, width, 18.0f, players[k].team == 0 ? 0x8E2A2AD0u : players[k].team == 1 ? 0x2A4E9AD0u : 0x30405CD0u);
 		if (basic_look && players[k].local && !players[k].bot)
-			emblem = h3_menu_basic_look_roster_own(x, top, 200.0f, 18.0f);
-		text_draw(FALSE, 11.0f, x + 8.0f + emblem, top + 3.0f, UI_ALIGN_LEFT, players[k].local ? BASIC_WHITE : BASIC_TEXT, name[0] ? name : "Player");
+			emblem = h3_menu_basic_look_roster_own(left, top, width, 18.0f);
+		text_draw(FALSE, 11.0f, left + 8.0f + emblem, top + 3.0f, UI_ALIGN_LEFT, players[k].local ? BASIC_WHITE : BASIC_TEXT, name[0] ? name : "Player");
 		/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's lobby marks it) */
 		if (players[k].verified)
-			delta_mark_draw(x + 8.0f + emblem + text_width(11.0f, name[0] ? name : "Player") + 4.0f, top + 4.5f, 8.0f, BASIC_DELTA);
+			delta_mark_draw(left + 8.0f + emblem + text_width(11.0f, name[0] ? name : "Player") + 4.0f, top + 4.5f, 8.0f, BASIC_DELTA);
 		if (players[k].host)
-			text_draw(FALSE, 9.0f, x + 192.0f, top + 4.0f, UI_ALIGN_RIGHT, BASIC_DIM, "HOST");
+			text_draw(FALSE, 9.0f, left + width - 8.0f, top + 4.0f, UI_ALIGN_RIGHT, BASIC_DIM, "HOST");
 	}
 }
 
@@ -2145,7 +2171,7 @@ static void online_row(short k, char *text, long size, char *value, long value_s
 
 	snprintf(text, (size_t)size, "%s  -  %s%s%s", game->name[0] ? game->name : "Halo 3", game->map,
 		game->files[0] ? "  " : "", game->files);
-	snprintf(value, (size_t)value_size, "%d/%d", (int)game->players, (int)(game->maximum > 16 ? 16 : game->maximum));
+	snprintf(value, (size_t)value_size, "%d/%d", (int)game->players, (int)game->maximum);
 	if (game->bots > 0)
 		snprintf(value + strlen(value), (size_t)value_size - strlen(value), " +%d bot%s", (int)game->bots, game->bots == 1 ? "" : "s");
 	snprintf(value + strlen(value), (size_t)value_size - strlen(value), "%s",
@@ -2210,8 +2236,8 @@ static void game_row(short k, char *text, long size, char *value, long value_siz
 	short map = map_of_file(game->map);
 
 	snprintf(text, (size_t)size, "%s  -  %s", game->leader[0] ? game->leader : "Player", map != NONE ? basic.maps[map].title : game->map);
-	/* (Halo 3's games hold 16 players: this engine advertises its own most) */
-	snprintf(value, (size_t)value_size, "%d/%d%s", (int)game->players, (int)(game->maximum > 16 ? 16 : game->maximum),
+	/* (the game's own most, as its host advertises it) */
+	snprintf(value, (size_t)value_size, "%d/%d%s", (int)game->players, (int)game->maximum,
 		game->playing ? "  IN GAME" : "");
 }
 

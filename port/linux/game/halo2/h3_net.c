@@ -46,6 +46,7 @@ boolean h3_net_join(long row) { (void)row; return FALSE; }
 boolean h3_net_join_invite(char const *invite, int open) { (void)invite; (void)open; return FALSE; }
 boolean h3_net_outside_join_take(void) { return FALSE; }
 long h3_net_players(struct h3_net_player *players, long maximum) { (void)players; (void)maximum; return 0; }
+short h3_net_maximum_players(void) { return NONE; }
 boolean h3_net_player_verified(long player_index) { (void)player_index; return FALSE; }
 boolean h3_net_change_team(void) { return FALSE; }
 boolean h3_net_is_host(void) { return FALSE; }
@@ -1271,6 +1272,13 @@ long h3_net_players(struct h3_net_player *players, long maximum)
 	return count;
 }
 
+short h3_net_maximum_players(void)
+{
+	struct network_game const *game = lobby_game();
+
+	return game && game->maximum_players > 0 ? (short)game->maximum_players : (short)NONE;
+}
+
 #if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
 boolean profile_names_verified(long player_index);
 #endif
@@ -1324,13 +1332,13 @@ boolean h3_net_change_team(void)
 {
 	struct network_game *game = lobby_game();
 
-	struct h3_net_player players[16];
+	struct h3_net_player players[H3_NET_PLAYERS];
 	long count, k;
 
 	if (!game || !game->variant.universal_variant.teams)
 		return FALSE;
 	/* (this machine's player to the team it is not on: NONE would be "the other team from the host's") */
-	count = h3_net_players(players, 16);
+	count = h3_net_players(players, H3_NET_PLAYERS);
 	for (k = 0; k < count; k++)
 	{
 		if (players[k].local && !players[k].bot)
@@ -1803,8 +1811,8 @@ void h3_net_update(void)
 		}
 	}
 	{
-		struct h3_net_player players[16];
-		long count = h3_net_players(players, 16), k, said = count;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long count = h3_net_players(players, H3_NET_PLAYERS), k, said = count;
 
 		/* (said again as the roster or a player's team changes: LB/RB seen in the log) */
 		for (k = 0; k < count; k++)

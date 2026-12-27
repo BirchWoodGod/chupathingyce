@@ -48,6 +48,7 @@ score bars, as before. HALO_H3_HUD_SCOREBOARD_LOG=1: the tags logged as read.
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
+#include "input/input.h"
 #include "interface/interface.h"
 #include "main/main.h"
 #include "memory/data.h"
@@ -175,6 +176,10 @@ static struct
 	/* the row list: its row places, and a row's skin */
 	short slot_count;
 	short slot_top[H3SB_MAXIMUM_SLOTS], slot_left[H3SB_MAXIMUM_SLOTS];
+	/* (its "more items above" and "more items below" pictures - the list's previous and next, bmp3 tags -, shown while
+	rows are past its slots that way) */
+	boolean arrow_present[2];
+	struct h3sb_bitmap arrows[2];
 	short skin_text_count, skin_bitmap_count;
 	struct h3sb_text skin_texts[H3SB_MAXIMUM_SKIN_TEXTS];
 	struct h3sb_bitmap skin_bitmaps[H3SB_MAXIMUM_SKIN_BITMAPS];
@@ -209,6 +214,10 @@ static struct
 	boolean team_colors_read;
 	/* the panel's fade: when it was last drawn, when it began to open and to close (milliseconds) */
 	unsigned long drawn_at, opened_at, closing_at;
+	/* (past the list's slots: the rows moved from where the panel opened them - up and down on the pad's d-pad, Page Up
+	and Page Down - and those keys as last seen) */
+	long scrolled;
+	boolean scroll_held[2];
 	float last_alpha, shown;
 	boolean closing;
 } h3sb;
@@ -620,6 +629,21 @@ static void list_widget_read(struct h3_cache *cache, unsigned long at, short con
 	{
 		h3sb.slot_top[h3sb.slot_count] = (short)(point[0] + h3_cache_read16(cache, items + 0x30 * (unsigned long)k + 0xC));
 		h3sb.slot_left[h3sb.slot_count++] = (short)(point[1] + h3_cache_read16(cache, items + 0x30 * (unsigned long)k + 0xE));
+	}
+	/* (its arrows: its own previous and next - 0x60, 0x70 -, else its template's - 0x50, 0x60; a bmp3 tag is a bitmap
+	widget's definition, a block's less the block's own template reference) */
+	for (k = 0; k < 2; k++)
+	{
+		long arrow = h3_cache_reference(cache, at + 0x60 + 0x10 * (unsigned long)k);
+		struct h3_cache_tag a;
+
+		if (arrow == NONE && parent != NONE)
+			arrow = h3_cache_reference(cache, t.address + 0x50 + 0x10 * (unsigned long)k);
+		if (arrow != NONE && h3_cache_tag_get(cache, arrow, &a) && a.group_tag == 'bmp3')
+		{
+			bitmap_widget_read(cache, a.address - 0x10, point, &h3sb.arrows[k]);
+			h3sb.arrow_present[k] = h3sb.arrows[k].tag != NONE;
+		}
 	}
 	if (h3sb_log())
 		platform_log("h3 scoreboard:  list at %d %d, %d rows (first %d %d, second %d %d), template %s", (int)point[0], (int)point[1],
@@ -1586,6 +1610,7 @@ static float panel_alpha(float alpha)
 	{
 		h3sb.opened_at = now;
 		h3sb.closing = FALSE;
+		h3sb.scrolled = 0;
 	}
 	else if (alpha < h3sb.last_alpha - 1.0e-4f && !h3sb.closing)
 	{
@@ -1612,12 +1637,24 @@ static float panel_alpha(float alpha)
 	return h3sb.shown;
 }
 
+/* up (0) or down (1) pressed since it was last seen, for the rows past the list's slots */
+static boolean scroll_pressed(int down)
+{
+	struct gamepad_state const *pad = input_has_gamepad(0) ? input_get_gamepad_state(0) : NULL;
+	boolean held = (pad && pad->buttons[down ? _gamepad_binary_button_dpad_down : _gamepad_binary_button_dpad_up]) ||
+		input_key_is_down(down ? _key_page_down : _key_page_up);
+	boolean pressed = held && !h3sb.scroll_held[down];
+
+	h3sb.scroll_held[down] = held;
+	return pressed;
+}
+
 /* ---------- public code */
 
 int h3_hud_scoreboard_draw(long player_index, float alpha)
 {
 	struct h3sb_row rows[H3SB_MAXIMUM_ROWS];
-	short count, k;
+	short count, k, first;
 	float width, height, faded;
 
 	if (!h3_hud_scoreboard_enabled() || !game_engine || local_player_count() > 1)
@@ -1667,8 +1704,30 @@ int h3_hud_scoreboard_draw(long player_index, float alpha)
 		memcpy(argb + 1, t->color, sizeof(t->color));
 		text_draw(text, t->bounds, argb, t->flags, t->font);
 	}
-	for (k = 0; k < count && k < h3sb.slot_count; k++)
-		row_draw(&rows[k], (float)h3sb.slot_top[k], (float)h3sb.slot_left[k], alpha);
+	/* the rows: past the list's slots, the viewer's own row kept in them as Halo 3's list keeps its focused item - the
+	rows moved down until it is the last slot -, and the rest scrolled to while the panel is up (the d-pad's up and down,
+	Page Up and Page Down; the 360's scoreboard list scrolls by its focus), the list's arrows saying there are more */
+	first = 0;
+	if (count > h3sb.slot_count && h3sb.slot_count > 0)
+	{
+		for (k = 0; k < count && !(!rows[k].team && rows[k].player_index == player_index); k++)
+			;
+		if (k < count && k >= h3sb.slot_count)
+			first = (short)(k - h3sb.slot_count + 1);
+		h3sb.scrolled += scroll_pressed(0) ? -1 : scroll_pressed(1) ? 1 : 0;
+		h3sb.scrolled = PIN(h3sb.scrolled, -first, count - h3sb.slot_count - first);
+		first = (short)(first + h3sb.scrolled);
+	}
+	for (k = 0; first + k < count && k < h3sb.slot_count; k++)
+		row_draw(&rows[first + k], (float)h3sb.slot_top[k], (float)h3sb.slot_left[k], alpha);
+	for (k = 0; k < 2; k++)
+	{
+		float argb[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+		argb[0] = alpha;
+		if (h3sb.arrow_present[k] && (k ? first + h3sb.slot_count < count : first > 0))
+			bitmap_draw(&h3sb.arrows[k], (float)h3sb.arrows[k].bounds[0], (float)h3sb.arrows[k].bounds[1], argb);
+	}
 	h3_hud_fade_set(faded);
 	return TRUE;
 }

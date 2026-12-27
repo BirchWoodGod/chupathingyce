@@ -43,6 +43,10 @@ struct h3_net_game
 
 #define H3_NET_NAME 32
 
+/* the most players a lobby's roster holds: the network game's own limit (16 on a console, 128 on a PC; past 16 the
+front end's rosters scroll, as Halo 3's list widgets do) */
+#define H3_NET_PLAYERS HALO_PORT_MAXIMUM_NETWORK_PLAYERS
+
 /* a lobby's player (the roster's row) */
 struct h3_net_player
 {
@@ -154,6 +158,8 @@ boolean h3_net_join_invite(char const *invite, int open);
 boolean h3_net_outside_join_take(void);
 /* the lobby's players (at most `maximum`), their count */
 long h3_net_players(struct h3_net_player *players, long maximum);
+/* the most players the lobby's game takes (a joined machine's: its host's), NONE with no network game */
+short h3_net_maximum_players(void);
 /* whether a player of the game (its place in the network game's players, as Halo 1's scoreboard counts them) is a
 verified Delta profile's, whose name the lists, lobbies, scoreboard and carnage report mark with the Delta as Halo 1's
 do (profile_names.c's profile_names_verified); never a bot's */

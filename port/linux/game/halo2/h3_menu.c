@@ -685,6 +685,13 @@ struct h3m_list
 	boolean skin_text_present, skin_bar_present;
 	struct h3m_text skin_text;
 	struct h3m_bitmap skin_bar;
+	/* (no items of its own: its template's, the rows the lobbies' rosters scroll through) */
+	short template_rows;
+	short template_top[H3M_MAXIMUM_ROWS];
+	/* its "more items above" and "more items below" pictures (lst3's previous and next, bmp3 tags: shown while the list is
+	scrolled past items that way), at the list's point */
+	boolean arrow_present[2];
+	struct h3m_bitmap arrows[2];
 };
 
 struct h3m_screen
@@ -825,7 +832,7 @@ static struct
 	{
 		unsigned char numbers[H3_EMBLEM_NUMBERS];
 		struct bitmap_data *bitmap;
-	} emblems[16];
+	} emblems[H3_NET_PLAYERS];
 	long emblem_count;
 	/* the animations */
 	struct h3m_animation animations[H3M_MAXIMUM_ANIMATIONS];
@@ -858,6 +865,16 @@ static struct
 	struct h3m_bitmap bitmaps[24];
 	struct h3m_text texts[8];
 } h3m_roster;
+
+/* the lobby's roster past its rows (a game of more players than the roster's list has items - 16 -): scrolled as Halo
+3's list widgets scroll, with the focus. Right moves the focus from the lobby's list onto the roster, up and down along
+its players, left back. The lobby it is of, whether the roster has the focus, its focused player, its first shown */
+static struct
+{
+	short screen;
+	boolean focused;
+	long focus, first;
+} h3m_roster_view;
 
 extern unsigned long halo_map_generation;
 
@@ -2257,7 +2274,16 @@ static void skin_read(struct h3_cache *cache, long tag, struct h3m_list *list)
 	}
 }
 
-/* a list widget (0x80: parent lst3 0, bounds 0x1C, datasource 0x3C, skin 0x40, items 0x54 of 0x30 - bounds 0xC) */
+/* a list widget's template (lst3, its block's first reference) */
+static boolean parent_list_template(struct h3_cache *cache, unsigned long at, struct h3_cache_tag *t)
+{
+	long parent = h3_cache_reference(cache, at);
+
+	return parent != NONE && h3_cache_tag_get(cache, parent, t) && t->group_tag == 'lst3';
+}
+
+/* a list widget (0x80: parent lst3 0, bounds 0x1C, datasource 0x3C, skin 0x40, items 0x54 of 0x30 - bounds 0xC -,
+previous 0x60, next 0x70) */
 static void list_widget_read(struct h3_cache *cache, unsigned long at, short const *offset, struct h3m_screen *screen)
 {
 	struct h3m_list *list;
@@ -2277,13 +2303,8 @@ static void list_widget_read(struct h3_cache *cache, unsigned long at, short con
 	name_of(cache, h3_cache_read32(cache, at + 0x3C), list->datasource, sizeof(list->datasource));
 	skin = h3_cache_reference(cache, at + 0x40);
 	/* (no skin of its own: its parent list's, lst3 0x30) */
-	if (skin == NONE)
-	{
-		long parent = h3_cache_reference(cache, at);
-
-		if (parent != NONE && h3_cache_tag_get(cache, parent, &t) && t.group_tag == 'lst3')
-			skin = h3_cache_reference(cache, t.address + 0x30);
-	}
+	if (skin == NONE && parent_list_template(cache, at, &t))
+		skin = h3_cache_reference(cache, t.address + 0x30);
 	skin_read(cache, skin, list);
 	if (h3_cache_block(cache, at + 0x54, 0x30, &count, &items))
 	{
@@ -2294,6 +2315,28 @@ static void list_widget_read(struct h3_cache *cache, unsigned long at, short con
 			list->row_top[list->rows++] = h3_cache_read16(cache, items + 0x30 * (unsigned long)k + 0xC);
 		}
 	}
+	/* (no items of its own: its template's - lst3 items 0x44 -, as the lobbies' rosters have them) */
+	if (!list->rows && parent_list_template(cache, at, &t) && h3_cache_block(cache, t.address + 0x44, 0x30, &count, &items))
+	{
+		for (k = 0; k < count && list->template_rows < H3M_MAXIMUM_ROWS; k++)
+			list->template_top[list->template_rows++] = h3_cache_read16(cache, items + 0x30 * (unsigned long)k + 0xC);
+	}
+	/* (its arrows: its own previous and next, else its template's - lst3 0x50 and 0x60) */
+	for (k = 0; k < 2; k++)
+	{
+		long arrow = h3_cache_reference(cache, at + 0x60 + 0x10 * (unsigned long)k);
+		struct h3_cache_tag a;
+		static short const zero[2] = { 0, 0 };
+
+		if (arrow == NONE && parent_list_template(cache, at, &t))
+			arrow = h3_cache_reference(cache, t.address + 0x50 + 0x10 * (unsigned long)k);
+		/* (a bmp3 tag is a bitmap widget's definition: a block's, less the block's own template reference) */
+		if (arrow != NONE && h3_cache_tag_get(cache, arrow, &a) && a.group_tag == 'bmp3')
+		{
+			bitmap_widget_read(cache, a.address - 0x10, zero, &list->arrows[k]);
+			list->arrow_present[k] = list->arrows[k].tag != NONE;
+		}
+	}
 	if (getenv("HALO_H3_MENU_LIST_LOG"))
 	{
 		platform_log("h3 menu: list %s at %d %d, %ld items, skin text %d bar %d (%d %d %d %d)", list->datasource, (int)list->point[0], (int)list->point[1],
@@ -2301,6 +2344,20 @@ static void list_widget_read(struct h3_cache *cache, unsigned long at, short con
 			(int)list->skin_bar.bounds[2], (int)list->skin_bar.bounds[3]);
 		for (k = 0; k < list->rows; k++)
 			platform_log("h3 menu:   item %ld at %d %d", k, (int)list->row_top[k], (int)list->row_left[k]);
+		if (list->template_rows && parent_list_template(cache, at, &t))
+		{
+			short placed[4];
+
+			rect_read(cache, t.address + 0xC, placed);
+			platform_log("h3 menu:   template %s at %d %d %d %d", h3_cache_tag_name(cache, h3_cache_reference(cache, at)), (int)placed[0],
+				(int)placed[1], (int)placed[2], (int)placed[3]);
+		}
+		for (k = 0; k < list->template_rows; k++)
+			platform_log("h3 menu:   template's item %ld at %d", k, (int)list->template_top[k]);
+		for (k = 0; k < 2; k++)
+			if (list->arrow_present[k])
+				platform_log("h3 menu:   %s arrow at %d %d %d %d", k ? "next" : "previous", (int)list->arrows[k].bounds[0],
+					(int)list->arrows[k].bounds[1], (int)list->arrows[k].bounds[2], (int)list->arrows[k].bounds[3]);
 	}
 }
 
@@ -3820,7 +3877,7 @@ static void h3m_load(void)
 	struct h3_cache *cache;
 	struct h3m_raw raw;
 	char why[H3_CACHE_WHY_SIZE];
-	long s, k;
+	long s, k, j;
 
 	if (h3m.tried && h3m.scenario_index == global_scenario_index && h3m.generation == halo_map_generation)
 		return;
@@ -3952,6 +4009,9 @@ static void h3m_load(void)
 		{
 			if (screen->lists[k].skin_bar_present)
 				texture_want(screen->lists[k].skin_bar.tag);
+			for (j = 0; j < 2; j++)
+				if (screen->lists[k].arrow_present[j])
+					texture_want(screen->lists[k].arrows[j].tag);
 		}
 		platform_log("h3 menu: %s: %d bitmaps, %d texts, %d lists, strings %ld+%ld", h3m_screen_tags[s], (int)screen->bitmap_count,
 			(int)screen->text_count, (int)screen->list_count, screen->string_first, screen->string_count);
@@ -5431,6 +5491,116 @@ static void local_profile_name(wchar_t *out, long size)
 	}
 }
 
+/* ---------- private code: the lobbies' rosters */
+
+/* a lobby's roster's players (the custom games and Forge lobbies': the network game's; matchmaking's: the party), their
+count */
+static long roster_players(short which, struct h3_net_player *players)
+{
+	if (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge)
+		return h3o_roster(players, H3_NET_PLAYERS);
+	if (which == _h3m_screen_lobby_matchmaking || which == _h3m_screen_searching)
+		return h3o_match_roster(players, H3_NET_PLAYERS);
+	return 0;
+}
+
+/* (the roster's list's rows: its items', else its template's; a list of neither, the 16 a Halo 3 lobby shows, 34 apart) */
+enum
+{
+	H3M_ROSTER_ROWS = 16,
+	H3M_ROSTER_ROW_HEIGHT = 34,
+};
+
+static long roster_rows_shown(struct h3m_list const *roster)
+{
+	return roster->rows > 0 ? roster->rows : roster->template_rows > 0 ? roster->template_rows : H3M_ROSTER_ROWS;
+}
+
+static short roster_row_top(struct h3m_list const *roster, long row)
+{
+	if (roster->rows > row)
+		return roster->row_top[row];
+	if (roster->template_rows > row)
+		return roster->template_top[row];
+	return (short)(H3M_ROSTER_ROW_HEIGHT * row);
+}
+
+/* the roster's first player shown: the focused player kept in its rows as Halo 3's list keeps its focused item
+(c_gui_list_widget::set_focused_item_index) - moved up to it, or down until it is the last row -, else where it was */
+static long roster_first_shown(short which, long count, long shown)
+{
+	if (h3m_roster_view.screen != which)
+	{
+		memset(&h3m_roster_view, 0, sizeof(h3m_roster_view));
+		h3m_roster_view.screen = which;
+	}
+	if (h3m_roster_view.focus >= count)
+		h3m_roster_view.focus = count > 0 ? count - 1 : 0;
+	if (h3m_roster_view.focused)
+	{
+		if (h3m_roster_view.focus < h3m_roster_view.first)
+			h3m_roster_view.first = h3m_roster_view.focus;
+		else if (h3m_roster_view.focus >= h3m_roster_view.first + shown)
+			h3m_roster_view.first = h3m_roster_view.focus - shown + 1;
+	}
+	if (h3m_roster_view.first > count - shown)
+		h3m_roster_view.first = count - shown;
+	if (h3m_roster_view.first < 0)
+		h3m_roster_view.first = 0;
+	return h3m_roster_view.first;
+}
+
+static void sound_play(char const *name);
+
+/* (input in a lobby with a roster) right: the focus onto the roster; on it, up and down move along its players and
+left gives the focus back to the lobby's list. TRUE if the press was the roster's */
+static boolean roster_input(short which, short input)
+{
+	struct h3m_screen const *screen = &h3m.screens[which];
+	struct h3_net_player players[H3_NET_PLAYERS];
+	long count;
+
+	if (!H3M_IS_LOBBY(which) || screen->list_count < 2 || !h3m_roster.bitmap_count)
+	{
+		h3m_roster_view.focused = FALSE;
+		return FALSE;
+	}
+	if (h3m_roster_view.screen != which)
+	{
+		memset(&h3m_roster_view, 0, sizeof(h3m_roster_view));
+		h3m_roster_view.screen = which;
+	}
+	count = roster_players(which, players);
+	if (!h3m_roster_view.focused)
+	{
+		if (input != _h3m_right || count < 1)
+			return FALSE;
+		h3m_roster_view.focused = TRUE;
+		h3m_roster_view.focus = h3m_roster_view.first;
+		sound_play(H3_MENU_SOUND_CURSOR_HORIZONTAL);
+		return TRUE;
+	}
+	switch (input)
+	{
+	case _h3m_left:
+		h3m_roster_view.focused = FALSE;
+		sound_play(H3_MENU_SOUND_CURSOR_HORIZONTAL);
+		return TRUE;
+	case _h3m_up:
+	case _h3m_down:
+		if (input == _h3m_up ? h3m_roster_view.focus > 0 : h3m_roster_view.focus < count - 1)
+		{
+			h3m_roster_view.focus += input == _h3m_up ? -1 : 1;
+			sound_play(H3_MENU_SOUND_CURSOR);
+		}
+		return TRUE;
+	case _h3m_right:
+	case _h3m_accept:
+		return TRUE;
+	}
+	return FALSE;
+}
+
 static void screen_texts_draw(short which, struct h3m_screen const *screen, short focus)
 {
 	long k;
@@ -5638,24 +5808,30 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 		else if (!strcmp(t->name, "players_in_game"))
 		{
 			/* (Halo 3's own: "<lobby-current-players/> Player (<lobby-max-players/>
-			max)" - 1 and the lobby's most: 16 custom games, 8 Forge, 16 Theater) */
+			max)" - its players and the most its game takes) */
 			char made[96];
 			long j, at = 0;
 			char const *source = NULL;
 
-			struct h3_net_player players[16];
+			struct h3_net_player players[H3_NET_PLAYERS];
 			/* (the campaign lobby's: this machine's players - the first controller and each one joined, h3_coop.c) */
-			long present = which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge ? h3o_roster(players, 16) :
-				which == _h3m_screen_lobby_campaign ? h3_coop_lobby_count() :
-				which == _h3m_screen_lobby_matchmaking ? h3o_match_roster(players, 16) : 1;
+			long present = which == _h3m_screen_lobby_campaign ? h3_coop_lobby_count() :
+				which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge || which == _h3m_screen_lobby_matchmaking ?
+				roster_players(which, players) : 1;
 			long bots = 0;
+			/* (the most: the lobby's network game's - a joined machine's its host's, a server's as it is set -; with
+			none, a custom game's the most one hosted here takes, the campaign and Theater lobbies' Halo 3's own 16, as
+			the original shows them) */
+			long most = h3_net_maximum_players();
 			boolean bots_said = FALSE;
 
-			/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (16 max)" - Halo 3
+			if (most == NONE)
+				most = which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge ? H3_NET_PLAYERS : 16;
+			/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (24 max)" - Halo 3
 			has no bots, so its string has no place for them: put before its "(") */
 			if (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge)
 			{
-				for (j = 0; j < present && j < 16; j++)
+				for (j = 0; j < present; j++)
 					bots += players[j].bot ? 1 : 0;
 				present -= bots;
 			}
@@ -5670,7 +5846,7 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				if (!strncmp(source, "<lobby-current-players/>", 24))
 					at += snprintf(made + at, sizeof(made) - (size_t)at, "%ld", present), source += 23;
 				else if (!strncmp(source, "<lobby-max-players/>", 20))
-					at += snprintf(made + at, sizeof(made) - (size_t)at, "%d", 16), source += 19; /* (Xenia's lobbies all say 16 max - campaign and Forge too) */
+					at += snprintf(made + at, sizeof(made) - (size_t)at, "%ld", most), source += 19;
 				else
 				{
 					if (bots > 0 && !bots_said && *source == ' ' && source[1] == '(')
@@ -6525,7 +6701,7 @@ static void screen_draw(short which, short focus)
 			list.point[0] = (short)(list.point[0] + main_spare(&from));
 		}
 		if (list.rows > 0)
-			list_draw(which, &list, rows, focus);
+			list_draw(which, &list, rows, H3M_IS_LOBBY(which) && h3m_roster_view.focused && h3m_roster_view.screen == which ? NONE : focus);
 	}
 	/* the settings pane's description of its focused row (its display group's text, in the column) */
 	/* (not where the focused row's own group holds a text: its description, at its own place) */
@@ -6584,12 +6760,9 @@ static void screen_draw(short which, short focus)
 		long drawn_count = 0;
 		/* (the custom games lobby's players, a row each - its network game's: other machines', the bots -, as the
 		360's roster lists its party; the other lobbies this machine's player alone) */
-		struct h3_net_player players[16];
-		long player_count = which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge ? h3o_roster(players, 16) :
-			which == _h3m_screen_lobby_matchmaking || which == _h3m_screen_searching ? h3o_match_roster(players, 16) : 0, r;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long player_count = roster_players(which, players), r, shown, first;
 
-		if (player_count > roster->rows && roster->rows > 0)
-			player_count = roster->rows;
 		if (player_count < 1)
 		{
 			memset(&players[0], 0, sizeof(players[0]));
@@ -6598,10 +6771,18 @@ static void screen_draw(short which, short focus)
 			players[0].team = which == _h3m_screen_lobby_forge ? 0 : (char)NONE;
 			player_count = 1;
 		}
-		for (r = 0; r < player_count; r++)
+		/* (the rows its list shows - its items', else its template's -, the players past them scrolled to) */
+		shown = roster_rows_shown(roster);
+		first = roster_first_shown(which, player_count, shown);
+		for (r = first; r < player_count && r < first + shown; r++)
 		{
+		/* (the row the roster's focus is on: Halo 3's focused row - the name raised, the service tag under it) */
+		boolean row_lit = hilite || (h3m_roster_view.focused && r == h3m_roster_view.focus);
+
+		names = row_lit ? lit : plain;
+		n = row_lit ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
 		drawn_count = 0;
-		top = (short)(roster->point[0] + (roster->rows > r ? roster->row_top[r] : 34 * r));
+		top = (short)(roster->point[0] + roster_row_top(roster, r - first));
 		for (b2 = 0; b2 < h3m_roster.bitmap_count; b2++)
 			for (q = 0; q < n; q++)
 				if (!strcmp(h3m_roster.bitmaps[b2].name, names[q]) && drawn_count < (long)NUMBEROF(drawn))
@@ -6708,6 +6889,19 @@ static void screen_draw(short which, short focus)
 				(!strcmp(t->name, "name") || !strcmp(t->name, "name_hilite")))
 				delta_mark_after(text, bounds, offset, argb[0], t->flags | FLAG(18), t->font);
 		}
+		}
+		/* (its list's arrows: more players above the first shown, more below the last) */
+		for (q = 0; q < 2; q++)
+		{
+			float color[4], offset[2];
+
+			if (!roster->arrow_present[q] || !(q ? first + shown < player_count : first > 0))
+				continue;
+			widget_state(roster->arrows[q].animation, FALSE, color, offset);
+			if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
+				color[0] = 1.0f;
+			bitmap_draw(&roster->arrows[q], (float)(roster->point[0] + roster->arrows[q].bounds[0]) + offset[1],
+				(float)(roster->point[1] + roster->arrows[q].bounds[1]) + offset[0], -1, NONE, color);
 		}
 	}
 	screen_texts_draw(which, screen, focus);
@@ -7228,8 +7422,8 @@ static short test_press(void)
 	the presses after it as far apart as before) */
 	if (*p == 'h')
 	{
-		struct h3_net_player players[16];
-		long count = h3_net_players(players, 16), j, others = 0;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long count = h3_net_players(players, H3_NET_PLAYERS), j, others = 0;
 
 		for (j = 0; j < count; j++)
 			others += !players[j].local && !players[j].bot;
@@ -7377,6 +7571,8 @@ static void screen_open(short screen, short focus)
 	unsigned long now = ui_now();
 
 	lobby_map_for(screen);
+	/* (the roster gives the focus back: a lobby shown again has it on its list) */
+	h3m_roster_view.focused = FALSE;
 
 	if (h3m.depth < (short)NUMBEROF(h3m.stack))
 	{
@@ -7848,8 +8044,8 @@ static void h3o_update(short screen)
 		h3o.live_gone_said = FALSE;
 	if (h3o.start_pending)
 	{
-		struct h3_net_player players[16];
-		long count = h3_net_players(players, 16), bots = 0, k;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long count = h3_net_players(players, H3_NET_PLAYERS), bots = 0, k;
 
 		for (k = 0; k < count; k++)
 			bots += players[k].bot;
@@ -8739,6 +8935,9 @@ void h3_menu_update(void)
 				H3_MENU_SOUND_CURSOR);
 			break;
 		}
+		/* (a lobby's roster: right onto it, up and down along its players, left off it) */
+		if (roster_input(screen, (short)input))
+			continue;
 		switch (input)
 		{
 		/* (Halo 3's interface sounds, one for every action: the cursor's, A, B, Start, and the

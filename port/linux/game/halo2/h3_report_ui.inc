@@ -151,7 +151,7 @@ static struct
 	{
 		unsigned char numbers[6];
 		struct bitmap_data *texture;
-	} made[H3_REPORT_ROWS];
+	} made[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 } h3ru_emblems;
 
 static struct bitmap_data *h3ru_emblem_texture(unsigned char const *numbers)
@@ -172,7 +172,7 @@ static struct bitmap_data *h3ru_emblem_texture(unsigned char const *numbers)
 	for (k = 0; k < h3ru_emblems.count; k++)
 		if (!memcmp(h3ru_emblems.made[k].numbers, numbers, sizeof(h3ru_emblems.made[k].numbers)))
 			return h3ru_emblems.made[k].texture;
-	if (h3ru_emblems.count >= H3_REPORT_ROWS)
+	if (h3ru_emblems.count >= (long)NUMBEROF(h3ru_emblems.made))
 		return NULL;
 	k = h3ru_emblems.count++;
 	memcpy(h3ru_emblems.made[k].numbers, numbers, sizeof(h3ru_emblems.made[k].numbers));
