@@ -532,8 +532,11 @@ boolean h3_phys_landing_animation(long biped_index, char *state_desired)
 		return FALSE;
 	/* (the touch-down update keeps the airborne animation; land_hard from +1 for N - 1 updates,
 	idle at +N, the move cycle at +N + 1; a crouch let go just before: land_hard at +1) */
+	/* (the state is none after a spawn or a weapon change: airborne then -
+	a state out of range halts units.c's unit_update_animation) */
 	if (age == 0)
-		*state_desired = biped->unit.animation.state;
+		*state_desired = biped->unit.animation.state >= 0 && biped->unit.animation.state < NUMBER_OF_UNIT_STATES ?
+			biped->unit.animation.state : (char)_unit_state_airborne;
 	else if (age >= ph_units.lock[slot] && !ph_units.crouch_landing[slot])
 		*state_desired = _unit_state_idle;
 	else
