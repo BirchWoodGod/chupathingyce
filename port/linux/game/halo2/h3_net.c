@@ -1331,7 +1331,6 @@ boolean h3_net_player_verified(long player_index)
 boolean h3_net_change_team(void)
 {
 	struct network_game *game = lobby_game();
-
 	struct h3_net_player players[H3_NET_PLAYERS];
 	long count, k;
 

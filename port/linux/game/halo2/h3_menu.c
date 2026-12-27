@@ -5812,7 +5812,6 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 			char made[96];
 			long j, at = 0;
 			char const *source = NULL;
-
 			struct h3_net_player players[H3_NET_PLAYERS];
 			/* (the campaign lobby's: this machine's players - the first controller and each one joined, h3_coop.c) */
 			long present = which == _h3m_screen_lobby_campaign ? h3_coop_lobby_count() :
@@ -6776,119 +6775,118 @@ static void screen_draw(short which, short focus)
 		first = roster_first_shown(which, player_count, shown);
 		for (r = first; r < player_count && r < first + shown; r++)
 		{
-		/* (the row the roster's focus is on: Halo 3's focused row - the name raised, the service tag under it) */
-		boolean row_lit = hilite || (h3m_roster_view.focused && r == h3m_roster_view.focus);
+			/* (the row the roster's focus is on: Halo 3's focused row - the name raised, the service tag under it) */
+			boolean row_lit = hilite || (h3m_roster_view.focused && r == h3m_roster_view.focus);
 
-		names = row_lit ? lit : plain;
-		n = row_lit ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
-		drawn_count = 0;
-		top = (short)(roster->point[0] + roster_row_top(roster, r - first));
-		for (b2 = 0; b2 < h3m_roster.bitmap_count; b2++)
-			for (q = 0; q < n; q++)
-				if (!strcmp(h3m_roster.bitmaps[b2].name, names[q]) && drawn_count < (long)NUMBEROF(drawn))
-					drawn[drawn_count++] = &h3m_roster.bitmaps[b2];
-		qsort(drawn, (size_t)drawn_count, sizeof(drawn[0]), depth_compare);
-		for (q = 0; q < drawn_count; q++)
-		{
-			float color[4], offset[2];
-			boolean focused = strstr(drawn[q]->name, "hilite") != NULL;
-
-			widget_state(drawn[q]->animation, focused, color, offset);
-			if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
-				color[0] = 1.0f;
-			/* (the row's bar in the player's colour - Halo 3 tints it with the player's primary
-			armour colour; this engine's profile has none: HALO_H3_PLAYER_COLOR RRGGBB, else
-			Halo 3's default steel - a STAND-IN) */
-			if (!strncmp(drawn[q]->name, "base_color", 10))
+			names = row_lit ? lit : plain;
+			n = row_lit ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
+			drawn_count = 0;
+			top = (short)(roster->point[0] + roster_row_top(roster, r - first));
+			for (b2 = 0; b2 < h3m_roster.bitmap_count; b2++)
+				for (q = 0; q < n; q++)
+					if (!strcmp(h3m_roster.bitmaps[b2].name, names[q]) && drawn_count < (long)NUMBEROF(drawn))
+						drawn[drawn_count++] = &h3m_roster.bitmaps[b2];
+			qsort(drawn, (size_t)drawn_count, sizeof(drawn[0]), depth_compare);
+			for (q = 0; q < drawn_count; q++)
 			{
-				/* (in the Forge lobby the bar is the player's team's - red, as Xenia's (its bar 114 40 51 on the
-				screen; the steel's 0x5E6A73 is drawn 129 137 147 here, so 0x531D25) -, HALO_H3_FORGE_TEAM_COLOR RRGGBB) */
-				unsigned long rgb = which == _h3m_screen_lobby_forge ?
-					(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR") ? strtoul(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR"), NULL, 16) : 0x531D25UL) : player_color();
+				float color[4], offset[2];
+				boolean focused = strstr(drawn[q]->name, "hilite") != NULL;
 
-				/* (a team game's rows in their team's colour - red as the Forge lobby's, blue Halo 3's -, another
-				player's in the default steel) */
-				if (which == _h3m_screen_lobby && players[r].team == 0)
-					rgb = 0x531D25UL;
-				else if (which == _h3m_screen_lobby && players[r].team == 1)
-					rgb = 0x1F3C78UL;
-				else if (which == _h3m_screen_lobby && !players[r].local)
-					rgb = 0x5E6A73UL;
-				int c;
+				widget_state(drawn[q]->animation, focused, color, offset);
+				if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
+					color[0] = 1.0f;
+				/* (the row's bar in the player's colour - Halo 3 tints it with the player's primary
+				armour colour; this engine's profile has none: HALO_H3_PLAYER_COLOR RRGGBB, else
+				Halo 3's default steel - a STAND-IN) */
+				if (!strncmp(drawn[q]->name, "base_color", 10))
+				{
+					/* (in the Forge lobby the bar is the player's team's - red, as Xenia's (its bar 114 40 51 on the
+					screen; the steel's 0x5E6A73 is drawn 129 137 147 here, so 0x531D25) -, HALO_H3_FORGE_TEAM_COLOR RRGGBB) */
+					unsigned long rgb = which == _h3m_screen_lobby_forge ?
+						(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR") ? strtoul(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR"), NULL, 16) : 0x531D25UL) : player_color();
+					int c;
 
-				for (c = 0; c < 3; c++)
-					color[1 + c] *= (float)((rgb >> (16 - 8 * c)) & 0xFF) / 255.0f;
-			}
-			/* (the bar: the player's nameplate, Delta's - h2_nameplate.c -, of the roster's four
-			(roster_unfocused_ui's images, roster_focused_ui's sprites: plain, Seventh Column, Pro, Bungie).
-			The 360's files have them; MCC's have one plain bar) */
-			if (!strncmp(drawn[q]->name, "base_color", 10))
-			{
-				int bar = players[r].machine != NONE ? h3_nameplate_bar(h2_nameplate_level(players[r].machine, players[r].controller)) : 0;
+					/* (a team game's rows in their team's colour - red as the Forge lobby's, blue Halo 3's -, another
+					player's in the default steel) */
+					if (which == _h3m_screen_lobby && players[r].team == 0)
+						rgb = 0x531D25UL;
+					else if (which == _h3m_screen_lobby && players[r].team == 1)
+						rgb = 0x1F3C78UL;
+					else if (which == _h3m_screen_lobby && !players[r].local)
+						rgb = 0x5E6A73UL;
+					for (c = 0; c < 3; c++)
+						color[1 + c] *= (float)((rgb >> (16 - 8 * c)) & 0xFF) / 255.0f;
+				}
+				/* (the bar: the player's nameplate, Delta's - h2_nameplate.c -, of the roster's four
+				(roster_unfocused_ui's images, roster_focused_ui's sprites: plain, Seventh Column, Pro, Bungie).
+				The 360's files have them; MCC's have one plain bar) */
+				if (!strncmp(drawn[q]->name, "base_color", 10))
+				{
+					int bar = players[r].machine != NONE ? h3_nameplate_bar(h2_nameplate_level(players[r].machine, players[r].controller)) : 0;
 
-				h3m_plate_bar = (short)bar;
+					h3m_plate_bar = (short)bar;
+					bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1,
+						focused && bar > 0 ? (short)bar : NONE, color);
+					h3m_plate_bar = 0;
+					continue;
+				}
+				/* (another player's emblem - a bot's, another machine's, this machine's guest's -: its own, by the appearance its
+				machine told the host, h3_appearance.h; the profile's own emblem is the skin's picture, made in textures_read) */
+				if (!strncmp(drawn[q]->name, "player_emblem", 13) && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
+					!(players[r].local && !players[r].bot && players[r].controller <= 0))
+				{
+					struct h3_appearance appearance;
+
+					h3_appearance_machine(players[r].bot ? NONE : players[r].machine, players[r].controller, &appearance);
+					texture_in_widget_draw(drawn[q], roster_emblem(appearance.emblem), (float)(top + drawn[q]->bounds[0]) + offset[1],
+						(float)(left + drawn[q]->bounds[1]) + offset[0], color);
+					continue;
+				}
+				/* (the rank: the sheets' first sprite - a new profile's, this engine keeps no rank) */
 				bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1,
-					focused && bar > 0 ? (short)bar : NONE, color);
-				h3m_plate_bar = 0;
-				continue;
+					strstr(drawn[q]->name, "skill") || strstr(drawn[q]->name, "experience") ? 0 : NONE, color);
 			}
-			/* (another player's emblem - a bot's, another machine's, this machine's guest's -: its own, by the appearance its
-			machine told the host, h3_appearance.h; the profile's own emblem is the skin's picture, made in textures_read) */
-			if (!strncmp(drawn[q]->name, "player_emblem", 13) && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
-				!(players[r].local && !players[r].bot && players[r].controller <= 0))
+			for (q = 0; q < h3m_roster.text_count; q++)
 			{
-				struct h3_appearance appearance;
+				struct h3m_text const *t = &h3m_roster.texts[q];
+				wchar_t text[32];
+				short bounds[4];
+				float color[4], offset[2], argb[4];
+				long w;
 
-				h3_appearance_machine(players[r].bot ? NONE : players[r].machine, players[r].controller, &appearance);
-				texture_in_widget_draw(drawn[q], roster_emblem(appearance.emblem), (float)(top + drawn[q]->bounds[0]) + offset[1],
-					(float)(left + drawn[q]->bounds[1]) + offset[0], color);
-				continue;
-			}
-			/* (the rank: the sheets' first sprite - a new profile's, this engine keeps no rank) */
-			bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1,
-				strstr(drawn[q]->name, "skill") || strstr(drawn[q]->name, "experience") ? 0 : NONE, color);
-		}
-		for (q = 0; q < h3m_roster.text_count; q++)
-		{
-			struct h3m_text const *t = &h3m_roster.texts[q];
-			wchar_t text[32];
-			short bounds[4];
-			float color[4], offset[2], argb[4];
-			long w;
+				for (w = 0; w < n && strcmp(t->name, names[w]); w++)
+					;
+				if (w == n)
+					continue;
+				if (!strcmp(t->name, "service_tag"))
+				{
+					/* (Halo 3's service tag: the player's own - the appearance pane's -, service_tag_now) */
+					char tag[8];
 
-			for (w = 0; w < n && strcmp(t->name, names[w]); w++)
-				;
-			if (w == n)
-				continue;
-			if (!strcmp(t->name, "service_tag"))
-			{
-				/* (Halo 3's service tag: the player's own - the appearance pane's -, service_tag_now) */
-				char tag[8];
-
-				service_tag_now(tag, sizeof(tag));
-				wide_from_ascii(text, NUMBEROF(text), tag);
+					service_tag_now(tag, sizeof(tag));
+					wide_from_ascii(text, NUMBEROF(text), tag);
+				}
+				else if ((which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) && players[r].name[0])
+				{
+					memcpy(text, players[r].name, sizeof(players[r].name));
+					text[15] = 0;
+				}
+				else
+					local_profile_name(text, NUMBEROF(text));
+				bounds[0] = (short)(top + t->bounds[0]);
+				bounds[1] = (short)(left + t->bounds[1]);
+				bounds[2] = (short)(top + t->bounds[2]);
+				bounds[3] = (short)(left + t->bounds[3]);
+				widget_state(t->animation, strstr(t->name, "hilite") != NULL || !strcmp(t->name, "service_tag"), color, offset);
+				if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
+					color[0] = 1.0f;
+				text_color(t, color, argb);
+				text_draw(text, bounds, offset, argb, t->flags | FLAG(18), t->font);
+				/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's lobby marks it) */
+				if (players[r].verified && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
+					(!strcmp(t->name, "name") || !strcmp(t->name, "name_hilite")))
+					delta_mark_after(text, bounds, offset, argb[0], t->flags | FLAG(18), t->font);
 			}
-			else if ((which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) && players[r].name[0])
-			{
-				memcpy(text, players[r].name, sizeof(players[r].name));
-				text[15] = 0;
-			}
-			else
-				local_profile_name(text, NUMBEROF(text));
-			bounds[0] = (short)(top + t->bounds[0]);
-			bounds[1] = (short)(left + t->bounds[1]);
-			bounds[2] = (short)(top + t->bounds[2]);
-			bounds[3] = (short)(left + t->bounds[3]);
-			widget_state(t->animation, strstr(t->name, "hilite") != NULL || !strcmp(t->name, "service_tag"), color, offset);
-			if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
-				color[0] = 1.0f;
-			text_color(t, color, argb);
-			text_draw(text, bounds, offset, argb, t->flags | FLAG(18), t->font);
-			/* (a verified Delta profile's name: the Delta mark after it, as Halo 1's lobby marks it) */
-			if (players[r].verified && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
-				(!strcmp(t->name, "name") || !strcmp(t->name, "name_hilite")))
-				delta_mark_after(text, bounds, offset, argb[0], t->flags | FLAG(18), t->font);
-		}
 		}
 		/* (its list's arrows: more players above the first shown, more below the last) */
 		for (q = 0; q < 2; q++)
