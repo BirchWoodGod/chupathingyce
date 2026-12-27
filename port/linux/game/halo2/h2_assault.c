@@ -1497,11 +1497,9 @@ static void h2a_detonate(long slot)
 /* the host: the carrier's bomb planted on the plate */
 static void h2a_plant(long slot, long carrier, long plate)
 {
-	struct player_datum *player = player_get(carrier);
 	long weapon_index = h2a.bombs[slot];
 	long absolute_index = h2a_absolute(carrier);
 
-	(void)player;
 	if (h2a.h3)
 	{
 		/* (Halo 3's: the bomb armed - told -, then laid at the goal area's place) */
@@ -1967,13 +1965,23 @@ static void h2a_test_update(void)
 		h2a.test_next = game_time_get() + seconds * TICKS_PER_SECOND;
 }
 
+/* whether HALO_ASSAULT_LOG asks for the log (read once) */
+static boolean h2a_logging(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_ASSAULT_LOG") != NULL;
+	return wanted > 0;
+}
+
 static void h2a_log_state(void)
 {
 	char text[512];
 	int length = 0;
 	long slot;
 
-	if (!getenv("HALO_ASSAULT_LOG") || game_time_get() % TICKS_PER_SECOND)
+	if (!h2a_logging() || game_time_get() % TICKS_PER_SECOND)
 		return;
 	text[0] = 0;
 	for (slot = 0; slot < H2A_SLOTS && length < (int)sizeof(text) - 96; slot++)
@@ -2628,7 +2636,7 @@ boolean h2_assault_carrier_action(
 	or for another - player_control.c, h2_assault_carrier_swap) */
 	if (*desired_weapon_index != unit->unit.current_weapon_index)
 	{
-		if (getenv("HALO_ASSAULT_LOG"))
+		if (h2a_logging())
 			platform_log("assault: bomb %ld: its carrier switches weapons: dropped", slot);
 		unit_drop_current_weapon(unit_index, TRUE);
 	}
