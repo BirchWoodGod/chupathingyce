@@ -776,8 +776,8 @@ with the gun: here gun and stand are one vehicle model.
 HALO_H3_TURRET_DETACH=0: not, as before */
 static struct
 {
-	long unit_index[16];
-	boolean melee_down[16];
+	long unit_index[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	boolean melee_down[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 } h3at_detach;
 
 static long h3at_detached_weapon(char const *vehicle_name)
@@ -799,7 +799,7 @@ static void h3at_detach_update(void)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		long p = iterator.absolute_index % 16;
+		long p = iterator.absolute_index;
 		long unit_index = player->unit_index, vehicle_index, weapon_tag, weapon_index;
 		struct unit_datum *unit = unit_index != NONE ? (struct unit_datum *)object_try_and_get(unit_index) : NULL;
 		struct object_datum *vehicle;
