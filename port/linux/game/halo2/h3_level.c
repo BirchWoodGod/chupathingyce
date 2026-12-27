@@ -27920,13 +27920,15 @@ static struct { char const *key; char const *word; long count; } h3_game_type_ob
 /* Halo 3's Assault: the level's bomb weapon's flags (weap 0x18C), the reach of its bomb's blast - the multiplayer
 globals' runtime block (0xC, 0x228 an element): its multiplayer constants (0x114), their bomb explosion damage (0x1A4),
 whose radius' bounds begin the jpt! (the upper one taken) -, given to h2_assault.c with the level; 0 none read */
+static long netgame_assault_effects[2] = { NONE, NONE };
+
 H3_ALIGN static void netgame_assault_level(struct h3_cache *cache, char const *map_name)
 {
 	void h2_assault_h3_clear(char const *map_name, unsigned long bomb_weapon_flags, real blast_radius);
 	long weapon = h3_cache_find_tag(cache, 'weap', "objects\\weapons\\multiplayer\\assault_bomb\\assault_bomb");
 	long globals = h3_cache_find_tag(cache, 'mulg', NULL), damage = NONE, count;
 	struct h3_cache_tag tag;
-	unsigned long flags = 0, runtime, block = 0, at = 0;
+	unsigned long flags = 0, runtime, block = 0, at = 0, constants_found = 0;
 	real lower = 0.0f, upper = 0.0f;
 
 	if (weapon != NONE && h3_cache_tag_get(cache, weapon, &tag) && tag.address)
@@ -27942,6 +27944,7 @@ H3_ALIGN static void netgame_assault_level(struct h3_cache *cache, char const *m
 
 			if (!h3_cache_block(cache, runtime + block, 4, &count, &constants) || count != 1)
 				continue;
+			constants_found = constants;
 			for (at = 0x100; damage == NONE && at < 0x260; at += 4)
 			{
 				damage = h3_cache_reference(cache, constants + at);
@@ -27961,6 +27964,44 @@ H3_ALIGN static void netgame_assault_level(struct h3_cache *cache, char const *m
 	platform_log("h3 level: netgame: assault: bomb weapon %s (flags %08lx), its blast %s (runtime +%lx, constants +%lx): radius %.2f to %.2f",
 		weapon != NONE ? "found" : "none", flags, damage != NONE ? h3_cache_tag_name(cache, damage) : "(none)", block - 4, at - 4, lower, upper);
 	h2_assault_h3_clear(map_name, flags, upper);
+	/* (the constants' bomb explosion effect and bomb reset effect, either side of the damage as in the original's
+	layout - effect, sound, damage, reset, 0x10 each -: made named by the effects' make, h3_effects.inc, on a level
+	whose bomb weapon is made, h3_weapons.c; h2_assault.c plays them) */
+	netgame_assault_effects[0] = netgame_assault_effects[1] = NONE;
+	if (damage != NONE && weapon != NONE && !(getenv("HALO_H3_ASSAULT_BOMB") && !atoi(getenv("HALO_H3_ASSAULT_BOMB"))))
+	{
+		void h2_assault_h3_effects(char const *explosion, char const *reset);
+		char names[2][192];
+		int k;
+
+		for (k = 0; k < 2; k++)
+		{
+			long effect = h3_cache_reference(cache, constants_found + (at - 4) + (k == 0 ? -0x20L : 0x10L));
+
+			names[k][0] = 0;
+			if (effect != NONE && h3_cache_tag_get(cache, effect, &tag) && tag.group_tag == 'effe')
+			{
+				netgame_assault_effects[k] = effect;
+				snprintf(names[k], sizeof(names[k]), "h3\\%s", h3_cache_tag_name(cache, effect));
+			}
+		}
+		platform_log("h3 level: netgame: assault: bomb explosion effect %s, reset effect %s", names[0][0] ? names[0] : "(none)",
+			names[1][0] ? names[1] : "(none)");
+		h2_assault_h3_effects(names[0], names[1]);
+	}
+}
+
+/* (h3_effects.inc) the k-th Halo 3 effect Assault plays (netgame_assault_level's), NONE past the last */
+long h3_level_assault_effect(long k)
+{
+	long i;
+
+	for (i = 0; i < 2; i++)
+	{
+		if (netgame_assault_effects[i] != NONE && k-- == 0)
+			return netgame_assault_effects[i];
+	}
+	return NONE;
 }
 
 /* an Assault object the level places (objects\multi\assault\: a bomb spawn point, a goal area) for h2_assault.c: its

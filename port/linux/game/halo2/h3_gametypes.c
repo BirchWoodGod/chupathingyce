@@ -111,6 +111,7 @@ gravity; it has the VIPs from the host in the Slayer state's target bytes.
 #include "units/units.h"
 
 #include "h2_port.h"
+#include "h2_assault.h"
 #include "h3_results.h"
 #include "h3_variants.h"
 #include "../host_rules.h"
@@ -159,6 +160,8 @@ enum
 	/* (a built-in variant's own: who carries the flag, the ball or the bomb; who has just respawned) */
 	_h3gt_role_carrier,
 	_h3gt_role_respawned,
+	/* (Assault's: a carrier arming the bomb, over the carrier's traits) */
+	_h3gt_role_arming,
 	NUMBER_OF_H3GT_ROLES,
 	/* which seats a role may take */
 	_h3gt_vehicles_full = 0,
@@ -248,6 +251,7 @@ static struct h3gt_traits const h3gt_role_traits[] =
 	/* VIP */        { 1.0f, 0.9f, 2.0f, 0.5f, 1.0f, _h3gt_vehicles_passenger, FALSE, TRUE, TRUE },
 	/* carrier */    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
 	/* respawned */  { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
+	/* arming */     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
 };
 
 /* the game type's bytes in the variant, where Slayer's are (Slayer's three
@@ -1007,6 +1011,10 @@ static long h3gt_role(long player_index)
 			unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
 		long absolute = h3gt_absolute(player_index);
 
+		/* (Assault's bomb carrier while his arming runs: the arming traits, over the carrier's - the original's
+		apply_game_engine_traits_for_player) */
+		if (h3gt.builtin_role_known[_h3gt_role_arming] && h2_assault_player_arming(player_index))
+			return _h3gt_role_arming;
 		if (h3gt.builtin_role_known[_h3gt_role_carrier] && weapon != NONE && object_try_and_get(weapon) && weapon_is_flag(weapon))
 			return _h3gt_role_carrier;
 		if (h3gt.builtin_role_known[_h3gt_role_respawned] && absolute != NONE && h3gt.body_unit[absolute] == player->unit_index &&
@@ -1468,6 +1476,8 @@ void h3_gametypes_state_target_read(long player_index, long target)
 
 /* a trait set of the level's settings made a role's traits (role none: every player's): what it changes, over the
 role's usual ones; its weapons' paths kept in weapons */
+static struct h3gt_traits const *h3gt_traits_base;
+
 static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long role, struct h3gt_traits *traits, char weapons[2][128])
 {
 	char left[160] = "";
@@ -1476,8 +1486,9 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 	*traits = h3gt_role_traits[role];
 	if (!set)
 		return;
-	/* (everything the set leaves alone is as a player without a role has it) */
-	*traits = h3gt_role_traits[_h3gt_role_none];
+	/* (everything the set leaves alone is as a player without a role has it - the arming set's, as the carrier has it:
+	h3gt_traits_base) */
+	*traits = h3gt_traits_base ? *h3gt_traits_base : h3gt_role_traits[_h3gt_role_none];
 	traits->waypoint = h3gt_role_traits[role].waypoint;
 	if (set->damage_percent > 0 && set->damage_percent != H3_TRAIT_FATALITY)
 		traits->damage = (real)set->damage_percent / 100.0f;
@@ -1517,9 +1528,12 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 		traits->primary = weapons[0][0] ? weapons[0] : NULL;
 		traits->secondary = weapons[1][0] ? weapons[1] : NULL;
 	}
-	traits->infinite_ammo = set->infinite_ammo == 1;
-	traits->no_grenades = set->grenades == 0;
-	traits->no_pick_up = set->weapon_pick_up == 0;
+	if (!h3gt_traits_base || set->infinite_ammo != NONE)
+		traits->infinite_ammo = set->infinite_ammo == 1;
+	if (!h3gt_traits_base || set->grenades != NONE)
+		traits->no_grenades = set->grenades == 0;
+	if (!h3gt_traits_base || set->weapon_pick_up != NONE)
+		traits->no_pick_up = set->weapon_pick_up == 0;
 	if (set->waypoint >= 0)
 		traits->waypoint = set->waypoint == 2;
 	/* (what this engine has no rule for yet is said, not passed over) */
@@ -1529,7 +1543,7 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 		strncat(left, " headshot immunity or recharging grenades", sizeof(left) - strlen(left) - 1);
 	platform_log("h3 gametypes: %s traits '%s': damage %.2f, resistance %.2f%s, shields %.2f recharging %.2f, speed %.2f, gravity %.2f, seats %d, "
 		"weapons %s, %s%s%s%s%s%s%s", role == _h3gt_role_none ? "every player's" : role == _h3gt_role_carrier ? "the carrier's" :
-		role == _h3gt_role_respawned ? "the respawned player's" : role == _h3gt_role_zombie ? "the zombie's" : role == _h3gt_role_last_human ?
+		role == _h3gt_role_respawned ? "the respawned player's" : role == _h3gt_role_arming ? "the arming carrier's" : role == _h3gt_role_zombie ? "the zombie's" : role == _h3gt_role_last_human ?
 		"the last human's" : role == _h3gt_role_juggernaut ? "the juggernaut's" : "the VIP's", set->name, traits->damage, traits->resistance,
 		traits->invulnerable ? " (no damage taken)" : "", traits->shield_multiplier, traits->shield_recharge, traits->speed > 0.0f ? traits->speed : 1.0f,
 		traits->gravity, (int)traits->vehicles, traits->primary ? traits->primary : traits->sword_only ? "the energy sword" : traits->magnum ?
@@ -1680,6 +1694,21 @@ boolean h3_gametypes_builtin_apply(struct game_variant *variant)
 		h3gt_builtin_traits_set(h3_variants_traits(settings->respawn_traits), _h3gt_role_respawned, &h3gt.builtin_role_traits[_h3gt_role_respawned],
 			h3gt.builtin_role_weapons[_h3gt_role_respawned]);
 		platform_log("h3 gametypes: %s: a player has the respawn's traits for %d s", h3gt_builtins[builtin].name, (int)settings->respawn_traits_seconds);
+	}
+	/* (Assault's arming traits: the carrier's, with the arming set's changes over them; a test's set,
+	HALO_ASSAULT_TEST_ARMING_TRAITS, in place of the variant's) */
+	{
+		char const *arming = getenv("HALO_ASSAULT_TEST_ARMING_TRAITS") ? getenv("HALO_ASSAULT_TEST_ARMING_TRAITS") : settings->assault_arming_traits;
+
+		if (h3gt_builtins[builtin].type == _h3_variant_assault && arming[0] && h3_variants_traits(arming) && strcmp(arming, "unchanged") &&
+			strcmp(arming, "default"))
+		{
+			h3gt.builtin_role_known[_h3gt_role_arming] = TRUE;
+			h3gt_traits_base = h3gt.builtin_role_known[_h3gt_role_carrier] ? &h3gt.builtin_role_traits[_h3gt_role_carrier] : NULL;
+			h3gt_builtin_traits_set(h3_variants_traits(arming), _h3gt_role_arming, &h3gt.builtin_role_traits[_h3gt_role_arming],
+				h3gt.builtin_role_weapons[_h3gt_role_arming]);
+			h3gt_traits_base = NULL;
+		}
 	}
 	/* (the carrier's speed is its trait set's: this engine's own Oddball slows or speeds its carrier besides) */
 	if (variant->game_engine_index == game_engine_oddball && h3gt.builtin_role_known[_h3gt_role_carrier])

@@ -385,7 +385,11 @@ static struct
 static long h3_bots_deck_boards, h3_bots_deck_ticks;
 /* ... and each bot's way off a deck it stands on whose goal is elsewhere:
 the deck (NONE for none), the edge cell it leaves by, the cell beyond it it
-steps off to, when chosen, and the walk to that edge */
+steps off to, when chosen, and the walk to that edge; where it last moved
+from and when, and the edges it was held at, not tried again while it stays
+up there (a rail or a turret it walked into: one stood still on Sandtrap's
+Elephant to the end of the game with the bomb, steered into a rail) */
+#define H3_BOTS_DECK_HELD_EDGES 4
 static struct
 {
 	long deck;
@@ -393,8 +397,12 @@ static struct
 	long outside_cell;
 	long tick;
 	unsigned short walk[H3_BOTS_DECK_CELLS];
+	real_point3d still_at;
+	long still_tick, last_tick;
+	long held_edges[H3_BOTS_DECK_HELD_EDGES];
+	long held_count;
 } h3_bots_deck_leaves[H3_BOTS_TRACKS];
-static long h3_bots_deck_left;
+static long h3_bots_deck_left, h3_bots_deck_edges_held;
 /* the surfaces bots gave up below, how often (a map's) */
 #define H3_BOTS_NO_WAY_SURFACES 32
 #define H3_BOTS_NO_WAY_TIMES 3
@@ -457,6 +465,8 @@ void h3_bots_new_map(void)
 		h3_bots_deck_goals[k].route_deck = NONE;
 		h3_bots_deck_goals[k].board_tick = NONE;
 		h3_bots_deck_leaves[k].deck = NONE;
+		h3_bots_deck_leaves[k].still_tick = NONE;
+		h3_bots_deck_leaves[k].held_count = 0;
 		h3_bots_gathers[k].life_tick = NONE;
 		h3_bots_gathers[k].held_ticks = 0;
 		h3_bots_gathers[k].last_tick = NONE;
@@ -464,6 +474,7 @@ void h3_bots_new_map(void)
 	h3_bots_gathers_held = 0;
 	h3_bots_clears_held = 0;
 	h3_bots_deck_left = 0;
+	h3_bots_deck_edges_held = 0;
 	h3_bots_escorts_ahead = 0;
 	h3_bots_deck_count = 0;
 	h3_bots_no_way_count = 0;
@@ -486,11 +497,11 @@ void h3_bots_report(long now)
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
 			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
-			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld; CTF: seconds held for a team-mate on the way "
+			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld, edges given up as held there %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
 			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
-			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
+			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_deck_edges_held, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
 }
 
@@ -1435,6 +1446,17 @@ static long h3_bots_vehicle_under(real_point3d const *point)
 	return collision.object_index;
 }
 
+boolean h3_bots_on_deck(real_point3d const *position)
+{
+	long vehicle_index;
+	struct h3_bots_deck *deck;
+
+	if (!h3_bots_active() || (vehicle_index = h3_bots_vehicle_under(position)) == NONE)
+		return FALSE;
+	deck = h3_bots_deck_of(vehicle_index);
+	return deck && deck->walkable > 0;
+}
+
 boolean h3_bots_deck_goal(long bot_index, real_point3d const *goal, real_point3d const *position, long now,
 	real_point3d *board)
 {
@@ -1789,6 +1811,7 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 	struct h3_bots_deck *deck;
 	real_matrix4x3 frame;
 	real_point3d to;
+	boolean held_jump = FALSE;
 
 	*jump = FALSE;
 	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS)
@@ -1797,6 +1820,8 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 	if (vehicle_index == NONE || !(deck = h3_bots_deck_of(vehicle_index)) || deck->walkable == 0)
 	{
 		h3_bots_deck_leaves[bot_index].deck = NONE;
+		h3_bots_deck_leaves[bot_index].still_tick = NONE;
+		h3_bots_deck_leaves[bot_index].held_count = 0;
 		return FALSE;
 	}
 	object_get_world_matrix(vehicle_index, &frame);
@@ -1810,6 +1835,31 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 		h3_bots_deck_leaves[bot_index].deck = NONE;
 		return FALSE;
 	}
+	/* (held where it stands on the way to its edge: a jump after a second
+	and a half, over what holds it; after three that edge is given up) */
+	if (h3_bots_deck_leaves[bot_index].deck == (long)(deck - h3_bots_decks) && h3_bots_deck_leaves[bot_index].still_tick != NONE &&
+		now >= h3_bots_deck_leaves[bot_index].still_tick && now - h3_bots_deck_leaves[bot_index].last_tick < TICKS_PER_SECOND / 2 &&
+		fabs(position->x - h3_bots_deck_leaves[bot_index].still_at.x) + fabs(position->y - h3_bots_deck_leaves[bot_index].still_at.y) < 0.3f)
+	{
+		if (now - h3_bots_deck_leaves[bot_index].still_tick >= TICKS_PER_SECOND * 3)
+		{
+			long *held = h3_bots_deck_leaves[bot_index].held_edges;
+
+			held[h3_bots_deck_leaves[bot_index].held_count % H3_BOTS_DECK_HELD_EDGES] = h3_bots_deck_leaves[bot_index].exit_cell;
+			h3_bots_deck_leaves[bot_index].held_count++;
+			h3_bots_deck_leaves[bot_index].deck = NONE;
+			h3_bots_deck_leaves[bot_index].still_tick = NONE;
+			h3_bots_deck_edges_held++;
+		}
+		else if (now - h3_bots_deck_leaves[bot_index].still_tick >= TICKS_PER_SECOND * 3 / 2)
+			held_jump = TRUE;
+	}
+	else
+	{
+		h3_bots_deck_leaves[bot_index].still_at = *position;
+		h3_bots_deck_leaves[bot_index].still_tick = now;
+	}
+	h3_bots_deck_leaves[bot_index].last_tick = now;
 	/* (the edge it leaves by, chosen every two seconds: near it and toward its
 	goal, ground under the step off no deeper than a biped drops unharmed, not in
 	a kill volume, and a walk there over the deck) */
@@ -1834,6 +1884,8 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 					continue;
 				for (t = 0; t < tries; t++)
 					seen = seen || tried[t] == edge;
+				for (t = 0; t < MIN(h3_bots_deck_leaves[bot_index].held_count, H3_BOTS_DECK_HELD_EDGES); t++)
+					seen = seen || h3_bots_deck_leaves[bot_index].held_edges[t] == edge;
 				if (seen)
 					continue;
 				for (k = 0; k < 4; k++)
@@ -1914,6 +1966,7 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 			return FALSE;
 		h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(next), h3_bots_deck_cell_y(next), h3_bots_deck_top(deck, next), &to);
 	}
+	*jump = *jump || held_jump;
 	*direction = (real)atan2(to.y - position->y, to.x - position->x);
 	return TRUE;
 }

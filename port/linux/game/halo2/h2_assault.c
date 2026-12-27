@@ -84,7 +84,10 @@ variant's "carrier drives" setting on; HALO_ASSAULT_TEST_DROP=1 has the
 test's carrier drop the bomb once a third armed; HALO_ASSAULT_TEST_PLAYER=N
 has the player of absolute index N play it, not the last;
 HALO_ASSAULT_TEST_DEFENDER=N stands the player of absolute index N on his
-team's plate while a bomb is planted there.
+team's plate while a bomb is planted there. On a Halo 3 level,
+HALO_ASSAULT_TEST_ARMING=<s> arms in that many seconds and
+HALO_ASSAULT_TEST_ARMING_TRAITS=<trait set> is had while arming (h3_gametypes.c):
+the levels' own variants arm at once, with no arming traits.
 */
 
 #include "cseries.h"
@@ -418,6 +421,10 @@ static struct
 	long h3_spawn_slots[H3A_MAXIMUM_SPAWNS];
 	long h3_spawn_count;
 	long h3_disarm_ticks;
+	/* (Halo 3's bomb explosion and bomb reset effects - the multiplayer constants', made named by the level's make:
+	their names, and their tags at the game's start; none: the stand-in blast, no reset effect) */
+	char h3_effect_names[2][192];
+	long h3_effects[2];
 	long h3_fuse_seconds;
 	long h3_reset_seconds;
 	long h3_respawn;
@@ -724,11 +731,20 @@ void h2_assault_h3_clear(
 	h2_assault_map_cleared();
 	h2a.h3_level_data = FALSE;
 	h2a.h3_spawn_count = 0;
+	h2a.h3_effect_names[0][0] = h2a.h3_effect_names[1][0] = 0;
 	snprintf(h2a.map_name, sizeof(h2a.map_name), "%s", map_name ? map_name : "");
 	/* (Halo 3's "prevents grenade throwing" is the same bit as Halo 2's) */
 	h2a.bomb_weapon_flags = bomb_weapon_flags & H2A_WEAPON_PREVENTS_GRENADES;
 	if (blast_radius == blast_radius && blast_radius > 0.5f && blast_radius < 20.0f)
 		h2a.blast_radius = blast_radius;
+}
+
+void h2_assault_h3_effects(
+	char const *explosion,
+	char const *reset)
+{
+	snprintf(h2a.h3_effect_names[0], sizeof(h2a.h3_effect_names[0]), "%s", explosion ? explosion : "");
+	snprintf(h2a.h3_effect_names[1], sizeof(h2a.h3_effect_names[1]), "%s", reset ? reset : "");
 }
 
 void h2_assault_h3_add(
@@ -1032,6 +1048,24 @@ static void h2a_blast_effects(real_point3d const *point)
 	}
 }
 
+/* a Halo 3 bomb's effect (the multiplayer constants' explosion or reset effect) at a point, on every machine, without
+damage of its own (the host's blast is h2a_h3_blast) */
+static void h2a_h3_effect(long effect_index, real_point3d const *point)
+{
+	char const *marker_names[2] = { "", "gravity" };
+	real_point3d points[2];
+	real_vector3d forwards[2];
+
+	points[0] = *point;
+	points[1] = *point;
+	forwards[0] = *global_up3d;
+	forwards[1] = *global_down3d;
+	effects_port_harmless = TRUE;
+	effect_new_unattached_from_markers(effect_index, NONE, NULL, NUMBEROF(marker_names), marker_names, points, forwards, 0.0f, 0.0f,
+		NULL, NULL, TRUE);
+	effects_port_harmless = FALSE;
+}
+
 /* an event, on every machine: told, and (a bomb gone off) its blast drawn */
 static void h2a_show(struct h2a_event const *event)
 {
@@ -1040,7 +1074,15 @@ static void h2a_show(struct h2a_event const *event)
 	h2a_tell_local(event->event, cause, event->cause_team != H2A_NONE ? event->cause_team : NONE,
 		event->effect_team != H2A_NONE ? event->effect_team : NONE);
 	if (event->event == H2A_EVENT_SCORED && event->plate < h2a.plate_count)
-		h2a_blast_effects(&h2a.plates[event->plate].point);
+	{
+		if (h2a.h3 && h2a.h3_effects[0] != NONE)
+			h2a_h3_effect(h2a.h3_effects[0], &h2a.plates[event->plate].point);
+		else
+			h2a_blast_effects(&h2a.plates[event->plate].point);
+	}
+	/* (a Halo 3 bomb disarmed: the original's reset effect where it lay, on its goal area) */
+	if (event->event == H2A_EVENT_DISARMED && h2a.h3 && h2a.h3_effects[1] != NONE && event->plate < h2a.plate_count)
+		h2a_h3_effect(h2a.h3_effects[1], &h2a.plates[event->plate].point);
 }
 
 /* the host: an event told here, and kept for the clients */
@@ -1137,6 +1179,9 @@ static long h2a_bomb_definition(void)
 {
 	if (getenv("HALO_ASSAULT_FLAG_MODEL") && atol(getenv("HALO_ASSAULT_FLAG_MODEL")) == 1)
 		return NONE;
+	/* (a Halo 3 level's: Halo 3's own bomb, h3_weapons.c's) */
+	if (h2a.h3)
+		return tag_loaded(WEAPON_DEFINITION_TAG, "h2\\weapons\\h3_assault_bomb");
 	return tag_loaded(WEAPON_DEFINITION_TAG, "h2\\weapons\\assault_bomb");
 }
 
@@ -1174,7 +1219,7 @@ static void h2a_bomb_create(long slot)
 	weapon_get(weapon_index)->object.owner_team_index = slot < H2A_TEAMS ? (short)slot : NONE;
 	h2a_bomb_home(slot);
 	platform_log("assault: bomb %ld made (object %lx, %s) at (%.2f %.2f %.2f)", slot, (unsigned long)weapon_index,
-		definition_index != NONE ? "Halo 2's bomb" : "the stand-in flag", h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
+		definition_index != NONE ? (h2a.h3 ? "Halo 3's bomb" : "Halo 2's bomb") : "the stand-in flag", h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
 		h2a.spawns[slot].point.z);
 }
 
@@ -2087,6 +2132,9 @@ static boolean h2a_initialize_for_new_map(void)
 			h2a.round_ticks = h3->round_minutes * 60 * TICKS_PER_SECOND;
 			if (h2a.rounds > 1 && getenv("HALO_H3_ROUND_SECONDS") && atoi(getenv("HALO_H3_ROUND_SECONDS")) > 0)
 				h2a.round_ticks = atoi(getenv("HALO_H3_ROUND_SECONDS")) * TICKS_PER_SECOND;
+			/* (a test's arming time: the levels' own variants arm at once) */
+			if (getenv("HALO_ASSAULT_TEST_ARMING") && atoi(getenv("HALO_ASSAULT_TEST_ARMING")) > 0)
+				h2a.arming_ticks = PIN(atoi(getenv("HALO_ASSAULT_TEST_ARMING")), 1, 30) * TICKS_PER_SECOND;
 		}
 		if (h2a.h3_sudden_death_ticks != 0)
 			h2a.flags |= FLAG(_assault_sudden_death_bit);
@@ -2137,6 +2185,11 @@ static boolean h2a_initialize_for_new_map(void)
 	h2a.test_step = 0;
 	for (index = 0; index < H2A_BLAST_EFFECTS; index++)
 		h2a.blast_effects[index] = NONE;
+	for (index = 0; index < 2; index++)
+		h2a.h3_effects[index] = h2a.h3 && h2a.h3_effect_names[index][0] ? tag_loaded('effe', h2a.h3_effect_names[index]) : NONE;
+	if (h2a.h3)
+		platform_log("assault: Halo 3's bomb explosion effect %s, reset effect %s", h2a.h3_effects[0] != NONE ? h2a.h3_effect_names[0] : "none (the stand-in blast)",
+			h2a.h3_effects[1] != NONE ? h2a.h3_effect_names[1] : "none");
 	for (index = 0; globals && index < globals->grenades.count && index < H2A_BLAST_EFFECTS; index++)
 	{
 		struct game_globals_grenade *grenade = TAG_BLOCK_GET_ELEMENT(&globals->grenades, index, struct game_globals_grenade);
@@ -2694,6 +2747,21 @@ void h2_assault_display_name(
 	{
 		snprintf(text, (size_t)size, "%s", full);
 	}
+}
+
+boolean h2_assault_player_arming(
+	long player_index)
+{
+	long slot;
+
+	if (!assault_active() || !h2a.h3 || player_index == NONE)
+		return FALSE;
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		if (h2a.carriers[slot] == player_index && !h2a.planted[slot] && h2a.arming[slot] > 0)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 boolean h2_assault_carrying(

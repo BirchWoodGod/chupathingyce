@@ -8494,8 +8494,10 @@ static void mpbots_vehicle_consider(struct mpbots_bot *bot, struct mpbots_tick *
 		(bot->held_objective
 #ifdef HALO_HALO2
 		/* (port, a Halo 3 level: the flag or the bomb carried rides home as
-		a passenger - h3_bots.c) */
-		&& !(bot->held_objective == 1 && h3_bots_carrier_rides())
+		a passenger - h3_bots.c -; not from up on a vehicle's deck, which it
+		walks off first: a carrier on Sandtrap's Elephant went for a seat
+		below and stood against the deck's rail to the end of the game) */
+		&& !(bot->held_objective == 1 && h3_bots_carrier_rides() && !h3_bots_on_deck(&tick->position))
 #endif
 		) || (tick->fighting && tick->target_distance < 15.0f))
 	{

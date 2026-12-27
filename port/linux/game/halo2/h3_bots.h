@@ -197,6 +197,9 @@ boolean h3_bots_deck_walk(long bot_index, real_point3d const *position, real_poi
 turrets manned, but no bot drives it (off with the stands it carries) */
 boolean h3_bots_vehicle_is_deck(long vehicle_index);
 
+/* whether a point is up on a vehicle's deck (a Halo 3 level's bots) */
+boolean h3_bots_on_deck(real_point3d const *position);
+
 /* a bot on foot up on a vehicle's deck whose goal (`goal_point`) is not on
 it - a carrier on the enemy's Elephant with the flag: TRUE with *direction
 the way over the deck to its edge nearest the way to its goal, and off it

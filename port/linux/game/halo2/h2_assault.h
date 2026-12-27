@@ -39,6 +39,10 @@ void h2_assault_h3_clear(
 	char const *map_name,
 	unsigned long bomb_weapon_flags,
 	real blast_radius);
+/* (the level's make) Halo 3's bomb explosion and reset effects' names, as made ("" none) */
+void h2_assault_h3_effects(
+	char const *explosion,
+	char const *reset);
 void h2_assault_h3_add(
 	short kind,
 	short team,
@@ -132,6 +136,11 @@ void h2_assault_display_name(
 	char *text,
 	long size);
 
+/* (a Halo 3 level's game: h3_gametypes.c's arming traits) whether a player carries a bomb he is arming, or has armed
+part of and not yet planted - its arming left over, running down -, as the original's arming traits are had (the
+host's; a client's from its state) */
+boolean h2_assault_player_arming(
+	long player_index);
 /* whether a player carries a bomb now (the host's; a client's from its state) */
 boolean h2_assault_carrying(
 	long player_index);

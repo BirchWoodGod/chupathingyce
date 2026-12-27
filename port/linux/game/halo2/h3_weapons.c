@@ -301,6 +301,9 @@ static struct
 	{ "machinegun_turret", "objects\\weapons\\turret\\machinegun_turret\\machinegun_turret" },
 	{ "plasma_cannon", "objects\\weapons\\turret\\plasma_cannon\\plasma_cannon" },
 	{ "smg_silenced", "objects\\weapons\\rifle\\smg_silenced\\smg_silenced" },
+	/* (Assault's bomb, which no palette names: the game type makes it, h2_assault.c - made on every multiplayer level
+	whose map holds it, whatever game is played, so every machine's tags are the same) */
+	{ "assault_bomb", "objects\\weapons\\multiplayer\\assault_bomb\\assault_bomb" },
 	/* (h3pc7) the Hunter's particle cannon, an AI's only (h2w_kinds'
 	ai_only row: Halo 2's Hunter weapon of the same name): no world or
 	first-person model - the cannon is the Hunter's own arm, its bolts fired
@@ -426,6 +429,23 @@ H2_ALIGN static boolean h3w_level_wants(char const *h3_path, char const *collect
 {
 	return h3w_level_names(h3_path) || !strcmp(collection, "assault_rifle") || !strcmp(collection, "magnum") ||
 		getenv("HALO_H2_ALL_WEAPONS") != NULL;
+}
+
+/* whether the level being made is a multiplayer one whose map holds Assault's bomb (its scenario's type 1, or a path
+under \multi\, as the kill volumes tell one); HALO_H3_ASSAULT_BOMB=0: never, the stand-in flag carried instead */
+H2_ALIGN static boolean h3w_level_bomb(char const *h3_path)
+{
+	struct h3_cache_tag tag;
+	long scenario;
+
+	if (!h3w_level.on || !h3w_level.cache || (getenv("HALO_H3_ASSAULT_BOMB") && !atoi(getenv("HALO_H3_ASSAULT_BOMB"))) ||
+		h3_cache_find_tag(h3w_level.cache, 'weap', h3_path) == NONE)
+	{
+		return FALSE;
+	}
+	scenario = h3_cache_find_tag(h3w_level.cache, 'scnr', NULL);
+	return scenario != NONE && h3_cache_tag_get(h3w_level.cache, scenario, &tag) && tag.address &&
+		(strstr(h3_cache_tag_name(h3w_level.cache, scenario), "\\multi\\") || h3_cache_read16(h3w_level.cache, tag.address) == 1);
 }
 
 /* (h3_sandbox.c) the Halo 3 level being made named, and let go */
@@ -3167,6 +3187,9 @@ H2_ALIGN static boolean h3_weapons_replaces(long kind)
 		that collection's place too) */
 		char const *own = !strncmp(h3w_kinds[i].collection, "h3_", 3) ? h3w_kinds[i].collection + 3 : h3w_kinds[i].collection;
 
+		/* (Halo 3's bomb is a Halo 3 level's alone: a Halo 2 level keeps Halo 2's) */
+		if (!h3w_level.on && !strcmp(h3w_kinds[i].collection, "assault_bomb"))
+			continue;
 		if (!strcmp(h3w_kinds[i].collection, h2w_kinds[kind].collection) || !strcmp(own, h2w_kinds[kind].collection))
 			return TRUE;
 	}
@@ -3232,7 +3255,8 @@ H2_ALIGN static void h3_weapons_gather(struct build *build)
 		Halo 3 level's: its palettes' and the start's) */
 		/* (an AI's only weapon: wanted where the level's own map holds it -
 		its characters' weapon, which no palette names: the Hunters') */
-		if (h3w_level.on ? !(h3w_level_wants(h3w_kinds[i].h3, h2w_kinds[kind].collection) ||
+		if (!strcmp(h3w_kinds[i].collection, "assault_bomb") ? !h3w_level_bomb(h3w_kinds[i].h3) :
+			h3w_level.on ? !(h3w_level_wants(h3w_kinds[i].h3, h2w_kinds[kind].collection) ||
 			(h2w_kinds[kind].ai_only && h3w_level.cache && h3_cache_find_tag(h3w_level.cache, 'weap', h3w_kinds[i].h3) != NONE)) :
 			(!h2w_level_uses(build->cache, h2w_kinds[kind].h2) && strcmp(h2w_kinds[kind].collection, "battle_rifle") &&
 			strcmp(h2w_kinds[kind].collection, "smg") && !getenv("HALO_H2_ALL_WEAPONS")))
