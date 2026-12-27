@@ -13086,6 +13086,9 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		struct material *m = &build->materials[i];
 		short const *clusters = (short const *)m->clusters.data;
 		float const *bounds = (float const *)m->bounds.data;
+		/* (menu_decorators_last: the same for each of the material's entries, in every cluster) */
+		boolean last = menu_decorators_last(build) && m->shader >= 0 &&
+			!strncmp(build->shaders[m->shader].path, "h3\\shaders\\decorator", 19);
 
 		for (k = 0; k < m->triangle_count; k++)
 		{
@@ -13097,8 +13100,7 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			s = &cluster_surfaces[c][cluster_surface_counts[c]++];
 			s->surface = material_first[i] + k;
 			memcpy(s->bounds, bounds + 6 * k, sizeof(s->bounds));
-			s->last = menu_decorators_last(build) && m->shader >= 0 &&
-				!strncmp(build->shaders[m->shader].path, "h3\\shaders\\decorator", 19);
+			s->last = last;
 		}
 		for (k = 0; k < (long)(m->more_clusters.size / (2 * sizeof(long))); k++)
 		{
@@ -13112,8 +13114,7 @@ H3_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			memcpy(s->bounds, bounds + 6 * t, sizeof(s->bounds));
 			/* (as the triangle's first cluster's entry: unset, it was what the heap held there, and the
 			cluster's sort put such a surface last or not by chance) */
-			s->last = menu_decorators_last(build) && m->shader >= 0 &&
-				!strncmp(build->shaders[m->shader].path, "h3\\shaders\\decorator", 19);
+			s->last = last;
 		}
 		bytes_free(&m->more_clusters);
 		bytes_free(&m->clusters);
