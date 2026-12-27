@@ -34,6 +34,8 @@ lists each with the original's index):
 - Infection: infection_infections, a zombie's kill of a human;
   infection_zombie_kills, a human's kill of a zombie;
   infection_time_as_human, the seconds a human while a round's sides are set.
+- Assault: assault_bomb_disarms, a planted bomb disarmed (h2_assault.c tells
+  it; its grabs, arms and detonations are sent with the game's report).
 - the medal slots: Halo 3 counts a medal under the number of its event in
   the level's flavor event list; h3_medals.c tells each flavor event it
   raises, counted here for its cause player under that number.
@@ -152,6 +154,7 @@ static struct
 	{ "infection_zombie_kills", FALSE, _h3_results_game_infection },
 	{ "infection_infections", FALSE, _h3_results_game_infection },
 	{ "infection_time_as_human", TRUE, _h3_results_game_infection },
+	{ "assault_bomb_disarms", FALSE, _h3_results_game_assault },
 };
 
 /* the original's medal slots, by its names (snake_case, "medeal-" left off;

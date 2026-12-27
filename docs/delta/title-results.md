@@ -258,7 +258,7 @@ belongs to. Times are whole seconds.
 | `kills`, `assists`, `deaths`, `betrayals`, `suicides`, `most_kills_in_a_row`, `seconds_alive` | (8-14) | as Halo 2's |
 | `ctf_flag_scores`, `ctf_flag_grabs`, `ctf_flag_returns` | (15, 16, 18) | CTF's statistics |
 | `ctf_flag_carrier_kills` | (17) | a kill of a player holding a flag |
-| `assault_bomb_arms`, `assault_bomb_grabs`, `assault_bomb_detonations` | (19, 20, 22) | Assault's bomb planted, picked up, gone off; sent once Halo 3 levels play Assault (today this engine plays Halo 3's Assault as CTF, so its game sends CTF's keys) |
+| `assault_bomb_arms`, `assault_bomb_grabs`, `assault_bomb_disarms`, `assault_bomb_detonations` | (19-22) | Assault's bomb planted, picked up, disarmed by a defender, gone off (its planter's) |
 | `oddball_time_with_ball` | (23) | Oddball's statistic |
 | `oddball_kills_as_carrier`, `oddball_ball_carrier_kills` | (25, 26) | a kill made carrying the ball; a kill of its carrier |
 | `king_time_on_hill` | (29) | the seconds on the hill; the original keeps them in its slot 29, "king-unused" |
@@ -277,8 +277,7 @@ These are not sent:
 
 - **Never written by the original:** `games_tied` (3; the Halo 2 key is
   still sent), and the unused slots (24, 31-33, 42-43).
-- **Not in this engine's Assault:** `assault_bomb_disarms` (21): it has no
-  disarming. On Halo 3's Assault the CTF keys are not sent, and on Halo 3's
+- On Halo 3's Assault the CTF keys are not sent, and on Halo 3's
   Territories King's `king_time_on_hill` is not.
 
 #### Halo 3's medal slots

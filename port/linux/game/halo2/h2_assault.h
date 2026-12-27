@@ -24,6 +24,37 @@ void h2_assault_map_loaded(
 void h2_assault_map_cleared(
 	void);
 
+/* (h3_level.c, a Halo 3 level being made) its objects for Halo 3's Assault:
+cleared for the level (the map's name, its bomb weapon's flags - Halo 3's
+"prevents grenade throwing" kept -, the reach of the multiplayer constants'
+bomb explosion damage, 0 none read); each bomb spawn point (kind 0: team 0,
+1 or 8 the neutral one) and goal area (kind 1: its team's) the level places
+for Assault, with the games it is placed for (Halo 2's bits: 1 multi bomb,
+2 one bomb, 4 neutral bomb; 0 every one) and an area's boundary (shape 1
+sphere, 2 cylinder, 3 box; radius or width, length, the height above and
+below its place), and where it is placed on a vehicle (its placement names a
+vehicle the level places as its parent: Sandtrap's Elephants) that vehicle's
+place, NULL none: it rides that vehicle */
+void h2_assault_h3_clear(
+	char const *map_name,
+	unsigned long bomb_weapon_flags,
+	real blast_radius);
+void h2_assault_h3_add(
+	short kind,
+	short team,
+	short games,
+	real_point3d const *position,
+	real yaw,
+	short shape,
+	real width,
+	real length,
+	real above,
+	real below,
+	real_point3d const *parent_place);
+/* (game_engine.c) the level loaded is a Halo 3 one with Assault's objects */
+boolean h2_assault_h3_level(
+	void);
+
 /* the built-in game types: MCC's Multi Bomb (Halo 2's Assault), Single Bomb
 and Neutral Bomb */
 struct game_variant *build_game_variant_assault(
@@ -60,7 +91,8 @@ boolean assault_read_network_state(
 	boolean first);
 
 /* (h2_hud.c) the player's arming meter (Halo 2's "player is arming bomb"):
-TRUE and its fraction while he arms a bomb */
+TRUE and its fraction while he arms a bomb; on a Halo 3 level also a
+defender's disarming meter, the disarming left */
 boolean h2_assault_hud_charge(
 	long player_index,
 	real *fraction);
@@ -103,6 +135,14 @@ void h2_assault_display_name(
 /* whether a player carries a bomb now (the host's; a client's from its state) */
 boolean h2_assault_carrying(
 	long player_index);
+/* (a Halo 3 level's game) the player's bombs disarmed in this game (the
+host's counts on every machine); (h3_hud_waypoints.c) the fuse seconds left
+of the planted bomb whose nav point is goal_index (NONE: none planted) */
+boolean h2_assault_player_disarms(
+	long player_index,
+	long *disarmed);
+long h2_assault_goal_fuse_left(
+	long goal_index);
 /* (h2_menu.c's carnage report) the player's bombs armed and bomb carriers
 killed in this game (the host's counts on every machine) */
 boolean h2_assault_player_counts(

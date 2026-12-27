@@ -197,6 +197,8 @@ enum
 	_h3gt_builtin_one_sided_vip,
 	_h3gt_builtin_escort,
 	_h3gt_builtin_influential_vip,
+	/* (Halo 3's own Assault, Multi Bomb: the stock "assault" - and Halo 3's lobby's "bomb" - on a Halo 3 level) */
+	_h3gt_builtin_assault,
 	NUMBER_OF_H3GT_BUILTINS,
 	/* (a stand-in, not from the files: the pause between a round's end and the next round's start) */
 	H3GT_ROUND_PAUSE_TICKS = 3 * TICKS_PER_SECOND,
@@ -309,9 +311,9 @@ static struct
 	{ "rocketball", L"Rocketball", _h3_variant_oddball, "rocketball", build_game_variant_oddball, 0, 5 },
 	{ "tank_flag", L"Tank Flag", _h3_variant_ctf, "tank_flag", build_game_variant_ctf, 3, 10 },
 	{ "attrition_ctf", L"Attrit. CTF", _h3_variant_ctf, "attrition_ctf", build_game_variant_ctf, 3, 60 },
-	{ "neutral_assault", L"NeutralBomb", _h3_variant_assault, "neutral_assault", build_game_variant_neutral_bomb, 0, 10 },
-	{ "one_bomb", L"One Bomb", _h3_variant_assault, "one_bomb", build_game_variant_single_bomb, 0, 10 },
-	{ "attrition_assault", L"Attrit Bomb", _h3_variant_assault, "attrition_assault", build_game_variant_assault, 0, 60 },
+	{ "neutral_assault", L"NeutralBomb", _h3_variant_assault, "neutral_assault", build_game_variant_neutral_bomb, 3, 10 },
+	{ "one_bomb", L"One Bomb", _h3_variant_assault, "one_bomb", build_game_variant_single_bomb, 1, 10 },
+	{ "attrition_assault", L"Attrit Bomb", _h3_variant_assault, "attrition_assault", build_game_variant_assault, 3, 60 },
 	{ "low_ammo_infection", L"Low Ammo", _h3_variant_infection, "low_ammo_infection", h3gt_build_infection, 0, 3 },
 	{ "alpha_zombie", L"AlphaZombie", _h3_variant_infection, "alpha_zombie", h3gt_build_infection, 0, 3 },
 	{ "hide_and_seek", L"Hide + Seek", _h3_variant_infection, "hide_and_seek", h3gt_build_infection, 0, 3 },
@@ -323,6 +325,7 @@ static struct
 	{ "one_sided_vip", L"1 Sided VIP", _h3_variant_vip, "one_sided_vip", h3gt_build_vip, 0, 10 },
 	{ "escort", L"Escort", _h3_variant_vip, "escort", h3gt_build_vip, 0, 10 },
 	{ "influential_vip", L"Influen VIP", _h3_variant_vip, "influential_vip", h3gt_build_vip, 10, 5 },
+	{ "assault", L"Assault", _h3_variant_assault, "assault", build_game_variant_assault, 3, 10 },
 };
 
 static struct
@@ -562,6 +565,10 @@ boolean h3_gametypes_variant_by_name(char const *name, struct game_variant *vari
 
 	if (!name || !variant)
 		return FALSE;
+	/* (Halo 3's lobby's Assault, "bomb", is Halo 3's own Assault - h2_assault.c plays it by Halo 3's rules on a Halo 3
+	level. HALO_H3_ASSAULT=0: this engine's Bomb, as before) */
+	if (halo3_mode_active() && !strcmp(name, "bomb") && !(getenv("HALO_H3_ASSAULT") && !atoi(getenv("HALO_H3_ASSAULT"))))
+		name = "assault";
 	/* (Halo 3's built-in variants by name, in Halo 3 mode: "elimination" is Halo 3's there, this engine's elsewhere) */
 	for (builtin = _h3gt_builtin_none + 1; builtin < NUMBER_OF_H3GT_BUILTINS && halo3_mode_active(); builtin++)
 	{
@@ -619,6 +626,9 @@ char const *h3_gametypes_variant_name(struct game_variant const *variant)
 
 	if (!variant)
 		return NULL;
+	/* (Halo 3's Assault is the lobby's "bomb") */
+	if (h3gt_builtin_of(variant) == _h3gt_builtin_assault)
+		return "bomb";
 	if (h3gt_builtin_of(variant) != _h3gt_builtin_none)
 		return h3gt_builtins[h3gt_builtin_of(variant)].name;
 	switch (h3gt_kind_of(variant))
@@ -2114,8 +2124,12 @@ static void h3gt_stands_update(void)
 
 	if (off < 0)
 		off = getenv("HALO_H3_FLAG_STANDS") && !atoi(getenv("HALO_H3_FLAG_STANDS"));
-	if (off || !h3_level_direct_loaded() || !game_engine_running() || game_engine_get_variant()->game_engine_index != game_engine_ctf)
+	/* (Assault, on CTF's engine, has its own bombs, spawn points and goal areas: h2_assault.c) */
+	if (off || !h3_level_direct_loaded() || !game_engine_running() || game_engine_get_variant()->game_engine_index != game_engine_ctf ||
+		__extension__ ({ boolean assault_active(void); assault_active(); }))
+	{
 		return;
+	}
 	now = game_time_get();
 	if (now < h3gt_stands.last_tick || !h3gt_stands.last_tick)
 	{
@@ -2356,6 +2370,21 @@ boolean h3_gametypes_territories_level(void)
 	h2_territories_level_set(h3gt.territory_map, h3gt.territory_count, h3gt.territory_centers, h3gt.territory_radii, h3gt.territory_below,
 		h3gt.territory_above);
 	return TRUE;
+}
+
+/* (h2_assault.c, an Assault game starting on a Halo 3 level) the level's built-in variant it plays by: the one it was
+started as, else the level's own of its game - Multi Bomb "assault", "one_bomb", "neutral_assault" (NULL: none) */
+struct h3_variant_settings const *h3_gametypes_assault_settings(long mode)
+{
+	static char const *const names[3] = { "assault", "one_bomb", "neutral_assault" };
+	long builtin = h3gt_builtin_of(game_engine_get_variant());
+	struct h3_variant_settings const *settings = NULL;
+
+	if (builtin != _h3gt_builtin_none && h3gt_builtins[builtin].type == _h3_variant_assault)
+		settings = h3_variants_find(_h3_variant_assault, h3gt_builtins[builtin].settings_name);
+	if (!settings)
+		settings = h3_variants_find(_h3_variant_assault, names[PIN(mode, 0, 2)]);
+	return settings;
 }
 
 /* ---------- the game results (h3_results.c) */

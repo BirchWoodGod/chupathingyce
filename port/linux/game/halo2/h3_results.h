@@ -49,6 +49,7 @@ enum h3_results_statistic
 	_h3_results_infection_zombie_kills,
 	_h3_results_infection_infections,
 	_h3_results_infection_time_as_human,
+	_h3_results_assault_bomb_disarms,
 	NUMBER_OF_H3_RESULTS_STATISTICS
 };
 

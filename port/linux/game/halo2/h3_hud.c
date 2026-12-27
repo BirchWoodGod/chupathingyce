@@ -3617,7 +3617,7 @@ static void intro_draw(short local_player_index)
 		return;
 	switch (global_variant.game_engine_index)
 	{
-	case game_engine_ctf: which = H3_HUD_INTRO_CTF; break;
+	case game_engine_ctf: which = __extension__ ({ boolean assault_active(void); assault_active(); }) ? H3_HUD_INTRO_ASSAULT : H3_HUD_INTRO_CTF; break;
 	case game_engine_slayer: which = H3_HUD_INTRO_SLAYER; break;
 	case game_engine_oddball: which = H3_HUD_INTRO_ODDBALL; break;
 	case game_engine_king: which = H3_HUD_INTRO_KING; break;
