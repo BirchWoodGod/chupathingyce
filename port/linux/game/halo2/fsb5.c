@@ -23,6 +23,8 @@ enum
 	EXTRA_TYPE_CHANNELS = 1,
 	EXTRA_TYPE_RATE = 2,
 	EXTRA_TYPE_LOOP = 3,
+	EXTRA_TYPE_VORBIS_SETUP = 11,
+	EXTRA_TYPE_VORBIS_LAYERS = 14,
 	/* the longest run of extra words one stream may have (a bank of 6
 	channels of Vorbis has a few) */
 	MAXIMUM_EXTRA_WORDS = 64
@@ -297,6 +299,10 @@ int fsb5_open(
 				stream->loop_start = u32_le(table + position);
 				stream->loop_end = size >= 8 ? u32_le(table + position + 4) : 0;
 			}
+			else if (type == EXTRA_TYPE_VORBIS_SETUP && size >= 4)
+				stream->vorbis_setup_crc = u32_le(table + position);
+			else if (type == EXTRA_TYPE_VORBIS_LAYERS && size >= 4)
+				stream->vorbis_layers = u32_le(table + position);
 			position += size;
 		}
 	}

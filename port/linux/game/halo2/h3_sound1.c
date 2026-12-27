@@ -14,7 +14,8 @@ What plays:
   again), its XMA2 decoded by FFmpeg's xma2 decoder (the repo's own decode
   path, h3_sound.c's - FFmpeg is LGPL, linked as the repo already links it)
   into 16-bit PCM at the sample's own rate (44.1 kHz) and channels (mono or
-  stereo), played through one of the port's DirectSound voices
+  stereo) - on MCC's maps its stream in MCC's sound banks instead, Vorbis
+  at 48 kHz (h3_sound_banks.c) -, played through one of the port's DirectSound voices
   (dsound_sdl.c, which resamples it to the output's 48 kHz and pans it over
   stereo or 5.1). Its level in dB: its class's gain (sound_classes, by the
   play's scale between the bounds), the playback's gain base less a random
@@ -73,6 +74,7 @@ seen). HALO_H3_SOUND1_TEST="tick:cmd;..." starts sounds for tests.
 #endif
 #include "cseries.h"
 #include "h3_sound1.h"
+#include "h3_sound_banks.h"
 #include "h3_cache.h"
 #include "h3_level.h"
 #include "tag_files/tag_groups.h"
@@ -206,6 +208,9 @@ struct s1_permutation
 {
 	long resource;
 	unsigned long offset, size, frames;
+	/* (MCC's maps: its stream in the sound banks, by its number - h3_sound_banks.h -; size its bytes there) */
+	boolean in_bank;
+	unsigned long bank_number;
 	int channels;
 	long rate;
 	float gain_db;
@@ -375,6 +380,8 @@ static struct
 	boolean wanted_read, wanted;
 	boolean active;
 	struct h3_cache *cache;
+	/* (MCC's map: its samples are the sound banks', h3_sound_banks.c) */
+	boolean banks;
 	char map[64];
 	pthread_mutex_t lock;       /* (the jobs, the permutations' states) */
 	pthread_mutex_t cache_lock; /* (the map's reads: recursive; the game's thread, the worker, h3_sound.c's decoding thread) */
@@ -808,6 +815,27 @@ static long sound_get(long tag)
 			q->gain_db = (float)gain;
 			q->channels = s->channels;
 			q->rate = s->rate;
+			/* (MCC's map: the bank's stream its permutation names - the
+			stream's own samples, channels and rate, 48 kHz) */
+			if (s1.banks)
+			{
+				unsigned long number = field32(pa + 0x10), frames = 0, bytes = 0;
+				int channels = 0;
+				long rate = 0;
+
+				if (h3_sound_banks_find(number, &frames, &channels, &rate, &bytes))
+				{
+					q->in_bank = TRUE;
+					q->bank_number = number;
+					q->frames = frames;
+					q->channels = channels;
+					q->rate = rate;
+					q->size = bytes;
+					if ((float)q->frames / (float)q->rate > s->longest)
+						s->longest = (float)q->frames / (float)q->rate;
+				}
+				continue;
+			}
 			q->resource = (long)(field32(t.address + 0x18) & 0xFFFF);
 			if (chunk_count < 1 || first_chunk < 0 || first_chunk + chunk_count > s1.chunk_count)
 				continue;
@@ -874,7 +902,7 @@ static boolean sound_decodable(long sound)
 /* ---------- private code: decoding (the worker thread) */
 
 #if defined(HALO_BINK_FFMPEG)
-static boolean permutation_decode(struct s1_permutation *q, short **out, unsigned long *out_frames)
+static boolean permutation_decode_xma(struct s1_permutation *q, short **out, unsigned long *out_frames)
 {
 	struct h3_resource r;
 	unsigned char *stream = NULL;
@@ -1016,7 +1044,7 @@ done:
 	return ok;
 }
 #else
-static boolean permutation_decode(struct s1_permutation *q, short **out, unsigned long *out_frames)
+static boolean permutation_decode_xma(struct s1_permutation *q, short **out, unsigned long *out_frames)
 {
 	(void)q;
 	*out = NULL;
@@ -1024,6 +1052,14 @@ static boolean permutation_decode(struct s1_permutation *q, short **out, unsigne
 	return FALSE;
 }
 #endif
+
+/* a permutation's samples: MCC's from its bank stream, the 360's from its XMA2 */
+static boolean permutation_decode(struct s1_permutation *q, short **out, unsigned long *out_frames)
+{
+	if (q->in_bank)
+		return h3_sound_banks_decode(q->bank_number, out, out_frames);
+	return permutation_decode_xma(q, out, out_frames);
+}
 
 static void *worker(void *unused)
 {
@@ -3068,6 +3104,7 @@ void h3_sound1_level_loaded(struct h3_cache *cache, char const *map_name)
 		return;
 	s1.log = log ? atoi(log) : 0;
 	s1.cache = cache;
+	s1.banks = !h3_cache_is_x360(cache) && h3_sound_banks_ready();
 	snprintf(s1.map, sizeof(s1.map), "%s", map_name ? map_name : "");
 	s1.rng = 0x9E3779B9UL;
 	s1.tag_count = h3_cache_tag_count(cache);
