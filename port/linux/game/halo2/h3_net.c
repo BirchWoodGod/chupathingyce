@@ -1232,6 +1232,10 @@ static struct network_game *lobby_game(void)
 	return network_game_client_get_game(client);
 }
 
+/* (delta_peer_game.c) a machine of the game is a bot's: this machine's own, or on a joined machine as its host's roster
+says, as Halo 1's lobby asks */
+int delta_peer_game_machine_is_bot(int machine_index);
+
 long h3_net_players(struct h3_net_player *players, long maximum)
 {
 	struct network_game *game = lobby_game();
@@ -1254,7 +1258,8 @@ long h3_net_players(struct h3_net_player *players, long maximum)
 			row->name[c] = player->name[c];
 		row->name[c] = 0;
 		row->team = game->variant.universal_variant.teams ? player->team_index : (char)NONE;
-		row->bot = mpbots_machine_is_bot(player->machine_index) != 0;
+		/* (a joined machine knows the host's bots by its roster alone: they were counted and drawn as people there) */
+		row->bot = delta_peer_game_machine_is_bot((int)player->machine_index) != 0;
 		row->local = machine != NONE && player->machine_index == machine;
 		row->host = player->machine_index == 0;
 		row->machine = (short)player->machine_index;

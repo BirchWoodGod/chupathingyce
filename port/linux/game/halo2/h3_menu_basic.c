@@ -2058,10 +2058,17 @@ static char const *host_game_label(struct h3_net_game const *game)
 static void roster_draw(float x, float y)
 {
 	struct h3_net_player players[16];
-	long count = h3_net_players(players, 16), k;
+	long count = h3_net_players(players, 16), k, bots = 0;
 	char line[64];
 
-	snprintf(line, sizeof(line), "%ld %s (16 max)", count, count == 1 ? "Player" : "Players");
+	/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (16 max)") */
+	for (k = 0; k < count; k++)
+		bots += players[k].bot ? 1 : 0;
+	if (bots > 0)
+		snprintf(line, sizeof(line), "%ld %s + %ld %s (16 max)", count - bots, count - bots == 1 ? "Player" : "Players", bots,
+			bots == 1 ? "Bot" : "Bots");
+	else
+		snprintf(line, sizeof(line), "%ld %s (16 max)", count, count == 1 ? "Player" : "Players");
 	text_draw(FALSE, 10.0f, x + 200.0f, y, UI_ALIGN_RIGHT, BASIC_TEXT, line);
 	for (k = 0; k < count; k++)
 	{

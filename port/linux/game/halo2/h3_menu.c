@@ -5511,7 +5511,17 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 			long present = which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge ? h3o_roster(players, 16) :
 				which == _h3m_screen_lobby_campaign ? h3_coop_lobby_count() :
 				which == _h3m_screen_lobby_matchmaking ? h3o_match_roster(players, 16) : 1;
+			long bots = 0;
+			boolean bots_said = FALSE;
 
+			/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (16 max)" - Halo 3
+			has no bots, so its string has no place for them: put before its "(") */
+			if (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge)
+			{
+				for (j = 0; j < present && j < 16; j++)
+					bots += players[j].bot ? 1 : 0;
+				present -= bots;
+			}
 			/* (the lobby's players: this engine's network game's, else this machine's and the bots to come -
 			"2 Players (16 max)", the disc's plural) */
 			for (j = 0; h3m.strings && j < h3m.string_count && !source; j++)
@@ -5525,10 +5535,24 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				else if (!strncmp(source, "<lobby-max-players/>", 20))
 					at += snprintf(made + at, sizeof(made) - (size_t)at, "%d", 16), source += 19; /* (Xenia's lobbies all say 16 max - campaign and Forge too) */
 				else
+				{
+					if (bots > 0 && !bots_said && *source == ' ' && source[1] == '(')
+					{
+						at += snprintf(made + at, sizeof(made) - (size_t)at, " + %ld Bot%s", bots, bots == 1 ? "" : "s");
+						bots_said = TRUE;
+						if (at >= (long)sizeof(made) - 4)
+							break;
+					}
 					made[at++] = *source;
+				}
 			}
+			if (at > (long)sizeof(made) - 1)
+				at = (long)sizeof(made) - 1;
 			made[at] = 0;
-			wide_from_utf8(text, H3M_TEXT, at ? made : "1 Player");
+			/* (no string of the disc's: this file's words) */
+			if (!at && bots > 0)
+				snprintf(made, sizeof(made), "%ld Player%s + %ld Bot%s", present, present == 1 ? "" : "s", bots, bots == 1 ? "" : "s");
+			wide_from_utf8(text, H3M_TEXT, made[0] ? made : "1 Player");
 		}
 		/* (the custom games lobby: Halo 3's "X Edit Game Options" under the list
 		and the party's status under it - "Ready", this party local: the
