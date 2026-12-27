@@ -150,6 +150,15 @@ surfaces an object stands across closed in both copies (scenery or a machine
 a path's obstacle avoidance found no way past: Sidewinder's blast door is
 scenery); why: for the log */
 void ai_nav_close_object(long object_index, char const *why);
+#ifdef HALO_HALO2
+/* (Halo 3 mode) ... a walkable surface users found again and again they could not walk
+up to or along (a stair too steep for the biped): closed in both copies
+from now on for the map; why: for the log */
+void ai_nav_close_surface(long surface_index, char const *why);
+/* ... the walkable surfaces about a point (their middles within `radius`
+of it across, higher than `above`): a stair's treads, each its own surface */
+void ai_nav_close_surfaces_near(real_point3d const *point, real radius, real above, char const *why);
+#endif
 /* a vehicle stuck with the level before it (a bank a biped walks up, a
 ledge's foot): the walkable surfaces just before it (point) closed to the
 vehicles' copy alone, as far about as the vehicle is wide (1.5 units at

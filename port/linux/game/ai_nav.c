@@ -2699,6 +2699,54 @@ void ai_nav_close_object(long object_index, char const *why)
 	ai_nav_paths_close_object(object_index, why);
 }
 
+#ifdef HALO_HALO2
+/* (Halo 3 mode: the multiplayer bots on a stair too steep for the biped - halo2/h3_bots.c) */
+void ai_nav_close_surface(long surface_index, char const *why)
+{
+	if (!ai_nav_paths.walkable || ai_nav_paths.source != global_structure_bsp_get() || surface_index < 0 ||
+		surface_index >= ai_nav_paths.structure.pathfinding_surfaces.count ||
+		surface_index >= ai_nav_paths.vehicle_structure.pathfinding_surfaces.count)
+	{
+		return;
+	}
+	ai_nav_paths.walkable[surface_index] &= (byte)~FLAG(AI_NAV_WALKABLE_FLAG_BIT);
+	ai_nav_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(AI_NAV_WALKABLE_FLAG_BIT);
+	ai_nav_paths.closed_count++;
+	platform_log("ai nav: %s: walkable surface %ld closed", why, surface_index);
+}
+
+void ai_nav_close_surfaces_near(real_point3d const *point, real radius, real above, char const *why)
+{
+	struct collision_bsp const *bsp;
+	long surface_index, closed = 0;
+
+	if (!ai_nav_paths.walkable || ai_nav_paths.source != global_structure_bsp_get())
+		return;
+	bsp = TAG_BLOCK_GET_ELEMENT(&ai_nav_paths.structure.collision_bsp, 0, struct collision_bsp);
+	for (surface_index = 0; surface_index < bsp->surfaces.count && surface_index < ai_nav_paths.structure.pathfinding_surfaces.count &&
+		surface_index < ai_nav_paths.vehicle_structure.pathfinding_surfaces.count; surface_index++)
+	{
+		real_point3d corners[AI_NAV_SURFACE_CORNERS], middle;
+		real reach;
+		long corner_count;
+
+		if (!TEST_FLAG(ai_nav_paths.walkable[surface_index], AI_NAV_WALKABLE_FLAG_BIT) ||
+			!ai_nav_paths_walkable_surface(bsp, surface_index, corners, &corner_count, &middle, &reach))
+		{
+			continue;
+		}
+		if ((real)hypot(middle.x - point->x, middle.y - point->y) < radius && middle.z > above && fabs(middle.z - point->z) < 2.5f)
+		{
+			ai_nav_paths.walkable[surface_index] &= (byte)~FLAG(AI_NAV_WALKABLE_FLAG_BIT);
+			ai_nav_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(AI_NAV_WALKABLE_FLAG_BIT);
+			closed++;
+		}
+	}
+	ai_nav_paths.closed_count += closed;
+	platform_log("ai nav: %s at (%.1f %.1f %.1f): %ld walkable surfaces about it closed", why, point->x, point->y, point->z, closed);
+}
+#endif
+
 void ai_nav_close_for_vehicles(real_point3d const *point, real_point3d const *vehicle_point,
 	real_point3d const *goal_point, real vehicle_radius)
 {
