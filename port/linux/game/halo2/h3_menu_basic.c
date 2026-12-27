@@ -54,6 +54,7 @@ interface font.
 #include "cseries.h"
 #include "h3_level.h"
 #include "h3_net.h"
+#include "h3_party.h"
 #include "h3_survival.h"
 #include "h3_coop.h"
 #include "main/main.h"
@@ -2336,6 +2337,9 @@ void h3_menu_basic_update(void)
 	maps_read();
 	if (halo3odst_mode_active())
 		odst_read();
+	/* (the lobby as a Delta party, h3_party.c: the leader's game told, the leader followed; an invite is the Guide's
+	PARTY's to offer, this front end having no question of Halo 3's) */
+	h3_party_update(now, FALSE);
 	/* (a game joined by its invite - another title's game list, a link opened, ONLINE GAMES' row -: the lobby, that
 	game's) */
 	if (h3_net_outside_join_take())
