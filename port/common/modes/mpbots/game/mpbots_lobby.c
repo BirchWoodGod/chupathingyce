@@ -20,17 +20,20 @@ Custom Edition client has). This machine alone runs the bots
   a few seconds apart, the leaving bot from the larger team. Not in a public
   internet game (one anyone may join from the game list) unless
   mpbots.public says so, nor in co-op, nor on a dedicated server unless
-  mpbots.dedicated says so (below), nor in a game this machine joined. Every other machine sees each bot as an
-  ordinary machine with one player (no new message for an older build or
-  OpenCE's); a Delta client that agreed to platform is told which
-  machines are bots (delta_peer.c's roster, flag 0x08), to mark them.
+  mpbots.dedicated says so (below), nor in a game this machine joined.
+  Every other machine sees each bot as an ordinary machine with one
+  player (no new message for an older build or OpenCE's); a Delta client
+  that agreed to platform is told which machines are bots (delta_peer.c's
+  roster, flag 0x08), to mark them.
 - In co-op (no game engine) the bots play nothing.
 - A dedicated server (the server program, HALO_SERVER, or a game browser
   build's director, HALO_DEDICATED: dedicated.c) takes them only with
   mpbots.dedicated on, and as a matchmaking server only in a match the
-  site started short of its playlist's least (server_matchmaking.c says how
-  many: at most 3 for each person, whatever mpbots.count is), nor with a server module's bots of its own
-  (HALO_SERVER_BOTS). It took none at all before: its games are the ones
+  site started short of its playlist's least (server_matchmaking.c says
+  how many: at most 3 for each person, whatever mpbots.count is), nor
+  with a server module's bots of its own (HALO_SERVER_BOTS). Wherever it
+  takes them, they play (mpbots.c's mpbots_play_here asks
+  mpbots_lobby_refusal). It took none at all before: its games are the ones
   the game list, the statistics and the swap-when-empty tools count
   people in, and the director starts, ends and moves its playlist on by
   its players. With bots, those count people alone: the game list's
@@ -322,7 +325,7 @@ static long mpbots_lobby_wanted(struct network_game_server *server, struct netwo
 		platform_log("mpbots: %ld wanted in this %s game", wanted, network_game_is_splitscreen_local() ? "local" :
 			dedicated ? "dedicated server's" : "hosted");
 	}
-	return PIN(wanted, 0, MPBOTS_MAXIMUM);
+	return wanted;
 }
 
 /* bot number `bot_index` into the game: its virtual machine and player, on
