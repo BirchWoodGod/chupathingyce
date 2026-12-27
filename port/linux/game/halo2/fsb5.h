@@ -107,6 +107,12 @@ struct fsb5_stream
 	int32_t name_permutation;
 	/* the name table's offset of its name (names read), else 0xFFFFFFFF */
 	uint32_t name_offset;
+	/* (Vorbis) the CRC-32 of the setup header the stream was encoded with
+	(the bank leaves the header out; extra data type 11's first word), 0 if
+	none is named; and its layers (type 14: streams of several channels
+	made of mono or stereo layers), 0 when it names none */
+	uint32_t vorbis_setup_crc;
+	uint32_t vorbis_layers;
 };
 
 struct fsb5

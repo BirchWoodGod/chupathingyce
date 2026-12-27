@@ -28,6 +28,12 @@ the size in the low 26 bits of 4). A permutation's chunks are XMA2 packets
 of 2048 bytes, one stream (mono or two channels) - decoded by FFmpeg's xma2
 decoder (wmapro), given the XMA2WAVEFORMATEX it wants.
 
+MCC's maps keep no samples: a permutation there names its stream in MCC's
+FMOD sound banks (the gestalt's permutation, 0x10), decoded by
+h3_sound_banks.c, which reads the banks' Vorbis setup headers from the
+player's own halo3.dll. Without the banks or the DLL, MCC's levels keep the
+stand-ins as they are.
+
 HALO_H3_SOUND=0: the stand-ins as before.
 */
 
@@ -39,6 +45,7 @@ HALO_H3_SOUND=0: the stand-ins as before.
 #include "h2_sound.h"
 #include "xbox_adpcm_encoder.h"
 #include "h3_sound1.h"
+#include "h3_sound_banks.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +64,7 @@ HALO_H3_SOUND=0: the stand-ins as before.
 
 void platform_log(char const *format, ...);
 struct h3_cache *h3_level_map_open(char const *name, char *why, long why_size);
+char const *h3_maps_directory_of(char const *name);
 
 /* ---------- constants */
 
@@ -204,6 +212,9 @@ struct h3_sound_permutation
 	unsigned long frames;   /* at the source's rate */
 	int channels;
 	long rate;
+	/* (MCC's maps: its stream in the sound banks, by its number) */
+	boolean in_bank;
+	unsigned long bank_number;
 };
 
 static struct
@@ -260,7 +271,8 @@ static long sound_permutations_read(struct h3_cache *cache, char const *name, lo
 	codec_index = h3_cache_read16(cache, t.address + 4);
 	first_range = h3_cache_read16(cache, t.address + 6);
 	resource = field32(cache, t.address + 0x18);
-	if (range_count < 1 || resource == 0xFFFFFFFFUL ||
+	/* (MCC's sounds have no resource in the map: their samples are the banks') */
+	if (range_count < 1 || (resource == 0xFFFFFFFFUL && h3_cache_is_x360(cache)) ||
 		!h3_cache_block(cache, g.address + UGH_CODECS, 3, &codecs_count, &codecs) || codec_index < 0 || codec_index >= codecs_count ||
 		!h3_cache_block(cache, g.address + UGH_PITCH_RANGES, 0xC, &ranges_count, &ranges) || first_range < 0 || first_range >= ranges_count ||
 		!h3_cache_block(cache, g.address + UGH_PERMUTATIONS, 0x14, &permutations_count, &permutations) ||
@@ -277,12 +289,27 @@ static long sound_permutations_read(struct h3_cache *cache, char const *name, lo
 
 		if (p < 0 || p >= permutations_count)
 			break;
+		/* (MCC's map: the bank stream the permutation names, h3_sound_banks.h) */
+		if (!h3_cache_is_x360(cache))
+		{
+			unsigned long number = field32(cache, permutations + 0x14 * (unsigned long)p + 0x10);
+
+			memset(s, 0, sizeof(*s));
+			if (h3_sound_banks_find(number, &s->frames, &s->channels, &s->rate, &s->size))
+			{
+				s->in_bank = TRUE;
+				s->bank_number = number;
+				out[count++] = h3_sound.count++;
+			}
+			continue;
+		}
 		first_chunk = (long)field32(cache, permutations + 0x14 * (unsigned long)p + 8);
 		chunk_count = h3_cache_read16(cache, permutations + 0x14 * (unsigned long)p + 0xC);
 		/* (its chunks one stream: each where the one before ends - the
 		music's; one chunk the others this table names) */
 		if (chunk_count < 1 || first_chunk < 0 || first_chunk + chunk_count > chunks_count)
 			continue;
+		s->in_bank = FALSE;
 		s->resource = (long)(resource & 0xFFFF);
 		s->offset = field32(cache, chunks + 0x20 * (unsigned long)first_chunk);
 		s->size = field32(cache, chunks + 0x20 * (unsigned long)first_chunk + 4) & 0x3FFFFFFUL;
@@ -419,9 +446,12 @@ void h3_sounds_map_loaded(char const *map_name)
 		platform_log("h3 sound: %s: %s", map_name, why);
 		return;
 	}
-	if (!h3_cache_is_x360(h3_sound.cache))
+	/* (MCC's maps' samples are in its FMOD sound banks, read with the
+	setup headers of the player's own halo3.dll: h3_sound_banks.c. Without
+	them, the stand-ins as they are) */
+	if (!h3_cache_is_x360(h3_sound.cache) && !h3_sound_banks_open(h3_maps_directory_of(map_name), why, sizeof(why)))
 	{
-		/* (MCC's maps' sounds are FMOD banks: not read here) */
+		platform_log("h3 sound: %s: MCC's sound banks not read (%s): the stand-in sounds play as they are", map_name, why);
 		h3_sounds_unloaded();
 		return;
 	}
@@ -514,6 +544,39 @@ boolean h3_sound_permutation(struct sound_permutation const *permutation)
 }
 
 #if defined(HALO_BINK_FFMPEG)
+/* (MCC's) a permutation's bank stream decoded and made Xbox ADPCM, mono,
+at the output rate, into buffer (bytes) */
+static boolean decode_bank(struct h3_sound_permutation const *s, unsigned char *buffer, unsigned long bytes)
+{
+	struct xbox_adpcm_encoder encoder;
+	struct xbox_adpcm_rate rate;
+	short *pcm = NULL;
+	unsigned long frames = 0, n;
+	int c;
+
+	if (!h3_sound_banks_decode(s->bank_number, &pcm, &frames))
+		return FALSE;
+	if (!xbox_adpcm_encoder_begin(&encoder, buffer, (uint32_t)bytes, 1) ||
+		!xbox_adpcm_rate_begin(&rate, &encoder, s->rate, H3_SOUND_OUTPUT_RATE))
+	{
+		free(pcm);
+		return FALSE;
+	}
+	for (n = 0; n < frames; n++)
+	{
+		int sum = 0, mono;
+
+		for (c = 0; c < s->channels; c++)
+			sum += pcm[n * (unsigned long)s->channels + (unsigned long)c];
+		mono = sum / (s->channels > 0 ? s->channels : 1);
+		xbox_adpcm_rate_frame(&rate, &mono);
+	}
+	xbox_adpcm_rate_finish(&rate);
+	xbox_adpcm_encoder_finish(&encoder);
+	free(pcm);
+	return TRUE;
+}
+
 /* a permutation's XMA2 stream decoded and made Xbox ADPCM, mono, at the
 output rate, into buffer (bytes) */
 static boolean decode(struct h3_sound_permutation const *s, unsigned char *buffer, unsigned long bytes)
@@ -531,6 +594,8 @@ static boolean decode(struct h3_sound_permutation const *s, unsigned char *buffe
 	unsigned long mask = s->channels == 2 ? 3 : 4;
 	const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_XMA2);
 
+	if (s->in_bank)
+		return decode_bank(s, buffer, bytes);
 	h3_sound1_cache_lock(TRUE);
 	if (!codec || !h3_cache_resource_get(h3_sound.cache, s->resource, &r))
 	{

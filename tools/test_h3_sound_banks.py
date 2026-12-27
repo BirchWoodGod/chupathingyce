@@ -1,0 +1,228 @@
+"""Halo 3 on MCC's maps: the sound banks' reader
+(port/linux/game/halo2/h3_sound_banks.c, docs/reading/mcc_halo3_sound_banks.md).
+
+The reader is compiled with fsb5.c, the repo's stb_vorbis and zlib's crc32
+against a stand-in for the engine's headers, and run on an install made up
+here, with no game file: a short Vorbis stream FFmpeg's libvorbis encodes
+from a sine, its packets put in an FSB5 bank as FMOD lays them out (each a
+16-bit size and the packet, the setup header named by its CRC-32 only), the
+bank's .info list, and a 64-bit DLL whose table holds the setup header as a
+base header with a run of bytes put over it. The stream decoded must be the
+one FFmpeg decodes from the Ogg file (its samples, and its sample count).
+
+Refused: a DLL whose table has no header with the bank's CRC (the banks
+don't open, with a reason), and a stream whose CRC no header has (not found).
+Skipped without a C compiler or without FFmpeg's libvorbis encoder."""
+import shutil
+import struct
+import subprocess
+import zlib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+HALO2 = ROOT / "port" / "linux" / "game" / "halo2"
+STB = ROOT / "port" / "third_party" / "stb"
+ZLIB = ROOT / "port" / "third_party" / "zlib"
+
+STUB_CSERIES = r"""
+#ifndef CSERIES_H
+#define CSERIES_H
+typedef int boolean;
+#define TRUE 1
+#define FALSE 0
+#define NONE (-1)
+#endif
+"""
+STB_UNIT = r"""
+#define STB_VORBIS_NO_STDIO
+#define STB_VORBIS_NO_PUSHDATA_API
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "stb_vorbis.c"
+"""
+HARNESS = r"""
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "cseries.h"
+#include "h3_sound_banks.h"
+void platform_log(char const *f, ...) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc('\n', stderr); }
+void platform_translate_path(const char *x, char *h, unsigned long n) { snprintf(h, n, "%s", x); }
+int halo2_files_mcc_install(char *p, unsigned long n) { (void)p; (void)n; return 0; }
+/* harness MAPS OUT NUMBER...: each number's stream decoded to OUT/<number>.raw */
+int main(int argc, char **argv)
+{
+	char why[200];
+	int i;
+	if (!h3_sound_banks_open(argv[1], why, sizeof(why))) { printf("refused: %s\n", why); return 1; }
+	for (i = 3; i < argc; i++)
+	{
+		unsigned long n = strtoul(argv[i], NULL, 16), frames = 0, bytes = 0, got = 0;
+		int channels = 0; long rate = 0; short *pcm = NULL; char path[600]; FILE *f;
+		if (!h3_sound_banks_find(n, &frames, &channels, &rate, &bytes)) { printf("%08lx none\n", n); continue; }
+		if (!h3_sound_banks_decode(n, &pcm, &got)) { printf("%08lx failed\n", n); continue; }
+		snprintf(path, sizeof(path), "%s/%08lx.raw", argv[2], n);
+		f = fopen(path, "wb"); fwrite(pcm, (size_t)(2 * channels), got, f); fclose(f);
+		printf("%08lx %lu %lu %d %ld\n", n, got, frames, channels, rate);
+		free(pcm);
+	}
+	return 0;
+}
+"""
+NUMBER = 0x5EED0001
+OTHER = 0x5EED0002
+BASE = 0x180000000
+
+
+def tool(name):
+    found = shutil.which(name)
+    if not found:
+        pytest.skip(f"no {name}")
+    return found
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory):
+    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if not cc:
+        pytest.skip("no C compiler")
+    work = tmp_path_factory.mktemp("h3_sound_banks")
+    (work / "cseries.h").write_text(STUB_CSERIES)
+    (work / "stb_unit.c").write_text(STB_UNIT)
+    (work / "harness.c").write_text(HARNESS)
+    out = work / "harness"
+    subprocess.run([cc, "-O1", "-g", "-std=gnu99", "-DZ_PREFIX", f"-I{work}", f"-I{HALO2}", f"-I{STB}", "-o", str(out),
+                    str(work / "harness.c"), str(HALO2 / "h3_sound_banks.c"), str(HALO2 / "fsb5.c"), str(work / "stb_unit.c"),
+                    str(ZLIB / "crc32.c"), "-lm", "-lpthread"], check=True)
+    return out
+
+
+def ogg_packets(data):
+    """an Ogg file's packets (one stream) and its last page's granule position"""
+    packets, current, at, granule = [], b"", 0, 0
+    while at < len(data):
+        assert data[at:at + 4] == b"OggS"
+        granule = struct.unpack_from("<q", data, at + 6)[0]
+        count = data[at + 26]
+        lacing = data[at + 27:at + 27 + count]
+        at += 27 + count
+        for size in lacing:
+            current += data[at:at + size]
+            at += size
+            if size < 255:
+                packets.append(current)
+                current = b""
+    return packets, granule
+
+
+@pytest.fixture(scope="module")
+def stream(tmp_path_factory):
+    ffmpeg = tool("ffmpeg")
+    work = tmp_path_factory.mktemp("h3_sound_banks_stream")
+    ogg, raw = work / "tone.ogg", work / "tone.raw"
+    made = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                           "sine=frequency=330:duration=1.3:sample_rate=48000", "-ac", "1", "-c:a", "libvorbis", "-q:a", "3",
+                           str(ogg)])
+    if made.returncode:
+        pytest.skip("no libvorbis encoder in FFmpeg")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(ogg), "-f", "s16le", str(raw)], check=True)
+    packets, samples = ogg_packets(ogg.read_bytes())
+    ident, setup = packets[0], packets[2]
+    if ident[28] != (11 << 4 | 8):
+        pytest.skip("libvorbis chose other block sizes than FMOD's 256 and 2048")
+    return dict(setup=setup, audio=packets[3:], samples=samples, reference=raw.read_bytes())
+
+
+def fsb5(streams):
+    """an FSB5 bank (version 1) of Vorbis streams: (packets, samples, setup CRC) each"""
+    table, data = b"", b""
+    for packets, samples, crc in streams:
+        offset = len(data)
+        word = 1 | (9 << 1) | (0 << 5) | ((offset >> 5) << 7) | (samples << 34)
+        table += struct.pack("<Q", word) + struct.pack("<I", (4 << 1) | (11 << 25)) + struct.pack("<I", crc)
+        body = b"".join(struct.pack("<H", len(p)) + p for p in packets)
+        data += body + b"\0" * (-len(body) % 32)
+    header = b"FSB5" + struct.pack("<IIIIII", 1, len(streams), len(table), 0, len(data), 15) + b"\0" * (0x3C - 28)
+    return header + table + data
+
+
+def info(numbers):
+    return b"".join(struct.pack("<II", n, 0) + b"\0" * 16 + b"data\\sound\\test\\tone.aif".ljust(256, b"\0") for n in numbers)
+
+
+def dll(setup, crc):
+    """a 64-bit image with one section: the base header (some bytes spoiled), the run that mends them, the table entry"""
+    offset, count = len(setup) - 40, 16
+    spoiled = setup[:offset] + bytes(b ^ 0x5A for b in setup[offset:offset + count]) + setup[offset + count:]
+    run = setup[offset:offset + count]
+    rva = 0x1000
+    body = spoiled + b"\0" * (-len(spoiled) % 8)
+    run_at = len(body)
+    body += run + b"\0" * (-len(run) % 8)
+    entry = struct.pack("<QIIQII", BASE + rva + run_at, len(setup), crc, BASE + rva, offset, count)
+    body += entry
+    pe, sections = 0x40, 0x40 + 24 + 0xF0
+    head = bytearray(0x400)
+    head[0:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, pe)
+    head[pe:pe + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", head, pe + 4, 0x8664, 1, 0, 0, 0, 0xF0, 0x22)
+    struct.pack_into("<H", head, pe + 24, 0x20B)
+    struct.pack_into("<Q", head, pe + 24 + 24, BASE)
+    head[sections:sections + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", head, sections + 8, len(body), rva, len(body), 0x400)
+    return bytes(head) + body
+
+
+def install(root, setup, dll_crc, streams, numbers):
+    pc = root / "halo3" / "fmod" / "pc"
+    pc.mkdir(parents=True)
+    (root / "halo3" / "maps").mkdir()
+    (pc / "sfx.fsb").write_bytes(fsb5(streams))
+    (pc / "sfx.fsb.info").write_bytes(info(numbers))
+    (root / "halo3" / "halo3.dll").write_bytes(dll(setup, dll_crc))
+    return str(root / "halo3" / "maps") + "/"
+
+
+def run(harness, maps, out, *numbers):
+    out.mkdir(exist_ok=True)
+    return subprocess.run([str(harness), maps, str(out)] + ["%08x" % n for n in numbers], capture_output=True, text=True)
+
+
+def test_a_stream_decodes_as_ffmpeg_decodes_it(harness, stream, tmp_path):
+    crc = zlib.crc32(stream["setup"])
+    maps = install(tmp_path, stream["setup"], crc, [(stream["audio"], stream["samples"], crc)], [NUMBER])
+    result = run(harness, maps, tmp_path / "out", NUMBER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 of 1 Vorbis setup headers from halo3.dll" in result.stderr
+    number, got, frames, channels, rate = result.stdout.split()
+    assert int(number, 16) == NUMBER and (int(got), int(frames), int(channels), int(rate)) == (
+        stream["samples"], stream["samples"], 1, 48000)
+    ours = struct.unpack("<%dh" % stream["samples"], (tmp_path / "out" / ("%08x.raw" % NUMBER)).read_bytes())
+    theirs = struct.unpack("<%dh" % (len(stream["reference"]) // 2), stream["reference"])
+    assert len(theirs) == len(ours)
+    assert max(abs(a - b) for a, b in zip(ours, theirs)) <= 4
+
+
+def test_a_dll_without_the_header_is_refused(harness, stream, tmp_path):
+    crc = zlib.crc32(stream["setup"])
+    maps = install(tmp_path, stream["setup"], crc ^ 1, [(stream["audio"], stream["samples"], crc)], [NUMBER])
+    result = run(harness, maps, tmp_path / "out", NUMBER)
+    assert result.returncode == 1
+    assert "holds none of the banks' 1 Vorbis setup headers" in result.stdout
+
+
+def test_a_stream_naming_another_header_is_not_found(harness, stream, tmp_path):
+    crc = zlib.crc32(stream["setup"])
+    streams = [(stream["audio"], stream["samples"], crc), (stream["audio"], stream["samples"], crc ^ 0x80)]
+    maps = install(tmp_path, stream["setup"], crc, streams, [NUMBER, OTHER])
+    result = run(harness, maps, tmp_path / "out", NUMBER, OTHER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("%08x %d" % (NUMBER, stream["samples"]))
+    assert lines[1] == "%08x none" % OTHER
