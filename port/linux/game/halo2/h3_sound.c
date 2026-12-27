@@ -544,6 +544,16 @@ boolean h3_sound_permutation(struct sound_permutation const *permutation)
 }
 
 #if defined(HALO_BINK_FFMPEG)
+/* (HALO_H3_SOUND_LOG: each XMA2 decode logged; read once) */
+static boolean decode_log(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_H3_SOUND_LOG") != NULL;
+	return wanted > 0;
+}
+
 /* (MCC's) a permutation's bank stream decoded and made Xbox ADPCM, mono,
 at the output rate, into buffer (bytes) */
 static boolean decode_bank(struct h3_sound_permutation const *s, unsigned char *buffer, unsigned long bytes)
@@ -602,7 +612,7 @@ static boolean decode(struct h3_sound_permutation const *s, unsigned char *buffe
 		h3_sound1_cache_lock(FALSE);
 		return FALSE;
 	}
-	if (getenv("HALO_H3_SOUND_LOG"))
+	if (decode_log())
 		platform_log("h3 sound: decoding resource %ld page %ld at %lu+%lu (%lu bytes)", s->resource, r.page[0], r.offset[0], s->offset, s->size);
 	/* (a sound's data its required part's, then its optional part's: The
 	assault rifle's first permutation in the first, the next two in the
