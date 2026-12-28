@@ -237,23 +237,36 @@ static void h2_tag_map_dump_collision(
 		fprintf(file, "%c%s", k ? ',' : ' ', TAG_BLOCK_GET_ELEMENT(&model->nodes, k, struct collision_node)->name);
 }
 
-static void h2_tag_map_dump(void)
+/* (the dump) <folder>/<map><suffix>.txt opened for writing, its path in path
+(the map's name with its folders' and drive's marks made '_'); NULL with
+no dump asked for */
+static FILE *h2_tag_map_dump_open(
+	char const *suffix,
+	char *path,
+	size_t size)
 {
 	char const *folder = getenv("HALO_H2_TAG_MAP_DUMP");
 	char const *map = cache_file_loaded_map_name();
-	char path[400];
-	FILE *file;
 	long i;
 
 	if (!folder || !folder[0])
-		return;
-	snprintf(path, sizeof(path), "%s/%s.txt", folder, map && map[0] ? map : "level");
+		return NULL;
+	snprintf(path, size, "%s/%s%s.txt", folder, map && map[0] ? map : "level", suffix);
 	for (i = (long)strlen(folder) + 1; path[i]; i++)
 	{
 		if (path[i] == '\\' || path[i] == '/' || path[i] == ':')
 			path[i] = '_';
 	}
-	if (!(file = fopen(path, "w")))
+	return fopen(path, "w");
+}
+
+static void h2_tag_map_dump(void)
+{
+	char path[400];
+	FILE *file;
+	long i;
+
+	if (!(file = h2_tag_map_dump_open("", path, sizeof(path))))
 		return;
 	for (i = 0; i < h2_tag_map.count; i++)
 	{
@@ -902,23 +915,12 @@ object's index, type, tag key and place, for a comparison of the objects two
 sets of files place at each index */
 static void h2_tag_map_dump_objects(void)
 {
-	char const *folder = getenv("HALO_H2_TAG_MAP_DUMP");
-	char const *map = cache_file_loaded_map_name();
 	char path[400];
 	FILE *file;
 	struct object_iterator iterator;
 	struct object_datum *object;
-	long i;
 
-	if (!folder || !folder[0])
-		return;
-	snprintf(path, sizeof(path), "%s/%s-objects.txt", folder, map && map[0] ? map : "level");
-	for (i = (long)strlen(folder) + 1; path[i]; i++)
-	{
-		if (path[i] == '\\' || path[i] == '/' || path[i] == ':')
-			path[i] = '_';
-	}
-	if (!(file = fopen(path, "w")))
+	if (!(file = h2_tag_map_dump_open("-objects", path, sizeof(path))))
 		return;
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	while ((object = object_iterator_next(&iterator)) != NULL)
