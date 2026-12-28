@@ -284,9 +284,19 @@ display's refresh rate, -1 no limit: port_config.c's config_interpolation) */
 /* (a console's: the Xbox's or the TV's, as its page of widgets has them) */
 static const char *const max_fps_choices[] = { "30", "0", NULL };
 static const char *const max_fps_names[] = { "30 (XBOX)", "DISPLAY", NULL };
+#elif defined(HALO_STEAM_DECK)
+/* (the Steam Deck build's: the rates of the Deck's refresh slider, 40 and 45
+for the battery, and the OLED Deck's 90; DISPLAY follows the slider) */
+static const char *const max_fps_choices[] = { "30", "40", "45", "60", "90", "0", NULL };
+static const char *const max_fps_names[] = { "30 (XBOX)", "40", "45", "60", "90 (OLED)", "DISPLAY", NULL };
 #else
 static const char *const max_fps_choices[] = { "30", "60", "120", "144", "0", "-1", NULL };
 static const char *const max_fps_names[] = { "30 (XBOX)", "60", "120", "144", "DISPLAY", "UNLIMITED", NULL };
+#endif
+#ifdef HALO_STEAM_DECK
+/* (tuning.menu_fps: the menus' frame rate, 0 the game's own) */
+static const char *const menu_fps_choices[] = { "0", "30", "40", "60", NULL };
+static const char *const menu_fps_names[] = { "OFF", "30", "40", "60", NULL };
 #endif
 static const char *const field_of_view_choices[] = { "60", "65", "70", "75", "80", "85", "90", "95", "100", "105",
 	"110", "120", NULL };
@@ -577,6 +587,11 @@ static const struct settings_row settings_rows[] =
 	menu_screens.c lists them by key, as the Guide's pages do theirs) */
 	{ 0, "RESOLUTION", "display.resolution_limit", _kind_choices, resolution_limit_choices, resolution_limit_names, 0, 0 },
 	{ _in_guide, "FRAME RATE", "display.max_fps", _kind_choices, max_fps_choices, max_fps_names, 0, 0 },
+#ifdef HALO_STEAM_DECK
+	/* (the Steam Deck build's own: its STEAM DECK page) */
+	{ _in_guide, "MENU FRAME RATE", "tuning.menu_fps", _kind_choices, menu_fps_choices, menu_fps_names, 0, 0 },
+	{ _in_guide, "FRAME WAIT", "tuning.frame_wait", _kind_words, NULL, NULL, 0, 0 },
+#endif
 	{ _in_guide, "FIELD OF VIEW", "display.field_of_view", _kind_choices, field_of_view_choices, field_of_view_names, 0, 0 },
 	{ 0, "VEHICLE FOV", "display.vehicle_field_of_view", _kind_choices, vehicle_fov_choices, vehicle_fov_names, 0, 0 },
 	{ 0, "VIEWMODEL FOV", "display.viewmodel_field_of_view", _kind_choices, viewmodel_fov_choices, viewmodel_fov_names,
@@ -865,6 +880,26 @@ static int preset_choose(const char *key, const char *word)
 	return strcmp(key, "display.lighting") ? config_preset_choose(word) : config_lighting_choose(word);
 }
 
+/* whether PRESET or LIGHTING sets the setting (one that follows them takes
+their value, not its default) */
+static int preset_sets(const char *key)
+{
+	const char *name;
+	int index;
+
+	for (index = 0; index < MAXIMUM_VALUES && (name = config_preset_setting(index)) != NULL; index++)
+	{
+		if (!strcmp(name, key))
+			return 1;
+	}
+	for (index = 0; index < MAXIMUM_VALUES && (name = config_lighting_knob(index)) != NULL; index++)
+	{
+		if (!strcmp(name, key))
+			return 1;
+	}
+	return 0;
+}
+
 /* a step from the preset shown: from CUSTOM, the preset it was made from
 again (its settings back to following it), else the next */
 static void preset_step(const struct settings_row *row, int step)
@@ -1144,6 +1179,9 @@ static const char *const page_names[NUMBER_OF_SETTINGS_PAGES] =
 #ifdef SETTINGS_ALL_IN_GUIDE
 	"ALL",
 #endif
+#ifdef HALO_STEAM_DECK
+	"STEAM DECK",
+#endif
 	"ABOUT", "SHADOWRUN",
 };
 
@@ -1152,7 +1190,12 @@ static const char *const display_lines[] =
 	"#MENUS", "display.menus", "display.menus_engine", "halo2.menus", "halo3.menus", "display.theme",
 	"delta.guide_background",
 	"#BUTTONS", "input.button_style", "input.button_look", "input.hud_buttons",
+#ifdef HALO_STEAM_DECK
+	/* (FRAME RATE on the STEAM DECK page) */
+	"#VIEW", "display.field_of_view",
+#else
 	"#VIEW", "display.field_of_view", "display.max_fps",
+#endif
 	/* (Apple's Metal HUD, the frame rate's and frame time's: macOS with
 	Metal only, row_shown; NEEDS A RESTART, as it is read at the start, #2746) */
 	"display.metal_hud",
@@ -1206,6 +1249,17 @@ static const char *const guide_lines[] =
 	"#DEVICES", "@devices", "@link",
 	NULL
 };
+#ifdef HALO_STEAM_DECK
+/* (the Steam Deck build's settings for the Deck in one place: the frame
+rates of its refresh slider, the battery's, the OLED Deck's HDR. FRAME
+RATE is here instead of DISPLAY's #VIEW: a setting has one home) */
+static const char *const steam_deck_lines[] =
+{
+	"#FRAME RATE", "display.max_fps", "display.vsync", "tuning.menu_fps", "tuning.frame_wait",
+	"#PICTURE", "display.preset", "display.hdr",
+	NULL
+};
+#endif
 static const char *const about_lines[] =
 {
 	"#CHUPATHINGY", "=version", "=platform", "@setup", "@about",
@@ -1234,6 +1288,9 @@ static const char *const *const page_lines[NUMBER_OF_SETTINGS_PAGES] =
 	display_lines, sound_lines, game_lines, mods_lines, guide_lines,
 #ifdef SETTINGS_ALL_IN_GUIDE
 	all_lines,
+#endif
+#ifdef HALO_STEAM_DECK
+	steam_deck_lines,
 #endif
 	about_lines, shadowrun_lines,
 };
@@ -1334,9 +1391,12 @@ int settings_row_accept(const struct settings_row *row, int index, int defaulted
 	/* (the default: back to following it, the way config.toml has it with
 	nothing chosen; a preset's level picked by hand is written, and HDR's
 	OFF and V-SYNC's ON as the setup screen's step writes them, the other
-	setting of the two kept) */
+	setting of the two kept. A setting PRESET or LIGHTING sets is written
+	too: following it would follow the preset's value, not the default, and
+	the next start had the preset's back) */
 	if (index == settings_row_choice_default(row) && (defaulted ||
-		(!settings_row_preset(row) && row->kind != _kind_hdr && row->kind != _kind_vsync)))
+		(!settings_row_preset(row) && row->kind != _kind_hdr && row->kind != _kind_vsync &&
+		!preset_sets(row->key))))
 	{
 		settings_row_reset(row);
 		return 2;
