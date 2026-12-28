@@ -171,6 +171,7 @@ HALO_H3_BOTS=0: none of these rules (the bots as before), to compare.
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 boolean halo3_mode_active(void);
 /* (game_engine.c's, h2_territories.c's) */
@@ -237,9 +238,9 @@ its flag and bomb stands). The height map's cells, how many each way of its
 middle along the vehicle's forward and left, and the rays' start over its
 origin; a vehicle this big at least (its bounding radius) */
 #define H3_BOTS_DECKS 4
-#define H3_BOTS_DECK_CELL 0.4f
-#define H3_BOTS_DECK_HALF_X 26
-#define H3_BOTS_DECK_HALF_Y 18
+#define H3_BOTS_DECK_CELL 0.2f
+#define H3_BOTS_DECK_HALF_X 52
+#define H3_BOTS_DECK_HALF_Y 36
 #define H3_BOTS_DECK_NX (2 * H3_BOTS_DECK_HALF_X + 1)
 #define H3_BOTS_DECK_NY (2 * H3_BOTS_DECK_HALF_Y + 1)
 #define H3_BOTS_DECK_CELLS (H3_BOTS_DECK_NX * H3_BOTS_DECK_NY)
@@ -249,6 +250,8 @@ origin; a vehicle this big at least (its bounding radius) */
 steep to stand on) */
 #define H3_BOTS_DECK_NONE (-128)
 #define H3_BOTS_DECK_WALL (-127)
+/* (the lowest top kept, quarter units under the vehicle's origin: a ramp down to the ground) */
+#define H3_BOTS_DECK_LOWEST (-100)
 /* a step walked up, a jump's height (a Halo 3 biped's is 1.14: ai_nav.c),
 the drop walked off; the walk's cost of a cell, a diagonal, a jump */
 #define H3_BOTS_DECK_STEP 0.4f
@@ -258,6 +261,25 @@ the drop walked off; the walk's cost of a cell, a diagonal, a jump */
 /* how high over the higher of two cells the ray across between them looks
 for a wall (a railing's height, over a step a biped walks up or jumps) */
 #define H3_BOTS_DECK_RAIL 0.6f
+/* how far over the lower cell's top a ledge's face is looked for */
+#define H3_BOTS_DECK_FACE 0.3f
+/* the ways learned as held, how many at once, how long a bot makes no way
+before one is, and how long it is kept */
+#define H3_BOTS_DECK_LEARNED 192
+#define H3_BOTS_DECK_LEARN_TICKS (TICKS_PER_SECOND * 5 / 2)
+#define H3_BOTS_DECK_LEARN_KEEP (TICKS_PER_SECOND * 120)
+/* ... and how near the cell it came nearest its goal at the bot still is when one is learned */
+#define H3_BOTS_DECK_LEARN_NEAR 0.6f
+/* a bot this high over a cell's top still walks the deck: it stands on a thing parked there */
+#define H3_BOTS_DECK_ON_THING 1.5f
+/* the rail rays' two heights over the floor: one level at the higher, two aslant between them (a rail's bars) */
+#define H3_BOTS_DECK_RAIL_LOW 0.2f
+/* the room a biped walks under: from a floor to what is over it */
+#define H3_BOTS_DECK_HEADROOM 1.0f
+/* a thing overhead is thin - an arch, a beam - with no more cells about it as high than this */
+#define H3_BOTS_DECK_THIN 3
+/* a bot on the ground beside a hull: its feet no higher over the vehicle's origin than this */
+#define H3_BOTS_DECK_ROUND_HIGH 0.2f
 /* what a way off over a high edge counts against one at a jump's height
 (as a walk across the deck this long) */
 #define H3_BOTS_DECK_HIGH_EDGE 12.0f
@@ -305,6 +327,20 @@ struct h3_bots_deck
 	across (a bit a way, as h3_bots_deck_beside's steps): a railing, a bulkhead
 	- thin walls a ray from above does not see */
 	unsigned char blocked[H3_BOTS_DECK_CELLS];
+	/* ... and the ways a bot made no way along (h3_bots_deck_learn): what the
+	rays do not see - a Mongoose parked in the bay, a rail's bars. Kept a
+	while, then tried again; `version` counts the changes, for the walks
+	worked out before one */
+	unsigned char held[H3_BOTS_DECK_CELLS];
+	struct
+	{
+		long cell;
+		long tick;
+		unsigned char steps;
+	} learned[H3_BOTS_DECK_LEARNED];
+	long learned_count;
+	long expire_tick;
+	long version;
 };
 
 struct h3_bots_sight
@@ -381,8 +417,17 @@ static struct
 	unsigned short walk[H3_BOTS_DECK_CELLS];
 	/* the walk round the hull, over the open ground about it, to where it boards */
 	unsigned short around[H3_BOTS_DECK_CELLS];
+	/* (the deck's version the walk was worked out at; the nearest to the goal
+	it has come on that walk - the cell, the step it took from it, when -
+	and the last tick it was led) */
+	long route_version;
+	unsigned short progress_walk;
+	long progress_cell, progress_step, progress_tick, progress_seen_tick;
 } h3_bots_deck_goals[H3_BOTS_TRACKS];
-static long h3_bots_deck_boards, h3_bots_deck_ticks;
+/* a parked vehicle a bot goes round is smaller than this (an Elephant is 5) */
+#define H3_BOTS_PARKED_RADIUS 3.0f
+static long h3_bots_steps_under;
+static long h3_bots_deck_boards, h3_bots_deck_ticks, h3_bots_deck_learns;
 /* ... and each bot's way off a deck it stands on whose goal is elsewhere:
 the deck (NONE for none), the edge cell it leaves by, the cell beyond it it
 steps off to, when chosen, and the walk to that edge; where it last moved
@@ -399,10 +444,24 @@ static struct
 	unsigned short walk[H3_BOTS_DECK_CELLS];
 	real_point3d still_at;
 	long still_tick, last_tick;
+	/* (the edge it first made for, and when: one it makes for six seconds
+	without getting off is given up as held too) */
+	long first_exit_cell, first_exit_tick;
 	long held_edges[H3_BOTS_DECK_HELD_EDGES];
 	long held_count;
 } h3_bots_deck_leaves[H3_BOTS_TRACKS];
 static long h3_bots_deck_left, h3_bots_deck_edges_held;
+/* ... and each bot's way round a hull that stands between it and where it
+goes on the ground (the level's paths go through a vehicle): the deck, the
+open cell past the hull, the walk to it over the open cells */
+static struct h3_bots_deck_round
+{
+	long deck;
+	long exit_cell;
+	long tick;
+	unsigned short around[H3_BOTS_DECK_CELLS];
+} h3_bots_deck_rounds[H3_BOTS_TRACKS];
+static long h3_bots_deck_rounded;
 /* the surfaces bots gave up below, how often (a map's) */
 #define H3_BOTS_NO_WAY_SURFACES 32
 #define H3_BOTS_NO_WAY_TIMES 3
@@ -424,6 +483,35 @@ static struct
 	long clear_tick;
 } h3_bots_gathers[H3_BOTS_TRACKS];
 static long h3_bots_gathers_held, h3_bots_escorts_ahead, h3_bots_clears_held;
+
+/* a path's step under a parked vehicle (the level's paths go through the
+places vehicles are parked at - Sandtrap's Mongooses), the bot beside the
+vehicle: the step counts as reached, the bot goes on to the next one, round
+it. A vehicle with a deck (an Elephant) has its own rules above */
+boolean h3_bots_step_under_vehicle(real_point3d const *step, real_point3d const *position)
+{
+	struct object_iterator iterator;
+	struct object_datum *vehicle;
+
+	if (!h3_bots_active())
+		return FALSE;
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((vehicle = object_iterator_next(&iterator)) != NULL)
+	{
+		real radius = vehicle->object.bounding_sphere_radius;
+		real sx = step->x - vehicle->object.position.x, sy = step->y - vehicle->object.position.y;
+		real bx = position->x - vehicle->object.position.x, by = position->y - vehicle->object.position.y;
+
+		if (vehicle->object.parent_object_index == NONE && radius < H3_BOTS_PARKED_RADIUS &&
+			((struct unit_datum *)vehicle)->unit.driver_object_index == NONE && fabs(step->z - vehicle->object.position.z) < 1.5f &&
+			sx * sx + sy * sy < radius * radius * 0.64f && bx * bx + by * by < (radius + 0.7f) * (radius + 0.7f))
+		{
+			h3_bots_steps_under++;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
 
 /* ---------- code */
 
@@ -464,9 +552,12 @@ void h3_bots_new_map(void)
 		h3_bots_deck_goals[k].goal_cell = NONE;
 		h3_bots_deck_goals[k].route_deck = NONE;
 		h3_bots_deck_goals[k].board_tick = NONE;
+		h3_bots_deck_goals[k].progress_walk = H3_BOTS_DECK_FAR;
 		h3_bots_deck_leaves[k].deck = NONE;
 		h3_bots_deck_leaves[k].still_tick = NONE;
 		h3_bots_deck_leaves[k].held_count = 0;
+		h3_bots_deck_leaves[k].first_exit_cell = NONE;
+		h3_bots_deck_rounds[k].deck = NONE;
 		h3_bots_gathers[k].life_tick = NONE;
 		h3_bots_gathers[k].held_ticks = 0;
 		h3_bots_gathers[k].last_tick = NONE;
@@ -475,6 +566,9 @@ void h3_bots_new_map(void)
 	h3_bots_clears_held = 0;
 	h3_bots_deck_left = 0;
 	h3_bots_deck_edges_held = 0;
+	h3_bots_deck_rounded = 0;
+	h3_bots_deck_learns = 0;
+	h3_bots_steps_under = 0;
 	h3_bots_escorts_ahead = 0;
 	h3_bots_deck_count = 0;
 	h3_bots_no_way_count = 0;
@@ -497,11 +591,11 @@ void h3_bots_report(long now)
 	if (h3_bots_active())
 		platform_log("mpbots: halo 3 at tick %ld: off-path moves turned or stood for want of ground %ld, jumps held %ld, "
 			"ways out of a pocket %ld, seconds crouched under a low ceiling %ld, risers jumped %ld, path surfaces closed as no way up %ld, reloads held for want of rounds %ld, items left as under a floor %ld, ticks of fire held for a team-mate in the line %ld, seconds a bot went to a switch that "
-			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld, edges given up as held there %ld; CTF: seconds held for a team-mate on the way "
+			"opens a carrier's way home %ld, goals on a vehicle's deck boarded for %ld times, seconds walked on one %ld, seconds walked off one %ld, edges given up as held there %ld, ways on it learned as walled %ld, seconds walked round one's hull %ld, path steps under a parked vehicle passed %ld; CTF: seconds held for a team-mate on the way "
 			"in %ld, seconds held off the flag fighting its defenders %ld, seconds an escort went ahead of a carrier %ld", now,
 			h3_bots_footing_kept, h3_bots_jumps_kept, h3_bots_ways_out, h3_bots_crouched / TICKS_PER_SECOND, h3_bots_risers, h3_bots_no_ways_closed, h3_bots_reloads_held, h3_bots_items_buried, h3_bots_fire_held,
 			h3_bots_doors_opened, h3_bots_deck_boards,
-			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_deck_edges_held, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
+			h3_bots_deck_ticks / TICKS_PER_SECOND, h3_bots_deck_left / TICKS_PER_SECOND, h3_bots_deck_edges_held, h3_bots_deck_learns, h3_bots_deck_rounded / TICKS_PER_SECOND, h3_bots_steps_under, h3_bots_gathers_held / TICKS_PER_SECOND, h3_bots_clears_held / TICKS_PER_SECOND,
 			h3_bots_escorts_ahead / TICKS_PER_SECOND);
 }
 
@@ -516,6 +610,11 @@ boolean h3_bots_carrier_goes_on(void)
 }
 
 boolean h3_bots_carrier_rides(void)
+{
+	return h3_bots_active();
+}
+
+boolean h3_bots_beside_vehicles(void)
 {
 	return h3_bots_active();
 }
@@ -1130,12 +1229,18 @@ static long h3_bots_deck_raw(struct h3_bots_deck const *deck, long cell)
 
 static boolean h3_bots_deck_walkable(struct h3_bots_deck const *deck, long cell)
 {
-	return h3_bots_deck_raw(deck, cell) >= 0;
+	return h3_bots_deck_raw(deck, cell) > H3_BOTS_DECK_WALL;
 }
 
 static real h3_bots_deck_top(struct h3_bots_deck const *deck, long cell)
 {
 	return (real)h3_bots_deck_raw(deck, cell) * 0.25f;
+}
+
+/* two cells within a unit of each other */
+static boolean h3_bots_deck_cells_near(long a, long b)
+{
+	return fabs(h3_bots_deck_cell_x(a) - h3_bots_deck_cell_x(b)) + fabs(h3_bots_deck_cell_y(a) - h3_bots_deck_cell_y(b)) < 1.0f;
 }
 
 /* the cell `step` (0..7: the four sides, then the four corners) beside a
@@ -1160,22 +1265,93 @@ static long h3_bots_deck_cost(struct h3_bots_deck const *deck, long from, long s
 	real rise;
 
 	if (to == NONE || !h3_bots_deck_walkable(deck, from) || !h3_bots_deck_walkable(deck, to) ||
-		TEST_FLAG(deck->blocked[from], step))
+		TEST_FLAG(deck->blocked[from] | deck->held[from], step))
 	{
 		return H3_BOTS_DECK_FAR;
 	}
 	if (step >= 4)
 	{
-		/* (a corner: both sides beside it walkable) */
-		long side_x = h3_bots_deck_beside(from, step < 6 ? 0 : 1), side_y = h3_bots_deck_beside(from, (step & 1) ? 3 : 2);
+		/* (a corner: both sides beside it walkable, no wall across the way to either) */
+		long step_x = step < 6 ? 0 : 1, step_y = (step & 1) ? 3 : 2;
+		long side_x = h3_bots_deck_beside(from, step_x), side_y = h3_bots_deck_beside(from, step_y);
 
-		if (side_x == NONE || side_y == NONE || !h3_bots_deck_walkable(deck, side_x) || !h3_bots_deck_walkable(deck, side_y))
+		if (side_x == NONE || side_y == NONE || !h3_bots_deck_walkable(deck, side_x) || !h3_bots_deck_walkable(deck, side_y) ||
+			TEST_FLAG(deck->blocked[from] | deck->held[from], step_x) || TEST_FLAG(deck->blocked[from] | deck->held[from], step_y))
+		{
 			return H3_BOTS_DECK_FAR;
+		}
 	}
 	rise = h3_bots_deck_top(deck, to) - h3_bots_deck_top(deck, from);
 	if (rise > H3_BOTS_DECK_JUMP || rise < -H3_BOTS_DECK_DROP)
 		return H3_BOTS_DECK_FAR;
-	return (step >= 4 ? 14 : 10) + (rise > H3_BOTS_DECK_STEP ? 30 : 0);
+	/* (a jump costs as the walk round by a ramp does: the higher the more, a
+	jump as high as a biped's is missed more often than made) */
+	return (step >= 4 ? 14 : 10) + (rise > H3_BOTS_DECK_STEP ? 80 + (long)((rise - H3_BOTS_DECK_STEP) * 400.0f) : 0);
+}
+
+/* a way a bot made no way along, held a while: the step from the cell, and
+from the cells either side of it (a rail, a parked vehicle is wider than a cell) */
+static void h3_bots_deck_learn_one(struct h3_bots_deck *deck, long cell, long step, long now);
+
+/* (every deck of the same vehicle learns it: an Elephant's rail is on the
+other team's too, where a carrier has no time to find it) */
+static void h3_bots_deck_learn(struct h3_bots_deck *deck, long cell, long step, long now)
+{
+	long k;
+
+	for (k = 0; k < h3_bots_deck_count; k++)
+	{
+		if (h3_bots_decks[k].definition_index == deck->definition_index)
+			h3_bots_deck_learn_one(&h3_bots_decks[k], cell, step, now);
+	}
+	h3_bots_deck_learns++;
+}
+
+static void h3_bots_deck_learn_one(struct h3_bots_deck *deck, long cell, long step, long now)
+{
+	long cells[3], count = 0, k;
+
+	cells[count++] = cell;
+	if (step < 4)
+	{
+		long side;
+
+		if ((side = h3_bots_deck_beside(cell, step < 2 ? 2 : 0)) != NONE && h3_bots_deck_walkable(deck, side))
+			cells[count++] = side;
+		if ((side = h3_bots_deck_beside(cell, step < 2 ? 3 : 1)) != NONE && h3_bots_deck_walkable(deck, side))
+			cells[count++] = side;
+	}
+	for (k = 0; k < count && deck->learned_count < H3_BOTS_DECK_LEARNED; k++)
+	{
+		deck->learned[deck->learned_count].cell = cells[k];
+		deck->learned[deck->learned_count].steps = (unsigned char)FLAG(step);
+		deck->learned[deck->learned_count].tick = now;
+		deck->learned_count++;
+		deck->held[cells[k]] |= (unsigned char)FLAG(step);
+	}
+	deck->version++;
+}
+
+/* (once a second: the ways held long enough let go, to be tried again) */
+static void h3_bots_deck_expire(struct h3_bots_deck *deck, long now)
+{
+	long k, kept = 0;
+
+	if (now >= deck->expire_tick && now - deck->expire_tick < TICKS_PER_SECOND)
+		return;
+	deck->expire_tick = now;
+	for (k = 0; k < deck->learned_count; k++)
+	{
+		if (now >= deck->learned[k].tick && now - deck->learned[k].tick < H3_BOTS_DECK_LEARN_KEEP)
+			deck->learned[kept++] = deck->learned[k];
+	}
+	if (kept == deck->learned_count)
+		return;
+	deck->learned_count = kept;
+	memset(deck->held, 0, sizeof(deck->held));
+	for (k = 0; k < kept; k++)
+		deck->held[deck->learned[k].cell] |= deck->learned[k].steps;
+	deck->version++;
 }
 
 /* the vehicle's deck, its height map made the first time it is asked for
@@ -1186,6 +1362,8 @@ static struct h3_bots_deck *h3_bots_deck_of(long vehicle_index)
 	struct object_datum *vehicle = object_try_and_get_and_verify_type(vehicle_index, _object_mask_vehicle);
 	real_matrix4x3 frame;
 	long k, cell;
+	static signed char lower[H3_BOTS_DECK_CELLS];
+	static unsigned char thin[H3_BOTS_DECK_CELLS];
 
 	if (!vehicle || vehicle->object.bounding_sphere_radius < H3_BOTS_DECK_RADIUS)
 		return NULL;
@@ -1200,6 +1378,10 @@ static struct h3_bots_deck *h3_bots_deck_of(long vehicle_index)
 	deck->vehicle_index = vehicle_index;
 	deck->definition_index = vehicle->definition_index;
 	deck->walkable = 0;
+	memset(deck->held, 0, sizeof(deck->held));
+	deck->learned_count = 0;
+	deck->expire_tick = 0;
+	deck->version = 0;
 	object_get_world_matrix(vehicle_index, &frame);
 	for (cell = 0; cell < H3_BOTS_DECK_CELLS; cell++)
 	{
@@ -1207,32 +1389,103 @@ static struct h3_bots_deck *h3_bots_deck_of(long vehicle_index)
 		real_vector3d down;
 		struct collision_result collision;
 		struct object_datum *hit;
-		long h;
+		long h, tries;
+		boolean found;
 
+		lower[cell] = H3_BOTS_DECK_NONE;
 		deck->height[cell / H3_BOTS_DECK_NY][cell % H3_BOTS_DECK_NY] = H3_BOTS_DECK_NONE;
 		h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell), H3_BOTS_DECK_TOP, &from);
 		down.i = -frame.up.i * (H3_BOTS_DECK_TOP + 1.0f);
 		down.j = -frame.up.j * (H3_BOTS_DECK_TOP + 1.0f);
 		down.k = -frame.up.k * (H3_BOTS_DECK_TOP + 1.0f);
-		if (!collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
-			FLAG(_collision_test_objects_vehicles_bit), &from, &down, NONE, &collision) ||
-			collision.type != _collision_result_object || collision.object_index == NONE)
+		/* (the vehicle, or what it carries: its turret. Another thing in the
+		ray's way - a Mongoose parked on an Elephant's tail - is looked through:
+		the ray goes on from under where it met it) */
+		for (tries = 0, found = FALSE; tries < 8 && !found; tries++)
 		{
-			continue;
+			if (!collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+				FLAG(_collision_test_objects_vehicles_bit), &from, &down, NONE, &collision) ||
+				collision.type != _collision_result_object || collision.object_index == NONE)
+			{
+				break;
+			}
+			hit = object_get(collision.object_index);
+			h3_bots_deck_to_local(&frame, &collision.point, &local);
+			if (collision.object_index == vehicle_index || hit->object.parent_object_index == vehicle_index)
+				found = TRUE;
+			else
+			{
+				h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell), local.z - 0.05f, &from);
+				down.i = -frame.up.i * (local.z + 1.0f);
+				down.j = -frame.up.j * (local.z + 1.0f);
+				down.k = -frame.up.k * (local.z + 1.0f);
+				if (local.z <= -1.0f)
+					break;
+			}
 		}
-		/* (the vehicle, or what it carries: its turret) */
-		hit = object_get(collision.object_index);
-		if (collision.object_index != vehicle_index && hit->object.parent_object_index != vehicle_index)
+		if (!found)
 			continue;
+		/* (the floor under what the ray met, a biped's room between them: under an arch, a beam) */
+		{
+			real_point3d under;
+			real_vector3d further;
+			struct collision_result below;
+			real_point3d below_local;
+
+			h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell), local.z - 0.1f, &under);
+			further.i = -frame.up.i * (local.z + 1.0f);
+			further.j = -frame.up.j * (local.z + 1.0f);
+			further.k = -frame.up.k * (local.z + 1.0f);
+			if (local.z > 0.0f && collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+				FLAG(_collision_test_objects_vehicles_bit), &under, &further, NONE, &below) &&
+				below.type == _collision_result_object && below.object_index != NONE &&
+				(below.object_index == vehicle_index || object_get(below.object_index)->object.parent_object_index == vehicle_index) &&
+				dot_product3d(&below.plane.n, &frame.up) >= H3_BOTS_GROUND_NORMAL)
+			{
+				h3_bots_deck_to_local(&frame, &below.point, &below_local);
+				if (local.z - below_local.z >= H3_BOTS_DECK_HEADROOM)
+				{
+					h = (long)floor(below_local.z / 0.25f + 0.5f);
+					lower[cell] = (signed char)PIN(h, H3_BOTS_DECK_LOWEST, 120);
+				}
+			}
+		}
 		if (dot_product3d(&collision.plane.n, &frame.up) < H3_BOTS_GROUND_NORMAL)
 		{
 			deck->height[cell / H3_BOTS_DECK_NY][cell % H3_BOTS_DECK_NY] = H3_BOTS_DECK_WALL;
 			continue;
 		}
-		h3_bots_deck_to_local(&frame, &collision.point, &local);
 		h = (long)floor(local.z / 0.25f + 0.5f);
-		deck->height[cell / H3_BOTS_DECK_NY][cell % H3_BOTS_DECK_NY] = (signed char)PIN(h, 0, 120);
-		deck->walkable++;
+		deck->height[cell / H3_BOTS_DECK_NY][cell % H3_BOTS_DECK_NY] = (signed char)PIN(h, H3_BOTS_DECK_LOWEST, 120);
+	}
+	/* (a thin thing overhead - an arch over a ramp, a beam: few cells about
+	it as high - is walked under: the cell's top is the floor below it. A
+	roof - many cells as high - keeps its top: the goals lie on the decks) */
+	for (cell = 0; cell < H3_BOTS_DECK_CELLS; cell++)
+	{
+		long raw = h3_bots_deck_raw(deck, cell), step, alike = 0;
+
+		thin[cell] = 0;
+		if (lower[cell] == H3_BOTS_DECK_NONE || raw == H3_BOTS_DECK_WALL)
+			continue;
+		for (step = 0; step < 8; step++)
+		{
+			long beside = h3_bots_deck_beside(cell, step), other;
+
+			if (beside == NONE)
+				continue;
+			other = h3_bots_deck_raw(deck, beside);
+			if (other > H3_BOTS_DECK_WALL && other >= raw - 2 && other <= raw + 2)
+				alike++;
+		}
+		thin[cell] = alike <= H3_BOTS_DECK_THIN;
+	}
+	for (cell = 0; cell < H3_BOTS_DECK_CELLS; cell++)
+	{
+		if (thin[cell])
+			deck->height[cell / H3_BOTS_DECK_NY][cell % H3_BOTS_DECK_NY] = lower[cell];
+		if (h3_bots_deck_walkable(deck, cell))
+			deck->walkable++;
 	}
 	/* (the open ground about it: from the map's edge, over the cells nothing
 	of the vehicle is over) */
@@ -1268,10 +1521,30 @@ static struct h3_bots_deck *h3_bots_deck_of(long vehicle_index)
 			}
 		}
 	}
+	/* (the open cells against the hull, two cells out: 2) */
+	for (cell = 0; cell < H3_BOTS_DECK_CELLS; cell++)
+	{
+		long ix = cell / H3_BOTS_DECK_NY, iy = cell % H3_BOTS_DECK_NY, dx, dy;
+
+		if (!deck->outside[cell])
+			continue;
+		for (dx = -2; dx <= 2 && deck->outside[cell] == 1; dx++)
+		{
+			for (dy = -2; dy <= 2; dy++)
+			{
+				if (ix + dx >= 0 && ix + dx < H3_BOTS_DECK_NX && iy + dy >= 0 && iy + dy < H3_BOTS_DECK_NY &&
+					!deck->outside[(ix + dx) * H3_BOTS_DECK_NY + iy + dy])
+				{
+					deck->outside[cell] = 2;
+					break;
+				}
+			}
+		}
+	}
 	/* (the walls between a cell and the next: a ray across from one to the
 	other over the higher of the two, as high as a railing) */
 	{
-		long blocked = 0;
+		long blocked = 0, roofed = 0;
 
 		for (cell = 0; cell < H3_BOTS_DECK_CELLS; cell++)
 		{
@@ -1287,29 +1560,63 @@ static struct h3_bots_deck *h3_bots_deck_of(long vehicle_index)
 				real_vector3d across;
 				struct collision_result collision;
 				real high;
+				long ray;
+				boolean walled;
 
 				if (beside == NONE || (!h3_bots_deck_walkable(deck, beside) && !deck->outside[beside]))
 					continue;
 				high = h3_bots_deck_top(deck, cell);
 				if (h3_bots_deck_walkable(deck, beside) && h3_bots_deck_top(deck, beside) > high)
 					high = h3_bots_deck_top(deck, beside);
-				h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell), high + H3_BOTS_DECK_RAIL, &from);
-				h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(beside), h3_bots_deck_cell_y(beside), high + H3_BOTS_DECK_RAIL, &to);
-				across.i = to.x - from.x;
-				across.j = to.y - from.y;
-				across.k = to.z - from.z;
-				if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
-					FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_vehicles_bit), &from, &across, NONE, &collision) &&
-					collision.type == _collision_result_object && collision.object_index != NONE &&
-					(collision.object_index == vehicle_index || object_get(collision.object_index)->object.parent_object_index == vehicle_index))
+				/* (level at a railing's height, and aslant up and down between
+				that and a low one: a rail of bars, which a level ray goes between) */
+				for (ray = 0, walled = FALSE; ray < 3 && !walled; ray++)
+				{
+					h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell),
+						high + (ray == 1 ? H3_BOTS_DECK_RAIL_LOW : H3_BOTS_DECK_RAIL), &from);
+					h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(beside), h3_bots_deck_cell_y(beside),
+						high + (ray == 2 ? H3_BOTS_DECK_RAIL_LOW : H3_BOTS_DECK_RAIL), &to);
+					across.i = to.x - from.x;
+					across.j = to.y - from.y;
+					across.k = to.z - from.z;
+					walled = collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_vehicles_bit), &from, &across, NONE, &collision) &&
+						collision.type == _collision_result_object && collision.object_index != NONE &&
+						(collision.object_index == vehicle_index || object_get(collision.object_index)->object.parent_object_index == vehicle_index);
+				}
+				if (walled)
 				{
 					deck->blocked[cell] |= (unsigned char)FLAG(step);
 					blocked++;
+					continue;
+				}
+				/* (a step up to a top with nothing under its edge - a roof over a
+				way in, as the deck over an Elephant's bay: no ledge to jump onto,
+				the bot walks in under it. A ledge has a face: a ray from the lower
+				cell, under the higher top, to the higher cell's far side meets it) */
+				if (h3_bots_deck_walkable(deck, beside) && h3_bots_deck_top(deck, beside) - h3_bots_deck_top(deck, cell) > H3_BOTS_DECK_STEP)
+				{
+					real low = h3_bots_deck_top(deck, cell) + H3_BOTS_DECK_FACE;
+
+					h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(cell), h3_bots_deck_cell_y(cell), low, &from);
+					h3_bots_deck_to_world(&frame, 1.5f * h3_bots_deck_cell_x(beside) - 0.5f * h3_bots_deck_cell_x(cell),
+						1.5f * h3_bots_deck_cell_y(beside) - 0.5f * h3_bots_deck_cell_y(cell), low, &to);
+					across.i = to.x - from.x;
+					across.j = to.y - from.y;
+					across.k = to.z - from.z;
+					if (!collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_vehicles_bit), &from, &across, NONE, &collision) ||
+						collision.type != _collision_result_object || collision.object_index == NONE ||
+						(collision.object_index != vehicle_index && object_get(collision.object_index)->object.parent_object_index != vehicle_index))
+					{
+						deck->blocked[cell] |= (unsigned char)FLAG(step);
+						roofed++;
+					}
 				}
 			}
 		}
-		platform_log("mpbots: halo 3 deck of %s: %ld of %ld cells a biped stands on, %ld ways between them walled",
-			tag_get_name(vehicle->definition_index), deck->walkable, (long)H3_BOTS_DECK_CELLS, blocked);
+		platform_log("mpbots: halo 3 deck of %s: %ld of %ld cells a biped stands on, %ld ways between them walled, %ld steps up under a roof",
+			tag_get_name(vehicle->definition_index), deck->walkable, (long)H3_BOTS_DECK_CELLS, blocked, roofed);
 	}
 	return deck;
 }
@@ -1384,7 +1691,7 @@ static void h3_bots_deck_around(struct h3_bots_deck const *deck, long goal_cell,
 		heap[best] = heap[--count];
 		for (step = 0; step < 8; step++)
 		{
-			long beside = h3_bots_deck_beside(here, step), cost, near;
+			long beside = h3_bots_deck_beside(here, step), cost;
 
 			if (beside == NONE || !deck->outside[beside])
 				continue;
@@ -1396,17 +1703,7 @@ static void h3_bots_deck_around(struct h3_bots_deck const *deck, long goal_cell,
 				if (side_x == NONE || side_y == NONE || !deck->outside[side_x] || !deck->outside[side_y])
 					continue;
 			}
-			cost = step >= 4 ? 14 : 10;
-			for (near = 0; near < 8; near++)
-			{
-				long by = h3_bots_deck_beside(beside, near);
-
-				if (by != NONE && !deck->outside[by])
-				{
-					cost += H3_BOTS_DECK_HULL_COST;
-					break;
-				}
-			}
+			cost = (step >= 4 ? 14 : 10) + (deck->outside[beside] == 2 ? H3_BOTS_DECK_HULL_COST : 0);
 			if ((long)around[here] + cost >= (long)around[beside])
 				continue;
 			around[beside] = (unsigned short)(around[here] + cost);
@@ -1490,13 +1787,17 @@ boolean h3_bots_deck_goal(long bot_index, real_point3d const *goal, real_point3d
 		return FALSE;
 	h3_bots_deck_goals[bot_index].deck = deck_index;
 	h3_bots_deck_goals[bot_index].local = local;
+	h3_bots_deck_expire(deck, now);
 	if (h3_bots_deck_goals[bot_index].goal_cell != goal_cell || h3_bots_deck_goals[bot_index].route_deck != deck_index ||
+		h3_bots_deck_goals[bot_index].route_version != deck->version ||
 		(h3_bots_deck_goals[bot_index].board_tick != NONE && h3_bots_deck_goals[bot_index].board_tick > now))
 	{
 		h3_bots_deck_route(deck, goal_cell, h3_bots_deck_goals[bot_index].walk);
 		h3_bots_deck_goals[bot_index].goal_cell = goal_cell;
 		h3_bots_deck_goals[bot_index].route_deck = deck_index;
+		h3_bots_deck_goals[bot_index].route_version = deck->version;
 		h3_bots_deck_goals[bot_index].board_tick = NONE;
+		h3_bots_deck_goals[bot_index].progress_walk = H3_BOTS_DECK_FAR;
 	}
 	/* (the ground it boards from, looked at every three seconds: beside a
 	cell at the hull's edge that leads to the goal, at most a jump under it;
@@ -1543,8 +1844,8 @@ boolean h3_bots_deck_goal(long bot_index, real_point3d const *goal, real_point3d
 					continue;
 				dx = ground.x - position->x;
 				dy = ground.y - position->y;
-				score = (real)walk + 25.0f * (real)sqrt(dx * dx + dy * dy) +
-					(h3_bots_deck_top(deck, cell) - outside_local.z > H3_BOTS_DECK_STEP ? 30.0f : 0.0f);
+				score = (real)walk + 50.0f * (real)sqrt(dx * dx + dy * dy) +
+					(h3_bots_deck_top(deck, cell) - outside_local.z > H3_BOTS_DECK_STEP ? 60.0f : 0.0f);
 				if (score < best)
 				{
 					best = score;
@@ -1575,7 +1876,7 @@ boolean h3_bots_deck_walk(long bot_index, real_point3d const *position, real_poi
 	struct h3_bots_deck *deck;
 	real_matrix4x3 frame;
 	real_point3d local, to;
-	long cell, next = NONE, step;
+	long cell, next = NONE, next_step = NONE, step;
 	real dx, dy;
 
 	*jump = FALSE;
@@ -1593,10 +1894,11 @@ boolean h3_bots_deck_walk(long bot_index, real_point3d const *position, real_poi
 	object_get_world_matrix(deck->vehicle_index, &frame);
 	h3_bots_deck_to_local(&frame, position, &local);
 	cell = h3_bots_deck_cell(local.x, local.y);
-	if (cell != NONE && h3_bots_deck_walkable(deck, cell) && fabs(local.z - h3_bots_deck_top(deck, cell)) < 0.6f &&
-		h3_bots_deck_goals[bot_index].walk[cell] < H3_BOTS_DECK_FAR)
+	if (cell != NONE && h3_bots_deck_walkable(deck, cell) && local.z - h3_bots_deck_top(deck, cell) > -0.6f &&
+		local.z - h3_bots_deck_top(deck, cell) < H3_BOTS_DECK_ON_THING && h3_bots_deck_goals[bot_index].walk[cell] < H3_BOTS_DECK_FAR)
 	{
-		/* (on the deck: on to the goal, cell by cell) */
+		/* (on the deck, or on a thing parked on it - a Mongoose in an
+		Elephant's bay: on to the goal, cell by cell) */
 		long best = H3_BOTS_DECK_FAR;
 
 		h3_bots_deck_ticks++;
@@ -1618,7 +1920,28 @@ boolean h3_bots_deck_walk(long bot_index, real_point3d const *position, real_poi
 				continue;
 			best = (long)h3_bots_deck_goals[bot_index].walk[beside] + cost;
 			next = beside;
+			next_step = step;
 		}
+		/* (no nearer its goal for a while: the step it took from the nearest
+		cell it came to is held - what the rays did not see stands across it) */
+		if (h3_bots_deck_goals[bot_index].progress_walk >= H3_BOTS_DECK_FAR || now < h3_bots_deck_goals[bot_index].progress_seen_tick ||
+			now - h3_bots_deck_goals[bot_index].progress_seen_tick > TICKS_PER_SECOND ||
+			h3_bots_deck_goals[bot_index].walk[cell] < h3_bots_deck_goals[bot_index].progress_walk)
+		{
+			h3_bots_deck_goals[bot_index].progress_walk = h3_bots_deck_goals[bot_index].walk[cell];
+			h3_bots_deck_goals[bot_index].progress_cell = cell;
+			h3_bots_deck_goals[bot_index].progress_step = next_step;
+			h3_bots_deck_goals[bot_index].progress_tick = now;
+		}
+		else if (now - h3_bots_deck_goals[bot_index].progress_tick >= H3_BOTS_DECK_LEARN_TICKS &&
+			h3_bots_deck_goals[bot_index].progress_step != NONE &&
+			fabs(h3_bots_deck_cell_x(h3_bots_deck_goals[bot_index].progress_cell) - local.x) +
+				fabs(h3_bots_deck_cell_y(h3_bots_deck_goals[bot_index].progress_cell) - local.y) < H3_BOTS_DECK_LEARN_NEAR)
+		{
+			h3_bots_deck_learn(deck, h3_bots_deck_goals[bot_index].progress_cell, h3_bots_deck_goals[bot_index].progress_step, now);
+			h3_bots_deck_goals[bot_index].progress_walk = H3_BOTS_DECK_FAR;
+		}
+		h3_bots_deck_goals[bot_index].progress_seen_tick = now;
 		if (next == NONE)
 			return FALSE;
 		h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(next), h3_bots_deck_cell_y(next), h3_bots_deck_top(deck, next), &to);
@@ -1822,6 +2145,7 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 		h3_bots_deck_leaves[bot_index].deck = NONE;
 		h3_bots_deck_leaves[bot_index].still_tick = NONE;
 		h3_bots_deck_leaves[bot_index].held_count = 0;
+		h3_bots_deck_leaves[bot_index].first_exit_cell = NONE;
 		return FALSE;
 	}
 	object_get_world_matrix(vehicle_index, &frame);
@@ -1843,6 +2167,7 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 	{
 		if (now - h3_bots_deck_leaves[bot_index].still_tick >= TICKS_PER_SECOND * 3)
 		{
+			h3_bots_deck_leaves[bot_index].first_exit_cell = NONE;
 			long *held = h3_bots_deck_leaves[bot_index].held_edges;
 
 			held[h3_bots_deck_leaves[bot_index].held_count % H3_BOTS_DECK_HELD_EDGES] = h3_bots_deck_leaves[bot_index].exit_cell;
@@ -1885,7 +2210,7 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 				for (t = 0; t < tries; t++)
 					seen = seen || tried[t] == edge;
 				for (t = 0; t < MIN(h3_bots_deck_leaves[bot_index].held_count, H3_BOTS_DECK_HELD_EDGES); t++)
-					seen = seen || h3_bots_deck_leaves[bot_index].held_edges[t] == edge;
+					seen = seen || h3_bots_deck_cells_near(h3_bots_deck_leaves[bot_index].held_edges[t], edge);
 				if (seen)
 					continue;
 				for (k = 0; k < 4; k++)
@@ -1932,6 +2257,23 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 			{
 				h3_bots_deck_leaves[bot_index].deck = (long)(deck - h3_bots_decks);
 				h3_bots_deck_leaves[bot_index].exit_cell = best_cell;
+				if (h3_bots_deck_leaves[bot_index].first_exit_cell == NONE || now < h3_bots_deck_leaves[bot_index].first_exit_tick ||
+					!h3_bots_deck_cells_near(h3_bots_deck_leaves[bot_index].first_exit_cell, best_cell))
+				{
+					h3_bots_deck_leaves[bot_index].first_exit_cell = best_cell;
+					h3_bots_deck_leaves[bot_index].first_exit_tick = now;
+				}
+				else if (now - h3_bots_deck_leaves[bot_index].first_exit_tick >= TICKS_PER_SECOND * 6)
+				{
+					long *held = h3_bots_deck_leaves[bot_index].held_edges;
+
+					held[h3_bots_deck_leaves[bot_index].held_count % H3_BOTS_DECK_HELD_EDGES] = best_cell;
+					h3_bots_deck_leaves[bot_index].held_count++;
+					h3_bots_deck_leaves[bot_index].first_exit_cell = NONE;
+					h3_bots_deck_leaves[bot_index].deck = NONE;
+					h3_bots_deck_edges_held++;
+					return FALSE;
+				}
 				h3_bots_deck_leaves[bot_index].outside_cell = best_outside;
 				h3_bots_deck_leaves[bot_index].tick = now;
 				break;
@@ -1969,6 +2311,94 @@ boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_po
 	*jump = *jump || held_jump;
 	*direction = (real)atan2(to.y - position->y, to.x - position->x);
 	return TRUE;
+}
+
+boolean h3_bots_deck_round(long bot_index, real_point3d const *position, real_point3d const *target, long now, real *direction)
+{
+	long k;
+
+	if (!h3_bots_active() || bot_index < 0 || bot_index >= H3_BOTS_TRACKS)
+		return FALSE;
+	for (k = 0; k < h3_bots_deck_count; k++)
+	{
+		struct h3_bots_deck *deck = &h3_bots_decks[k];
+		struct h3_bots_deck_round *round = &h3_bots_deck_rounds[bot_index];
+		real_matrix4x3 frame;
+		real_point3d local, to;
+		long cell, exit_cell = NONE, n, count, step, next = NONE;
+		real dx, dy, length;
+		boolean crossed = FALSE;
+		unsigned short best;
+
+		if (deck->walkable == 0 || !object_try_and_get_and_verify_type(deck->vehicle_index, _object_mask_vehicle))
+			continue;
+		object_get_world_matrix(deck->vehicle_index, &frame);
+		h3_bots_deck_to_local(&frame, position, &local);
+		cell = h3_bots_deck_cell(local.x, local.y);
+		/* (on the ground by it: no part of it under the bot, its feet about the vehicle's origin or lower) */
+		if (cell == NONE || !deck->outside[cell] || local.z > H3_BOTS_DECK_ROUND_HIGH || local.z < -H3_BOTS_DECK_DROP)
+			continue;
+		h3_bots_deck_to_local(&frame, target, &to);
+		dx = to.x - local.x;
+		dy = to.y - local.y;
+		length = (real)sqrt(dx * dx + dy * dy);
+		if (length < H3_BOTS_DECK_CELL)
+			continue;
+		/* (along the line to where it goes: the hull met, and the last open cell past it on the map) */
+		count = (long)(length / (H3_BOTS_DECK_CELL * 0.5f));
+		for (n = 1; n <= count; n++)
+		{
+			long at = h3_bots_deck_cell(local.x + dx * (real)n / (real)count, local.y + dy * (real)n / (real)count);
+
+			if (at == NONE)
+				break;
+			if (!deck->outside[at])
+			{
+				crossed = TRUE;
+				exit_cell = NONE;
+			}
+			else if (crossed)
+				exit_cell = at;
+		}
+		if (!crossed || exit_cell == NONE)
+			continue;
+		/* (the way round kept two seconds, while the cell past the hull stays near the one it was worked out to) */
+		if (round->deck != k || now < round->tick || now - round->tick >= TICKS_PER_SECOND * 2 ||
+			fabs(h3_bots_deck_cell_x(round->exit_cell) - h3_bots_deck_cell_x(exit_cell)) +
+				fabs(h3_bots_deck_cell_y(round->exit_cell) - h3_bots_deck_cell_y(exit_cell)) > 1.5f)
+		{
+			h3_bots_deck_around(deck, exit_cell, round->around);
+			round->deck = k;
+			round->exit_cell = exit_cell;
+			round->tick = now;
+		}
+		best = round->around[cell];
+		if (best >= H3_BOTS_DECK_FAR)
+			continue;
+		for (step = 0; step < 8; step++)
+		{
+			long beside = h3_bots_deck_beside(cell, step);
+
+			if (beside == NONE || !deck->outside[beside] || round->around[beside] >= best)
+				continue;
+			if (step >= 4)
+			{
+				long side_x = h3_bots_deck_beside(cell, step < 6 ? 0 : 1), side_y = h3_bots_deck_beside(cell, (step & 1) ? 3 : 2);
+
+				if (side_x == NONE || side_y == NONE || !deck->outside[side_x] || !deck->outside[side_y])
+					continue;
+			}
+			best = round->around[beside];
+			next = beside;
+		}
+		if (next == NONE)
+			continue;
+		h3_bots_deck_to_world(&frame, h3_bots_deck_cell_x(next), h3_bots_deck_cell_y(next), local.z, &to);
+		*direction = (real)atan2(to.y - position->y, to.x - position->x);
+		h3_bots_deck_rounded++;
+		return TRUE;
+	}
+	return FALSE;
 }
 
 /* ---------- no way up */

@@ -71,6 +71,14 @@ or a Mongoose's back), a team-mate driving it: on a Halo 3 level (the game
 seats a carrier as a passenger alone) */
 boolean h3_bots_carrier_rides(void);
 
+/* a stuck bot beside a small vehicle - a Mongoose, whose middle is a little
+over its feet - is not wedged under it: it goes round it (it backed off and
+came back to it again and again) */
+boolean h3_bots_beside_vehicles(void);
+/* a path's step that lies under a parked vehicle the bot is beside: counted
+as reached */
+boolean h3_bots_step_under_vehicle(real_point3d const *step, real_point3d const *position);
+
 /* a bot whose team-mate carries the enemy flag, `carrier_surface_index` the
 carrier's floor and `stand_surface_index` its team's stand's: TRUE when the
 carrier has no way home but through a shut door a switch opens, and this
@@ -206,6 +214,11 @@ the way over the deck to its edge nearest the way to its goal, and off it
 (*jump at a high edge) */
 boolean h3_bots_deck_leave(long bot_index, real_point3d const *position, real_point3d const *goal_point, long now,
 	real *direction, boolean *jump);
+
+/* a bot on foot on the ground beside a vehicle with a deck, the way to
+`target` (its path's next step) through the hull: TRUE and the way to walk
+this tick, round the hull over the open ground */
+boolean h3_bots_deck_round(long bot_index, real_point3d const *position, real_point3d const *target, long now, real *direction);
 
 /* a bot that gave its goal up, stuck at `position` below its path's step
 `step` (on `surface_index`): when the step is higher over it than a step

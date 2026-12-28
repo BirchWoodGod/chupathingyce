@@ -6960,8 +6960,16 @@ static boolean mpbots_follow_path(struct mpbots_bot *bot, long unit_index, real_
 		{
 			struct path_step *step = &bot->path.steps[(long)bot->path.step_index];
 
-			if (!mpbots_step_reached(&step->point, bot->path.step_index + 1 < bot->path.step_count ? &step[1].point : NULL, position))
+			if (!mpbots_step_reached(&step->point, bot->path.step_index + 1 < bot->path.step_count ? &step[1].point : NULL, position)
+#ifdef HALO_HALO2
+				/* (port, a Halo 3 level: or under a parked vehicle the bot is
+				beside - h3_bots.c) */
+				&& !h3_bots_step_under_vehicle(&step->point, position)
+#endif
+				)
+			{
 				break;
+			}
 			bot->path.step_index++;
 		}
 		if (bot->path.step_index >= bot->path.step_count)
@@ -8071,7 +8079,14 @@ static boolean mpbots_vehicle_under(struct mpbots_tick *tick, boolean toward_mid
 			tick->position.z < vehicle->object.position.z + vehicle->object.bounding_sphere_radius &&
 			((squared < vehicle->object.bounding_sphere_radius * vehicle->object.bounding_sphere_radius * 0.64f &&
 				tick->position.z > vehicle->object.position.z - 0.1f) ||
-			(squared < 0.8f && tick->position.z > vehicle->object.position.z - 1.0f)))
+			(squared < 0.8f && tick->position.z > vehicle->object.position.z - 1.0f
+#ifdef HALO_HALO2
+				/* (port, a Halo 3 level: under it with its middle over the
+				bot's head, not beside one whose middle is at its knees - h3_bots.c) */
+				&& !(h3_bots_beside_vehicles() && tick->position.z < vehicle->object.position.z - 0.1f &&
+					tick->position.z > vehicle->object.position.z - MPBOTS_CHEST_HEIGHT)
+#endif
+			)))
 		{
 			struct unit_definition *definition = unit_definition_get(vehicle->definition_index);
 			real nearest = REAL_MAX;
@@ -8354,6 +8369,13 @@ static void mpbots_bot_unstick(struct mpbots_bot *bot, struct mpbots_tick *tick)
 				parked ones: along its side a second, no jump) */
 				bot->unstick_direction = off_direction;
 				bot->unstick_until_tick = now + TICKS_PER_SECOND;
+#ifdef HALO_HALO2
+				/* (port, a Halo 3 level: stopped by it again going for the same
+				goal - the path's step lay under a parked Mongoose: further along
+				its side each time - h3_bots.c) */
+				if (h3_bots_beside_vehicles() && bot->stuck_goal_count > 1)
+					bot->unstick_until_tick = now + TICKS_PER_SECOND * MIN((long)bot->stuck_goal_count, 3);
+#endif
 				bot->unstick_jump = FALSE;
 			}
 			else if (bot->stuck_count == 1 && obstacle == _mpbots_obstacle_low)
@@ -8584,8 +8606,13 @@ static void mpbots_vehicle_consider(struct mpbots_bot *bot, struct mpbots_tick *
 				others) */
 				if (bot->held_objective == 1)
 				{
-					if (!friendly_driver || (!bot_driver && speed > 0.03f) || seat_kind != _mpbots_seat_passenger)
+					/* (its driver in the seat: one still on the way may give up, and a
+					carrier sat waiting in a Mongoose on Sandtrap till it was shot) */
+					if (!friendly_driver || vehicle->unit.driver_object_index == NONE || (!bot_driver && speed > 0.03f) ||
+						seat_kind != _mpbots_seat_passenger)
+					{
 						continue;
+					}
 				}
 				else
 #endif
@@ -10112,6 +10139,24 @@ static void mpbots_bot_update(struct mpbots_bot *bot, long bot_index, struct pla
 				tick.flags |= FLAG(_unit_control_jump_bit);
 			tick.move_direction = direction;
 			tick.moving = TRUE;
+			tick.throttle_scale = 1.0f;
+			bot->h3_led_tick = tick.now;
+			bot->h3_led_direction = direction;
+		}
+	}
+	/* port, a Halo 3 level, on foot on the ground, a vehicle with a deck
+	between it and its path's next step (the level's paths go through a
+	vehicle): round its hull (h3_bots.c) */
+	if (vehicle_index == NONE && tick.object->object.parent_object_index == NONE && bot->goal_kind != _mpbots_goal_none &&
+		!decked && tick.moving)
+	{
+		real direction;
+
+		if (h3_bots_deck_round(bot_index, &tick.position,
+			bot->path.valid && bot->path.step_index < bot->path.step_count ? &bot->path.steps[bot->path.step_index].point : &bot->goal_point,
+			tick.now, &direction))
+		{
+			tick.move_direction = direction;
 			tick.throttle_scale = 1.0f;
 			bot->h3_led_tick = tick.now;
 			bot->h3_led_direction = direction;
