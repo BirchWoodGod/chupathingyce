@@ -27,6 +27,30 @@ static const char *const delta_content_halo2_measured[] =
 	"foundation", "headlong", "lockout", "midship", "waterworks", "zanzibar",
 };
 
+/* Halo 3's maps whose Xbox 360 and MCC files were measured to play the same:
+the structure's collision, every netgame placement, the scenario's object
+palettes and placed objects, the multiplayer weapons' numbers, and the lists
+a damage message names by their order (a collision model's regions,
+materials and nodes). The rest keep the exact-files check: MCC's maps the
+360's disc never had, and Sandtrap and The Pit, whose instanced geometry is
+made in another order on each set (its static targets differ by index) */
+static const char *const delta_content_halo3_measured[] =
+{
+	"guardian", "riverworld",
+};
+
+static int delta_content_named(const char *const *names, size_t count, const char *map_file)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++)
+	{
+		if (!strcmp(map_file, names[i]))
+			return 1;
+	}
+	return 0;
+}
+
 unsigned long delta_content_identity(unsigned long kind, unsigned long map_bits, unsigned long shared_bits)
 {
 	if (kind < DELTA_CONTENT_KIND_XBOX || kind > DELTA_CONTENT_KIND_XBOX360)
@@ -64,24 +88,30 @@ int delta_content_other_set_playable(int title, unsigned long host, unsigned lon
 {
 	unsigned long host_kind = (host & 0xFFFFFFFFul) >> DELTA_CONTENT_KIND_SHIFT;
 	unsigned long mine_kind = (mine & 0xFFFFFFFFul) >> DELTA_CONTENT_KIND_SHIFT;
-	size_t i;
 
-	if (titles_known(title) != TITLE_HALO2 || delta_content_check(title, host, mine) != DELTA_CONTENT_OTHER_FILES ||
-		!map_file)
+	title = titles_known(title);
+	if ((title != TITLE_HALO2 && title != TITLE_HALO3) ||
+		delta_content_check(title, host, mine) != DELTA_CONTENT_OTHER_FILES || !map_file)
 	{
 		return 0;
 	}
-	if (!((host_kind == DELTA_CONTENT_KIND_XBOX && mine_kind == DELTA_CONTENT_KIND_MCC) ||
-		(host_kind == DELTA_CONTENT_KIND_MCC && mine_kind == DELTA_CONTENT_KIND_XBOX)))
+	/* (Halo 2: the Xbox's and MCC's; Halo 3: the Xbox 360's and MCC's) */
 	{
-		return 0;
+		unsigned long console = title == TITLE_HALO2 ? DELTA_CONTENT_KIND_XBOX : DELTA_CONTENT_KIND_XBOX360;
+
+		if (!((host_kind == console && mine_kind == DELTA_CONTENT_KIND_MCC) ||
+			(host_kind == DELTA_CONTENT_KIND_MCC && mine_kind == console)))
+		{
+			return 0;
+		}
 	}
-	for (i = 0; i < sizeof(delta_content_halo2_measured) / sizeof(delta_content_halo2_measured[0]); i++)
+	if (title == TITLE_HALO2)
 	{
-		if (!strcmp(map_file, delta_content_halo2_measured[i]))
-			return 1;
+		return delta_content_named(delta_content_halo2_measured,
+			sizeof(delta_content_halo2_measured) / sizeof(delta_content_halo2_measured[0]), map_file);
 	}
-	return 0;
+	return delta_content_named(delta_content_halo3_measured,
+		sizeof(delta_content_halo3_measured) / sizeof(delta_content_halo3_measured[0]), map_file);
 }
 
 /* the files a kind names, as said to the player: the host's ("This server

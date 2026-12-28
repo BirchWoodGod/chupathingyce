@@ -90,6 +90,13 @@ of what its level plays by with its build stamp. A joiner whose digest
 differs leaves with one line ("This server's map plays differently from
 your files.").
 
+Halo 3's Xbox 360 and MCC files are let in the same way on the maps
+measured so far (Guardian and Valhalla; Sandtrap and The Pit place their
+instanced geometry in another order on each set, so they keep the check). A Halo 3
+level's digest also takes the static objects a damage message names by
+index, and the collision regions, materials, nodes and seats the scenario's
+objects are named by.
+
 ## Online service providers
 
 The services can come from another provider for the games it covers:
