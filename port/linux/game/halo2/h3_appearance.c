@@ -384,9 +384,17 @@ boolean h3_appearance_player(long player_index, struct h3_appearance *appearance
 		return FALSE;
 	if (bots_player_is_bot(player_index))
 	{
-		/* (tests: every bot's) */
-		if (getenv("HALO_H3_BOT_APPEARANCE"))
-			h3_appearance_parse(getenv("HALO_H3_BOT_APPEARANCE"), appearance);
+		/* (tests: every bot's; the setting read once) */
+		static char const *bots;
+		static boolean bots_read;
+
+		if (!bots_read)
+		{
+			bots = getenv("HALO_H3_BOT_APPEARANCE");
+			bots_read = TRUE;
+		}
+		if (bots)
+			h3_appearance_parse(bots, appearance);
 		return TRUE;
 	}
 	known = h3_appearance_table_get(player->network_player_data.machine_index, player->network_player_data.controller_index);
