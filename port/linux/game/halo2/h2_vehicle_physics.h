@@ -224,10 +224,10 @@ struct h2vp_definition
 	struct h2vp_gear gears[H2VP_MAXIMUM_GEARS];
 	struct h2vp_friction_point friction[H2VP_MAXIMUM_POINTS];
 	struct h2vp_antigrav_point antigrav[H2VP_MAXIMUM_POINTS];
-	/* (the havok vehicle physics' +0x1C, "maximum normal force contribution" by the public tag
-	definitions - Halo 3's Warthog 2.2, Mongoose 2.0, Ghost 3: how far past one g a contact's normal force may go;
-	0 not read) */
-	float maximum_normal_force;
+	/* (the havok vehicle physics' +0x1C - Halo 3's Warthog 2.2, Mongoose 2.0, Ghost 3, wu/s^2: the most of a wheel's
+	spring push that counts in a gripping tyre's friction; "maximum normal force contribution" in the public tag
+	definitions; 0 not read) */
+	float maximum_friction_acceleration;
 	unsigned long end;                  /* (0: the string list's terminator) */
 };
 
