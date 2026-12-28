@@ -6738,9 +6738,10 @@ static void screen_draw(short which, short focus)
 			text_draw(description, bounds, screen->list_count > 0 ? moved : zero, argb, FLAG(3) | FLAG(16), 1);
 		}
 	}
-	/* the lobby's roster: the local player's row as the roster's skin draws it - its bar, emblem,
-	name, rank tray, skill and experience -, Halo 3's unfocused row (HALO_H3_ROSTER_HILITE=1:
-	its focused row, the name raised and the service tag under it) */
+	/* the lobby's roster: a row for each player as the roster's skin draws it - its bar, emblem,
+	name, rank tray, skill and experience -, Halo 3's unfocused row; the row the roster's focus is
+	on is its focused row, the name raised and the service tag under it (HALO_H3_ROSTER_HILITE=1:
+	every row focused) */
 	/* (the searching screen's roster: its one list, the party searching) */
 	if (((H3M_IS_LOBBY(which) && screen->list_count > 1) || (which == _h3m_screen_searching && screen->list_count > 0)) &&
 		h3m_roster.bitmap_count)
@@ -6749,16 +6750,17 @@ static void screen_draw(short which, short focus)
 		/* (the unfocused row by default: the 360's lobby shows the local player's
 		row so, name alone in the bar - the focused one's raised name and
 		service tag under it crowded the bar. HALO_H3_ROSTER_HILITE=1: focused) */
-		boolean hilite = HALO_ENV_TICK("HALO_H3_ROSTER_HILITE") && atoi(HALO_ENV_TICK("HALO_H3_ROSTER_HILITE"));
+		char const *hilite_set = HALO_ENV_TICK("HALO_H3_ROSTER_HILITE");
+		boolean hilite = hilite_set && atoi(hilite_set);
 		/* (ring_of_light: the voice ring left of the bar - the reference lobby shows it, empty, by the player's row) */
 		static char const *const plain[] = { "base_color", "player_emblem", "rank_tray", "skill_level", "experience", "name", "ring_of_light" };
 		static char const *const lit[] = { "base_color", "base_color_hilite", "player_emblem_hilite", "rank_tray_hilite", "skill_level_hilite",
 			"experience_hilite", "name_hilite", "service_tag", "ring_of_light" };
-		char const *const *names = hilite ? lit : plain;
-		long n = hilite ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain), q, b2;
-		short top = (short)(roster->point[0] + (roster->rows > 0 ? roster->row_top[0] : 0)), left = roster->point[1];
+		char const *const *names;
+		long n, q, b2;
+		short top, left = roster->point[1];
 		struct h3m_bitmap const *drawn[24];
-		long drawn_count = 0;
+		long drawn_count;
 		/* (the custom games lobby's players, a row each - its network game's: other machines', the bots -, as the
 		360's roster lists its party; the other lobbies this machine's player alone) */
 		struct h3_net_player players[H3_NET_PLAYERS];
@@ -6817,8 +6819,9 @@ static void screen_draw(short which, short focus)
 				{
 					/* (in the Forge lobby the bar is the player's team's - red, as Xenia's (its bar 114 40 51 on the
 					screen; the steel's 0x5E6A73 is drawn 129 137 147 here, so 0x531D25) -, HALO_H3_FORGE_TEAM_COLOR RRGGBB) */
+					char const *forge_color = HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR");
 					unsigned long rgb = which == _h3m_screen_lobby_forge ?
-						(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR") ? strtoul(HALO_ENV_TICK("HALO_H3_FORGE_TEAM_COLOR"), NULL, 16) : 0x531D25UL) : player_color();
+						(forge_color ? strtoul(forge_color, NULL, 16) : 0x531D25UL) : player_color();
 					int c;
 
 					/* (a team game's rows in their team's colour - red as the Forge lobby's, blue Halo 3's -, another
