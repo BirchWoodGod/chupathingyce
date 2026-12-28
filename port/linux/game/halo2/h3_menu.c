@@ -4882,7 +4882,9 @@ static void bitmap_draw(struct h3m_bitmap const *b, float top, float left, short
 	}
 	wide = (rect[1] - rect[0]) * (float)texture->width;
 	high = (rect[3] - rect[2]) * (float)texture->height;
-	if (b->bounds[3] > b->bounds[1] && b->bounds[2] > b->bounds[0])
+	/* (bounds of a size: drawn to them; a bottom and right of 0 give none - the bitmap's own size, at its top and left,
+	as the roster's focused bar, 12 above its row and 36 left of it, is placed) */
+	if (b->bounds[3] > b->bounds[1] && b->bounds[2] > b->bounds[0] && (b->bounds[2] != 0 || b->bounds[3] != 0))
 	{
 		wide = (float)(b->bounds[3] - b->bounds[1]);
 		high = (float)(b->bounds[2] - b->bounds[0]);
@@ -6760,7 +6762,7 @@ static void screen_draw(short which, short focus)
 		/* (the custom games lobby's players, a row each - its network game's: other machines', the bots -, as the
 		360's roster lists its party; the other lobbies this machine's player alone) */
 		struct h3_net_player players[H3_NET_PLAYERS];
-		long player_count = roster_players(which, players), r, shown, first;
+		long player_count = roster_players(which, players), r, shown, first, last, lit_row, k;
 
 		if (player_count < 1)
 		{
@@ -6773,10 +6775,23 @@ static void screen_draw(short which, short focus)
 		/* (the rows its list shows - its items', else its template's -, the players past them scrolled to) */
 		shown = roster_rows_shown(roster);
 		first = roster_first_shown(which, player_count, shown);
-		for (r = first; r < player_count && r < first + shown; r++)
+		last = player_count < first + shown ? player_count : first + shown;
+		/* (the focused row drawn after the others: its widgets - its taller bar, bigger emblem, raised name and service
+		tag, 93 to 98 deep - lie over every unfocused row's - 83 to 88 -, as Halo 3 draws a screen's widgets by their
+		depth; drawn in its turn, the rows under it covered its lower part) */
+		lit_row = h3m_roster_view.focused && h3m_roster_view.focus >= first && h3m_roster_view.focus < last ? h3m_roster_view.focus : NONE;
+		for (k = first; k < last; k++)
 		{
+			boolean row_lit, own;
+
+			r = lit_row == NONE || k < lit_row ? k : k + 1 < last ? k + 1 : lit_row;
 			/* (the row the roster's focus is on: Halo 3's focused row - the name raised, the service tag under it) */
-			boolean row_lit = hilite || (h3m_roster_view.focused && r == h3m_roster_view.focus);
+			row_lit = hilite || r == lit_row;
+			/* (this machine's own profile's row: the profile's emblem and service tag; another player's - a bot's,
+			another machine's, this machine's guest's - its own emblem, and no service tag: the appearance a machine
+			tells the host carries none) */
+			own = !(which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) ||
+				(players[r].local && !players[r].bot && players[r].controller <= 0);
 
 			names = row_lit ? lit : plain;
 			n = row_lit ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
@@ -6832,8 +6847,7 @@ static void screen_draw(short which, short focus)
 				}
 				/* (another player's emblem - a bot's, another machine's, this machine's guest's -: its own, by the appearance its
 				machine told the host, h3_appearance.h; the profile's own emblem is the skin's picture, made in textures_read) */
-				if (!strncmp(drawn[q]->name, "player_emblem", 13) && (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge) &&
-					!(players[r].local && !players[r].bot && players[r].controller <= 0))
+				if (!strncmp(drawn[q]->name, "player_emblem", 13) && !own)
 				{
 					struct h3_appearance appearance;
 
@@ -6860,9 +6874,11 @@ static void screen_draw(short which, short focus)
 					continue;
 				if (!strcmp(t->name, "service_tag"))
 				{
-					/* (Halo 3's service tag: the player's own - the appearance pane's -, service_tag_now) */
+					/* (Halo 3's service tag: the profile's own - the appearance pane's -, service_tag_now) */
 					char tag[8];
 
+					if (!own)
+						continue;
 					service_tag_now(tag, sizeof(tag));
 					wide_from_ascii(text, NUMBEROF(text), tag);
 				}
@@ -6893,7 +6909,7 @@ static void screen_draw(short which, short focus)
 		{
 			float color[4], offset[2];
 
-			if (!roster->arrow_present[q] || !(q ? first + shown < player_count : first > 0))
+			if (!roster->arrow_present[q] || !(q ? last < player_count : first > 0))
 				continue;
 			widget_state(roster->arrows[q].animation, FALSE, color, offset);
 			if (color[0] <= 0.0f && !h3m_phase.wait && !h3m_phase.out)
