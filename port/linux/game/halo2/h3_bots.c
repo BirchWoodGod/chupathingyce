@@ -126,13 +126,20 @@ the sand, and the level's navigation knows nothing of a vehicle: a bot sent
 to a stand stood on the sand under the hull, and no flag or bomb was ever
 taken there. A vehicle as big as a base has its top mapped once a map
 (h3_bots_deck_of: a height map from rays down onto it, the thin walls
-between its cells, the open ground about it). A goal on it is gone to by
+between its cells, the open ground about it). The rays look through what is
+parked on it, and read the floor under a roof or an arch as well as its top:
+an Elephant's bay runs on under its middle deck, and the ramp between the
+two under arches. A step up with no face to climb is a doorway under a roof,
+not a ledge. What the rays miss the bots learn: a way a bot makes no
+progress along is held as walled a while, on every deck of that vehicle
+(h3_bots_deck_learn). A goal on it is gone to by
 the ground beside the hull where a step or a jump leads up
 (h3_bots_deck_goal), round the hull over that ground, and on over the deck
 cell by cell, jumping where the next is higher than a step
 (h3_bots_deck_walk). A bot up on a deck whose goal is elsewhere - a carrier
 with the flag - walks to its edge, by one it could have boarded by first,
-and off (h3_bots_deck_leave). Seats whose entrance is on a deck (its
+and off (h3_bots_deck_leave). A bot on the ground whose path crosses the
+hull walks round it (h3_bots_deck_round). Seats whose entrance is on a deck (its
 turrets') are boarded the same way; no bot drives an Elephant off with the
 stands it carries (h3_bots_vehicle_is_deck).
 
@@ -250,7 +257,8 @@ origin; a vehicle this big at least (its bounding radius) */
 steep to stand on) */
 #define H3_BOTS_DECK_NONE (-128)
 #define H3_BOTS_DECK_WALL (-127)
-/* (the lowest top kept, quarter units under the vehicle's origin: a ramp down to the ground) */
+/* (the lowest top kept, quarter units under the vehicle's origin: a ramp
+down to the ground) */
 #define H3_BOTS_DECK_LOWEST (-100)
 /* a step walked up, a jump's height (a Halo 3 biped's is 1.14: ai_nav.c),
 the drop walked off; the walk's cost of a cell, a diagonal, a jump */
@@ -258,27 +266,30 @@ the drop walked off; the walk's cost of a cell, a diagonal, a jump */
 #define H3_BOTS_DECK_JUMP 1.0f
 #define H3_BOTS_DECK_DROP 3.0f
 #define H3_BOTS_DECK_FAR 0xFFFF
-/* how high over the higher of two cells the ray across between them looks
-for a wall (a railing's height, over a step a biped walks up or jumps) */
+/* the rays across between two cells that look for a wall: one level, this
+high over the higher cell (a railing's height, over a step a biped walks up
+or jumps), and two aslant between it and the low height (a rail's bars) */
 #define H3_BOTS_DECK_RAIL 0.6f
+#define H3_BOTS_DECK_RAIL_LOW 0.2f
 /* how far over the lower cell's top a ledge's face is looked for */
 #define H3_BOTS_DECK_FACE 0.3f
-/* the ways learned as held, how many at once, how long a bot makes no way
-before one is, and how long it is kept */
+/* the room a biped walks under: from a floor to what is over it */
+#define H3_BOTS_DECK_HEADROOM 1.0f
+/* a thing overhead is thin - an arch, a beam - with no more cells about it
+as high than this */
+#define H3_BOTS_DECK_THIN 3
+/* the ways learned as held: how many at once, how long a bot makes no way
+before one is, how long it is kept, and how near the cell it came nearest
+its goal at the bot still is when one is learned */
 #define H3_BOTS_DECK_LEARNED 192
 #define H3_BOTS_DECK_LEARN_TICKS (TICKS_PER_SECOND * 5 / 2)
 #define H3_BOTS_DECK_LEARN_KEEP (TICKS_PER_SECOND * 120)
-/* ... and how near the cell it came nearest its goal at the bot still is when one is learned */
 #define H3_BOTS_DECK_LEARN_NEAR 0.6f
-/* a bot this high over a cell's top still walks the deck: it stands on a thing parked there */
+/* a bot this high over a cell's top still walks the deck: it stands on a
+thing parked there */
 #define H3_BOTS_DECK_ON_THING 1.5f
-/* the rail rays' two heights over the floor: one level at the higher, two aslant between them (a rail's bars) */
-#define H3_BOTS_DECK_RAIL_LOW 0.2f
-/* the room a biped walks under: from a floor to what is over it */
-#define H3_BOTS_DECK_HEADROOM 1.0f
-/* a thing overhead is thin - an arch, a beam - with no more cells about it as high than this */
-#define H3_BOTS_DECK_THIN 3
-/* a bot on the ground beside a hull: its feet no higher over the vehicle's origin than this */
+/* a bot on the ground beside a hull: its feet no higher over the vehicle's
+origin than this */
 #define H3_BOTS_DECK_ROUND_HIGH 0.2f
 /* what a way off over a high edge counts against one at a jump's height
 (as a walk across the deck this long) */
