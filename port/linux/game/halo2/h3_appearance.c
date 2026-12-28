@@ -28,6 +28,7 @@ the lobby on, for the machines still in it.
 
 #include "h3_appearance.h"
 #include "h3_armor.h"
+#include "h3_armor_effects.h"
 #include "appearance_sync.h"
 #include "h2_emblem_protocol.h"
 #include "title_profile.h"
@@ -599,6 +600,8 @@ void h3_appearance_update(void)
 						TAG_BLOCK_GET_ELEMENT(&region->permutations, wanted, struct model_region_permutation)->name);
 			}
 		}
+		/* (what the armour carries - the staff chest's flame -, on the pieces just put on: h3_armor_effects.c) */
+		h3_armor_effects_unit(iterator.datum_index, player->unit_index, object->definition_index == kit ? 0 : 1);
 		/* (the change colour materials' primary and secondary: the unit's C and D, as the older model pass and the
 		per-pixel program's player mode take them - h3_obj8.inc, h3_object_light.c -, the third its B; a team's colour its
 		primary) */
@@ -627,6 +630,7 @@ void h3_appearance_update(void)
 			}
 		}
 	}
+	h3_armor_effects_pass_end();
 }
 
 /* ---------- the network */
