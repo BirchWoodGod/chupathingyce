@@ -6288,6 +6288,41 @@ H2_ALIGN static short h3fx_ball_effect(struct build *build, long method)
 	return (short)h2fx.effect_count++;
 }
 
+/* the players' armour's effects (h3_armor_effects.c: an attachment of the players' bipeds at a marker only an armour
+piece has - the staff chest's flame), each made by name with its loop alone, "h3\\<name> loop", which
+h3_armor_effects.c plays again as it ends. HALO_H3_ARMOR_EFFECTS=0: none */
+H2_ALIGN static void h3fx_armor_purposes(struct build *build)
+{
+	void h3_armor_effects_gather(struct h3_cache *cache);
+	long h3_armor_effects_effect(long k);
+	struct h3_cache *cache = h3fx.cache;
+	long k, tag;
+
+	h3_armor_effects_gather(cache);
+	h3fx.build = build;
+	for (k = 0; (tag = h3_armor_effects_effect(k)) != NONE; k++)
+	{
+		struct h3_cache_tag e;
+		short effect = h3fx_effect_made(build, tag), loop = NONE, again = NONE;
+
+		if (effect != NONE)
+			h2fx_target_add(_h2fx_target_named, 0, "", 0, effect);
+		if (effect != NONE && h3_cache_tag_get(cache, tag, &e) && e.address)
+			loop = h3_cache_read16(cache, e.address + H3FXT_EFFE_LOOP_START);
+		if (loop > 0)
+		{
+			h3fx.first_event = loop;
+			again = h3fx_effect_made(build, tag);
+			h3fx.first_event = 0;
+			if (again != NONE)
+				h2fx_target_add(_h2fx_target_named, 0, "", 0, again);
+		}
+		platform_log("h3 effects: armour effect %s: %s%s", h3_cache_tag_name(cache, tag), effect != NONE ? h2fx.effects[effect].name : "none of it drawn",
+			again != NONE ? ", its loop too" : "");
+	}
+	h3fx.build = NULL;
+}
+
 /* the powerups the map places: on this engine's equipment that stands for each, Halo 3's own attached effects, lights and
 lens flares (its core's streaks) and its ball. HALO_H3_FX_POWERUPS=0: neither */
 H2_ALIGN static void h3fx_powerup_purposes(struct build *build)
@@ -6534,6 +6569,7 @@ H2_ALIGN static void h3fx_purposes(struct build *build)
 	h3fx_scenery_purposes(build);
 	h3fx_level_decals(build);
 	h3fx_powerup_purposes(build);
+	h3fx_armor_purposes(build);
 	h3fx.build = NULL;
 }
 

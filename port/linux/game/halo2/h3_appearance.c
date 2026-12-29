@@ -29,6 +29,7 @@ the lobby on, for the machines still in it.
 #include "h3_appearance.h"
 #include "h3_armor.h"
 #include "h3_film.h"
+#include "h3_armor_effects.h"
 #include "appearance_sync.h"
 #include "h2_emblem_protocol.h"
 #include "title_profile.h"
@@ -388,9 +389,17 @@ boolean h3_appearance_player(long player_index, struct h3_appearance *appearance
 		return TRUE;
 	if (bots_player_is_bot(player_index))
 	{
-		/* (tests: every bot's) */
-		if (getenv("HALO_H3_BOT_APPEARANCE"))
-			h3_appearance_parse(getenv("HALO_H3_BOT_APPEARANCE"), appearance);
+		/* (tests: every bot's; the setting read once) */
+		static char const *bots;
+		static boolean bots_read;
+
+		if (!bots_read)
+		{
+			bots = getenv("HALO_H3_BOT_APPEARANCE");
+			bots_read = TRUE;
+		}
+		if (bots)
+			h3_appearance_parse(bots, appearance);
 		return TRUE;
 	}
 	known = h3_appearance_table_get(player->network_player_data.machine_index, player->network_player_data.controller_index);
@@ -626,6 +635,8 @@ void h3_appearance_update(void)
 						TAG_BLOCK_GET_ELEMENT(&region->permutations, wanted, struct model_region_permutation)->name);
 			}
 		}
+		/* (what the armour carries - the staff chest's flame -, on the pieces just put on: h3_armor_effects.c) */
+		h3_armor_effects_unit(iterator.datum_index, player->unit_index, object->definition_index == kit ? 0 : 1);
 		/* (the change colour materials' primary and secondary: the unit's C and D, as the older model pass and the
 		per-pixel program's player mode take them - h3_obj8.inc, h3_object_light.c -, the third its B; a team's colour its
 		primary) */
@@ -654,6 +665,7 @@ void h3_appearance_update(void)
 			}
 		}
 	}
+	h3_armor_effects_pass_end();
 }
 
 /* ---------- the network */
