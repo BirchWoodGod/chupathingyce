@@ -339,7 +339,7 @@ int halo2_saved_game_acceptable(char const *map_name, short difficulty, unsigned
 		}
 		memcpy(&part, data + at, sizeof(part));
 		at += sizeof(part);
-		if (part.id != id || (expected != ~0UL && part.size != expected) || at + part.size > header.data_size)
+		if (part.id != id || (expected != H3_CHECKPOINT_PART_ANY_SIZE && part.size != expected) || at + part.size > header.data_size)
 			snprintf(why, sizeof(why), "it was saved by another build (its checkpoint's part %lu differs)", (unsigned long)part.id);
 		at += part.size;
 	}

@@ -42,6 +42,9 @@ void h3_saved_game_discard(char const *why);
 
 /* the parts' count */
 long h3_campaign_checkpoint_part_count(void);
+/* (a part's size, put with no buffer: any - the encounters' tag data. A cast, not ~0UL: the 64-bit builds' long is
+32 bits - tools/lp64_rewrite.py -, a literal's suffix is not rewritten) */
+#define H3_CHECKPOINT_PART_ANY_SIZE ((unsigned long)-1)
 /* part `index`: its id and its size as the checkpoint has it now (the encounters' part: any size when put); copied out
 (put FALSE) or in (put TRUE) when a buffer of that size is given */
 unsigned long h3_campaign_checkpoint_part(long index, unsigned long *id, void *buffer, unsigned long size, boolean put);

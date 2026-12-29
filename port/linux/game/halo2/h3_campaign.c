@@ -12034,7 +12034,7 @@ unsigned long h3_campaign_checkpoint_part(long index, unsigned long *id, void *b
 		if (!put)
 			return kept_copy(h3s.checkpoint.encounters, h3s.checkpoint.encounters_size, buffer, size, FALSE);
 		if (!buffer)
-			return ~0UL;
+			return H3_CHECKPOINT_PART_ANY_SIZE;
 		free(h3s.checkpoint.encounters);
 		h3s.checkpoint.encounters = size ? malloc(size) : NULL;
 		h3s.checkpoint.encounters_size = h3s.checkpoint.encounters ? size : 0;
