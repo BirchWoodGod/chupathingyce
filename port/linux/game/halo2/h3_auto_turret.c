@@ -780,12 +780,13 @@ static struct
 {
 	long unit_index[16];
 	boolean melee_down[16];
-	/* (the melee button went down this tick; its press let a support weapon go and is still held) */
+	/* (the melee button went down this tick; its press tore a turret off or let a support weapon go and is still held) */
 	boolean melee_pressed[16], melee_let_go[16];
 } h3at_detach;
 
-/* each player's melee button this tick: down, and newly pressed. A press that let a support weapon go strikes no blow
-with the weapon that comes out for as long as it is held (h3at_support_update) */
+/* each player's melee button this tick: down, and newly pressed. A press that tore a turret off its stand or let a
+support weapon go strikes no blow with his other weapon for as long as it is held (h3at_detach_update,
+h3at_support_update) */
 static void h3at_melee_buttons_update(void)
 {
 	struct data_iterator iterator;
@@ -914,8 +915,10 @@ static void h3at_detach_update(void)
 			continue;
 		}
 		object_delete(vehicle_index);
-		/* (this press tore it off: it does not let it go too) */
+		/* (this press tore it off: it does not let it go too, nor strike a blow with the weapon he held) */
 		h3at_detach.melee_pressed[p] = FALSE;
+		h3at_detach.melee_let_go[p] = TRUE;
+		SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
 		platform_log("h3 turret: player %ld tore %s off its stand at tick %ld", p, name, (long)game_time_get());
 	}
 }
