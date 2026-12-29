@@ -727,7 +727,11 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 		}
 		else
 		{
+			/* (a bomb on the ground or armed: the friendly colour for the viewer's team's own, the enemy's for the
+			others' and the neutral one - the goal is the bomb's team, h2_assault.c -, as the original's flag navpoint
+			of an enemy team's bomb) */
 			marker = _marker_bomb;
+			rgb = h3w_color(goal_index == viewer->team_index ? _navpoint_color_normal : _navpoint_color_enemy);
 		}
 	}
 	else if (nav_index == hud_nav_point_index("ball_blue"))
@@ -752,8 +756,11 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 	}
 	else if (!strcmp(engine_name, "assault"))
 	{
-		/* (the goal area the bomb's carrier arms it at) */
+		/* (a goal area: in the friendly colour for a player carrying a bomb, neutral for the rest of those shown it -
+		the original's navpoint state is whether the player has no bomb) */
 		marker = _marker_bomb_plant;
+		if (h2_assault_carrying(player_index))
+			rgb = h3w_color(_navpoint_color_normal);
 		(void)team_index;
 	}
 	else if (game_engine && game_engine->type == game_engine_ctf)
