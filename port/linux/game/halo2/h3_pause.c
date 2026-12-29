@@ -24,6 +24,7 @@ l (LB), r (RB).
 #include "h3_sound.h"
 #include "h3_appearance.h"
 #include "h3_theater.h"
+#include "h3_coop.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
@@ -173,9 +174,15 @@ static void row_do(char const *id)
 	else if (!strcmp(id, "save_and_quit"))
 	{
 		/* (the engine's game state as the last checkpoint left it, then the mission's own state kept with that
-		checkpoint beside it) */
-		game_state_save_to_persistent_storage();
-		h3_saved_game_write();
+		checkpoint beside it. Co-op writes none, as Halo 3's main_save_map_and_exit_private: the profile's solo
+		game is left as it was) */
+		if (h3_coop_active())
+			platform_log("h3 pause: SAVE AND QUIT of a co-op game: no saved game written (Halo 3 keeps none for co-op)");
+		else
+		{
+			game_state_save_to_persistent_storage();
+			h3_saved_game_write();
+		}
 		main_goto_main_menu();
 	}
 	/* (opened by the main loop, this menu gone) */

@@ -7389,8 +7389,9 @@ static void resume_point_note(void)
 	if (mission_next(h3s.map) || !strcmp(h3s.map, "130_epilogue"))
 	{
 		h3_menu_campaign_saved(h3s.map, (short)game_difficulty_level_get());
-		/* (begun from its start - not the saved game taken back -: the profile's saved game is of an earlier game) */
-		if (!h3_saved_game_taken())
+		/* (begun from its start - not the saved game taken back -: the profile's saved game is of an earlier game;
+		a co-op game, which keeps none, leaves it) */
+		if (!h3_saved_game_taken() && !h3_coop_active())
 			h3_saved_game_discard(h3s.map);
 	}
 }
@@ -12033,7 +12034,7 @@ unsigned long h3_campaign_checkpoint_part(long index, unsigned long *id, void *b
 		if (!put)
 			return kept_copy(h3s.checkpoint.encounters, h3s.checkpoint.encounters_size, buffer, size, FALSE);
 		if (!buffer)
-			return ~0UL;
+			return H3_CHECKPOINT_PART_ANY_SIZE;
 		free(h3s.checkpoint.encounters);
 		h3s.checkpoint.encounters = size ? malloc(size) : NULL;
 		h3s.checkpoint.encounters_size = h3s.checkpoint.encounters ? size : 0;
@@ -12092,6 +12093,10 @@ boolean h3_campaign_checkpoint_writable(char *why, unsigned long why_size, long 
 		snprintf(why, why_size, "%s is not one of Halo 3's missions", h3s.map);
 	else if (game_connection() != _game_connection_local)
 		snprintf(why, why_size, "a network game or a film keeps no saved game");
+	/* (as Halo 3: main_save_map_and_exit_private writes nothing in co-op - game_is_cooperative -; its checkpoints
+	are the host's, in memory, for its reverts) */
+	else if (h3_coop_active())
+		snprintf(why, why_size, "a co-op game keeps no saved game, as Halo 3 keeps none");
 	else if (!h3s.checkpoint.taken || !h3s.checkpoint.scripts)
 		snprintf(why, why_size, "no checkpoint was reached in %s", h3s.map);
 	/* (a part of the mission that could not be made as a part - the level made again on that structure BSP alone -:
