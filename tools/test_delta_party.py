@@ -10,7 +10,10 @@ delta_party.c; Halo 2's squad, port/linux/game/halo2/h2_party.c).
 - a member follows the leader's go into the same title's game, says why
   not otherwise, and never acts on a go twice;
 - Halo 2's menus have the PARTY dialog, follow through Halo 2's own invite
-  join, and tell the Guide not to offer the same go.
+  join, and tell the Guide not to offer the same go;
+- Halo 3's lobby is the party (port/linux/game/halo2/h3_party.c): a member
+  follows a Halo 3 leader's go through Halo 3's own invite join, a go of
+  another title is named, and the roster's actions are the site's own.
 
 Needs a C compiler; no game assets.
 """
@@ -166,6 +169,24 @@ int main(void)
 	delta_party_title_follows(1);
 	CHECK(delta_party_title_following(), "a title's menus follow");
 
+	/* ---------- Halo 3's lobby as the party (h3_party.c) */
+	CHECK(delta_title_append_field(b, sizeof(b), TITLE_HALO3) > 0 && strstr(b, ", \"title\": \"halo3\""),
+		"Halo 3's asks name its title");
+	party.leader = 0;
+	party.go_serial = 4;
+	party.go_title = TITLE_HALO3;
+	party.go_error[0] = 0;
+	snprintf(party.go_join, sizeof(party.go_join), "%s", "halo://join/" INVITE);
+	CHECK(delta_party_follow(&party, TITLE_HALO3, 3, "", 0, link, sizeof(link), line, sizeof(line)) ==
+		DELTA_PARTY_FOLLOW_GO && !strcmp(link, party.go_join), "a member follows into the Halo 3 leader's lobby");
+	CHECK(delta_party_follow(&party, TITLE_HALO3, 4, "", 0, link, sizeof(link), line, sizeof(line)) ==
+		DELTA_PARTY_FOLLOW_NONE, "Halo 3: never the same go twice");
+	CHECK(delta_party_follow(&party, TITLE_HALO2, 3, "", 0, link, sizeof(link), line, sizeof(line)) ==
+		DELTA_PARTY_FOLLOW_OTHER_TITLE && strstr(line, "Halo 3") && !link[0], "a Halo 3 lobby named to Halo 2");
+	party.go_title = TITLE_HALO2;
+	CHECK(delta_party_follow(&party, TITLE_HALO3, 3, "", 0, link, sizeof(link), line, sizeof(line)) ==
+		DELTA_PARTY_FOLLOW_OTHER_TITLE && strstr(line, "Halo 2") && !link[0], "a Halo 2 lobby named to Halo 3");
+
 	printf("%s\n", failures ? "FAILED" : "PASS");
 	return failures != 0;
 }
@@ -217,8 +238,27 @@ def test_halo2_menus_use_the_party():
         assert words in party
 
 
+def test_halo3_lobby_is_the_party():
+    menu = (HALO2 / "h3_menu.c").read_text(encoding="utf-8")
+    basic = (HALO2 / "h3_menu_basic.c").read_text(encoding="utf-8")
+    party = (HALO2 / "h3_party.c").read_text(encoding="utf-8")
+    # (both front ends run it; Halo 3's own puts its questions in its dialog and the roster's A has the actions)
+    assert "h3_party_update(" in menu and "h3_party_update(now, FALSE)" in basic
+    assert "h3_menu_party_ask(" in menu and "h3_party_member_actions(" in menu
+    # (the leader's game told, members follow it into Halo 3's lobby through its own invite join, the Guide is told)
+    assert "delta_party_go(invite)" in party
+    assert "delta_party_follow(&h3_party.party, TITLE_HALO3" in party
+    assert "halo2_mode_join_invite(link, 0)" in party
+    assert "delta_party_title_follows(1)" in party
+    # (the roster's actions are only the site's: lead and kick by member ID, leave)
+    for call in ("delta_party_lead(h3_party.member)", "delta_party_kick(h3_party.member)", "delta_party_leave()",
+                 "delta_party_accept(", "delta_party_decline("):
+        assert call in party
+
+
 def test_party_text_is_public_safe():
-    for path in (HALO2 / "h2_party.c", SERVICES / "delta_party.c", SERVICES / "delta_party.h"):
+    for path in (HALO2 / "h2_party.c", HALO2 / "h3_party.c", HALO2 / "h3_party.h", SERVICES / "delta_party.c",
+                 SERVICES / "delta_party.h"):
         text = path.read_text(encoding="utf-8")
         for word in ("/Volumes", "NVMe", "puma", "owner", "Claude"):
             assert word not in text, (path.name, word)

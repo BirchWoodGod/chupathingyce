@@ -81,6 +81,7 @@ this front end alone, never to this engine's menus or its Guide).
 #include "h3_font.h"
 #include "h3_frame.h"
 #include "h3_net.h"
+#include "h3_party.h"
 #include "h3_delta_mark.h"
 #include "h3_emblem.h"
 #include "h3_match.h"
@@ -163,6 +164,9 @@ boolean h3_loading_active(void) { return FALSE; }
 void h3_loading_draw(float progress) { (void)progress; }
 void h3_loading_end(void) {}
 void h3_loading_level_gone(char const *name) { (void)name; }
+void h3_menu_party_error(char const *text) { h3_net_refused_say(text); }
+boolean h3_menu_party_ask(char const *title, char const *message, char const *yes, char const *no, void (*chosen)(void),
+	void (*other)(void)) { (void)title; (void)message; (void)yes; (void)no; (void)chosen; (void)other; return FALSE; }
 
 #else
 
@@ -4838,7 +4842,18 @@ static void row_text(short screen, short row, wchar_t *out, long size)
 		wide_from_ascii(out, size, h3m_networks[row]);
 		break;
 	case _h3m_screen_dialog:
-		wide_from_ascii(out, size, h3o.refusal_on || h3s_said_shown() ? "OK" : row ? "NO" : "YES");
+		/* (a question's answers: the files' own string where one is exactly the answer) */
+		if (h3o.question_on)
+		{
+			char const *answer = h3o.question_answers[row ? 1 : 0];
+			long i;
+
+			for (i = 0; h3m.strings && i < h3m.string_count && _stricmp(h3m.string_data + h3m.strings[i].offset, answer); i++)
+				;
+			wide_from_utf8(out, size, h3m.strings && i < h3m.string_count ? h3m.string_data + h3m.strings[i].offset : answer);
+		}
+		else
+			wide_from_ascii(out, size, h3o.refusal_on || h3s_said_shown() ? "OK" : row ? "NO" : "YES");
 		break;
 	case _h3m_screen_friends:
 	case _h3m_screen_player:
@@ -5919,8 +5934,33 @@ static boolean roster_input(short which, short input)
 			sound_play(H3_MENU_SOUND_CURSOR);
 		}
 		return TRUE;
-	case _h3m_right:
 	case _h3m_accept:
+		/* (a party member's row: Halo 3's party actions for them, h3_party.c) */
+		if (h3m_roster_view.focus < count)
+		{
+			wchar_t const *wide = players[h3m_roster_view.focus].name;
+			char name[64];
+			long c, at = 0;
+
+			/* (the row's name as UTF-8, the party's names') */
+			for (c = 0; c < (long)NUMBEROF(players[0].name) && wide[c] && at < (long)sizeof(name) - 4; c++)
+			{
+				unsigned long code = (unsigned long)wide[c];
+
+				if (code < 0x80)
+					name[at++] = (char)code;
+				else if (code < 0x800)
+					name[at++] = (char)(0xC0 | (code >> 6)), name[at++] = (char)(0x80 | (code & 0x3F));
+				else
+					name[at++] = (char)(0xE0 | ((code >> 12) & 0x0F)), name[at++] = (char)(0x80 | ((code >> 6) & 0x3F)),
+						name[at++] = (char)(0x80 | (code & 0x3F));
+			}
+			name[at] = 0;
+			if (h3_party_member_actions(name))
+				sound_play(H3_MENU_SOUND_ACCEPT);
+		}
+		return TRUE;
+	case _h3m_right:
 		return TRUE;
 	}
 	return FALSE;
@@ -5982,8 +6022,10 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				if (h3o.refusal[a] != '\n' || (b2 && made[b2 - 1] != '\n'))
 					made[b2++] = h3o.refusal[a];
 			made[b2] = 0;
-			wide_from_ascii(text, H3M_TEXT, !strcmp(t->name, "title") ? JOIN_FAILED_TITLE : made);
+			wide_from_ascii(text, H3M_TEXT, !strcmp(t->name, "title") ? h3o.refusal_title[0] ? h3o.refusal_title : JOIN_FAILED_TITLE : made);
 		}
+		else if (which == _h3m_screen_dialog && h3o.question_on && (!strcmp(t->name, "title") || !strcmp(t->name, "message")))
+			wide_from_utf8(text, H3M_TEXT, !strcmp(t->name, "title") ? h3o.question_title : h3o.question_message);
 		else if (which == _h3m_screen_dialog && (!strcmp(t->name, "title") || !strcmp(t->name, "message")))
 		{
 			if (!string_by_text(!strcmp(t->name, "title") ? "Switch network?" : "You can only play Matchmaking on Xbox LIVE", text, H3M_TEXT))
@@ -6296,6 +6338,31 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				for (; local[j] && n < H3M_TEXT - 1; j++)
 					text[n++] = local[j];
 				text[n] = 0;
+			}
+			/* (a Delta party, h3_party.c: who leads it and its size, under the party's status. Halo 3's own line with the
+			leader's name, "Waiting for <lobby-party-leader/> to start the game.", says the game's leader, which the status
+			above says already) */
+			{
+				struct h3_party_view party;
+
+				if ((which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge || which == _h3m_screen_lobby_matchmaking) &&
+					h3_party_view(&party) && party.leader != NONE)
+				{
+					char made[96];
+					wchar_t wide[96];
+					long j;
+
+					snprintf(made, sizeof(made), "Party Leader: %s (%d/%d)", party.names[party.leader], (int)party.count,
+						(int)party.largest);
+					wide_from_utf8(wide, NUMBEROF(wide), made);
+					for (n = 0; text[n]; n++)
+						;
+					if (n < H3M_TEXT - 2)
+						text[n++] = '\n';
+					for (j = 0; wide[j] && n < H3M_TEXT - 1; j++)
+						text[n++] = wide[j];
+					text[n] = 0;
+				}
 			}
 #if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
 			/* (the player's Delta sign-in, Halo 1's line for a profile - "Delta: @handle", "Delta: not linked" -, under the
@@ -8766,9 +8833,20 @@ static boolean accept(void)
 		/* (a refused join's reason: read) */
 		if (h3o.refusal_on)
 		{
-			h3o.refusal_on = FALSE;
-			platform_log("h3 menu: dialog read");
+			h3o_refusal_read();
 			screen_close();
+			break;
+		}
+		/* (a question: its answer's deed, once the dialog is closed - the deed may put another) */
+		if (h3o.question_on)
+		{
+			void (*deed)(void) = h3o.question_deeds[focus ? 1 : 0];
+
+			h3o.question_on = FALSE;
+			platform_log("h3 menu: question \"%s\": %s", h3o.question_title, h3o.question_answers[focus ? 1 : 0]);
+			screen_close();
+			if (deed)
+				deed();
 			break;
 		}
 		/* (YES would switch the party to Xbox LIVE: not offered here - the dialog closes; NO closes it) */
@@ -9066,11 +9144,13 @@ static void back(void)
 			return;
 		}
 	}
-	/* (a refused join's dialog: read) */
+	/* (a refused join's dialog: read; a question: left unanswered) */
 	if (h3m.stack[h3m.depth - 1] == _h3m_screen_dialog && h3o.refusal_on)
+		h3o_refusal_read();
+	if (h3m.stack[h3m.depth - 1] == _h3m_screen_dialog && h3o.question_on)
 	{
-		h3o.refusal_on = FALSE;
-		platform_log("h3 menu: dialog read");
+		h3o.question_on = FALSE;
+		platform_log("h3 menu: question \"%s\": left", h3o.question_title);
 	}
 	/* (a friends action's line: read) */
 	if (h3m.stack[h3m.depth - 1] == _h3m_screen_dialog && h3s.said_on)
@@ -9355,6 +9435,9 @@ void h3_menu_update(void)
 	}
 	if (h3o.refusal_on && h3m.stack[h3m.depth - 1] != _h3m_screen_dialog && h3m.depth < (short)NUMBEROF(h3m.stack))
 		screen_open(_h3m_screen_dialog, 0);
+	/* (the lobby as a Delta party, h3_party.c: a question put only over the main menu or a lobby) */
+	h3_party_update(now, (h3m.stack[h3m.depth - 1] == _h3m_screen_main || H3M_IS_LOBBY(h3m.stack[h3m.depth - 1])) &&
+		!h3o.refusal_on && !h3o.question_on);
 	screen = h3m.stack[h3m.depth - 1];
 	camera_update(scene_of_stack(), now);
 	actors_update(scene_of_stack());
@@ -9793,5 +9876,39 @@ int h3_menu_draw(void)
 
 /* (Halo 3's loading screen: its pictures, words and fonts are the menus') */
 #include "h3_loading_ui.inc"
+
+/* ---------- the party's dialog (h3_party.h) */
+
+void h3_menu_party_error(char const *text)
+{
+	/* (Halo 3's own front end: its dialog, titled the party's; else the join's dialog every front end shows) */
+	if (h3_menu_scene() && h3m.loaded && !h3o.question_on)
+	{
+		snprintf(h3o.refusal, sizeof(h3o.refusal), "%s", text);
+		snprintf(h3o.refusal_title, sizeof(h3o.refusal_title), "%s", "PARTY");
+		h3o.refusal_on = TRUE;
+		platform_log("h3 menu: dialog: %s", text);
+		return;
+	}
+	h3_net_refused_say(text);
+}
+
+boolean h3_menu_party_ask(char const *title, char const *message, char const *yes, char const *no, void (*chosen)(void),
+	void (*other)(void))
+{
+	if (!h3_menu_scene() || !h3m.loaded || h3o.question_on || h3o.refusal_on || h3m.depth < 1 ||
+		h3m.stack[h3m.depth - 1] == _h3m_screen_dialog || h3m.depth >= (short)NUMBEROF(h3m.stack))
+		return FALSE;
+	snprintf(h3o.question_title, sizeof(h3o.question_title), "%s", title);
+	snprintf(h3o.question_message, sizeof(h3o.question_message), "%s", message);
+	snprintf(h3o.question_answers[0], sizeof(h3o.question_answers[0]), "%s", yes);
+	snprintf(h3o.question_answers[1], sizeof(h3o.question_answers[1]), "%s", no);
+	h3o.question_deeds[0] = chosen;
+	h3o.question_deeds[1] = other;
+	h3o.question_on = TRUE;
+	screen_open(_h3m_screen_dialog, 0);
+	platform_log("h3 menu: question \"%s\": %s", title, message);
+	return TRUE;
+}
 
 #endif
