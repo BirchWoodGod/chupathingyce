@@ -775,8 +775,10 @@ struct h2v_vehicle
 		float facing_angle;         /* (radians; 0 none) how far from the unit's facing its entrance may be: Halo 2's 0xA0, Halo 3's */
 		char entry_marker[32];      /* (h3-camp10, Halo 3's: its entry marker's name, 0xC - spec DV-13) */
 		float cone_angle;           /* (Halo 3's: the entry marker's cone, radians: how far off its forward the unit may stand) */
-		boolean entry_found;        /* (the entry marker's place and forward in the made model's frame - h3_vehicles.c) */
-		float entry_place[3], entry_forward[3];
+		/* (every marker of that name - the Warthog gunner's has two -: its place and forward in the made model's
+		frame, h3_vehicles.c; up to 4, as Halo 3 tests) */
+		long entry_count;
+		float entry_place[4][3], entry_forward[4][3];
 		unsigned long flags;
 		char camera_marker[32];     /* (0x60, as h2w_name writes it) its camera's marker */
 		float camera_pitch[2];      /* (0x6C, 0x70) its camera's pitch range */
@@ -4433,42 +4435,58 @@ static struct
 
 static short h2v_seat_text_gunner = NONE, h2v_seat_text_passenger = NONE;
 
-/* the Halo 3 seats' entry markers: name, cone (radians), entry radius - a seat's unused[6] its index here,
-unused[7] UNIT_SEAT_H3_ENTRY_MAGIC; read by h3_gameplay.c's h3_gameplay_seat_candidate */
+/* the Halo 3 seats' entry markers: name, cone and facing angles (radians), entry radius, and each marker's place
+and forward - a seat's unused[6] its index here, unused[7] UNIT_SEAT_H3_ENTRY_MAGIC; read by h3_gameplay.c's
+h3_gameplay_seat_candidate */
 #define UNIT_SEAT_H3_ENTRY_MAGIC 0x48334545UL   /* (also in h3_gameplay.c) */
-struct h3_seat_entry { char marker[32]; float cone, radius, place[3], forward[3]; };
+struct h3_seat_entry { char marker[32]; float cone, facing, radius; long count; float place[4][3], forward[4][3]; };
 static struct h3_seat_entry h3_seat_entries[64];
 static long h3_seat_entry_count;
 /* (a dedicated server's kept level brings them back: h2_make_state.h) */
 H2_MAKE_STATE(h3_seat_entries);
 H2_MAKE_STATE(h3_seat_entry_count);
 
-static long h3_seat_entry_register(char const *marker, float cone, float radius, float const *place, float const *forward)
+static long h3_seat_entry_register(struct h2v_seat const *seat)
 {
-	long k;
+	long k, m;
 
 	for (k = 0; k < h3_seat_entry_count; k++)
-		if (!strcmp(h3_seat_entries[k].marker, marker) && h3_seat_entries[k].cone == cone && h3_seat_entries[k].radius == radius &&
-			!memcmp(h3_seat_entries[k].place, place, sizeof(h3_seat_entries[k].place)))
+		if (!strcmp(h3_seat_entries[k].marker, seat->entry_marker) && h3_seat_entries[k].cone == seat->cone_angle &&
+			h3_seat_entries[k].facing == seat->facing_angle && h3_seat_entries[k].radius == seat->entry_radius &&
+			h3_seat_entries[k].count == seat->entry_count && !memcmp(h3_seat_entries[k].place, seat->entry_place, sizeof(seat->entry_place)))
 			return k;
 	if (h3_seat_entry_count >= 64)
 		return NONE;
-	snprintf(h3_seat_entries[k].marker, sizeof(h3_seat_entries[k].marker), "%s", marker);
-	h3_seat_entries[k].cone = cone, h3_seat_entries[k].radius = radius;
-	memcpy(h3_seat_entries[k].place, place, sizeof(h3_seat_entries[k].place));
-	memcpy(h3_seat_entries[k].forward, forward, sizeof(h3_seat_entries[k].forward));
-	platform_log("h3 vehicles: seat entry %ld: marker '%s', cone %.1f deg, radius %.2f, at %.2f %.2f %.2f facing %.2f %.2f %.2f", k, marker,
-		cone * 57.29578f, radius, place[0], place[1], place[2], forward[0], forward[1], forward[2]);
+	snprintf(h3_seat_entries[k].marker, sizeof(h3_seat_entries[k].marker), "%s", seat->entry_marker);
+	h3_seat_entries[k].cone = seat->cone_angle, h3_seat_entries[k].facing = seat->facing_angle, h3_seat_entries[k].radius = seat->entry_radius;
+	h3_seat_entries[k].count = seat->entry_count;
+	memcpy(h3_seat_entries[k].place, seat->entry_place, sizeof(h3_seat_entries[k].place));
+	memcpy(h3_seat_entries[k].forward, seat->entry_forward, sizeof(h3_seat_entries[k].forward));
+	for (m = 0; m < seat->entry_count; m++)
+		platform_log("h3 vehicles: seat entry %ld: marker '%s' %ld of %ld, cone %.1f deg, facing %.1f deg, radius %.2f, at %.3f %.3f %.3f facing %.3f %.3f %.3f",
+			k, seat->entry_marker, m + 1, seat->entry_count, seat->cone_angle * 57.29578f, seat->facing_angle * 57.29578f, seat->entry_radius,
+			seat->entry_place[m][0], seat->entry_place[m][1], seat->entry_place[m][2], seat->entry_forward[m][0], seat->entry_forward[m][1],
+			seat->entry_forward[m][2]);
 	return h3_seat_entry_count++;
 }
 
-boolean h3_seat_entry_get(long index, char const **marker, float *cone, float *radius, float *place, float *forward)
+/* a registered entry's angles, radius and marker count */
+boolean h3_seat_entry_get(long index, char const **marker, float *cone, float *facing, float *radius, long *count)
 {
 	if (index < 0 || index >= h3_seat_entry_count)
 		return FALSE;
-	*marker = h3_seat_entries[index].marker, *cone = h3_seat_entries[index].cone, *radius = h3_seat_entries[index].radius;
-	memcpy(place, h3_seat_entries[index].place, 3 * sizeof(float));
-	memcpy(forward, h3_seat_entries[index].forward, 3 * sizeof(float));
+	*marker = h3_seat_entries[index].marker, *cone = h3_seat_entries[index].cone, *facing = h3_seat_entries[index].facing;
+	*radius = h3_seat_entries[index].radius, *count = h3_seat_entries[index].count;
+	return TRUE;
+}
+
+/* its marker M's place and forward in the made model's frame */
+boolean h3_seat_entry_marker(long index, long m, float *place, float *forward)
+{
+	if (index < 0 || index >= h3_seat_entry_count || m < 0 || m >= h3_seat_entries[index].count)
+		return FALSE;
+	memcpy(place, h3_seat_entries[index].place[m], 3 * sizeof(float));
+	memcpy(forward, h3_seat_entries[index].forward[m], 3 * sizeof(float));
 	return TRUE;
 }
 
@@ -4828,10 +4846,9 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			h2v_seat_facing_write(&seats[i], v->seats[k].facing_angle, h2v_kinds[v->kind].h3);
 			h3v_seat_speed_write(&seats[i], v->seats[k].maximum_relative_velocity, h2v_kinds[v->kind].h3);
 			/* (h3-camp10, spec DV-13: a Halo 3 seat's entry marker and cone, for units.c's unit_find_nearby_seat) */
-			if (h2v_kinds[v->kind].h3 && v->seats[k].entry_marker[0] && v->seats[k].entry_found)
+			if (h2v_kinds[v->kind].h3 && v->seats[k].entry_marker[0] && v->seats[k].entry_count > 0)
 			{
-				long e = h3_seat_entry_register(v->seats[k].entry_marker, v->seats[k].cone_angle, v->seats[k].entry_radius,
-					v->seats[k].entry_place, v->seats[k].entry_forward);
+				long e = h3_seat_entry_register(&v->seats[k]);
 
 				if (e != NONE)
 				{
@@ -4854,12 +4871,12 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 				h3v_seat_speed_write(&seats[i], v->child_seats[k].maximum_relative_velocity, h2v_kinds[v->kind].h3);
 				memcpy(&seats[i].unused[3], &v->child_seats[k].entry_radius, sizeof(float));
 				h2v_seat_facing_write(&seats[i], v->child_seats[k].facing_angle, h2v_kinds[v->kind].h3);
-				/* (a seat made past the stand-in's - the Elephant turret's gunner -: its entry marker and cone, as a
-				seat of the vehicle's own; the stand-in's gunner seats keep the stand-in's entrance) */
-				if (extra_first != NONE && i >= extra_first && v->child_seats[k].entry_marker[0] && v->child_seats[k].entry_found)
+				/* (and its entry markers, the child's own - the Warthog gunner's two on its turret, the Elephant
+				turret's gunner -: without them the seat was offered within its radius of the engine's entrance from
+				every side, and a player at the back of the passenger's door was seated on the gun) */
+				if (v->child_seats[k].entry_marker[0] && v->child_seats[k].entry_count > 0)
 				{
-					long e = h3_seat_entry_register(v->child_seats[k].entry_marker, v->child_seats[k].cone_angle,
-						v->child_seats[k].entry_radius, v->child_seats[k].entry_place, v->child_seats[k].entry_forward);
+					long e = h3_seat_entry_register(&v->child_seats[k]);
 
 					if (e != NONE)
 					{

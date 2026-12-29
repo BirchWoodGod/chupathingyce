@@ -1936,6 +1936,34 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 					platform_log("h3 vehicles: %s: no marker '%s' for its %s: left out", v->name, marker, h3_cache_tag_name(cache, child));
 					continue;
 				}
+				/* (the child's own marker of the entry's child marker name put on the parent's marker, as Halo 3 attaches
+				it - not the child's origin: the Prowler's turret has its marker 0.25 above and 0.21 behind its origin,
+				and sat that much high and forward, its gunner's seat, entry and camera with it. Turns not applied) */
+				{
+					static struct h2w_model scratch;
+					struct h3_cache_tag mt;
+					char child_marker[32];
+					long scratch_nodes = 0;
+					unsigned long scratch_block = 0;
+					short scratch_map[H3_SPARTAN_MAXIMUM_NODES];
+					float at[3];
+
+					h3w_name(cache, h3_cache_read32(cache, oa + 4), child_marker, sizeof(child_marker));
+					if (child_marker[0] && h3_cache_tag_get(cache, child_mode, &mt) && mt.group_tag == 'mode' &&
+						h3_cache_block(cache, mt.address + H3W_MODE_NODES, H3W_MODE_NODE_SIZE, &scratch_nodes, &scratch_block) &&
+						scratch_nodes >= 1 && scratch_nodes <= H3_SPARTAN_MAXIMUM_NODES)
+					{
+						scratch.node_count = scratch.marker_count = 0;
+						h3w_model_nodes_add(&scratch, cache, child_mode, mt.address, scratch_block, scratch_nodes, NULL, 0, scratch_map);
+						if (h2v_marker_place(&scratch, child_marker, at))
+						{
+							platform_log("h3 vehicles: %s: its %s's marker '%s' at %.3f %.3f %.3f from its origin", v->name,
+								tag_short_name(h3_cache_tag_name(cache, child)), child_marker, at[0], at[1], at[2]);
+							for (n = 0; n < 3; n++)
+								place[n] -= at[n];
+						}
+					}
+				}
 				if (!h3w_model_add(build, &v->model, cache, child_mode, NULL, place))
 					continue;
 				/* (the child's root: the hull's child, at the marker - the
@@ -2060,9 +2088,13 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 		if (v->seats[i].camera_point_count > 0)
 			v->seats[i].track_slot = v->seat_track_count++;
 	}
-	/* each seat's entry marker in the made model's frame: its place, and its forward - the quaternion's
-	row or column, whichever points out from the model's middle (the convention not checked: inferred, logged);
-	its child objects' seats too, whose entry markers are on their pieces (the Elephant turret's gunner) */
+	/* each seat's entry markers - every marker of its name, up to 4 (the Warthog gunner's two, on the turret's base
+	and on its gun), its children's seats' too (on the made model, which holds their pieces: the Warthog's gun, the
+	Elephant turret's gunner) -: each one's place, and
+	its forward - the marker's turn's first column, the convention the rig's own inverses agree with -, in the frame
+	of the model's root node at its default (the hull's for the Warthog): the game puts them from that node's own
+	place and turn. The made model's origin is not the vehicle object's origin (the Warthog's sits 0.32 lower and
+	0.13 further back than our object's), so markers put from the object's origin came out that much off */
 	for (i = 0; i < v->seat_count + v->child_seat_count; i++)
 	{
 		struct h2v_seat *seat = i < v->seat_count ? &v->seats[i] : &v->child_seats[i - v->seat_count];
@@ -2070,32 +2102,48 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 		long c;
 		int q;
 
+		seat->entry_count = 0;
 		snprintf(name, sizeof(name), "%s", seat->entry_marker);
 		for (q = 0; name[q]; q++)
 			if (name[q] == '_')
 				name[q] = ' ';
-		if (!name[0] || !h2v_marker_place(&v->model, name, seat->entry_place))
-			continue;
-		for (c = 0; c < v->model.marker_count; c++)
+		for (c = 0; name[0] && c < v->model.marker_count && seat->entry_count < 4; c++)
 		{
 			struct h2w_marker const *mk = &v->model.markers[c];
-			float r[9], a[3], b[3];
+			float r[9], d[3], f[3], place[3], forward[3];
 			float const *inv;
+			long e;
 
 			if (strcmp(mk->name, name) || mk->node < 0 || mk->node >= v->model.node_count)
 				continue;
+			/* (its node's frame -> the model's: as h2v_marker_place) */
 			inv = v->model.nodes[mk->node].inverse;
 			h2v_quaternion_matrix(mk->rotation, v->convention, r);
 			for (q = 0; q < 3; q++)
 			{
-				a[q] = inv[3 * q] * r[0] + inv[3 * q + 1] * r[1] + inv[3 * q + 2] * r[2];
-				b[q] = inv[3 * q] * r[0] + inv[3 * q + 1] * r[3] + inv[3 * q + 2] * r[6];
+				d[q] = inv[3 * q] * (mk->translation[0] - inv[9]) + inv[3 * q + 1] * (mk->translation[1] - inv[10]) +
+					inv[3 * q + 2] * (mk->translation[2] - inv[11]);
+				f[q] = inv[3 * q] * r[0] + inv[3 * q + 1] * r[3] + inv[3 * q + 2] * r[6];
 			}
-			memcpy(seat->entry_forward, a[0] * seat->entry_place[0] + a[1] * seat->entry_place[1] >=
-				b[0] * seat->entry_place[0] + b[1] * seat->entry_place[1] ? a : b, sizeof(seat->entry_forward));
-			seat->entry_found = TRUE;
-			break;
+			/* (the model's frame -> the root node's: the root's own inverse) */
+			inv = v->model.nodes[0].inverse;
+			for (q = 0; q < 3; q++)
+			{
+				place[q] = inv[q] * d[0] + inv[3 + q] * d[1] + inv[6 + q] * d[2] + inv[9 + q];
+				forward[q] = inv[q] * f[0] + inv[3 + q] * f[1] + inv[6 + q] * f[2];
+			}
+			/* (the same place again - one per permutation of the region it sits on: the Warthog's doors - once) */
+			for (e = 0; e < seat->entry_count; e++)
+				if (fabsf(seat->entry_place[e][0] - place[0]) + fabsf(seat->entry_place[e][1] - place[1]) + fabsf(seat->entry_place[e][2] - place[2]) < 0.001f)
+					break;
+			if (e < seat->entry_count)
+				continue;
+			memcpy(seat->entry_place[seat->entry_count], place, sizeof(place));
+			memcpy(seat->entry_forward[seat->entry_count], forward, sizeof(forward));
+			seat->entry_count++;
 		}
+		if (name[0] && !seat->entry_count)
+			platform_log("h3 vehicles: %s seat %s: entry marker '%s' not in the made model", v->name, seat->label, seat->entry_marker);
 	}
 	/* its physics (the model's markers placed: after the model) */
 	h3v_physics_read(cache, v, h3, vt.address);
