@@ -605,12 +605,21 @@ static long h3hm_carried(struct player_datum const *player, long *team)
 	return NONE;
 }
 
+/* whether the game is Assault (h2_assault.c: CTF's engine with its own rules over it) */
+static boolean h3hm_assault(void)
+{
+	boolean assault_active(void);
+
+	return assault_active();
+}
+
 /* who carries the flag or the ball: taken when a player has it who had
 none, dropped when he has it no more - unless he scored with it or it was
 sent home, which have lines of their own */
 static void h3hm_update_carriers(void)
 {
-	int list = global_variant.game_engine_index == game_engine_ctf ? H3HM_LIST_CTF :
+	/* (Assault, on CTF: its bomb's events are its own - h2_assault.c, h3_hud_messages_event) */
+	int list = h3hm_assault() ? NONE : global_variant.game_engine_index == game_engine_ctf ? H3HM_LIST_CTF :
 		global_variant.game_engine_index == game_engine_oddball ? H3HM_LIST_ODDBALL : NONE;
 	struct data_iterator iterator;
 	struct player_datum *player;
@@ -745,7 +754,7 @@ void h3_hud_messages_update(void)
 	if (h3hm.tick == NONE || now < h3hm.tick)
 		h3hm_forget();
 	over = game_engine_postgame_mode() != 0;
-	list = global_variant.game_engine_index == game_engine_slayer ? H3HM_LIST_SLAYER :
+	list = global_variant.game_engine_index == game_engine_slayer ? H3HM_LIST_SLAYER : h3hm_assault() ? NONE :
 		global_variant.game_engine_index == game_engine_ctf ? H3HM_LIST_CTF :
 		global_variant.game_engine_index == game_engine_oddball ? H3HM_LIST_ODDBALL : NONE;
 	if (list != NONE && now >= H3HM_START_TICK && (h3hm.tick == NONE || h3hm.tick < H3HM_START_TICK))
@@ -796,6 +805,16 @@ boolean h3_hud_messages_flag_returned(long player_index, long team_index)
 	if (team_index >= 0 && team_index < H3HM_TEAMS)
 		h3hm.away[team_index] = FALSE;
 	return h3hm_tell(H3HM_LIST_CTF, player_index != NONE ? H3HM_CTF_FLAG_RECOVERED : H3HM_CTF_FLAG_RESET, player_index, NONE, NONE, team_index);
+}
+
+/* (h2_assault.c) an event of one of the level's lists - Assault's own, its sides' change from capture the flag's -,
+told by every machine from the host's game state: TRUE when told here (FALSE: not a Halo 3 level's, or the level has no
+such event) */
+boolean h3_hud_messages_event(int list, int event, long cause_player_index, long cause_team, long effect_team)
+{
+	if (!h3hm_level())
+		return FALSE;
+	return h3hm_tell(list, event, cause_player_index, NONE, cause_team, effect_team);
 }
 
 /* (game_engine_oddball.c) a ball put back where it starts */

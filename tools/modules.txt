@@ -466,6 +466,7 @@ port/linux/game/halo2/h3_ai.c                                       modes/halo2 
 port/linux/game/halo2/h3_anim.c                                     modes/halo2       halo2
 port/linux/game/halo2/h3_animation.c                                modes/halo2       halo2
 port/linux/game/halo2/h3_auto_turret.c                              modes/halo2       halo2
+port/linux/game/halo2/h3_bots.c                                     modes/halo2       halo2
 port/linux/game/halo2/h3_cache.c                                    modes/halo2       halo2
 port/linux/game/halo2/h3_cache_check.c                              modes/halo2       halo2
 port/linux/game/halo2/h3_campaign.c                                 modes/halo2       halo2
@@ -484,6 +485,7 @@ port/linux/game/halo2/h3_map_variant.c                              modes/halo2 
 port/linux/game/halo2/h3_map_variant_net.c                          modes/halo2       halo2
 port/linux/game/halo2/h3_package.c                                  modes/halo2       halo2
 port/linux/game/halo2/h3_saved_files.c                              modes/halo2       halo2
+port/linux/game/halo2/h3_results.c                                  modes/halo2       halo2
 port/linux/game/halo2/h3_font.c                                     modes/halo2       halo2
 port/linux/game/halo2/h3_forge.c                                    modes/halo2       halo2
 port/linux/game/halo2/h3_forge_ui.c                                 modes/halo2       halo2

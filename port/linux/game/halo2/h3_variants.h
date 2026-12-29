@@ -35,6 +35,11 @@ enum
 	_h3_ctf_single_flag,
 	_h3_ctf_neutral_flag,
 
+	/* an Assault variant's game (its bombs: one a team, the attackers' alone, one for both) */
+	_h3_assault_multi_bomb = 0,
+	_h3_assault_one_bomb,
+	_h3_assault_neutral_bomb,
+
 	/* a variant's trait sets for a player in a role of its game type (h3_variant_settings.role_traits) */
 	_h3_variant_role_carrier = 0,     /* (the flag's, the ball's or the bomb's carrier) */
 	_h3_variant_role_zombie,
@@ -101,6 +106,20 @@ struct h3_variant_settings
 	short ctf_flag_reset_seconds;
 	/* King of the Hill: seconds a hill stays (0: it does not move) */
 	short king_hill_seconds;
+	/* Assault: _h3_assault_*; who is brought back at once when a bomb goes off (0 nobody, 1 the planter's team, 2
+	the other team, 3 everyone); the enemy bomb's waypoint (0..3); the sudden death's seconds (-1: no limit, 0: none);
+	the seconds a dropped bomb lies before it goes home, the carrier arms it, a defender disarms it, its fuse burns;
+	whether a disarmed bomb goes home; the trait set of a carrier while he arms ("": none) */
+	short assault_game;
+	short assault_respawn;
+	short assault_enemy_bomb_waypoint;
+	short assault_sudden_death_seconds;
+	short assault_reset_seconds;
+	short assault_arming_seconds;
+	short assault_disarming_seconds;
+	short assault_fuse_seconds;
+	boolean assault_reset_on_disarm;
+	char assault_arming_traits[H3_VARIANT_NAME_SIZE];
 };
 
 /* a trait set: what it changes for a player. A percent or count of NONE is

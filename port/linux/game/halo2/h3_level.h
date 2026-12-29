@@ -145,6 +145,9 @@ loaded: its native bitmaps asked of the texture cache, not waited for */
 void h3_level_native_bitmaps_warm(void);
 /* the direct level let go if it is the one named (NULL or "": whichever) */
 void h3_level_direct_unload_named(char const *name);
+/* (h3_effects.inc, the level's make) the k-th Halo 3 effect Assault plays - the bomb's explosion, its reset -, the
+map's tag; NONE past the last */
+long h3_level_assault_effect(long k);
 /* whether the level loaded now is a direct Halo 3 one */
 boolean h3_level_direct_loaded(void);
 /* Halo 3's team colours, the multiplayer globals' (0..1 each; count 0: not read) */

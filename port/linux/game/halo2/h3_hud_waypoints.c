@@ -697,7 +697,8 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 	engine_name = game_engine && game_engine->name ? game_engine->name : "";
 	if (nav_index == hud_nav_point_index("flag_blue"))
 	{
-		if (game_engine && game_engine->type == game_engine_ctf)
+		/* (Assault - CTF's engine with its own rules over it: h2_assault.c - marks its bombs) */
+		if (game_engine && game_engine->type == game_engine_ctf && strcmp(engine_name, "assault"))
 		{
 			/* (a team's flag: the goal is its team's) */
 			marker = _marker_flag;
@@ -749,6 +750,12 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 		else if (target)
 			rgb = h3w_color(_navpoint_color_enemy);
 	}
+	else if (!strcmp(engine_name, "assault"))
+	{
+		/* (the goal area the bomb's carrier arms it at) */
+		marker = _marker_bomb_plant;
+		(void)team_index;
+	}
 	else if (game_engine && game_engine->type == game_engine_ctf)
 	{
 		/* (the carrier's way home: his own flag's place) */
@@ -758,11 +765,6 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 	else if (!strcmp(engine_name, "territories"))
 	{
 		marker = _marker_territory;
-	}
-	else if (!strcmp(engine_name, "assault"))
-	{
-		marker = _marker_bomb_plant;
-		(void)team_index;
 	}
 	tint = h2_hud_nav_point_tint_get();
 	{
@@ -801,6 +803,25 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 			/* (the icon's foot a third of the way down the chevron: the sprites
 			have room around their shapes) */
 			h3w_sprite_index_draw(sequence, index, x, y - 0.7f * chevron - 0.5f * icon, scale, 0.0f, rgb, 1.0f);
+			/* (a planted bomb: its fuse's seconds left over it, as the original's navpoint names it - h2_assault.c) */
+			if (marker == _marker_bomb && !strcmp(engine_name, "assault"))
+			{
+				long h2_assault_goal_fuse_left(long goal_index);
+				long left = h2_assault_goal_fuse_left(goal_index);
+
+				if (left >= 0)
+				{
+					wchar_t text[8];
+					long k;
+					char digits[8];
+
+					snprintf(digits, sizeof(digits), "%ld", left);
+					for (k = 0; digits[k] && k < 7; k++)
+						text[k] = (wchar_t)digits[k];
+					text[k] = 0;
+					h3w_name_draw(text, x, y - 0.7f * chevron - icon - 2.0f * scale, 18.75f * scale, rgb, 1.0f);
+				}
+			}
 		}
 		else if (radius > 0.0f)
 		{

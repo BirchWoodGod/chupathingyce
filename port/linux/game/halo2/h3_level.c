@@ -27991,6 +27991,166 @@ static struct { char const *key; char const *word; long count; } h3_game_type_ob
 	{ "\\multi\\infection\\", "infection objects", 0 },
 };
 
+/* Halo 3's Assault: the level's bomb weapon's flags (weap 0x18C), the reach of its bomb's blast - the multiplayer
+globals' runtime block (0xC, 0x228 an element): its multiplayer constants (0x114), their bomb explosion damage (0x1A4),
+whose radius' bounds begin the jpt! (the upper one taken) -, given to h2_assault.c with the level; 0 none read */
+static long netgame_assault_effects[2] = { NONE, NONE };
+
+H3_ALIGN static void netgame_assault_level(struct h3_cache *cache, char const *map_name)
+{
+	void h2_assault_h3_clear(char const *map_name, unsigned long bomb_weapon_flags, real blast_radius);
+	long weapon = h3_cache_find_tag(cache, 'weap', "objects\\weapons\\multiplayer\\assault_bomb\\assault_bomb");
+	long globals = h3_cache_find_tag(cache, 'mulg', NULL), damage = NONE, count;
+	struct h3_cache_tag tag;
+	unsigned long flags = 0, runtime, block = 0, at = 0, constants_found = 0;
+	real lower = 0.0f, upper = 0.0f;
+
+	if (weapon != NONE && h3_cache_tag_get(cache, weapon, &tag) && tag.address)
+		flags = h3_cache_read32(cache, tag.address + 0x18C);
+	if (globals != NONE && h3_cache_tag_get(cache, globals, &tag) && tag.address &&
+		h3_cache_block(cache, tag.address + 0xC, 0x228, &count, &runtime) && count >= 1)
+	{
+		/* (the multiplayer constants: the original's runtime block has them at 0x114, a list of one; the files' runtime
+		block is larger, so the list of one whose element names the bomb's damage is looked for past the event lists) */
+		for (block = 0x104; damage == NONE && block < 0x228; block += 4)
+		{
+			unsigned long constants;
+
+			if (!h3_cache_block(cache, runtime + block, 4, &count, &constants) || count != 1)
+				continue;
+			constants_found = constants;
+			for (at = 0x100; damage == NONE && at < 0x260; at += 4)
+			{
+				damage = h3_cache_reference(cache, constants + at);
+				if (damage != NONE && (!h3_cache_tag_get(cache, damage, &tag) || tag.group_tag != 'jpt!' ||
+					!strstr(h3_cache_tag_name(cache, damage), "bomb")))
+				{
+					damage = NONE;
+				}
+			}
+		}
+	}
+	if (damage != NONE && h3_cache_tag_get(cache, damage, &tag) && tag.group_tag == 'jpt!' && tag.address)
+	{
+		lower = h3_cache_readf(cache, tag.address);
+		upper = h3_cache_readf(cache, tag.address + 4);
+	}
+	platform_log("h3 level: netgame: assault: bomb weapon %s (flags %08lx), its blast %s (runtime +%lx, constants +%lx): radius %.2f to %.2f",
+		weapon != NONE ? "found" : "none", flags, damage != NONE ? h3_cache_tag_name(cache, damage) : "(none)", block - 4, at - 4, lower, upper);
+	h2_assault_h3_clear(map_name, flags, upper);
+	/* (the constants' bomb explosion effect and bomb reset effect, either side of the damage as in the original's
+	layout - effect, sound, damage, reset, 0x10 each -: made named by the effects' make, h3_effects.inc, on a level
+	whose bomb weapon is made, h3_weapons.c; h2_assault.c plays them) */
+	netgame_assault_effects[0] = netgame_assault_effects[1] = NONE;
+	if (damage != NONE && weapon != NONE && !(getenv("HALO_H3_ASSAULT_BOMB") && !atoi(getenv("HALO_H3_ASSAULT_BOMB"))))
+	{
+		void h2_assault_h3_effects(char const *explosion, char const *reset);
+		char names[2][192];
+		int k;
+
+		for (k = 0; k < 2; k++)
+		{
+			long effect = h3_cache_reference(cache, constants_found + (at - 4) + (k == 0 ? -0x20L : 0x10L));
+
+			names[k][0] = 0;
+			if (effect != NONE && h3_cache_tag_get(cache, effect, &tag) && tag.group_tag == 'effe')
+			{
+				netgame_assault_effects[k] = effect;
+				snprintf(names[k], sizeof(names[k]), "h3\\%s", h3_cache_tag_name(cache, effect));
+			}
+		}
+		platform_log("h3 level: netgame: assault: bomb explosion effect %s, reset effect %s", names[0][0] ? names[0] : "(none)",
+			names[1][0] ? names[1] : "(none)");
+		h2_assault_h3_effects(names[0], names[1]);
+	}
+}
+
+/* (h3_effects.inc) the k-th Halo 3 effect Assault plays (netgame_assault_level's), NONE past the last */
+long h3_level_assault_effect(long k)
+{
+	long i;
+
+	for (i = 0; i < 2; i++)
+	{
+		if (netgame_assault_effects[i] != NONE && k-- == 0)
+			return netgame_assault_effects[i];
+	}
+	return NONE;
+}
+
+/* an Assault object the level places (objects\multi\assault\: a bomb spawn point, a goal area) for h2_assault.c: its
+placement's multiplayer properties (the 0x34 bytes ending the placement: its symmetry 0 every game, 1 symmetric games
+only - multi and neutral bomb -, 2 asymmetric games only - one bomb; at 4 the game engines it is for, Assault's bit 6; its
+team at 6, its boundary's shape at 0x11 and its sizes at 0x20 on), its object's multiplayer object block (0xE0: the
+same of the object's own where the placement leaves one 0), as the original's
+initialize_from_object_definition_and_scenario_placement takes them */
+H3_ALIGN static void netgame_assault_object(struct h3_cache *cache, char const *path, long definition, unsigned long properties,
+	struct netgame_placement const *p, short parent, unsigned long vehicles, long vehicle_count)
+{
+	void h2_assault_h3_add(short kind, short team, short games, real_point3d const *position, real yaw, short shape, real width, real length,
+		real above, real below, real_point3d const *parent_place);
+	real_point3d parent_place;
+	boolean rides = FALSE;
+	unsigned char mp[0x34];
+	struct h3_cache_tag tag;
+	unsigned long object_flags = 0, element;
+	unsigned short engines;
+	long count;
+	short kind = strstr(path, "assault_bomb_goal_area") ? 1 : 0, shape = 0, games;
+	float size[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	unsigned long symmetry;
+	real_point3d position;
+	int k;
+
+	if (!h3_cache_read(cache, properties, sizeof(mp), mp))
+		return;
+	/* (the object's own) */
+	if (definition != NONE && h3_cache_tag_get(cache, definition, &tag) && tag.address &&
+		h3_cache_block(cache, tag.address + 0xE0, 0xC4, &count, &element) && count >= 1)
+	{
+		object_flags = (unsigned short)h3_cache_read16(cache, element);
+		shape = (short)(h3_cache_read16(cache, element + 6) & 0xFF);
+		for (k = 0; k < 4; k++)
+			size[k] = h3_cache_readf(cache, element + 0xC + 4 * (unsigned long)k);
+	}
+	engines = (unsigned short)read16(mp + 4);
+	if (!(engines & 0x3FF))
+		engines = (unsigned short)object_flags;
+	if ((engines & 0x3FF) && !(engines & 0x40))
+	{
+		platform_log("h3 level: netgame: assault: %s at %.1f %.1f %.1f is not for Assault (game engines %x)", strrchr(path, '\\') + 1,
+			p->position[0], p->position[1], p->position[2], (unsigned)engines);
+		return;
+	}
+	if (mp[0x11] >= 1 && mp[0x11] <= 3)
+		shape = mp[0x11];
+	for (k = 0; k < 4; k++)
+	{
+		float placed = readf(mp + 0x20 + 4 * k);
+
+		if (fabsf(placed) > 0.001f)
+			size[k] = placed;
+	}
+	symmetry = read32(mp);
+	games = (short)(symmetry == 1 ? 5 : symmetry == 2 ? 2 : 0);
+	position.x = p->position[0], position.y = p->position[1], position.z = p->position[2];
+	/* (its parent - its multiplayer properties' object name, else the placement's own -: a vehicle the level places) */
+	if ((short)read16(mp + 0x16) >= 0)
+		parent = (short)read16(mp + 0x16);
+	for (k = 0; parent >= 0 && k < vehicle_count && !rides; k++)
+	{
+		unsigned char e[0x14];
+
+		if (h3_cache_read(cache, vehicles + 0xA8 * (unsigned long)k, sizeof(e), e) && (short)read16(e + 2) == parent && (short)read16(e) >= 0)
+		{
+			rides = TRUE;
+			parent_place.x = readf(e + 8), parent_place.y = readf(e + 12), parent_place.z = readf(e + 16);
+		}
+	}
+	h2_assault_h3_add(kind, (short)read16(mp + 6), games, &position, p->yaw, shape, size[0], size[1], fabsf(size[2]), fabsf(size[3]),
+		rides ? &parent_place : NULL);
+}
+
 H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, struct netgame *ng)
 {
 	static struct { unsigned long placements, palette, size; int kind; } const blocks[] = {
@@ -28023,6 +28183,8 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 		void h3_gametypes_territories_clear(char const *map_name);
 
 		h3_gametypes_territories_clear(h3_cache_tag_name(cache, h3_cache_find_tag(cache, 'scnr', NULL)));
+		/* (and Assault's: h2_assault.c) */
+		netgame_assault_level(cache, h3_cache_tag_name(cache, h3_cache_find_tag(cache, 'scnr', NULL)));
 	}
 	{
 		/* (the level's built-in game variants and trait sets: h3_variants.c) */
@@ -28219,6 +28381,19 @@ H3_ALIGN static void netgame_gather(struct build *build, unsigned char *kit, str
 					void h3_gametypes_territory_add(float const position[3], float radius, float below, float above);
 
 					h3_gametypes_territory_add(p.position, readf(mp + 0x1C), readf(mp + 0x28), readf(mp + 0x24));
+				}
+				/* (Halo 3's Assault's bomb spawn points and goal areas: h2_assault.c) */
+				if (path && strstr(path, "\\multi\\assault\\assault_bomb_") && blocks[b].size >= 0x94)
+				{
+					long vehicle_count;
+					unsigned long vehicles;
+					unsigned char own[2] = { 0xFF, 0xFF };
+
+					if (!h3_cache_block(cache, build->scenario + H3_SCNR(H3_SCNR_VEHICLES), 0xA8, &vehicle_count, &vehicles))
+						vehicle_count = 0;
+					h3_cache_read(cache, placements + blocks[b].size * i + 0x46, 2, own);
+					netgame_assault_object(cache, path, h3_cache_reference(cache, palette + 0x10 * (unsigned long)index),
+						placements + blocks[b].size * i + blocks[b].size - 0x34, &p, (short)read16(own), vehicles, vehicle_count);
 				}
 				p.stand_in = h3_spawn_game_type(path);
 				if (p.stand_in != NONE && ng->start_count < NETGAME_MAXIMUM_STARTS)

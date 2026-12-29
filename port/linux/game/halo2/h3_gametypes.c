@@ -112,10 +112,13 @@ gravity; it has the VIPs from the host in the Slayer state's target bytes.
 #include "h2_make_state.h"
 
 #include "h2_port.h"
+#include "h2_assault.h"
 #include "h3_import.h"
+#include "h3_results.h"
 #include "h3_saved_files.h"
 #include "h3_variants.h"
 #include "h3_forge.h"
+#include "../host_rules.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,6 +164,8 @@ enum
 	/* (a built-in variant's own: who carries the flag, the ball or the bomb; who has just respawned) */
 	_h3gt_role_carrier,
 	_h3gt_role_respawned,
+	/* (Assault's: a carrier arming the bomb, over the carrier's traits) */
+	_h3gt_role_arming,
 	NUMBER_OF_H3GT_ROLES,
 	/* which seats a role may take */
 	_h3gt_vehicles_full = 0,
@@ -200,6 +205,8 @@ enum
 	_h3gt_builtin_one_sided_vip,
 	_h3gt_builtin_escort,
 	_h3gt_builtin_influential_vip,
+	/* (Halo 3's own Assault, Multi Bomb: the stock "assault" - and Halo 3's lobby's "bomb" - on a Halo 3 level) */
+	_h3gt_builtin_assault,
 	/* (a player's own game variant, imported: h3_import.c, h3_variants_imported_set) */
 	_h3gt_builtin_imported,
 	NUMBER_OF_H3GT_BUILTINS,
@@ -250,6 +257,7 @@ static struct h3gt_traits const h3gt_role_traits[] =
 	/* VIP */        { 1.0f, 0.9f, 2.0f, 0.5f, 1.0f, _h3gt_vehicles_passenger, FALSE, TRUE, TRUE },
 	/* carrier */    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
 	/* respawned */  { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
+	/* arming */     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, _h3gt_vehicles_full, FALSE, FALSE, FALSE },
 };
 
 /* the game type's bytes in the variant, where Slayer's are (Slayer's three
@@ -315,9 +323,9 @@ static struct
 	{ "rocketball", L"Rocketball", _h3_variant_oddball, "rocketball", build_game_variant_oddball, 0, 5 },
 	{ "tank_flag", L"Tank Flag", _h3_variant_ctf, "tank_flag", build_game_variant_ctf, 3, 10 },
 	{ "attrition_ctf", L"Attrit. CTF", _h3_variant_ctf, "attrition_ctf", build_game_variant_ctf, 3, 60 },
-	{ "neutral_assault", L"NeutralBomb", _h3_variant_assault, "neutral_assault", build_game_variant_neutral_bomb, 0, 10 },
-	{ "one_bomb", L"One Bomb", _h3_variant_assault, "one_bomb", build_game_variant_single_bomb, 0, 10 },
-	{ "attrition_assault", L"Attrit Bomb", _h3_variant_assault, "attrition_assault", build_game_variant_assault, 0, 60 },
+	{ "neutral_assault", L"NeutralBomb", _h3_variant_assault, "neutral_assault", build_game_variant_neutral_bomb, 3, 10 },
+	{ "one_bomb", L"One Bomb", _h3_variant_assault, "one_bomb", build_game_variant_single_bomb, 1, 10 },
+	{ "attrition_assault", L"Attrit Bomb", _h3_variant_assault, "attrition_assault", build_game_variant_assault, 3, 60 },
 	{ "low_ammo_infection", L"Low Ammo", _h3_variant_infection, "low_ammo_infection", h3gt_build_infection, 0, 3 },
 	{ "alpha_zombie", L"AlphaZombie", _h3_variant_infection, "alpha_zombie", h3gt_build_infection, 0, 3 },
 	{ "hide_and_seek", L"Hide + Seek", _h3_variant_infection, "hide_and_seek", h3gt_build_infection, 0, 3 },
@@ -329,6 +337,7 @@ static struct
 	{ "one_sided_vip", L"1 Sided VIP", _h3_variant_vip, "one_sided_vip", h3gt_build_vip, 0, 10 },
 	{ "escort", L"Escort", _h3_variant_vip, "escort", h3gt_build_vip, 0, 10 },
 	{ "influential_vip", L"Influen VIP", _h3_variant_vip, "influential_vip", h3gt_build_vip, 10, 5 },
+	{ "assault", L"Assault", _h3_variant_assault, "assault", build_game_variant_assault, 3, 10 },
 	{ NULL, NULL, 0, NULL, NULL, 0, 0 },
 };
 
@@ -687,6 +696,10 @@ boolean h3_gametypes_variant_by_name(char const *name, struct game_variant *vari
 	/* (a player's own imported game variant by its name, in Halo 3 mode: played as one more built-in variant) */
 	if (halo3_mode_active())
 		h3gt_imported_find(name);
+	/* (Halo 3's lobby's Assault, "bomb", is Halo 3's own Assault - h2_assault.c plays it by Halo 3's rules on a Halo 3
+	level. HALO_H3_ASSAULT=0: this engine's Bomb, as before) */
+	if (halo3_mode_active() && !strcmp(name, "bomb") && !(getenv("HALO_H3_ASSAULT") && !atoi(getenv("HALO_H3_ASSAULT"))))
+		name = "assault";
 	/* (Halo 3's built-in variants by name, in Halo 3 mode: "elimination" is Halo 3's there, this engine's elsewhere) */
 	for (builtin = _h3gt_builtin_none + 1; builtin < NUMBER_OF_H3GT_BUILTINS && halo3_mode_active(); builtin++)
 	{
@@ -737,6 +750,9 @@ char const *h3_gametypes_variant_name(struct game_variant const *variant)
 
 	if (!variant)
 		return NULL;
+	/* (Halo 3's Assault is the lobby's "bomb") */
+	if (h3gt_builtin_of(variant) == _h3gt_builtin_assault)
+		return "bomb";
 	if (h3gt_builtin_of(variant) != _h3gt_builtin_none)
 		return h3gt_builtins[h3gt_builtin_of(variant)].name;
 	switch (h3gt_kind_of(variant))
@@ -777,7 +793,9 @@ static boolean h3gt_living(struct player_datum const *player)
 	return unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit);
 }
 
-/* the players in the game (not quit), of a team (NONE: any), living only or not */
+/* the players in the game (not quit), of a team (NONE: any), living only or not. A host's own player that only watches
+(network.host_spectates) never spawns and is none of them: counted, it was a human never infected, and an Infection
+round never ended */
 static long h3gt_players(long *out, long maximum, long team, boolean living)
 {
 	struct data_iterator iterator;
@@ -787,8 +805,11 @@ static long h3gt_players(long *out, long maximum, long team, boolean living)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		if (player->quit_out_of_game || (team != NONE && player->team_index != team) || (living && !h3gt_living(player)))
+		if (player->quit_out_of_game || (team != NONE && player->team_index != team) || (living && !h3gt_living(player)) ||
+			host_rules_host_spectates(iterator.datum_index))
+		{
 			continue;
+		}
 		if (count < maximum)
 			out[count] = iterator.datum_index;
 		count++;
@@ -1000,6 +1021,7 @@ static void h3gt_infection_update(void)
 			}
 			else
 			{
+				h3_results_round_ended();
 				h3gt.assigned = FALSE;
 				/* (assigned at once: everyone goes back to the humans but the new zombies) */
 				h3gt.round_start_tick = now - H3GT_ROUND_START_TICKS;
@@ -1108,6 +1130,10 @@ static long h3gt_role(long player_index)
 			unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
 		long absolute = h3gt_absolute(player_index);
 
+		/* (Assault's bomb carrier while his arming runs: the arming traits, over the carrier's - the original's
+		apply_game_engine_traits_for_player) */
+		if (h3gt.builtin_role_known[_h3gt_role_arming] && h2_assault_player_arming(player_index))
+			return _h3gt_role_arming;
 		if (h3gt.builtin_role_known[_h3gt_role_carrier] && weapon != NONE && object_try_and_get(weapon) && weapon_is_flag(weapon))
 			return _h3gt_role_carrier;
 		if (h3gt.builtin_role_known[_h3gt_role_respawned] && absolute != NONE && h3gt.body_unit[absolute] == player->unit_index &&
@@ -1569,6 +1595,8 @@ void h3_gametypes_state_target_read(long player_index, long target)
 
 /* a trait set of the level's settings made a role's traits (role none: every player's): what it changes, over the
 role's usual ones; its weapons' paths kept in weapons */
+static struct h3gt_traits const *h3gt_traits_base;
+
 static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long role, struct h3gt_traits *traits, char weapons[2][128])
 {
 	char left[160] = "";
@@ -1577,8 +1605,9 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 	*traits = h3gt_role_traits[role];
 	if (!set)
 		return;
-	/* (everything the set leaves alone is as a player without a role has it) */
-	*traits = h3gt_role_traits[_h3gt_role_none];
+	/* (everything the set leaves alone is as a player without a role has it - the arming set's, as the carrier has it:
+	h3gt_traits_base) */
+	*traits = h3gt_traits_base ? *h3gt_traits_base : h3gt_role_traits[_h3gt_role_none];
 	traits->waypoint = h3gt_role_traits[role].waypoint;
 	if (set->damage_percent > 0 && set->damage_percent != H3_TRAIT_FATALITY)
 		traits->damage = (real)set->damage_percent / 100.0f;
@@ -1618,9 +1647,12 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 		traits->primary = weapons[0][0] ? weapons[0] : NULL;
 		traits->secondary = weapons[1][0] ? weapons[1] : NULL;
 	}
-	traits->infinite_ammo = set->infinite_ammo == 1;
-	traits->no_grenades = set->grenades == 0;
-	traits->no_pick_up = set->weapon_pick_up == 0;
+	if (!h3gt_traits_base || set->infinite_ammo != NONE)
+		traits->infinite_ammo = set->infinite_ammo == 1;
+	if (!h3gt_traits_base || set->grenades != NONE)
+		traits->no_grenades = set->grenades == 0;
+	if (!h3gt_traits_base || set->weapon_pick_up != NONE)
+		traits->no_pick_up = set->weapon_pick_up == 0;
 	if (set->waypoint >= 0)
 		traits->waypoint = set->waypoint == 2;
 	/* (what this engine has no rule for yet is said, not passed over) */
@@ -1630,7 +1662,7 @@ static void h3gt_builtin_traits_set(struct h3_variant_traits const *set, long ro
 		strncat(left, " headshot immunity or recharging grenades", sizeof(left) - strlen(left) - 1);
 	platform_log("h3 gametypes: %s traits '%s': damage %.2f, resistance %.2f%s, shields %.2f recharging %.2f, speed %.2f, gravity %.2f, seats %d, "
 		"weapons %s, %s%s%s%s%s%s%s", role == _h3gt_role_none ? "every player's" : role == _h3gt_role_carrier ? "the carrier's" :
-		role == _h3gt_role_respawned ? "the respawned player's" : role == _h3gt_role_zombie ? "the zombie's" : role == _h3gt_role_last_human ?
+		role == _h3gt_role_respawned ? "the respawned player's" : role == _h3gt_role_arming ? "the arming carrier's" : role == _h3gt_role_zombie ? "the zombie's" : role == _h3gt_role_last_human ?
 		"the last human's" : role == _h3gt_role_juggernaut ? "the juggernaut's" : "the VIP's", set->name, traits->damage, traits->resistance,
 		traits->invulnerable ? " (no damage taken)" : "", traits->shield_multiplier, traits->shield_recharge, traits->speed > 0.0f ? traits->speed : 1.0f,
 		traits->gravity, (int)traits->vehicles, traits->primary ? traits->primary : traits->sword_only ? "the energy sword" : traits->magnum ?
@@ -1783,6 +1815,21 @@ boolean h3_gametypes_builtin_apply(struct game_variant *variant)
 			h3gt.builtin_role_weapons[_h3gt_role_respawned]);
 		platform_log("h3 gametypes: %s: a player has the respawn's traits for %d s", h3gt_builtins[builtin].name, (int)settings->respawn_traits_seconds);
 	}
+	/* (Assault's arming traits: the carrier's, with the arming set's changes over them; a test's set,
+	HALO_ASSAULT_TEST_ARMING_TRAITS, in place of the variant's) */
+	{
+		char const *arming = getenv("HALO_ASSAULT_TEST_ARMING_TRAITS") ? getenv("HALO_ASSAULT_TEST_ARMING_TRAITS") : settings->assault_arming_traits;
+
+		if (h3gt_builtins[builtin].type == _h3_variant_assault && arming[0] && h3_variants_traits(arming) && strcmp(arming, "unchanged") &&
+			strcmp(arming, "default"))
+		{
+			h3gt.builtin_role_known[_h3gt_role_arming] = TRUE;
+			h3gt_traits_base = h3gt.builtin_role_known[_h3gt_role_carrier] ? &h3gt.builtin_role_traits[_h3gt_role_carrier] : NULL;
+			h3gt_builtin_traits_set(h3_variants_traits(arming), _h3gt_role_arming, &h3gt.builtin_role_traits[_h3gt_role_arming],
+				h3gt.builtin_role_weapons[_h3gt_role_arming]);
+			h3gt_traits_base = NULL;
+		}
+	}
 	/* (the carrier's speed is its trait set's: this engine's own Oddball slows or speeds its carrier besides) */
 	if (variant->game_engine_index == game_engine_oddball && h3gt.builtin_role_known[_h3gt_role_carrier])
 		variant->game_engine_variant.oddball.speed_with_ball = H3GT_ODDBALL_SPEED_NORMAL;
@@ -1873,6 +1920,7 @@ static void h3gt_round_ended(char const *why, boolean pause)
 		game_engine_end_game();
 		return;
 	}
+	h3_results_round_ended();
 	h3gt.builtin_round_end_tick = pause ? now : now - H3GT_ROUND_PAUSE_TICKS;
 	h3gt_tell_all(L"Round over");
 }
@@ -2231,8 +2279,12 @@ static void h3gt_stands_update(void)
 
 	if (off < 0)
 		off = getenv("HALO_H3_FLAG_STANDS") && !atoi(getenv("HALO_H3_FLAG_STANDS"));
-	if (off || !h3_level_direct_loaded() || !game_engine_running() || game_engine_get_variant()->game_engine_index != game_engine_ctf)
+	/* (Assault, on CTF's engine, has its own bombs, spawn points and goal areas: h2_assault.c) */
+	if (off || !h3_level_direct_loaded() || !game_engine_running() || game_engine_get_variant()->game_engine_index != game_engine_ctf ||
+		__extension__ ({ boolean assault_active(void); assault_active(); }))
+	{
 		return;
+	}
 	now = game_time_get();
 	if (now < h3gt_stands.last_tick || !h3gt_stands.last_tick)
 	{
@@ -2473,4 +2525,39 @@ boolean h3_gametypes_territories_level(void)
 	h2_territories_level_set(h3gt.territory_map, h3gt.territory_count, h3gt.territory_centers, h3gt.territory_radii, h3gt.territory_below,
 		h3gt.territory_above);
 	return TRUE;
+}
+
+/* (h2_assault.c, an Assault game starting on a Halo 3 level) the level's built-in variant it plays by: the one it was
+started as, else the level's own of its game - Multi Bomb "assault", "one_bomb", "neutral_assault" (NULL: none) */
+struct h3_variant_settings const *h3_gametypes_assault_settings(long mode)
+{
+	static char const *const names[3] = { "assault", "one_bomb", "neutral_assault" };
+	long builtin = h3gt_builtin_of(game_engine_get_variant());
+	struct h3_variant_settings const *settings = NULL;
+
+	if (builtin != _h3gt_builtin_none && h3gt_builtins[builtin].type == _h3_variant_assault)
+		settings = h3_variants_find(_h3_variant_assault, h3gt_builtins[builtin].settings_name);
+	if (!settings)
+		settings = h3_variants_find(_h3_variant_assault, names[PIN(mode, 0, 2)]);
+	return settings;
+}
+
+/* ---------- the game results (h3_results.c) */
+
+/* the game type a Slayer variant plays here: Infection (1), VIP (2), else none (0) */
+long h3_gametypes_kind_played(void)
+{
+	return h3gt_kind();
+}
+
+/* a team's VIP now (NONE: none, or not a VIP game) */
+long h3_gametypes_vip_of_team(long team)
+{
+	return h3gt_kind() == _h3gt_vip && VALID_INDEX(team, 2) ? h3gt.vip[team] : NONE;
+}
+
+/* the zombies' team while an Infection round's sides are set (NONE: not now) */
+long h3_gametypes_infection_zombies(void)
+{
+	return h3gt_kind() == _h3gt_infection && h3gt.assigned && !h3gt.over ? H3GT_ZOMBIES : NONE;
 }

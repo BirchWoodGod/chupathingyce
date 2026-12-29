@@ -246,6 +246,39 @@ static void h3v_traits_read(struct h3_cache *cache, unsigned long at, struct h3_
 		traits->secondary_weapon[0] = 0;
 }
 
+/* an Assault variant's own settings, past the variant's common part: its flags at 0x38 (bit 0: a disarmed bomb goes
+home), the respawn at 0x3C, the game at 0x3E, the enemy bomb's waypoint at 0x40, the sudden death's choice at 0x42,
+the score to win at 0x44, then the seconds of the bomb's reset 0x46, arming 0x48, disarming 0x4A and fuse 0x4C, the
+carrier's trait set at 0x50 and the arming carrier's at 0x54. Each kept in the range the game keeps it in, its default
+otherwise, as summers-aaron/halo-3's game_engine_assault_variant_set_from_definition has them */
+static void h3v_assault_read(struct h3_cache *cache, unsigned long at, struct h3_variant_settings *variant)
+{
+	/* (the sudden death's choices, in seconds) */
+	static short const sudden_death[] = { 0, 15, 30, 60, 120, 300, -1, 0 };
+	short value;
+
+	variant->assault_reset_on_disarm = (h3_cache_read32(cache, at + 0x38) & 1) != 0;
+	value = h3_cache_read16(cache, at + 0x3C);
+	variant->assault_respawn = (short)(value >= 0 && value < 4 ? value : 0);
+	value = h3_cache_read16(cache, at + 0x3E);
+	variant->assault_game = (short)(value >= 0 && value < 3 ? value : _h3_assault_multi_bomb);
+	value = h3_cache_read16(cache, at + 0x40);
+	variant->assault_enemy_bomb_waypoint = (short)((unsigned short)value <= 3 ? value : 1);
+	value = h3_cache_read16(cache, at + 0x42);
+	variant->assault_sudden_death_seconds = (unsigned short)value < NUMBEROF(sudden_death) ? sudden_death[value] : 0;
+	if (variant->score_to_win < 0 || variant->score_to_win > 50)
+		variant->score_to_win = 3;
+	value = h3_cache_read16(cache, at + 0x46);
+	variant->assault_reset_seconds = (short)(value >= 0 && value <= 60 ? value : 30);
+	value = h3_cache_read16(cache, at + 0x48);
+	variant->assault_arming_seconds = (short)(value >= 0 && value <= 30 ? value : 5);
+	value = h3_cache_read16(cache, at + 0x4A);
+	variant->assault_disarming_seconds = (short)(value >= 0 && value <= 30 ? value : 5);
+	value = h3_cache_read16(cache, at + 0x4C);
+	variant->assault_fuse_seconds = (short)(value >= 0 && value <= 30 ? value : 5);
+	h3v_string(cache, at + 0x54, variant->assault_arming_traits);
+}
+
 static void h3v_variant_read(struct h3_cache *cache, unsigned long at, short type, struct h3_variant_settings *variant)
 {
 	char name[H3_VARIANT_NAME_SIZE];
@@ -316,6 +349,9 @@ static void h3v_variant_read(struct h3_cache *cache, unsigned long at, short typ
 		break;
 	case _h3_variant_king:
 		variant->king_hill_seconds = H3V_CHOICE(h3v_hill_seconds, (unsigned short)h3_cache_read16(cache, at + 0x40));
+		break;
+	case _h3_variant_assault:
+		h3v_assault_read(cache, at, variant);
 		break;
 	}
 }
@@ -471,6 +507,12 @@ void h3_variants_level_read(struct h3_cache *cache)
 					(int)variant->ctf_flag_reset_seconds, (int)variant->king_hill_seconds, variant->respawn_traits,
 					(int)variant->respawn_traits_seconds, variant->role_traits[0], variant->role_traits[1], variant->role_traits[2],
 					variant->role_traits[3], variant->role_traits[4], variant->role_traits[5], variant->role_traits[6], variant->role_traits[7]);
+			if (h3v_log() && type == _h3_variant_assault)
+				platform_log("h3 variants: assault %s: game %d, respawn %d, enemy bomb waypoint %d, sudden death %d s, reset %d s, "
+					"arming %d s, disarming %d s, fuse %d s, reset on disarm %d, arming traits '%s'", variant->name, (int)variant->assault_game,
+					(int)variant->assault_respawn, (int)variant->assault_enemy_bomb_waypoint, (int)variant->assault_sudden_death_seconds,
+					(int)variant->assault_reset_seconds, (int)variant->assault_arming_seconds, (int)variant->assault_disarming_seconds,
+					(int)variant->assault_fuse_seconds, (int)variant->assault_reset_on_disarm, variant->assault_arming_traits);
 		}
 	}
 	h3v.loaded = h3v.variant_count > 0;

@@ -81,7 +81,13 @@ bomb (the test's player is red); HALO_ASSAULT_TEST_SEATS=1 has the test's
 carrier stood by the nearest vehicle instead of the plate, and logs which
 of its seats he may take; HALO_ASSAULT_TEST_CARRIER_DRIVES=1 plays with the
 variant's "carrier drives" setting on; HALO_ASSAULT_TEST_DROP=1 has the
-test's carrier drop the bomb once a third armed.
+test's carrier drop the bomb once a third armed; HALO_ASSAULT_TEST_PLAYER=N
+has the player of absolute index N play it, not the last;
+HALO_ASSAULT_TEST_DEFENDER=N stands the player of absolute index N on his
+team's plate while a bomb is planted there. On a Halo 3 level,
+HALO_ASSAULT_TEST_ARMING=<s> arms in that many seconds and
+HALO_ASSAULT_TEST_ARMING_TRAITS=<trait set> is had while arming (h3_gametypes.c):
+the levels' own variants arm at once, with no arming traits.
 */
 
 #include "cseries.h"
@@ -96,6 +102,7 @@ test's carrier drop the bomb once a third armed.
 #include "items/weapon_definitions.h"
 #include "items/weapons.h"
 #include "math/real_math.h"
+#include "objects/damage.h"
 #include "memory/data.h"
 #include "effects/effects.h"
 #include "objects/objects.h"
@@ -108,8 +115,10 @@ test's carrier drop the bomb once a third armed.
 
 #include "h2_cache.h"
 #include "h2_assault.h"
+#include "h3_results.h"
 #include "h2_medals.h"
 #include "h2_rules.h"
+#include "h3_variants.h"
 #include "lang.h"
 
 #include <math.h>
@@ -124,6 +133,7 @@ boolean network_game_distributed_client(void);
 byte distributed_player_to_byte(long player_index);
 long distributed_player_from_byte(byte player_index);
 boolean h2_rules_level(void);
+boolean h3_level_direct_loaded(void);
 void game_engine_play_h2_announcement(char const *h2_name);
 /* h2_hud.c's: Halo 2's multiplayer events (the line for one audience, the
 announcer's line of one), the count read for the level */
@@ -131,6 +141,10 @@ int h2_hud_mp_event_line(int kind, int event, int audience, long cause_player_in
 	wchar_t *out, long out_count);
 char const *h2_hud_mp_event_audience_sound(int kind, int event, int audience);
 long h2_hud_mp_event_count(void);
+/* h3_hud_messages.c's: an event of the level's lists told (FALSE: the level has none such); h3_gametypes.c's: the
+level's built-in variant the game plays by */
+boolean h3_hud_messages_event(int list, int event, long cause_player_index, long cause_team, long effect_team);
+struct h3_variant_settings const *h3_gametypes_assault_settings(long mode);
 /* network_damage.c's, damage.c's */
 void network_damage_host_kill_for_player(long object_index, long player_index);
 void damage_kill_object_no_statistics(long object_index);
@@ -148,6 +162,8 @@ enum
 	H2A_SLOTS = 3,
 	H2A_NEUTRAL = 2,
 	H2A_MAXIMUM_PLATES = 8,
+	/* (a Halo 3 level's bomb spawn points: each slot's for each kind of game) */
+	H3A_MAXIMUM_SPAWNS = 12,
 	H2A_NONE = 0xFF,
 	/* Halo 2's multiplayer events of Assault (the multiplayer globals'
 	assault block: its events' display strings) */
@@ -163,6 +179,13 @@ enum
 	H2A_EVENT_ARMING = 14,
 	/* (a player by his team's dropped bomb, its reset waiting) */
 	H2A_EVENT_CONTESTED = 16,
+	/* Halo 3's own (its assault event list's numbers): a defender disarmed the bomb, the bomb armed, the neutral
+	bomb gone home; and the sides changed, which Halo 3 tells from its capture the flag list */
+	H2A_EVENT_DISARMED = 12,
+	H2A_EVENT_ARMED = 15,
+	H2A_EVENT_NEUTRAL_RESET = 17,
+	H2A_EVENTS_LAST = 17,
+	H3A_CTF_EVENT_SIDES = 7,
 	/* the audiences */
 	H2A_AUDIENCE_CAUSE_PLAYER = 0,
 	H2A_AUDIENCE_CAUSE_TEAM = 1,
@@ -187,6 +210,12 @@ the map's damage effect is not read */
 /* (the reach of a player by a dropped bomb that stops its reset, where the
 multiplayer globals' is not read) */
 #define H2A_RESET_STOP_RADIUS 1.0f
+/* (a Halo 3 level: the bomb made this much over its spawn point and the goal area's place, as Halo 3's CTF flags are
+over their stands - the original sets them on the objects' markers, which this engine does not make; a stand-in) */
+#define H3A_PLACE_LIFT 0.25f
+/* (a Halo 3 goal area of no size in the level's files: a cylinder this wide and high; a stand-in) */
+#define H3A_AREA_RADIUS 1.0f
+#define H3A_AREA_HEIGHT 1.0f
 /* Halo 2's weapon flags: "prevents driving", "prevents gunning" */
 #define H2A_WEAPON_PREVENTS_DRIVING (1UL << 20)
 #define H2A_WEAPON_PREVENTS_GUNNING (1UL << 21)
@@ -247,6 +276,16 @@ typedef char verify_assault_variant_size[
 
 /* ---------- structures */
 
+/* (a Halo 3 level's bomb spawn point or goal area placed on a vehicle - Sandtrap's Elephants -: the vehicle's place
+as the level puts it, then the vehicle made there and the point's place in its frame, along its forward, left and up) */
+struct h2a_ride
+{
+	boolean rides;
+	real_point3d parent_place;
+	long vehicle;
+	real_point3d local;
+};
+
 struct h2a_spawn
 {
 	boolean present;
@@ -254,6 +293,7 @@ struct h2a_spawn
 	real facing;
 	/* (MCC's flags: the games it is in) */
 	short games;
+	struct h2a_ride ride;
 };
 
 struct h2a_plate
@@ -261,6 +301,15 @@ struct h2a_plate
 	real_point3d point;
 	short team;
 	short games;
+	/* (a Halo 3 level's goal area: its boundary - 1 a sphere, 2 a cylinder, 3 a box, 0 Halo 2's plate's reach -, its
+	radius or width, its length, its height above and below its place, the way it faces) */
+	short shape;
+	real width;
+	real length;
+	real above;
+	real below;
+	real yaw;
+	struct h2a_ride ride;
 };
 
 struct h2a_event
@@ -294,8 +343,18 @@ struct assault_network_state
 	struct h2a_event events[H2A_EVENT_RING];
 };
 
+/* (a Halo 3 level's game: past Halo 2's state) each bomb's disarming left (0 to 255 of the disarming time) and fuse
+seconds burnt, each player's bombs disarmed */
+struct assault_network_state_h3
+{
+	byte disarm[H2A_SLOTS];
+	byte fuse_seconds[H2A_SLOTS];
+	byte pad[2];
+	byte disarmed[H2A_PLAYERS];
+};
+
 typedef char verify_assault_network_state_fits[
-	sizeof(struct assault_network_state) <= GAME_ENGINE_MAXIMUM_NETWORK_STATE_SIZE ? 1 : -1];
+	sizeof(struct assault_network_state) + sizeof(struct assault_network_state_h3) <= GAME_ENGINE_MAXIMUM_NETWORK_STATE_SIZE ? 1 : -1];
 
 static struct
 {
@@ -351,6 +410,40 @@ static struct
 	boolean none_logged;
 	long test_next;
 	long test_step;
+	/* Halo 3's Assault, on a Halo 3 level: its objects (h2_assault_h3_add: the level's), and the game played by its
+	rules. Its settings: the variant's (the level's built-in variant of the game's mode, h3_variants.c) - the
+	disarming time, fuse seconds, reset seconds, who is brought back after a blast, a disarmed bomb sent home, the
+	sudden death's limit (ticks; -1 none), the rounds that win the game early -; the bomb weapon's flags of Halo 3 */
+	boolean h3_level_data;
+	boolean h3;
+	/* (the level's bomb spawn points, each with its slot: the game's own picked at its start) */
+	struct h2a_spawn h3_spawns[H3A_MAXIMUM_SPAWNS];
+	long h3_spawn_slots[H3A_MAXIMUM_SPAWNS];
+	long h3_spawn_count;
+	long h3_disarm_ticks;
+	/* (Halo 3's bomb explosion and bomb reset effects - the multiplayer constants', made named by the level's make:
+	their names, and their tags at the game's start; none: the stand-in blast, no reset effect) */
+	char h3_effect_names[2][192];
+	long h3_effects[2];
+	long h3_fuse_seconds;
+	long h3_reset_seconds;
+	long h3_respawn;
+	boolean h3_reset_on_disarm;
+	long h3_sudden_death_ticks;
+	long h3_early_victory;
+	/* ... each bomb's: disarming left (counting down from the disarming time), the seconds of its fuse or of its
+	lying about and the ticks into the next one, whether it has been picked up since it was home, who planted it */
+	long h3_disarm[H2A_SLOTS];
+	long h3_seconds[H2A_SLOTS];
+	long h3_second_ticks[H2A_SLOTS];
+	boolean h3_moved[H2A_SLOTS];
+	long h3_planters[H2A_SLOTS];
+	/* ... whether the points riding vehicles have their vehicles found (a second and a half into the game) */
+	boolean h3_rides_bound;
+	/* ... the rounds each team has won, the sudden death's ticks run, each player's bombs disarmed */
+	long h3_rounds_won[H2A_TEAMS];
+	long h3_sudden_death;
+	byte disarmed[H2A_PLAYERS];
 } h2a;
 
 /* ---------- the variant */
@@ -611,6 +704,7 @@ void h2_assault_map_loaded(
 		{
 			struct h2a_plate *plate = &h2a.plates[h2a.plate_count++];
 
+			csmemset(plate, 0, sizeof(*plate));
 			plate->point = point;
 			plate->team = team;
 			plate->games = games;
@@ -625,6 +719,110 @@ void h2_assault_map_loaded(
 	platform_log("assault: %s has bombs red %s, blue %s, neutral %s and %ld plates", h2a.map_name,
 		h2a.spawns[0].present ? "yes" : "no", h2a.spawns[1].present ? "yes" : "no", h2a.spawns[2].present ? "yes" : "no",
 		h2a.plate_count);
+}
+
+/* ---------- a Halo 3 level's bombs and goal areas */
+
+void h2_assault_h3_clear(
+	char const *map_name,
+	unsigned long bomb_weapon_flags,
+	real blast_radius)
+{
+	h2_assault_map_cleared();
+	h2a.h3_level_data = FALSE;
+	h2a.h3_spawn_count = 0;
+	h2a.h3_effect_names[0][0] = h2a.h3_effect_names[1][0] = 0;
+	snprintf(h2a.map_name, sizeof(h2a.map_name), "%s", map_name ? map_name : "");
+	/* (Halo 3's "prevents grenade throwing" is the same bit as Halo 2's) */
+	h2a.bomb_weapon_flags = bomb_weapon_flags & H2A_WEAPON_PREVENTS_GRENADES;
+	if (blast_radius == blast_radius && blast_radius > 0.5f && blast_radius < 20.0f)
+		h2a.blast_radius = blast_radius;
+}
+
+void h2_assault_h3_effects(
+	char const *explosion,
+	char const *reset)
+{
+	snprintf(h2a.h3_effect_names[0], sizeof(h2a.h3_effect_names[0]), "%s", explosion ? explosion : "");
+	snprintf(h2a.h3_effect_names[1], sizeof(h2a.h3_effect_names[1]), "%s", reset ? reset : "");
+}
+
+void h2_assault_h3_add(
+	short kind,
+	short team,
+	short games,
+	real_point3d const *position,
+	real yaw,
+	short shape,
+	real width,
+	real length,
+	real above,
+	real below,
+	real_point3d const *parent_place)
+{
+	struct h2a_ride ride;
+
+	csmemset(&ride, 0, sizeof(ride));
+	ride.vehicle = NONE;
+	if (parent_place)
+	{
+		ride.rides = TRUE;
+		ride.parent_place = *parent_place;
+	}
+	if (!position || !(position->x == position->x && position->y == position->y && position->z == position->z))
+		return;
+	h2a.h3_level_data = TRUE;
+	if (kind == 0)
+	{
+		/* (a team's bomb, or the neutral one - Halo 3's neutral team, 8. Each kind of game has its own: the first
+		placed for it is the game's - the original picks one of a team's at random, and the levels place one a game) */
+		long slot = team == 0 || team == 1 ? team : team == 8 ? H2A_NEUTRAL : NONE;
+		struct h2a_spawn *spawn;
+
+		if (slot == NONE || h2a.h3_spawn_count >= H3A_MAXIMUM_SPAWNS)
+		{
+			platform_log("assault: %s: bomb spawn of team %d at (%.2f %.2f %.2f) not used", h2a.map_name, (int)team, position->x,
+				position->y, position->z);
+			return;
+		}
+		spawn = &h2a.h3_spawns[h2a.h3_spawn_count];
+		h2a.h3_spawn_slots[h2a.h3_spawn_count++] = slot;
+		spawn->present = TRUE;
+		spawn->point = *position;
+		spawn->point.z += H3A_PLACE_LIFT;
+		spawn->facing = yaw;
+		spawn->games = games;
+		spawn->ride = ride;
+		if (!h2a.spawns[slot].present)
+			h2a.spawns[slot] = *spawn;
+		platform_log("assault: %s: bomb %ld spawn at (%.2f %.2f %.2f), games %x", h2a.map_name, slot, position->x, position->y,
+			position->z, (unsigned)games);
+		return;
+	}
+	if ((team == 0 || team == 1) && h2a.plate_count < H2A_MAXIMUM_PLATES)
+	{
+		struct h2a_plate *plate = &h2a.plates[h2a.plate_count++];
+
+		plate->point = *position;
+		plate->team = team;
+		plate->games = games;
+		plate->shape = shape >= 1 && shape <= 3 ? shape : 2;
+		plate->width = width > 0.05f && width < 100.0f ? width : H3A_AREA_RADIUS;
+		plate->length = length > 0.05f && length < 100.0f ? length : plate->width;
+		plate->above = above > 0.05f && above < 100.0f ? above : H3A_AREA_HEIGHT;
+		plate->below = below >= 0.0f && below < 100.0f ? below : 0.0f;
+		plate->yaw = yaw;
+		plate->ride = ride;
+		platform_log("assault: %s: goal area %ld of team %d at (%.2f %.2f %.2f): shape %d, %.2f x %.2f, %.2f up, %.2f down, games %x",
+			h2a.map_name, h2a.plate_count - 1, (int)team, position->x, position->y, position->z, (int)plate->shape, plate->width,
+			plate->length, plate->above, plate->below, (unsigned)games);
+	}
+}
+
+boolean h2_assault_h3_level(
+	void)
+{
+	return h2a.h3_level_data && h3_level_direct_loaded() && h2a.plate_count > 0;
 }
 
 /* ---------- the game's rules */
@@ -749,6 +947,19 @@ static void h2a_tell_local(long event, long cause_player_index, long cause_team,
 	boolean teams = game_engine_has_teams();
 	short local;
 
+	/* (a Halo 3 level: the level's own assault events - their lines and announcer -, the sides' change from its
+	capture the flag list, as the original tells it; this engine's words where the level has no such event) */
+	if (h2a.h3)
+	{
+		enum { H3A_LIST_CTF = 3, H3A_LIST_ASSAULT = 9 };
+
+		if (event == H2A_EVENT_SIDES ? h3_hud_messages_event(H3A_LIST_CTF, H3A_CTF_EVENT_SIDES, NONE, cause_team, NONE) :
+			h3_hud_messages_event(H3A_LIST_ASSAULT, (int)event, cause_player_index, cause_team, effect_team))
+		{
+			return;
+		}
+	}
+
 	for (local = 0; local < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; local++)
 	{
 		long player_index = local_player_get_player_index(local);
@@ -786,6 +997,8 @@ static void h2a_tell_local(long event, long cause_player_index, long cause_team,
 			case H2A_EVENT_RETURNED_BY: case H2A_EVENT_RESET: usnprintf(line, NUMBEROF(line), TW(L"The bomb was returned")); break;
 			case H2A_EVENT_SCORED: usnprintf(line, NUMBEROF(line), TW(L"The bomb went off")); break;
 			case H2A_EVENT_PLANTED: usnprintf(line, NUMBEROF(line), TW(L"Bomb planted!")); break;
+			case H2A_EVENT_DISARMED: usnprintf(line, NUMBEROF(line), TW(L"The bomb was disarmed")); break;
+			case H2A_EVENT_NEUTRAL_RESET: usnprintf(line, NUMBEROF(line), TW(L"The bomb was returned")); break;
 			case H2A_EVENT_SIDES: usnprintf(line, NUMBEROF(line), team == cause_team ? TW(L"Defend the base") : TW(L"Bomb the base")); break;
 			default: line[0] = 0; break;
 			}
@@ -835,6 +1048,24 @@ static void h2a_blast_effects(real_point3d const *point)
 	}
 }
 
+/* a Halo 3 bomb's effect (the multiplayer constants' explosion or reset effect) at a point, on every machine, without
+damage of its own (the host's blast is h2a_h3_blast) */
+static void h2a_h3_effect(long effect_index, real_point3d const *point)
+{
+	char const *marker_names[2] = { "", "gravity" };
+	real_point3d points[2];
+	real_vector3d forwards[2];
+
+	points[0] = *point;
+	points[1] = *point;
+	forwards[0] = *global_up3d;
+	forwards[1] = *global_down3d;
+	effects_port_harmless = TRUE;
+	effect_new_unattached_from_markers(effect_index, NONE, NULL, NUMBEROF(marker_names), marker_names, points, forwards, 0.0f, 0.0f,
+		NULL, NULL, TRUE);
+	effects_port_harmless = FALSE;
+}
+
 /* an event, on every machine: told, and (a bomb gone off) its blast drawn */
 static void h2a_show(struct h2a_event const *event)
 {
@@ -843,7 +1074,15 @@ static void h2a_show(struct h2a_event const *event)
 	h2a_tell_local(event->event, cause, event->cause_team != H2A_NONE ? event->cause_team : NONE,
 		event->effect_team != H2A_NONE ? event->effect_team : NONE);
 	if (event->event == H2A_EVENT_SCORED && event->plate < h2a.plate_count)
-		h2a_blast_effects(&h2a.plates[event->plate].point);
+	{
+		if (h2a.h3 && h2a.h3_effects[0] != NONE)
+			h2a_h3_effect(h2a.h3_effects[0], &h2a.plates[event->plate].point);
+		else
+			h2a_blast_effects(&h2a.plates[event->plate].point);
+	}
+	/* (a Halo 3 bomb disarmed: the original's reset effect where it lay, on its goal area) */
+	if (event->event == H2A_EVENT_DISARMED && h2a.h3 && h2a.h3_effects[1] != NONE && event->plate < h2a.plate_count)
+		h2a_h3_effect(h2a.h3_effects[1], &h2a.plates[event->plate].point);
 }
 
 /* the host: an event told here, and kept for the clients */
@@ -925,6 +1164,11 @@ static void h2a_bomb_home(long slot)
 	h2a.dropped_ticks[slot] = 0;
 	h2a.lying_ticks[slot] = 0;
 	h2a.contested[slot] = FALSE;
+	h2a.h3_disarm[slot] = 0;
+	h2a.h3_seconds[slot] = NONE;
+	h2a.h3_second_ticks[slot] = 0;
+	h2a.h3_moved[slot] = FALSE;
+	h2a.h3_planters[slot] = NONE;
 	if (weapon_index != NONE && weapon_try_and_get(weapon_index))
 		h2a_bomb_place(weapon_index, &h2a.spawns[slot].point);
 }
@@ -935,6 +1179,9 @@ static long h2a_bomb_definition(void)
 {
 	if (getenv("HALO_ASSAULT_FLAG_MODEL") && atol(getenv("HALO_ASSAULT_FLAG_MODEL")) == 1)
 		return NONE;
+	/* (a Halo 3 level's: Halo 3's own bomb, h3_weapons.c's) */
+	if (h2a.h3)
+		return tag_loaded(WEAPON_DEFINITION_TAG, "h2\\weapons\\h3_assault_bomb");
 	return tag_loaded(WEAPON_DEFINITION_TAG, "h2\\weapons\\assault_bomb");
 }
 
@@ -972,7 +1219,7 @@ static void h2a_bomb_create(long slot)
 	weapon_get(weapon_index)->object.owner_team_index = slot < H2A_TEAMS ? (short)slot : NONE;
 	h2a_bomb_home(slot);
 	platform_log("assault: bomb %ld made (object %lx, %s) at (%.2f %.2f %.2f)", slot, (unsigned long)weapon_index,
-		definition_index != NONE ? "Halo 2's bomb" : "the stand-in flag", h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
+		definition_index != NONE ? (h2a.h3 ? "Halo 3's bomb" : "Halo 2's bomb") : "the stand-in flag", h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
 		h2a.spawns[slot].point.z);
 }
 
@@ -1060,6 +1307,7 @@ static void h2a_players_home(void)
 static void h2a_start_round(boolean first)
 {
 	h2a.round_score[0] = h2a.round_score[1] = 0;
+	h2a.h3_sudden_death = 0;
 	h2a.round_ticks_left = h2a.round_ticks > 0 ? h2a.round_ticks : NONE;
 	if (!first && h2a.mode == _assault_single_bomb)
 		h2a.defender = (h2a.defender + 1) % H2A_TEAMS;
@@ -1077,12 +1325,29 @@ static void h2a_start_round(boolean first)
 static void h2a_end_round(char const *why)
 {
 	platform_log("assault: round %ld ends (%s): red %ld blue %ld", h2a.round + 1, why, h2a.team_score[0], h2a.team_score[1]);
+	/* (Halo 3's: the round's winner, the side with more of its points; the game over early once a side has won the
+	variant's early victory count of rounds) */
+	if (h2a.h3 && h2a.round_score[0] != h2a.round_score[1])
+	{
+		long winner = h2a.round_score[0] > h2a.round_score[1] ? 0 : 1;
+
+		h2a.h3_rounds_won[winner]++;
+		if (h2a.h3_early_victory > 0 && h2a.h3_rounds_won[winner] >= h2a.h3_early_victory && h2a.round + 1 < h2a.rounds)
+		{
+			platform_log("assault: team %ld has won %ld rounds: the game is over early", winner, h2a.h3_rounds_won[winner]);
+			game_engine_end_game();
+			return;
+		}
+	}
 	if (h2a.round + 1 >= h2a.rounds)
 	{
 		platform_log("assault: the game is over: red %ld blue %ld", h2a.team_score[0], h2a.team_score[1]);
 		game_engine_end_game();
 		return;
 	}
+	/* (a Halo 3 level's results: a round over that is not the game's last) */
+	if (h3_level_direct_loaded())
+		h3_results_round_ended();
 	h2a.round++;
 	h2a_start_round(FALSE);
 }
@@ -1122,6 +1387,116 @@ static void h2a_blast(long carrier_index, long carrier_team, real_point3d const 
 				damage_kill_object_no_statistics(unit_index);
 		}
 	}
+}
+
+/* (the globals' falling damage block's start, as damage.c reads it: its damage effect, which kills a unit at once
+as an act of god) */
+struct h2a_falling_damage
+{
+	long unused0[2];
+	real falling_distance_lower_bound;
+	real falling_distance_upper_bound;
+	struct tag_reference falling_damage;
+};
+
+/* the host: a Halo 3 bomb's blast - everyone within its damage's reach killed, as the original's area of effect of
+the multiplayer constants' bomb explosion damage, which a planted bomb deals as no one's (no kill counted, the deaths
+are) */
+static void h2a_h3_blast(real_point3d const *point)
+{
+	struct h2a_falling_damage *falling_damage = TAG_BLOCK_GET_ELEMENT(&scenario_get_game_globals()->falling_damage, 0,
+		struct h2a_falling_damage);
+	struct data_iterator iterator;
+	real radius = h2a.blast_radius;
+
+	data_iterator_new(&iterator, player_data);
+	while (data_iterator_next(&iterator))
+	{
+		real_point3d origin;
+		long unit_index = h2a_living_unit(iterator.datum_index, &origin);
+		struct damage_data damage;
+
+		if (unit_index == NONE || distance_squared3d(point, &origin) > radius * radius)
+			continue;
+		if (falling_damage->falling_damage.index == NONE)
+		{
+			damage_kill_object_no_statistics(unit_index);
+			continue;
+		}
+		damage_data_new(&damage, falling_damage->falling_damage.index);
+		damage.scale = 1.0f;
+		SET_FLAG(damage.flags, _damage_kill_instantly_bit, TRUE);
+		object_cause_damage(&damage, unit_index, NONE, NONE, NONE, NULL);
+	}
+}
+
+/* the host: a Halo 3 bomb home again (its time lying about out, gone off, sent home when disarmed), told as the
+original's object returned event - the neutral bomb's its own */
+static void h2a_h3_return(long slot)
+{
+	platform_log("assault: bomb %ld home again", slot);
+	h2a_bomb_home(slot);
+	h2a_event(slot == H2A_NEUTRAL ? H2A_EVENT_NEUTRAL_RESET : H2A_EVENT_RESET, NONE, NONE, slot < H2A_TEAMS ? slot : NONE, NONE);
+}
+
+/* the host: whether the game is won or its round over by a team's score */
+static void h2a_check_score(long team)
+{
+	long score_to_win = game_engine_get_variant()->universal_variant.score_to_win;
+
+	if (team == NONE || score_to_win <= 0)
+		return;
+	if (h2a.rounds <= 1 && h2a.team_score[team] >= score_to_win)
+	{
+		platform_log("assault: team %ld has %ld of %ld: the game is over", team, h2a.team_score[team], score_to_win);
+		game_engine_end_game();
+	}
+	else if (h2a.rounds > 1 && h2a.round_score[team] >= score_to_win)
+		h2a_end_round("score");
+}
+
+/* the host: a Halo 3 bomb's fuse burnt out (summers-aaron/halo-3's explode_bomb): the point its planter's and his
+team's, the blast, those the variant brings back at once brought back, the bomb home */
+static void h2a_h3_detonate(long slot)
+{
+	long plate = h2a.arming_plates[slot];
+	long planter = h2a.h3_planters[slot];
+	struct player_datum *player = planter != NONE ? player_try_and_get(planter) : NULL;
+	long team = player ? h2a_team(planter) : NONE;
+	real_point3d point;
+
+	if (plate != NONE)
+		point = h2a.plates[plate].point;
+	else
+		item_get_position_even_if_in_inventory(h2a.bombs[slot], &point);
+	platform_log("assault: bomb %ld goes off on plate %ld (team %ld's), planted by player %ld, scored for team %ld", slot, plate,
+		plate != NONE ? (long)h2a.plates[plate].team : NONE, h2a_absolute(planter), team);
+	if (team != NONE)
+	{
+		h2a.team_score[team] = MIN(h2a.team_score[team] + 1, H2A_MAXIMUM_SCORE);
+		h2a.round_score[team]++;
+		player->statistics.multiplayer_statistics.ctf_statistics.flag_scores++;
+	}
+	h2a_event(H2A_EVENT_SCORED, player ? planter : NONE, team, plate != NONE ? h2a.plates[plate].team : NONE, plate);
+	h2a_h3_blast(&point);
+	if (team != NONE && h2a.h3_respawn != 0)
+	{
+		struct data_iterator iterator;
+		struct player_datum *other;
+
+		/* (1: the planter's team, 2: the other, 3: everyone) */
+		data_iterator_new(&iterator, player_data);
+		while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			boolean own = other->team_index == team;
+
+			if (other->quit_out_of_game || other->unit_index != NONE || (h2a.h3_respawn == 1 && !own) || (h2a.h3_respawn == 2 && own))
+				continue;
+			other->respawn_timer = MIN(other->respawn_timer, 1);
+		}
+	}
+	h2a_h3_return(slot);
+	h2a_check_score(team);
 }
 
 /* the host: the bomb on the plate goes off */
@@ -1167,12 +1542,25 @@ static void h2a_detonate(long slot)
 /* the host: the carrier's bomb planted on the plate */
 static void h2a_plant(long slot, long carrier, long plate)
 {
-	struct player_datum *player = player_get(carrier);
 	long weapon_index = h2a.bombs[slot];
 	long absolute_index = h2a_absolute(carrier);
 
-	(void)player;
-	if (!h2a_bomb_place(weapon_index, &h2a.plates[plate].point))
+	if (h2a.h3)
+	{
+		/* (Halo 3's: the bomb armed - told -, then laid at the goal area's place) */
+		real_point3d place = h2a.plates[plate].point;
+
+		h2a_event(H2A_EVENT_ARMED, carrier, NONE, h2a.plates[plate].team, plate);
+		place.z += H3A_PLACE_LIFT;
+		if (!h2a_bomb_place(weapon_index, &place))
+			return;
+		/* (its disarming from the variant's whole time down, its fuse's seconds from the start, its planter) */
+		h2a.h3_planters[slot] = carrier;
+		h2a.h3_disarm[slot] = h2a.h3_disarm_ticks;
+		h2a.h3_seconds[slot] = NONE;
+		h2a.h3_second_ticks[slot] = NONE;
+	}
+	else if (!h2a_bomb_place(weapon_index, &h2a.plates[plate].point))
 		return;
 	h2a.carriers[slot] = NONE;
 	h2a.planted[slot] = TRUE;
@@ -1191,21 +1579,54 @@ static void h2a_plant(long slot, long carrier, long plate)
 	h2a_event(H2A_EVENT_PLANTED, carrier, NONE, h2a.plates[plate].team, plate);
 }
 
+/* whether a point is on the plate: within its reach - a Halo 3 goal area's boundary, as the original's
+point_in_multiplayer_object_boundary has it: a sphere of its radius, a cylinder of its radius from below its place to
+above it, a box about it, the way it faces -, else a world unit of a Halo 2 plate */
+static boolean h2a_point_on_plate(long plate, real_point3d const *point)
+{
+	struct h2a_plate const *p = &h2a.plates[plate];
+	real dx = point->x - p->point.x, dy = point->y - p->point.y, dz = point->z - p->point.z;
+
+	switch (p->shape)
+	{
+	case 1:
+		return dx * dx + dy * dy + dz * dz <= p->width * p->width;
+	case 2:
+		return dx * dx + dy * dy <= p->width * p->width && dz <= p->above && dz >= -p->below;
+	case 3:
+	{
+		real c = cosf(p->yaw), sn = sinf(p->yaw);
+		real along = dx * c + dy * sn, across = dy * c - dx * sn;
+
+		return fabsf(along) <= 0.5f * p->width && fabsf(across) <= 0.5f * p->length && dz <= p->above && dz >= -p->below;
+	}
+	default:
+		return dx * dx + dy * dy + dz * dz < H2A_ARM_RADIUS * H2A_ARM_RADIUS;
+	}
+}
+
+/* whether a living player is on the plate: his origin, or (a Halo 3 level's) his body's middle as well */
+static boolean h2a_player_on_plate(long player_index, long plate)
+{
+	real_point3d origin;
+	long unit_index = h2a_living_unit(player_index, &origin);
+
+	if (unit_index == NONE)
+		return FALSE;
+	if (h2a_point_on_plate(plate, &origin))
+		return TRUE;
+	return h2a.h3 && h2a_point_on_plate(plate, &object_get(unit_index)->object.bounding_sphere_center);
+}
+
 /* the plate the carrier stands on that he may arm his bomb at (NONE none) */
 static long h2a_plate_under(long carrier)
 {
-	real_point3d origin;
 	long plate;
 
-	if (h2a_living_unit(carrier, &origin) == NONE)
-		return NONE;
 	for (plate = 0; plate < h2a.plate_count; plate++)
 	{
-		if (h2a_plate_armable(plate, h2a_team(carrier)) &&
-			distance_squared3d(&origin, &h2a.plates[plate].point) < H2A_ARM_RADIUS * H2A_ARM_RADIUS)
-		{
+		if (h2a_plate_armable(plate, h2a_team(carrier)) && h2a_player_on_plate(carrier, plate))
 			return plate;
-		}
 	}
 	return NONE;
 }
@@ -1229,6 +1650,138 @@ static long h2a_bomb_contester(long slot, real_point3d const *position)
 		}
 	}
 	return NONE;
+}
+
+/* a living defender of the plate on it, out of any vehicle (NONE: none) */
+static long h2a_h3_defender_on(long plate)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	if (plate == NONE)
+		return NONE;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long unit_index = h2a_living_unit(iterator.datum_index, NULL);
+
+		if (unit_index != NONE && player->team_index == h2a.plates[plate].team && object_get(unit_index)->object.parent_object_index == NONE &&
+			h2a_player_on_plate(iterator.datum_index, plate))
+		{
+			return iterator.datum_index;
+		}
+	}
+	return NONE;
+}
+
+/* the host: a Halo 3 bomb's second of fuse or of lying about passed: the first after 30 updates, each after it 31, as
+the original counts them */
+static boolean h2a_h3_second(long slot)
+{
+	if (++h2a.h3_second_ticks[slot] < TICKS_PER_SECOND)
+		return FALSE;
+	h2a.h3_second_ticks[slot] = NONE;
+	h2a.h3_seconds[slot]++;
+	return TRUE;
+}
+
+/* the host: the planted bomb disarmed by a defender: off the plate where it lies, picked up as a dropped bomb is, its
+time lying about going on from its fuse's; home with the variant's "reset bomb on disarm" */
+static void h2a_h3_disarm(long slot, long defender)
+{
+	long absolute_index = h2a_absolute(defender);
+	long weapon_index = h2a.bombs[slot];
+
+	h2a.planted[slot] = FALSE;
+	h2a.arming[slot] = 0;
+	h2a.carriers[slot] = NONE;
+	h2a.h3_planters[slot] = NONE;
+	if (absolute_index != NONE && h2a.disarmed[absolute_index] < 255)
+		h2a.disarmed[absolute_index]++;
+	h3_results_add(defender, _h3_results_assault_bomb_disarms, 1);
+	platform_log("assault: bomb %ld disarmed by player %ld (team %ld)", slot, absolute_index, h2a_team(defender));
+	h2a_event(H2A_EVENT_DISARMED, defender, NONE, slot < H2A_TEAMS ? slot : NONE, h2a.arming_plates[slot]);
+	if (h2a.h3_reset_on_disarm)
+	{
+		h2a_h3_return(slot);
+		return;
+	}
+	if (weapon_index != NONE && weapon_try_and_get(weapon_index))
+	{
+		real_point3d place;
+
+		item_get_position_even_if_in_inventory(weapon_index, &place);
+		place.z += 0.1f;
+		h2a_bomb_place(weapon_index, &place);
+	}
+}
+
+/* the host: a Halo 3 bomb, as the original's c_assault_engine::update_object and process_player_holding_object have
+it (summers-aaron/halo-3 game_engine_assault.cpp): carried, it arms while its carrier is in a goal area he may arm at
+- the time it has armed runs down an update at a time when he is not -, and is planted when it has armed the
+variant's arming time; planted, its fuse burns its seconds to the blast, and a defender on the goal area, out of any
+vehicle, disarms it by staying there the variant's disarming time (his work undone an update at a time when he
+leaves); dropped, once picked up, it goes home after the variant's reset seconds */
+static void h2a_h3_update_bomb(long slot)
+{
+	long weapon_index = h2a.bombs[slot];
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	long carrier;
+
+	if (!weapon)
+	{
+		h2a_bomb_create(slot);
+		return;
+	}
+	if (h2a.planted[slot])
+	{
+		long defender;
+
+		if (h2a_h3_second(slot) && h2a.h3_seconds[slot] >= h2a.h3_fuse_seconds)
+		{
+			h2a_h3_detonate(slot);
+			return;
+		}
+		defender = h2a_h3_defender_on(h2a.arming_plates[slot]);
+		if (defender == NONE)
+		{
+			if (h2a.h3_disarm[slot] < h2a.h3_disarm_ticks)
+				h2a.h3_disarm[slot]++;
+		}
+		else if (h2a.h3_disarm[slot] > 0)
+			h2a.h3_disarm[slot]--;
+		else
+			h2a_h3_disarm(slot, defender);
+		return;
+	}
+	carrier = ctf_find_flag_carrier(weapon_index);
+	h2a.carriers[slot] = carrier;
+	if (carrier != NONE)
+	{
+		long plate = h2a_plate_under(carrier);
+
+		h2a.last_carriers[slot] = carrier;
+		h2a.h3_moved[slot] = TRUE;
+		h2a.h3_seconds[slot] = NONE;
+		h2a.h3_second_ticks[slot] = NONE;
+		if (plate != NONE)
+		{
+			if (h2a.arming[slot] == 0)
+				h2a_event(H2A_EVENT_ARMING, carrier, NONE, h2a.plates[plate].team, plate);
+			h2a.arming_plates[slot] = plate;
+			if (++h2a.arming[slot] >= h2a.arming_ticks)
+				h2a_plant(slot, carrier, plate);
+			return;
+		}
+	}
+	if (h2a.arming[slot] > 0)
+		h2a.arming[slot]--;
+	if (carrier == NONE && h2a.h3_moved[slot] && h2a.h3_reset_seconds > 0 && h2a_h3_second(slot) &&
+		h2a.h3_seconds[slot] >= h2a.h3_reset_seconds)
+	{
+		platform_log("assault: bomb %ld lay %ld s: home again", slot, h2a.h3_reset_seconds);
+		h2a_h3_return(slot);
+	}
 }
 
 static void h2a_update_bomb(long slot)
@@ -1321,11 +1874,43 @@ static void h2a_test_update(void)
 
 	if (seconds < 0)
 		seconds = getenv("HALO_ASSAULT_TEST") ? atol(getenv("HALO_ASSAULT_TEST")) : 0;
-	if (seconds <= 0 || game_time_get() < h2a.test_next)
+	if (seconds <= 0)
+		return;
+	/* (HALO_ASSAULT_TEST_DEFENDER=N: the player of absolute index N, while a bomb is planted on his team's plate, stood
+	on it - the disarming's test) */
+	if (getenv("HALO_ASSAULT_TEST_DEFENDER"))
+	{
+		long defender = NONE, absolute = atol(getenv("HALO_ASSAULT_TEST_DEFENDER"));
+
+		data_iterator_new(&iterator, player_data);
+		while (data_iterator_next(&iterator))
+		{
+			if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == absolute)
+				defender = iterator.datum_index;
+		}
+		for (slot = 0; slot < H2A_SLOTS && defender != NONE; slot++)
+		{
+			long armed_plate = h2a.arming_plates[slot];
+
+			if (h2a.planted[slot] && armed_plate != NONE && h2a.plates[armed_plate].team == h2a_team(defender) &&
+				(unit_index = h2a_living_unit(defender, NULL)) != NONE && !h2a_player_on_plate(defender, armed_plate))
+			{
+				target = h2a.plates[armed_plate].point;
+				target.z += 0.05f;
+				object_set_position(unit_index, &target, NULL, NULL);
+				platform_log("assault: test: player %ld stood on plate %ld at the planted bomb", absolute, armed_plate);
+			}
+		}
+	}
+	if (game_time_get() < h2a.test_next)
 		return;
 	data_iterator_new(&iterator, player_data);
 	while (data_iterator_next(&iterator))
-		last = iterator.datum_index;
+	{
+		/* (HALO_ASSAULT_TEST_PLAYER=N: the player of absolute index N plays it, not the last) */
+		if (!getenv("HALO_ASSAULT_TEST_PLAYER") || DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == atol(getenv("HALO_ASSAULT_TEST_PLAYER")))
+			last = iterator.datum_index;
+	}
 	if ((unit_index = h2a_living_unit(last, NULL)) == NONE)
 		return;
 	for (slot = 0; slot < H2A_SLOTS && !(h2a_may_carry(last, slot) && h2a.bombs[slot] != NONE); slot++);
@@ -1425,13 +2010,23 @@ static void h2a_test_update(void)
 		h2a.test_next = game_time_get() + seconds * TICKS_PER_SECOND;
 }
 
+/* whether HALO_ASSAULT_LOG asks for the log (read once) */
+static boolean h2a_logging(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0)
+		wanted = getenv("HALO_ASSAULT_LOG") != NULL;
+	return wanted > 0;
+}
+
 static void h2a_log_state(void)
 {
 	char text[512];
 	int length = 0;
 	long slot;
 
-	if (!getenv("HALO_ASSAULT_LOG") || game_time_get() % TICKS_PER_SECOND)
+	if (!h2a_logging() || game_time_get() % TICKS_PER_SECOND)
 		return;
 	text[0] = 0;
 	for (slot = 0; slot < H2A_SLOTS && length < (int)sizeof(text) - 96; slot++)
@@ -1448,6 +2043,9 @@ static void h2a_log_state(void)
 			position.z, name, h2a.carriers[slot] != NONE && player_try_and_get(h2a.carriers[slot]) ?
 			player_get(h2a.carriers[slot])->speed_multiplier : 1.0f, h2a.arming[slot], h2a.arming_ticks,
 			h2a.planted[slot] ? " planted" : "", h2a.contested[slot] ? " reset waiting" : "");
+		if (h2a.h3 && length < (int)sizeof(text) - 48)
+			length += snprintf(text + length, sizeof(text) - length, " disarm %ld/%ld seconds %ld", h2a.h3_disarm[slot],
+				h2a.h3_disarm_ticks, h2a.h3_seconds[slot]);
 	}
 	platform_log("assault: %s tick %ld round %ld/%ld (%ld s left) red %ld blue %ld%s", h2a_host() ? "host" : "client",
 		(long)game_time_get(), h2a.round + 1, h2a.rounds, h2a.round_ticks_left != NONE ? h2a.round_ticks_left / TICKS_PER_SECOND : -1L,
@@ -1498,11 +2096,74 @@ static boolean h2a_initialize_for_new_map(void)
 		h2a.flags |= FLAG(_assault_carrier_drives_bit);
 	h2a.rounds = MAX(settings.rounds, 1);
 	h2a.round_ticks = PIN(settings.round_seconds, 0, 3600) * TICKS_PER_SECOND;
+	/* (a Halo 3 level: Halo 3's Assault, by the level's built-in variant of the game - its game, rounds, times and
+	the rest; Halo 2's carrier speed, touch return and sticky arming are not Halo 3's. HALO_H3_ROUND_SECONDS: a test's
+	shorter rounds) */
+	h2a.h3 = h3_level_direct_loaded();
+	h2a.h3_rides_bound = FALSE;
+	h2a.h3_sudden_death = 0;
+	h2a.h3_rounds_won[0] = h2a.h3_rounds_won[1] = 0;
+	csmemset(h2a.disarmed, 0, sizeof(h2a.disarmed));
+	if (h2a.h3)
+	{
+		struct h3_variant_settings const *h3 = h3_gametypes_assault_settings(h2a.mode);
+
+		h2a.flags = 0;
+		h2a.carrier_speed = 1;
+		h2a.h3_disarm_ticks = 5 * TICKS_PER_SECOND;
+		h2a.h3_fuse_seconds = 5;
+		h2a.h3_reset_seconds = 30;
+		h2a.h3_respawn = 0;
+		h2a.h3_reset_on_disarm = FALSE;
+		h2a.h3_sudden_death_ticks = 0;
+		h2a.h3_early_victory = 0;
+		if (h3)
+		{
+			h2a.mode = PIN(h3->assault_game, 0, NUMBER_OF_ASSAULT_MODES - 1);
+			h2a.arming_ticks = MAX(h3->assault_arming_seconds * TICKS_PER_SECOND, 1);
+			h2a.h3_disarm_ticks = h3->assault_disarming_seconds * TICKS_PER_SECOND;
+			h2a.h3_fuse_seconds = h3->assault_fuse_seconds;
+			h2a.h3_reset_seconds = h3->assault_reset_seconds;
+			h2a.h3_respawn = h3->assault_respawn;
+			h2a.h3_reset_on_disarm = h3->assault_reset_on_disarm;
+			h2a.h3_sudden_death_ticks = h3->assault_sudden_death_seconds < 0 ? NONE : h3->assault_sudden_death_seconds * TICKS_PER_SECOND;
+			h2a.h3_early_victory = h3->early_victory_rounds;
+			h2a.rounds = MAX(h3->rounds, 1);
+			h2a.round_ticks = h3->round_minutes * 60 * TICKS_PER_SECOND;
+			if (h2a.rounds > 1 && getenv("HALO_H3_ROUND_SECONDS") && atoi(getenv("HALO_H3_ROUND_SECONDS")) > 0)
+				h2a.round_ticks = atoi(getenv("HALO_H3_ROUND_SECONDS")) * TICKS_PER_SECOND;
+			/* (a test's arming time: the levels' own variants arm at once) */
+			if (getenv("HALO_ASSAULT_TEST_ARMING") && atoi(getenv("HALO_ASSAULT_TEST_ARMING")) > 0)
+				h2a.arming_ticks = PIN(atoi(getenv("HALO_ASSAULT_TEST_ARMING")), 1, 30) * TICKS_PER_SECOND;
+		}
+		if (h2a.h3_sudden_death_ticks != 0)
+			h2a.flags |= FLAG(_assault_sudden_death_bit);
+		/* (each bomb's spawn point: the first the level places for the game played, symmetric or not) */
+		for (slot = 0; slot < H2A_SLOTS; slot++)
+		{
+			long k;
+
+			for (k = 0; k < h2a.h3_spawn_count && !(h2a.h3_spawn_slots[k] == slot && h2a_in_game(h2a.h3_spawns[k].games)); k++)
+				;
+			if (k < h2a.h3_spawn_count)
+				h2a.spawns[slot] = h2a.h3_spawns[k];
+			if (h2a.spawns[slot].present)
+				platform_log("assault: bomb %ld spawns at (%.2f %.2f %.2f)", slot, h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
+					h2a.spawns[slot].point.z);
+		}
+		platform_log("assault: Halo 3's rules, %s: %ld s disarming, %ld s fuse, %ld s reset, respawn %ld, reset on disarm %d, "
+			"sudden death %ld s, early victory %ld", h3 ? "the level's settings" : "the level has none: the original's defaults",
+			h2a.h3_disarm_ticks / TICKS_PER_SECOND, h2a.h3_fuse_seconds, h2a.h3_reset_seconds, h2a.h3_respawn, (int)h2a.h3_reset_on_disarm,
+			h2a.h3_sudden_death_ticks == NONE ? -1L : h2a.h3_sudden_death_ticks / TICKS_PER_SECOND, h2a.h3_early_victory);
+	}
 	for (slot = 0; slot < H2A_SLOTS; slot++)
 	{
 		h2a.bombs[slot] = h2a.carriers[slot] = h2a.last_carriers[slot] = h2a.arming_plates[slot] = NONE;
 		h2a.arming[slot] = h2a.fuses[slot] = h2a.dropped_ticks[slot] = h2a.lying_ticks[slot] = 0;
 		h2a.planted[slot] = h2a.contested[slot] = FALSE;
+		h2a.h3_disarm[slot] = h2a.h3_second_ticks[slot] = 0;
+		h2a.h3_seconds[slot] = h2a.h3_planters[slot] = NONE;
+		h2a.h3_moved[slot] = FALSE;
 	}
 	h2a.planting = FALSE;
 	h2a.team_score[0] = h2a.team_score[1] = 0;
@@ -1524,6 +2185,11 @@ static boolean h2a_initialize_for_new_map(void)
 	h2a.test_step = 0;
 	for (index = 0; index < H2A_BLAST_EFFECTS; index++)
 		h2a.blast_effects[index] = NONE;
+	for (index = 0; index < 2; index++)
+		h2a.h3_effects[index] = h2a.h3 && h2a.h3_effect_names[index][0] ? tag_loaded('effe', h2a.h3_effect_names[index]) : NONE;
+	if (h2a.h3)
+		platform_log("assault: Halo 3's bomb explosion effect %s, reset effect %s", h2a.h3_effects[0] != NONE ? h2a.h3_effect_names[0] : "none (the stand-in blast)",
+			h2a.h3_effects[1] != NONE ? h2a.h3_effect_names[1] : "none");
 	for (index = 0; globals && index < globals->grenades.count && index < H2A_BLAST_EFFECTS; index++)
 	{
 		struct game_globals_grenade *grenade = TAG_BLOCK_GET_ELEMENT(&globals->grenades, index, struct game_globals_grenade);
@@ -1575,6 +2241,9 @@ static void h2a_player_update(long player_index)
 	boolean carrying = FALSE;
 	long slot;
 
+	/* (Halo 3's carrier: his traits are the variant's - h3_gametypes.c -, camouflage and speed among them) */
+	if (h2a.h3)
+		return;
 	for (slot = 0; slot < H2A_SLOTS; slot++)
 	{
 		if (h2a.carriers[slot] == player_index)
@@ -1647,7 +2316,13 @@ static void h2a_weapon_dropped(long weapon_index)
 
 	if (slot == NONE || !h2a_host() || h2a.planting)
 		return;
-	if (!TEST_FLAG(h2a.flags, _assault_sticky_arming_bit))
+	/* (Halo 3's: the arming done runs down from where it was; the time lying about counted from its drop) */
+	if (h2a.h3)
+	{
+		h2a.h3_seconds[slot] = NONE;
+		h2a.h3_second_ticks[slot] = 0;
+	}
+	else if (!TEST_FLAG(h2a.flags, _assault_sticky_arming_bit))
 		h2a.arming[slot] = 0;
 	if (h2a.last_carriers[slot] != NONE && game_engine_can_score())
 		h2a_event(H2A_EVENT_DROPPED, h2a.last_carriers[slot], NONE, slot < H2A_TEAMS ? slot : NONE, NONE);
@@ -1710,10 +2385,98 @@ static void h2a_update_goals(void)
 	}
 }
 
+/* every machine: a point that rides its vehicle - its vehicle found once the vehicles have settled (the vehicle made
+nearest the parent's place, within 3 world units, as Halo 3's CTF stands on Sandtrap's Elephants: h3_gametypes.c), then
+kept at the same spot of the vehicle as it drives */
+static void h2a_ride_bind(struct h2a_ride *ride, real_point3d const *point)
+{
+	struct object_iterator vehicles;
+	struct object_datum *vehicle;
+	real best = 3.0f * 3.0f;
+
+	ride->vehicle = NONE;
+	object_iterator_new(&vehicles, _object_mask_vehicle, 0);
+	while (ride->rides && (vehicle = (struct object_datum *)object_iterator_next(&vehicles)) != NULL)
+	{
+		real d = distance_squared3d(&vehicle->object.position, &ride->parent_place);
+		real_vector3d offset, left;
+
+		if (d >= best)
+			continue;
+		best = d;
+		vector_from_points3d(&vehicle->object.position, point, &offset);
+		cross_product3d(&vehicle->object.up, &vehicle->object.forward, &left);
+		ride->vehicle = vehicles.index;
+		ride->local.x = dot_product3d(&offset, &vehicle->object.forward);
+		ride->local.y = dot_product3d(&offset, &left);
+		ride->local.z = dot_product3d(&offset, &vehicle->object.up);
+	}
+	if (ride->vehicle != NONE)
+		platform_log("assault: the point at (%.2f %.2f %.2f) rides %s", point->x, point->y, point->z,
+			tag_get_name(object_get(ride->vehicle)->definition_index));
+}
+
+static void h2a_ride_follow(struct h2a_ride *ride, real_point3d *point)
+{
+	struct object_datum *vehicle = ride->rides && ride->vehicle != NONE ? object_try_and_get_and_verify_type(ride->vehicle, _object_mask_vehicle) : NULL;
+	real_vector3d left;
+
+	if (!vehicle)
+		return;
+	cross_product3d(&vehicle->object.up, &vehicle->object.forward, &left);
+	point->x = vehicle->object.position.x + ride->local.x * vehicle->object.forward.i + ride->local.y * left.i + ride->local.z * vehicle->object.up.i;
+	point->y = vehicle->object.position.y + ride->local.x * vehicle->object.forward.j + ride->local.y * left.j + ride->local.z * vehicle->object.up.j;
+	point->z = vehicle->object.position.z + ride->local.x * vehicle->object.forward.k + ride->local.y * left.k + ride->local.z * vehicle->object.up.k;
+}
+
+/* every machine (a Halo 3 level): the spawn points and goal areas on vehicles kept with them; the host keeps a bomb at
+home, or planted, on its riding point */
+static void h2a_h3_rides(void)
+{
+	long slot, plate;
+
+	if (!h2a.h3)
+		return;
+	if (!h2a.h3_rides_bound && game_time_get() >= 45)
+	{
+		h2a.h3_rides_bound = TRUE;
+		for (slot = 0; slot < H2A_SLOTS; slot++)
+			h2a_ride_bind(&h2a.spawns[slot].ride, &h2a.spawns[slot].point);
+		for (plate = 0; plate < h2a.plate_count; plate++)
+			h2a_ride_bind(&h2a.plates[plate].ride, &h2a.plates[plate].point);
+	}
+	if (!h2a.h3_rides_bound)
+		return;
+	for (plate = 0; plate < h2a.plate_count; plate++)
+		h2a_ride_follow(&h2a.plates[plate].ride, &h2a.plates[plate].point);
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		struct weapon_datum *weapon = h2a.bombs[slot] != NONE ? weapon_try_and_get(h2a.bombs[slot]) : NULL;
+		long plate_index = h2a.arming_plates[slot];
+		real_point3d place;
+
+		h2a_ride_follow(&h2a.spawns[slot].ride, &h2a.spawns[slot].point);
+		if (!weapon || !h2a_host() || h2a.carriers[slot] != NONE)
+			continue;
+		if (h2a.planted[slot] && plate_index != NONE && h2a.plates[plate_index].ride.rides && h2a.plates[plate_index].ride.vehicle != NONE)
+		{
+			place = h2a.plates[plate_index].point;
+			place.z += H3A_PLACE_LIFT;
+		}
+		else if (!h2a.planted[slot] && !h2a.h3_moved[slot] && h2a.spawns[slot].ride.rides && h2a.spawns[slot].ride.vehicle != NONE)
+			place = h2a.spawns[slot].point;
+		else
+			continue;
+		if (weapon->object.parent_object_index == NONE && distance_squared3d(&weapon->object.position, &place) > 0.1f * 0.1f)
+			game_engine_flag_reset(h2a.bombs[slot], &place);
+	}
+}
+
 static void h2a_update(void)
 {
 	long slot;
 
+	h2a_h3_rides();
 	if (h2a_host() && game_engine_can_score())
 	{
 		boolean held = FALSE;
@@ -1723,15 +2486,22 @@ static void h2a_update(void)
 		{
 			if (h2a_slot_in_play(slot))
 			{
-				h2a_update_bomb(slot);
+				if (h2a.h3)
+					h2a_h3_update_bomb(slot);
+				else
+					h2a_update_bomb(slot);
 				held |= h2a.carriers[slot] != NONE || h2a.planted[slot] || h2a.arming[slot] > 0;
 			}
 		}
 		/* the round's time (sudden death: not while a bomb is carried or armed) */
-		if (h2a.rounds > 1 && h2a.round_ticks_left != NONE && h2a.round_ticks_left > 0 && --h2a.round_ticks_left == 0)
+		if ((h2a.rounds > 1 || h2a.h3) && h2a.round_ticks_left != NONE && h2a.round_ticks_left > 0 && --h2a.round_ticks_left == 0)
 		{
-			if (TEST_FLAG(h2a.flags, _assault_sudden_death_bit) && held)
+			/* (Halo 3's sudden death lasts the variant's time at most) */
+			if (TEST_FLAG(h2a.flags, _assault_sudden_death_bit) && held &&
+				!(h2a.h3 && h2a.h3_sudden_death_ticks != NONE && ++h2a.h3_sudden_death > h2a.h3_sudden_death_ticks))
+			{
 				h2a.round_ticks_left = 1;
+			}
 			else
 				h2a_end_round("time");
 		}
@@ -1823,6 +2593,19 @@ boolean h2_assault_hud_charge(
 	*fraction = 0.0f;
 	if (!assault_active() || player_index == NONE)
 		return FALSE;
+	/* (a Halo 3 level's: a defender on his goal area where a bomb is planted, the disarming left - full at first,
+	emptying as he disarms - as the original's get_hud_interface_state has it) */
+	for (slot = 0; h2a.h3 && slot < H2A_SLOTS; slot++)
+	{
+		long plate = h2a.arming_plates[slot];
+
+		if (h2a.planted[slot] && plate != NONE && h2a_team(player_index) == h2a.plates[plate].team && h2a.h3_disarm_ticks > 0 &&
+			h2a.h3_disarm[slot] > 0 && h2a_player_on_plate(player_index, plate))
+		{
+			*fraction = PIN((real)h2a.h3_disarm[slot] / (real)h2a.h3_disarm_ticks, 0.0f, 1.0f);
+			return TRUE;
+		}
+	}
 	for (slot = 0; slot < H2A_SLOTS; slot++)
 	{
 		if (h2a.carriers[slot] == player_index && h2a.arming[slot] > 0 && h2a.arming_ticks > 0)
@@ -1906,7 +2689,7 @@ boolean h2_assault_carrier_action(
 	or for another - player_control.c, h2_assault_carrier_swap) */
 	if (*desired_weapon_index != unit->unit.current_weapon_index)
 	{
-		if (getenv("HALO_ASSAULT_LOG"))
+		if (h2a_logging())
 			platform_log("assault: bomb %ld: its carrier switches weapons: dropped", slot);
 		unit_drop_current_weapon(unit_index, TRUE);
 	}
@@ -1966,6 +2749,59 @@ void h2_assault_display_name(
 	}
 }
 
+boolean h2_assault_player_arming(
+	long player_index)
+{
+	long slot;
+
+	if (!assault_active() || !h2a.h3 || player_index == NONE)
+		return FALSE;
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		if (h2a.carriers[slot] == player_index && !h2a.planted[slot] && h2a.arming[slot] > 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+boolean h2_assault_carrying(
+	long player_index)
+{
+	long slot;
+
+	if (!assault_active() || player_index == NONE)
+		return FALSE;
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		if (h2a.carriers[slot] == player_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+boolean h2_assault_player_disarms(
+	long player_index,
+	long *disarmed)
+{
+	long absolute_index = h2a_absolute(player_index);
+
+	*disarmed = 0;
+	if (!assault_active() || !h2a.h3 || absolute_index == NONE)
+		return FALSE;
+	*disarmed = h2a.disarmed[absolute_index];
+	return TRUE;
+}
+
+long h2_assault_goal_fuse_left(
+	long goal_index)
+{
+	long slot = goal_index - H2A_GOAL_BOMB;
+
+	if (!assault_active() || !h2a.h3 || slot < 0 || slot >= H2A_SLOTS || !h2a.planted[slot])
+		return NONE;
+	return MAX(h2a.h3_fuse_seconds - MAX(h2a.h3_seconds[slot], 0), 0);
+}
+
 boolean h2_assault_player_counts(
 	long player_index,
 	long *armed,
@@ -2002,12 +2838,25 @@ long assault_bot_goals(
 		}
 		return count;
 	}
+	/* (a Halo 3 level: a bomb planted on the team's own goal area, to disarm; the bots stand on it) */
+	for (slot = 0; h2a.h3 && slot < H2A_SLOTS && count < maximum; slot++)
+	{
+		long plate = h2a.arming_plates[slot];
+
+		if (h2a.planted[slot] && plate != NONE && h2a.plates[plate].team == team)
+			positions[count++] = h2a.plates[plate].point;
+	}
+	if (count > 0)
+		return count;
 	/* (else its bomb lying about, the enemy's carrier or bomb) */
 	for (slot = 0; slot < H2A_SLOTS && count < maximum; slot++)
 	{
 		if (h2a.bombs[slot] == NONE || !weapon_try_and_get(h2a.bombs[slot]) || !h2a_slot_in_play(slot) || h2a.planted[slot])
 			continue;
 		if (h2a.carriers[slot] != NONE && h2a_team(h2a.carriers[slot]) == team)
+			continue;
+		/* (Halo 3's: not the other team's bomb lying where the bot may not take it) */
+		if (h2a.h3 && h2a.carriers[slot] == NONE && !h2a_may_carry(player_index, slot))
 			continue;
 		item_get_position_even_if_in_inventory(h2a.bombs[slot], &positions[count]);
 		positions[count++].z += 0.3f;
@@ -2022,9 +2871,10 @@ long assault_write_network_state(
 	long size)
 {
 	struct assault_network_state state;
+	struct assault_network_state_h3 h3;
 	long slot;
 
-	if (size < (long)sizeof(state))
+	if (size < (long)(sizeof(state) + (h2a.h3 ? sizeof(h3) : 0)))
 		return 0;
 	csmemset(&state, 0, sizeof(state));
 	state.version = H2A_NETWORK_STATE_VERSION;
@@ -2046,7 +2896,18 @@ long assault_write_network_state(
 	csmemcpy(state.carrier_kills, h2a.carrier_kills, sizeof(state.carrier_kills));
 	csmemcpy(state.events, h2a.events, sizeof(state.events));
 	csmemcpy(buffer, &state, sizeof(state));
-	return sizeof(state);
+	if (!h2a.h3)
+		return sizeof(state);
+	/* (a Halo 3 level's game: its own state after Halo 2's) */
+	csmemset(&h3, 0, sizeof(h3));
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		h3.disarm[slot] = (byte)(h2a.h3_disarm_ticks > 0 ? PIN(h2a.h3_disarm[slot] * 255 / h2a.h3_disarm_ticks, 0, 255) : 0);
+		h3.fuse_seconds[slot] = (byte)PIN(h2a.h3_seconds[slot] + 1, 0, 255);
+	}
+	csmemcpy(h3.disarmed, h2a.disarmed, sizeof(h3.disarmed));
+	csmemcpy(buffer + sizeof(state), &h3, sizeof(h3));
+	return sizeof(state) + sizeof(h3);
 }
 
 /* a client: a state refused, logged once a game for each reason */
@@ -2068,11 +2929,14 @@ boolean assault_read_network_state(
 	boolean first)
 {
 	struct assault_network_state state;
+	struct assault_network_state_h3 h3;
 	long slot, k;
 
-	if (size != (long)sizeof(state))
+	if (size != (long)(sizeof(state) + (h2a.h3 ? sizeof(h3) : 0)))
 		return h2a_refuse(0, "its size");
 	csmemcpy(&state, buffer, sizeof(state));
+	if (h2a.h3)
+		csmemcpy(&h3, buffer + sizeof(state), sizeof(h3));
 	if (state.version != H2A_NETWORK_STATE_VERSION || state.mode != h2a.mode || state.defender >= H2A_TEAMS ||
 		(long)state.round >= h2a.rounds)
 	{
@@ -2100,7 +2964,7 @@ boolean assault_read_network_state(
 	{
 		struct h2a_event const *event = &state.events[k];
 
-		if (event->sequence && (event->event > 16 || (event->cause != H2A_NONE && event->cause >= H2A_PLAYERS) ||
+		if (event->sequence && (event->event > H2A_EVENTS_LAST || (event->cause != H2A_NONE && event->cause >= H2A_PLAYERS) ||
 			(event->cause_team != H2A_NONE && event->cause_team >= H2A_TEAMS) ||
 			(event->effect_team != H2A_NONE && event->effect_team >= H2A_TEAMS) ||
 			(event->plate != H2A_NONE && event->plate >= h2a.plate_count)))
@@ -2125,6 +2989,15 @@ boolean assault_read_network_state(
 	h2a.round_ticks_left = state.round_ticks_left;
 	csmemcpy(h2a.armed, state.armed, sizeof(h2a.armed));
 	csmemcpy(h2a.carrier_kills, state.carrier_kills, sizeof(h2a.carrier_kills));
+	if (h2a.h3)
+	{
+		for (slot = 0; slot < H2A_SLOTS; slot++)
+		{
+			h2a.h3_disarm[slot] = h3.disarm[slot] * h2a.h3_disarm_ticks / 255;
+			h2a.h3_seconds[slot] = (long)h3.fuse_seconds[slot] - 1;
+		}
+		csmemcpy(h2a.disarmed, h3.disarmed, sizeof(h2a.disarmed));
+	}
 	/* the events past the last seen, told in their order (the first state's
 	are the past: not told) */
 	{
@@ -2170,8 +3043,12 @@ void assault_network_state_byte_swap(
 	byte *buffer,
 	long size)
 {
-	if (size != (long)sizeof(struct assault_network_state))
+	/* (a Halo 3 level's state's own part is bytes alone) */
+	if (size != (long)sizeof(struct assault_network_state) &&
+		size != (long)(sizeof(struct assault_network_state) + sizeof(struct assault_network_state_h3)))
+	{
 		return;
+	}
 	distributed_wire_swap(buffer + offsetof(struct assault_network_state, bombs), H2A_SLOTS, sizeof(long));
 	distributed_wire_swap(buffer + offsetof(struct assault_network_state, team_score), H2A_TEAMS + 1, sizeof(long));
 }
