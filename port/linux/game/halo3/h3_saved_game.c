@@ -70,6 +70,7 @@ static struct
 	boolean resume_asked;
 	boolean accepted;           /* (the saved game's campaign side read and checked: the engine may take its game state) */
 	boolean taken;              /* (the engine took it: put back at the level's first update) */
+	boolean resumed;            /* (this level's game begun from the saved game, put back whole) */
 	unsigned char *data;        /* (the parts, as read) */
 	uint32_t data_size, part_count;
 	long tick;
@@ -286,6 +287,7 @@ int halo2_saved_game_acceptable(char const *map_name, short difficulty, unsigned
 	unsigned long at = 0;
 	long i;
 
+	h3sg.resumed = FALSE;
 	if (!h3_saved_game_level())
 		return TRUE;
 	h3sg.resume_asked = FALSE;
@@ -386,11 +388,18 @@ boolean h3_saved_game_apply(void)
 	if (whole)
 	{
 		h3_campaign_checkpoint_parts_put();
+		h3sg.resumed = TRUE;
 		platform_log("h3 saved game: the campaign's checkpoint of tick %ld put back (%lu bytes in %lu parts)", h3sg.tick,
 			(unsigned long)h3sg.data_size, (unsigned long)h3sg.part_count);
 	}
 	pending_free();
 	return whole;
+}
+
+boolean h3_saved_game_resumed(void)
+{
+	/* (taken by the engine: the level's first update puts the rest back) */
+	return h3sg.resumed || h3sg.taken;
 }
 
 void h3_saved_game_discard(char const *why)

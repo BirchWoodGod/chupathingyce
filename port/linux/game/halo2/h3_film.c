@@ -90,6 +90,7 @@ outside Halo 3 and ODST.
 #include "h3_appearance.h"
 #include "h3_film.h"
 #include "h3_theater.h"
+#include "../halo3/h3_saved_game.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1470,6 +1471,13 @@ boolean h3_film_dequeued(boolean dequeued)
 		h3_film.expected_tick++;
 		h3_film.ticks_played++;
 		return dequeued;
+	}
+	/* (a mission resumed from the profile's saved game: its film would begin at the checkpoint, which a film -
+	played back from the mission's start - cannot) */
+	if (h3_film.mode == _h3_film_off && h3_film.loaded && h3_saved_game_resumed())
+	{
+		h3_film.loaded = FALSE;
+		platform_log("h3 film: not recorded: the mission was resumed from the profile's saved game");
 	}
 	if (h3_film.mode == _h3_film_off && h3_film.loaded && h3_film_should_record())
 	{

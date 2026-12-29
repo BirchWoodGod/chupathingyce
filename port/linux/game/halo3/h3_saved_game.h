@@ -35,6 +35,9 @@ boolean h3_saved_game_taken(void);
 /* (h3_campaign.c, the level's first update) the campaign side put back into what the checkpoint keeps: FALSE if it
 could not be */
 boolean h3_saved_game_apply(void);
+/* (h3_film.c) this level's game begun from the profile's saved game: a film of it, which plays back from the
+mission's start, is not recorded (Halo 3 wrote the loaded game state into the film: saved_film_notify_game_state_load) */
+boolean h3_saved_game_resumed(void);
 /* (h3_campaign.c) a mission begun from its start: the saved game of this profile let go */
 void h3_saved_game_discard(char const *why);
 
