@@ -29,6 +29,8 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
                                   the level's own path search (the AI's
                                   surfaces, the bots' jumps and drops); ends
                                   "arrived" or "no path (why)" / "stuck"
+    fight SECONDS watch           the same counts while someone else plays (a
+                                  person, the mission walker): nothing pressed
     fight SECONDS [aimonly] [stand]  faces the nearest enemy he sees at a
                                   person's turn rate and fires, melees one
                                   close, throws a grenade now and then,
@@ -309,7 +311,7 @@ static struct
 	short stuck;
 
 	/* fighting */
-	boolean aim_only, stand;
+	boolean aim_only, stand, passive;
 	long target;
 	long shots, kills, deaths, melees, grenades_thrown, swaps;
 	real dealt, taken;
@@ -1149,6 +1151,9 @@ static void kit_fight(long unit, struct player_datum *player, long now, long tic
 	}
 	kit.target_vitality = kit_vitality(kit.target);
 	kit.was_dead = kit.target == NONE || kit_dead(kit.target);
+	/* ("watch": someone else plays - a person, the mission walker -: counted, nothing pressed) */
+	if (kit.passive)
+		return;
 	if (enemy != NONE)
 	{
 		real_vector3d to = { at.x - eye.x, at.y - eye.y, at.z - eye.z };
@@ -2061,6 +2066,7 @@ static void kit_begin(char const *command)
 
 		timeout = (real)atof(rest);
 		kit.aim_only = strstr(rest, "aimonly") != NULL;
+		kit.passive = strstr(rest, "watch") != NULL;
 		kit.stand = strstr(rest, "stand") != NULL;
 		kit.target = NONE;
 		kit.shots = kit.kills = kit.deaths = kit.melees = kit.grenades_thrown = kit.swaps = 0;
@@ -3405,6 +3411,15 @@ static void kit_run(void)
 			else
 				kit_done(kit.air_up > 1.5f || kit.air_along > 5.0f, "%s at %.1f %.1f %.1f: %s%s", kit.text, kit.launch_middle.x, kit.launch_middle.y,
 					kit.launch_middle.z, kit.air_text, kit.launch_warp ? " (put in it)" : " (walked in)");
+			return;
+		}
+		/* (put in a teleporter's mouth and somewhere else a moment later: sent at once, in the tick the kit's own move hid) */
+		if (kit.launch_teleporter && kit.launch_warp && kit.press_tick != NONE && now - kit.press_tick >= 10 &&
+			distance_squared3d(&here, &kit.launch_middle) > 4.0f * 4.0f)
+		{
+			kit_done(TRUE, "%s at %.1f %.1f %.1f sent him at once to %.1f %.1f %.1f, %.1f units from where the level's ways say it comes out (put in it)",
+				kit.text, kit.launch_middle.x, kit.launch_middle.y, kit.launch_middle.z, here.x, here.y, here.z,
+				(real)sqrt(distance_squared3d(&here, &kit.launch_exit)));
 			return;
 		}
 		/* (in the air or just sent: waited out) */
