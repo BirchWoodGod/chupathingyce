@@ -135,8 +135,8 @@ source/effects/effects.c 7565e1bc952e1953
 source/effects/effects.c 8216509a30656044
 source/effects/effects.c 884aeab0f9bc3baa
 source/effects/effects.c b2acdc33bf153bbb
+source/effects/effects.c dffcaec288d0d901
 source/effects/effects.c e82e37a4718fabaa
-source/effects/effects.c f47086e572bf13c4
 source/effects/effects.c f6ba761f36192aa4
 source/effects/material_effects.c 181abd03363df448
 source/effects/particles.c 50baaa7a62c16a73
@@ -456,12 +456,13 @@ source/items/projectiles.c 251d27e23f4f745a
 source/items/projectiles.c 253c6caf399541f3
 source/items/projectiles.c 292c98a502976910
 source/items/projectiles.c 2ce329f4db9c13c6
+source/items/projectiles.c 2d79d717d3fb3f7a
 source/items/projectiles.c 36cd4938512d7ecb
 source/items/projectiles.c 3af92e877f89d37d
-source/items/projectiles.c 4fb8e3cfbcda53e9
 source/items/projectiles.c 61d9cae10c87f032
 source/items/projectiles.c 701dcb7574f6880f
 source/items/projectiles.c 843267f803cc82db
+source/items/projectiles.c 87d10ee01b03550a
 source/items/projectiles.c 89a1f64aba97da62
 source/items/projectiles.c 9cad8a063bdad3a6
 source/items/projectiles.c a626e630a9bde096
