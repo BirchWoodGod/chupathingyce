@@ -80,10 +80,12 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
     track report [SECONDS]        after that long, a line for each: how far it
                                   went, its top speed, at rest or not, gone,
                                   what is under it
-    launcher N [warp]             the level's N-th launching volume (man
+    launcher N [warp|step]        the level's N-th launching volume (man
     teleporter N [warp]           cannon, lift, jump pad) or teleporter walked
-                                  into (warp: stood in it at once): the flight
-                                  or where it sent him
+                                  into (warp: stood in it at once; step: set
+                                  down three units from it on one side after
+                                  another and walked in): the flight or where
+                                  it sent him
     fall HEIGHT                   put that far up and let go: the landing's
                                   speed and what it cost him
     hurt PART                     (setup) his shield set to a part of full
@@ -425,6 +427,8 @@ static struct
 	/* enter: when he began to face the seat, and what the game offered as the press began */
 	long face_tick;
 	short enter_offer, enter_offer_state;
+	char enter_entrances[256]; /* where he stood to each seat's entrance as the press began */
+	short enter_round; /* which way round the vehicle he goes to a far seat: kept once chosen */
 
 	/* the bodies already lying there when a watch of the dead began: not watched */
 	long track_old[KIT_KNOWN];
@@ -439,6 +443,10 @@ static struct
 	long launch_straight_tick, launch_strays;
 	real_point3d launch_pad;
 	boolean launch_beside;
+	/* "step": set down three units from it on one side after another, each time walked at its middle for three seconds */
+	boolean launch_step;
+	short launch_dir, launch_dirs_tried;
+	long launch_step_tick;
 
 	/* observe: another's shield and body watched */
 	long observe_other;
@@ -1425,6 +1433,36 @@ static real kit_ground_under(long ignore, real_point3d const *point, real reach)
 	if (!collision_test_vector(KIT_GROUND_FLAGS, &from, &down, ignore, &collision))
 		return -1.0f;
 	return MAX(from.z - collision.point.z - 0.2f, 0.0f);
+}
+
+/* where he stands to each seat's entrance of a vehicle: "seat 0 0.9 units 12 degrees off his facing, ..." */
+static char const *kit_entrances_text(long unit, long vehicle)
+{
+	static char text[256];
+	struct object_datum *object = object_try_and_get(vehicle);
+	struct unit_definition *definition = object ? unit_definition_get(object->definition_index) : NULL;
+	struct player_control *control = player_control_get(0);
+	real_point3d here, entrance, seat_point;
+	size_t at = 0;
+	short k;
+
+	text[0] = 0;
+	object_get_origin(unit, &here);
+	for (k = 0; definition && k < definition->unit.seats.count && k < 8 && at + 48 < sizeof(text); k++)
+	{
+		real off;
+
+		if (!unit_get_seat_entrance_point(unit, vehicle, k, &entrance, &seat_point, NULL))
+			continue;
+		off = (real)atan2(entrance.y - here.y, entrance.x - here.x) - control->desired_angles.yaw;
+		while (off > _pi)
+			off -= 2.0f * _pi;
+		while (off < -_pi)
+			off += 2.0f * _pi;
+		at += snprintf(text + at, sizeof(text) - at, "%sseat %d %.1f units %.0f degrees off his facing", at ? ", " : "", (int)k,
+			kit_distance2d(&here, &entrance), fabs(off) * 180.0f / _pi);
+	}
+	return text;
 }
 
 /* an object's name for a report: a Halo 3 crate's own, else its tag's last name */
@@ -2612,6 +2650,8 @@ static void kit_begin(char const *command)
 		kit.press_tick = NONE;
 		kit.face_tick = NONE;
 		kit.enter_offer = kit.enter_offer_state = NONE;
+		kit.enter_round = 0;
+		kit.enter_entrances[0] = 0;
 		kit.forced = kit.tapped = FALSE;
 		kit_walk_begin(unit, now);
 		kit.deadline_ms = kit.started_ms + 60000;
@@ -3061,6 +3101,9 @@ static void kit_begin(char const *command)
 		sscanf(rest, "%d %15s", &n, option);
 		kit.launch_teleporter = !strcmp(word, "teleporter");
 		kit.launch_warp = !strcmp(option, "warp");
+		kit.launch_step = !strcmp(option, "step");
+		kit.launch_dir = kit.launch_dirs_tried = 0;
+		kit.launch_step_tick = NONE;
 		kit.launch_index = n;
 		kit.launch_found = FALSE;
 		kit.launch_air = kit.air_events;
@@ -3406,11 +3449,11 @@ static void kit_run(void)
 			else
 				/* (the seat asked for, or another the game gave him from that seat's entrance: an answer, not a seat) */
 				kit_done(got == kit.seat, "in %s, seat %d \"%s\" (asked %d \"%s\"%s), by the action button %s, %ld ticks after reaching the seat; "
-					"facing the seat as the press began the game offered seat %d (state %d)",
+					"facing the seat as the press began the game offered seat %d (state %d); the entrances then: %s",
 					tag_get_name(vehicle->definition_index), (int)got, got_label, (int)kit.seat, asked_label,
 					got == kit.seat ? "" : ": the game gave him ANOTHER seat from the asked seat's entrance",
 					kit.tapped ? "tapped (held two seconds first: nothing)" : "held", kit.press_tick != NONE ? now - kit.press_tick : 0L,
-					(int)kit.enter_offer, (int)kit.enter_offer_state);
+					(int)kit.enter_offer, (int)kit.enter_offer_state, kit.enter_entrances);
 			return;
 		}
 		object_get_origin(unit, &here);
@@ -3434,6 +3477,28 @@ static void kit_run(void)
 		}
 		if (kit_distance2d(&here, &kit.goal) > 0.5f && kit.press_tick == NONE && kit.face_tick == NONE)
 		{
+			/* (a seat on the vehicle's far side: round the vehicle at three units from its middle, a sixth of a turn
+			ahead of him at a time, not through it) */
+			real_point3d middle;
+			real own_angle, goal_angle, turn, radius;
+
+			object_get_origin(kit.goal_object, &middle);
+			own_angle = (real)atan2(here.y - middle.y, here.x - middle.x);
+			goal_angle = (real)atan2(kit.goal.y - middle.y, kit.goal.x - middle.x);
+			turn = goal_angle - own_angle;
+			while (turn > _pi)
+				turn -= 2.0f * _pi;
+			while (turn < -_pi)
+				turn += 2.0f * _pi;
+			radius = MAX(kit_distance2d(&kit.goal, &middle), 3.0f);
+			if (fabs(turn) > _pi / 3.0f)
+			{
+				if (!kit.enter_round)
+					kit.enter_round = turn > 0.0f ? 1 : -1;
+				own_angle += (real)kit.enter_round * _pi / 6.0f;
+				kit.goal.x = middle.x + radius * (real)cos(own_angle), kit.goal.y = middle.y + radius * (real)sin(own_angle);
+				kit.headway_tick = now;
+			}
 			if (kit_walk(unit, now, ticks, TRUE, 0.4f, why, sizeof(why)) < 0)
 				kit_done(FALSE, "%s", why);
 		}
@@ -3459,6 +3524,7 @@ static void kit_run(void)
 				kit.press_tick = now;
 				kit.enter_offer = NONE;
 				kit.enter_offer_state = unit_find_nearby_seat(unit, kit.goal_object, &kit.enter_offer);
+				snprintf(kit.enter_entrances, sizeof(kit.enter_entrances), "%s", kit_entrances_text(unit, kit.goal_object));
 			}
 			if (kit_distance2d(&here, &kit.goal) > 2.0f && !kit.forced)
 			{
@@ -3486,9 +3552,10 @@ static void kit_run(void)
 				}
 				else
 					kit_done(FALSE, "at seat %d's entrance of %s (%.1f units from it), faced, the action button held 2 s then tapped 2 s: not entered (the "
-						"game offers seat %d, state %d; as the press began seat %d, state %d; the seat %s)", (int)kit.seat, tag_get_name(vehicle->definition_index),
+						"game offers seat %d, state %d; as the press began seat %d, state %d; the seat %s; the entrances: %s)", (int)kit.seat,
+						tag_get_name(vehicle->definition_index),
 						kit_distance2d(&here, &entrance), (int)found, (int)state, (int)kit.enter_offer, (int)kit.enter_offer_state,
-						unit_seat_filled(kit.goal_object, kit.seat) ? "is taken" : "is free");
+						unit_seat_filled(kit.goal_object, kit.seat) ? "is taken" : "is free", kit_entrances_text(unit, kit.goal_object));
 			}
 		}
 		if (kit.active && late)
@@ -4037,7 +4104,7 @@ static void kit_run(void)
 				long slots = h2_phantoms_lift_slots(), k, n = 0;
 
 				/* (walked to: the level's ways are made a step a tick - waited for, as a teleporter's) */
-				if (!kit.launch_warp && !ai_nav_map_ready() && !late)
+				if (!kit.launch_warp && !kit.launch_step && !ai_nav_map_ready() && !late)
 					return;
 
 				kit.pad_count = 0;
@@ -4085,7 +4152,7 @@ static void kit_run(void)
 				object_set_position(unit, &kit.goal, NULL, NULL);
 				kit.press_tick = now;
 			}
-			else if (!kit.launch_teleporter)
+			else if (!kit.launch_teleporter && !kit.launch_step)
 			{
 				/* (a pad is often an object the AI's surfaces do not cover: the nearest place beside it that they do
 				cover, at the pad's own height, is walked to by the level's ways; from there straight on) */
@@ -4125,6 +4192,9 @@ static void kit_run(void)
 			kit.deadline_ms = ms + (kit.launch_warp ? 45000 : 80000);
 			return;
 		}
+		/* (set down beside it: a hop off a lip on the way in is not its throw) */
+		if (kit.launch_step && !kit.launch_teleporter && kit.air_events > kit.launch_air && kit.air_up <= 1.5f && kit.air_along <= 5.0f)
+			kit.launch_air = kit.air_events;
 		/* (walking to it, a flight that began far from it - a ledge stepped off, a jump on the way - is not its throw) */
 		if (!kit.launch_teleporter && !kit.launch_warp && kit.air_events > kit.launch_air && kit_distance2d(&kit.air_from, &kit.launch_middle) > 4.0f)
 		{
@@ -4139,7 +4209,8 @@ static void kit_run(void)
 					kit.launch_warp ? " (put in it)" : " (walked in)");
 			else
 				kit_done(kit.air_up > 1.5f || kit.air_along > 5.0f, "%s at %.1f %.1f %.1f: %s%s", kit.text, kit.launch_middle.x, kit.launch_middle.y,
-					kit.launch_middle.z, kit.air_text, kit.launch_warp ? " (put in it)" : kit.launch_straight_tick != NONE ? " (walked in, the last steps straight on)" : " (walked in)");
+					kit.launch_middle.z, kit.air_text, kit.launch_warp ? " (put in it)" : kit.launch_step ? " (set down 3 units from it, walked in)" :
+					kit.launch_straight_tick != NONE ? " (walked in, the last steps straight on)" : " (walked in)");
 			return;
 		}
 		/* (put in a teleporter's mouth and somewhere else a moment later: sent at once, in the tick the kit's own move hid) */
@@ -4154,6 +4225,42 @@ static void kit_run(void)
 		/* (in the air or just sent: waited out) */
 		if (kit.air && !late)
 			return;
+		if (kit.launch_step && !kit.launch_teleporter)
+		{
+			if (kit.launch_step_tick == NONE || now - kit.launch_step_tick >= 3 * 30)
+			{
+				boolean placed = FALSE;
+
+				while (kit.launch_dir < 8 && !placed)
+				{
+					real angle = (real)kit.launch_dir++ * _pi / 4.0f;
+					real_point3d side = kit.launch_middle;
+					real ground;
+
+					side.x += 3.0f * (real)cos(angle), side.y += 3.0f * (real)sin(angle);
+					ground = kit_ground_under(unit, &side, 6.0f);
+					if (ground < 0.0f)
+						continue;
+					side.z -= ground - 0.05f;
+					kit.warped = TRUE;
+					object_set_position(unit, &side, NULL, NULL);
+					kit.launch_step_tick = now;
+					kit.launch_dirs_tried++;
+					placed = TRUE;
+				}
+				if (!placed)
+					kit_done(FALSE, "%s at %.1f %.1f %.1f: set down 3 units from it on %d sides of 8 (the others had no floor) and walked at its middle "
+						"for 3 s from each: not thrown", kit.text, kit.launch_middle.x, kit.launch_middle.y, kit.launch_middle.z, (int)kit.launch_dirs_tried);
+			}
+			else
+			{
+				real_vector3d to = { kit.launch_middle.x - here.x, kit.launch_middle.y - here.y, 0.0f };
+
+				kit_turn_toward(&to, ticks);
+				kit_stick_toward(to.i, to.j, 1.0f);
+			}
+			break;
+		}
 		if (kit.press_tick == NONE && kit.launch_straight_tick == NONE && kit.launch_beside && kit_distance2d(&here, &kit.goal) < 0.6f &&
 			fabs(here.z - kit.goal.z) < 1.5f)
 		{
