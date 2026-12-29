@@ -780,7 +780,33 @@ static struct
 {
 	long unit_index[16];
 	boolean melee_down[16];
+	/* (the melee button went down this tick; its press let a support weapon go and is still held) */
+	boolean melee_pressed[16], melee_let_go[16];
 } h3at_detach;
+
+/* each player's melee button this tick: down, and newly pressed. A press that let a support weapon go strikes no blow
+with the weapon that comes out for as long as it is held (h3at_support_update) */
+static void h3at_melee_buttons_update(void)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long p = iterator.absolute_index % 16;
+		struct unit_datum *unit = player->unit_index != NONE ? (struct unit_datum *)object_try_and_get(player->unit_index) : NULL;
+		boolean down = unit && TEST_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit);
+		boolean same_unit = h3at_detach.unit_index[p] == player->unit_index;
+
+		h3at_detach.melee_pressed[p] = down && !(same_unit && h3at_detach.melee_down[p]);
+		h3at_detach.melee_let_go[p] = down && same_unit && h3at_detach.melee_let_go[p];
+		h3at_detach.unit_index[p] = player->unit_index;
+		h3at_detach.melee_down[p] = down;
+		if (h3at_detach.melee_let_go[p])
+			SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
+	}
+}
 
 static long h3at_detached_weapon(char const *vehicle_name)
 {
@@ -801,7 +827,10 @@ static boolean h3at_support_weapon(long weapon_index)
 }
 
 /* (a player holding a support weapon) Halo 3 holds it alone - it is never put away on the back -, and a switch of
-weapons drops it where he stands and brings out his weapon; HALO_H3_SUPPORT_WEAPONS=0: put away as any weapon */
+weapons drops it where he stands and brings out his weapon. So does a press of the melee button: a support weapon
+strikes no blow (Halo 3 refuses its melee as it does a "prevents melee attack" weapon's, and lets it go on the
+press). The weapon that comes out strikes none either until the button is let go and pressed again.
+HALO_H3_SUPPORT_WEAPONS=0: put away as any weapon, and the melee button does nothing, as before */
 static void h3at_support_update(void)
 {
 	struct data_iterator iterator;
@@ -812,18 +841,27 @@ static void h3at_support_update(void)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
+		long p = iterator.absolute_index % 16;
 		struct unit_datum *unit = player->unit_index != NONE ? (struct unit_datum *)object_try_and_get(player->unit_index) : NULL;
+		boolean switches;
 		short current;
 
 		if (!unit || unit->object.parent_object_index != NONE || (current = unit->unit.current_weapon_index) == NONE ||
-			unit->unit.desired_weapon_index == current || unit->unit.desired_weapon_index == NONE ||
 			!h3at_support_weapon(unit->unit.weapon_object_indices[current]))
 		{
 			continue;
 		}
+		switches = unit->unit.desired_weapon_index != current && unit->unit.desired_weapon_index != NONE;
+		if (!switches && !h3at_detach.melee_pressed[p])
+			continue;
 		if (h3at_log())
-			platform_log("h3 turret: player %ld switches: %s dropped", (long)(iterator.absolute_index % 16),
+			platform_log("h3 turret: tick %ld: player %ld %s: %s dropped", (long)game_time_get(), p, switches ? "switches" : "presses melee",
 				tag_get_name(object_get(unit->unit.weapon_object_indices[current])->definition_index));
+		if (h3at_detach.melee_pressed[p])
+		{
+			h3at_detach.melee_let_go[p] = TRUE;
+			SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
+		}
 		unit_drop_current_weapon(player->unit_index, TRUE);
 	}
 }
@@ -843,14 +881,10 @@ static void h3at_detach_update(void)
 		struct unit_datum *unit = unit_index != NONE ? (struct unit_datum *)object_try_and_get(unit_index) : NULL;
 		struct object_datum *vehicle;
 		struct object_placement_data placement;
-		boolean down, pressed;
 		char const *name;
 
-		down = unit && TEST_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit);
-		pressed = down && !(h3at_detach.unit_index[p] == unit_index && h3at_detach.melee_down[p]);
-		h3at_detach.unit_index[p] = unit_index;
-		h3at_detach.melee_down[p] = down;
-		if (!pressed || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || (vehicle_index = unit->object.parent_object_index) == NONE ||
+		if (!unit || !h3at_detach.melee_pressed[p] || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
+			(vehicle_index = unit->object.parent_object_index) == NONE ||
 			!(vehicle = object_try_and_get(vehicle_index)) || vehicle->object.type != _object_type_vehicle ||
 			/* (a broken one has dropped its gun already) */
 			TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) ||
@@ -880,6 +914,8 @@ static void h3at_detach_update(void)
 			continue;
 		}
 		object_delete(vehicle_index);
+		/* (this press tore it off: it does not let it go too) */
+		h3at_detach.melee_pressed[p] = FALSE;
 		platform_log("h3 turret: player %ld tore %s off its stand at tick %ld", p, name, (long)game_time_get());
 	}
 }
@@ -890,6 +926,7 @@ void h3_auto_turrets_update(void)
 
 	if (h3_level_direct_loaded())
 	{
+		h3at_melee_buttons_update();
 		h3at_detach_update();
 		h3at_support_update();
 	}
