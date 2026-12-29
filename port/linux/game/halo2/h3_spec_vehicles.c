@@ -584,7 +584,12 @@ boolean h3_spec_vehicle_boosting(long vehicle_index)
 {
 	struct unit_datum *vehicle, *driver;
 	struct sv_rule const *rule;
+	boolean h3vp_fighter_flying(long vehicle_index, real *boost);
+	real boost;
 
+	/* (Halo 3's fighter: its own boost's timer, a trick's boost too) */
+	if (h3vp_fighter_flying(vehicle_index, &boost))
+		return boost > 0.0f;
 	return sv_on() && vehicle_index != NONE && (vehicle = (struct unit_datum *)object_try_and_get(vehicle_index)) != NULL &&
 		vehicle->object.type == _object_type_vehicle && (rule = sv_rule_of(vehicle->definition_index)) != NULL && rule->boost != SV_BOOST_NONE &&
 		(driver = sv_player_driver(vehicle)) != NULL && (TEST_FLAG(driver->unit.control_flags, _unit_control_crouch_modifier_bit) ||
@@ -611,6 +616,14 @@ void h3_spec_vehicle_govern(long vehicle_index, boolean grounded)
 		boolean vehphys1_handles(long vehicle_index);
 
 		if (vehphys1_handles(vehicle_index))
+			return;
+	}
+	/* (h2_vehicle_physics.c h3vp_fighter: the Banshee flies by Halo 3's own fighter - its speeds, turn, tricks and
+	boost are the original's: no governor; HALO_H3_FIGHTER=0 as before) */
+	{
+		boolean h3vp_fighter_flying(long vehicle_index, real *boost);
+
+		if (h3vp_fighter_flying(vehicle_index, NULL))
 			return;
 	}
 	/* (HALO_H3_SPEC_VEHICLE_LOG=1 with the rules off: the speeds logged, not held) */
@@ -1424,6 +1437,7 @@ thrown out; the hijacker takes nothing. Before, the rider left unhurt. Dealt as 
 damage with its amount set to those points, the hijacker its owner. HALO_H3_BOARDING_HIT=0: none */
 #define SB_BOARDING_HIT_POINTS 75.0f
 #include "scenario/scenario.h"
+#include "h2_make_state.h"
 /* (the game globals' falling damage block: no shared header declares it; physics.c, damage.c and bipeds.c keep the same copy) */
 struct sb_falling_damage
 {
@@ -1797,6 +1811,9 @@ struct sw_triangle
 
 static struct sw_triangle sw_staged[SW_MAXIMUM_TRIANGLES], sw_live[SW_MAXIMUM_TRIANGLES];
 static long sw_staged_count, sw_live_count;
+/* (a dedicated server's kept level brings the staged walls back; its load commits them - h2_make_state.h) */
+H2_MAKE_STATE(sw_staged);
+H2_MAKE_STATE(sw_staged_count);
 static int sw_off = -1;
 
 static boolean sw_on(void)

@@ -75,6 +75,7 @@ agree with Halo 2's meaning, else "?" and left alone):
 #include "h3_gren1.h"
 #include "h3_forge_ui.h"
 #include "h3_spec_rules.h"
+#include "h2_make_state.h"
 
 /* ---------- constants */
 
@@ -121,6 +122,7 @@ enum
 	0x30, a second trigger was garbage: the Banshee's bomb trigger and the
 	Hornet's missile trigger, both primary barrel 1, read as barrel 0) */
 	H3W_TRIGGER_SIZE = 0x90,
+	H3W_TRIGGER_INPUT = 0x4,
 	H3W_TRIGGER_SECONDARY_BARREL = 0xA,
 	H3W_TRIGGER_CHARGING_TIME = 0x1C,
 	H3W_TRIGGER_CHARGED_TIME = 0x20,
@@ -380,6 +382,8 @@ static struct
 	long count;
 	struct { char name[H3_SPARTAN_NAME_SIZE]; long bitmap; } made[H3W_MAXIMUM_BITMAPS];
 } h3w_bitmaps;
+/* (a dedicated server's kept level brings it back: h2_make_state.h) */
+H2_MAKE_STATE(h3w_bitmaps);
 /* (h3_sandbox.c) the bytes the build's DXT-encoded multipurpose maps would
 have had as A8R8G8B8, less theirs: what its maps would have come to
 gathered without h3_spartan_multipurpose_compact */
@@ -1834,6 +1838,8 @@ static struct
 	char slot_name[24][48];
 	long slot_count, slot_unlisted;
 } h3w_dt;
+/* (a dedicated server's kept level brings it back - not the cache it was read from, the make's own key: h2_make_state.h) */
+H2_MAKE_STATE_FIELDS(h3w_dt, read, slot_unlisted);
 #define H3W_ARMOR_CLASS_COUNT 15
 static char const *const h3w_armor_classes[H3W_ARMOR_CLASS_COUNT];
 
