@@ -136,6 +136,7 @@ char const *h3_campaign_text_objective_words(long index);
 void h3_campaign_text_nav_point(boolean on, long flag, float const *position, float offset);
 void h3_campaign_text_checkpoint(boolean restore);
 void h3_campaign_text_draw(short local_player_index);
+void h3_campaign_subtitle_overlay(void);
 /* (h3_campaign.c) a playing cinematic's subtitle: its words (UTF-8), its time up and what is left of it in
 seconds; NULL none */
 char const *h3_cinematic_subtitle(float *duration, float *left);

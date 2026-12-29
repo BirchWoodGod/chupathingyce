@@ -572,7 +572,7 @@ this engine draws (an eighth of the height; Halo 3's own is (1 - aspect *
 0.4255) / 2, 12.2% at 16:9). STAND-INs, stated: the title-safe width (90%
 of the screen's, not measured), the subtitle font at its own size on a
 720-line screen, and this port's small-text face at the title's size
-without Halo 3's fonts (MCC's files have none). HALO_H3_SUBTITLES=0: none */
+without Halo 3's fonts (MCC's files have none). HALO_H3_SUBTITLES=0: none; =1: shown whatever the display settings say */
 
 #define H3CT_SUBTITLE_RED 0.7607843f
 #define H3CT_SUBTITLE_GREEN 0.92941177f
@@ -676,6 +676,12 @@ static void h3ct_subtitle_draw(void)
 
 /* ---------- public code: what the HUD draws */
 
+/* (interface.c, after the cinematic's letterbox bars: the subtitle is drawn in the bottom one, so after it) */
+void h3_campaign_subtitle_overlay(void)
+{
+	h3ct_subtitle_draw();
+}
+
 /* (h3_hud.c, the HUD's "campaign_objectives" collection) whether the
 objective line is up - from the update after its call for its entry's up
 time, as measured: the collection's own animations fade it in then and out
@@ -723,9 +729,6 @@ void h3_campaign_text_draw(short local_player_index)
 			}
 		}
 	}
-	/* (a playing cinematic's subtitle, whatever the HUD shows) */
-	if (local_player_index <= 0)
-		h3ct_subtitle_draw();
 	if (!h3ct.loaded || h3ct.title == NONE)
 		return;
 	now = game_time_get();

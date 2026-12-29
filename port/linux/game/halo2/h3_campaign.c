@@ -2078,6 +2078,9 @@ static struct
 	/* (what it started, stopped if it is skipped: Halo 3's skip is a revert to the checkpoint made as it began) */
 	long sounds_count, sounds[H3CIN_STARTED];
 	boolean sounds_looping[H3CIN_STARTED];
+	/* (a moment or a perspective a script calls - the level running, the player playing -: its lines, cues and
+	subtitles alone; NONE none) */
+	long voice, voice_started, voice_frame;
 } h3cin = { 0, { { { 0 } } }, NONE };
 
 /* the scripts' own camera - camera_control and camera_set to the scenario's cutscene camera points (130's credits:
@@ -2143,6 +2146,7 @@ static void h3cin_clear(void)
 	}
 	memset(&h3cin, 0, sizeof(h3cin));
 	h3cin.playing = NONE;
+	h3cin.voice = NONE;
 	memset(&h3cam, 0, sizeof(h3cam));
 	h3cam.block_thread = NONE;
 }
@@ -2419,6 +2423,7 @@ static boolean h3cin_start(long c, long thread)
 	if (h3cin_kind(h3cin.list[c].name) != 'l' && h3cin_kind(h3cin.list[c].name) != 0)
 		return FALSE;
 	h3cin.playing = c;
+	h3cin.voice = NONE;
 	h3cin.started = h3s.clock;
 	h3cin.return_bsp = h3_level_parts_installed();
 	h3cin.thread = thread;
@@ -2435,6 +2440,22 @@ static boolean h3cin_start(long c, long thread)
 	platform_log("h3 cinematics: %s plays: %ld scenes, %ld frames (tick %ld)", h3cin.list[c].name, h3cin.list[c].scene_count, h3cin.list[c].frames,
 		(long)game_time_get());
 	return TRUE;
+}
+
+/* (a script's call of a moment or a perspective, the level running) its lines, cues and subtitles from now on, as the
+cinematic's own scripts start them; its camera not shown here. HALO_H3_CINEMATIC_VOICE=0: none, as before */
+static boolean h3cin_log(void);
+
+static void h3cin_voice_start(long c)
+{
+	if (c < 0 || c >= h3cin.count || h3cin.list[c].frames <= 0 || h3cin.playing != NONE ||
+		(HALO_ENV_TICK("HALO_H3_CINEMATIC_VOICE") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_VOICE"))))
+		return;
+	h3cin.voice = c;
+	h3cin.voice_started = h3s.clock;
+	h3cin.voice_frame = NONE;
+	if (h3cin_log())
+		platform_log("h3 cinematics: %s: its lines and cues alone (%ld frames), the level running", h3cin.list[c].name, h3cin.list[c].frames);
 }
 
 /* the frame now: its shot's frame (NULL: none), its scene */
@@ -2480,12 +2501,12 @@ static boolean h3cin_log(void)
 	return h3s.log || (HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG") && atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG")));
 }
 
-static void h3cin_events(void)
+static void h3cin_events(long cinematic, long *events_frame, long now)
 {
-	struct h3cin_cinematic const *c = &h3cin.list[h3cin.playing];
+	struct h3cin_cinematic const *c = &h3cin.list[cinematic];
 	long frame;
 
-	for (frame = h3cin.events_frame + 1; frame <= h3cin.frame; frame++)
+	for (frame = *events_frame + 1; frame <= now; frame++)
 	{
 		long left = frame, k, n, j, base = 0;
 
@@ -2590,7 +2611,7 @@ static void h3cin_events(void)
 			}
 		}
 	}
-	h3cin.events_frame = h3cin.frame;
+	*events_frame = now;
 }
 
 /* (each tick) the playing cinematic's frame, its end; a scene set in
@@ -2645,23 +2666,54 @@ static void h3cin_update(void)
 			if (!h3cin_start(h3cin_named(play), NONE))
 				platform_log("h3 cinematics: the test's %s not played (not one of the level's cutscenes)", play);
 		}
-		/* (all: each of the level's cutscenes in its list's order, one after another - the editor's test ones, vid_ and
-		xxxx_, left out) */
-		else if (play && !strcmp(play, "all") && !test_done && (h3cin.playing == NONE || h3cin.thread != NONE))
+		/* (all: each of the level's cutscenes in its list's order, one after another, and each moment and perspective's
+		lines and cues - the editor's test ones, vid_ and xxxx_, left out) */
+		else if (play && !strcmp(play, "all") && !test_done && (h3cin.playing == NONE || h3cin.thread != NONE) && h3cin.voice == NONE)
 		{
+			static long test_voices;
+
 			if (h3cin.playing != NONE)
 				h3cin_end(TRUE);
-			while (test_next < h3cin.count && (!strncmp(h3cin.list[test_next].name, "vid_", 4) ||
-				!strncmp(h3cin.list[test_next].name, "xxxx_", 5) || !h3cin_start(test_next, NONE)))
-				test_next++;
+			if (test_next == 0)
+				test_voices = 0;
+			for (; test_next < h3cin.count; test_next++)
+			{
+				char const *name = h3cin.list[test_next].name;
+				char kind = h3cin_kind(name);
+
+				if (!strncmp(name, "vid_", 4) || !strncmp(name, "xxxx_", 5))
+					continue;
+				if (h3cin_start(test_next, NONE))
+					break;
+				if (kind != 'l' && kind != 0)
+				{
+					h3cin_voice_start(test_next);
+					if (h3cin.voice == test_next)
+					{
+						test_voices++;
+						break;
+					}
+				}
+			}
 			if (test_next < h3cin.count)
 				test_next++;
 			else
 			{
 				test_done = TRUE;
-				platform_log("h3 cinematics: the test played every cutscene of the level (%ld)", h3cin.played);
+				platform_log("h3 cinematics: the test played every cutscene of the level (%ld), and %ld moments' and perspectives' lines",
+					h3cin.played, test_voices);
 			}
 		}
+	}
+	if (h3cin.subtitle_left > 0.0f)
+		h3cin.subtitle_left -= 1.0f / 30.0f;
+	if (h3cin.voice >= 0 && h3cin.voice < h3cin.count)
+	{
+		long frames = h3cin.list[h3cin.voice].frames, now = h3s.clock - h3cin.voice_started;
+
+		h3cin_events(h3cin.voice, &h3cin.voice_frame, now < frames ? now : frames - 1);
+		if (now >= frames - 1)
+			h3cin.voice = NONE;
 	}
 	if (h3cin.playing == NONE)
 		return;
@@ -2671,9 +2723,7 @@ static void h3cin_update(void)
 		h3cin_end(FALSE);
 		return;
 	}
-	h3cin_events();
-	if (h3cin.subtitle_left > 0.0f)
-		h3cin.subtitle_left -= 1.0f / 30.0f;
+	h3cin_events(h3cin.playing, &h3cin.events_frame, h3cin.frame);
 	/* (a test's: HALO_H3_CINEMATIC_BURST=frame:count - a frame burst, main.c's
 	@shots, from that frame of the first cinematic played) */
 	{
@@ -2900,8 +2950,10 @@ boolean h3_campaign_camera_frame(real_point3d *position, real_vector3d *forward,
 in seconds */
 char const *h3_cinematic_subtitle(float *duration, float *left)
 {
-	/* (the display settings' SUBTITLES - h3_menu.c -: none when disabled) */
-	if (!h3_menu_subtitles_shown() || h3cin.playing == NONE || !h3cin.subtitle[0] || h3cin.subtitle_left <= 0.0f)
+	/* (the display settings' SUBTITLES - h3_menu.c -: none when disabled; HALO_H3_SUBTITLES=1, shown) */
+	if (!(HALO_ENV_TICK("HALO_H3_SUBTITLES") && atoi(HALO_ENV_TICK("HALO_H3_SUBTITLES")) == 1) && !h3_menu_subtitles_shown())
+		return NULL;
+	if (!h3cin.subtitle[0] || h3cin.subtitle_left <= 0.0f)
 		return NULL;
 	*duration = h3cin.subtitle_duration;
 	*left = h3cin.subtitle_left;
@@ -6866,14 +6918,18 @@ static void script_run_steps(long script, long tick)
 							"(%.1f s), the level running", s->name, h3s.scripts[step->a].name, frames, frames / 30.0);
 						s->pc++;
 						s->wake_tick = tick + frames;
+						h3cin_voice_start(c);
 					}
 					perspective_thread = (long)(s - h3s.scripts);
 					perspective_end = s->wake_tick;
 					return;
 				}
 				if (h3cin.list[c].frames > 0)
-					run_event("cinematic", "%s calls %s: %ld frames, not a cutscene (the player keeps control): its camera not shown here - passed over",
-						s->name, h3s.scripts[step->a].name, h3cin.list[c].frames);
+				{
+					run_event("cinematic", "%s calls %s: %ld frames, not a cutscene (the player keeps control): its camera not shown here - its "
+						"lines and cues played, the script going on", s->name, h3s.scripts[step->a].name, h3cin.list[c].frames);
+					h3cin_voice_start(c);
+				}
 				else if (h3cin.list[c].scene_count > 0)
 					run_event("cinematic", "%s calls %s: %ld scenes, no frames in them - passed over",
 						s->name, h3s.scripts[step->a].name, (long)h3cin.list[c].scene_count);

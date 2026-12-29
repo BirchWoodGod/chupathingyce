@@ -400,7 +400,7 @@ union argb_color *interface_get_rgb_color(
 void interface_draw_fullscreen_overlays(
 	void)
 {
-	cinematic_render();
+	cinematic_render(); HALO2(if (__extension__ ({ extern boolean halo2_mode_active(void); halo2_mode_active(); })) { extern void h3_campaign_subtitle_overlay(void); h3_campaign_subtitle_overlay(); } /* port: a Halo 3 cinematic's subtitle, over its letterbox bar (h3_campaign_text.c) */)
 	interface_splitscreen_render();
 	hud_render_timer();
 #ifndef HALO_XBOX_CONSOLE
