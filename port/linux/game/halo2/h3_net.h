@@ -168,8 +168,8 @@ verified Delta profile's, whose name the lists, lobbies, scoreboard and carnage 
 do (profile_names.c's profile_names_verified); never a bot's */
 boolean h3_net_player_verified(long player_index);
 /* the most players a lobby's header says it takes ("1 Player (16 max)"): co-op's 4 (H3_COOP_MAXIMUM_PLAYERS), else the
-lobby's network game's own most - its game type's, as its host made it -, never more than H3_NET_LOBBY_MOST; with no
-network game, H3_NET_LOBBY_MOST */
+lobby's network game's own most as its host set it (a server's past 16 too); a game that set none, H3_NET_LOBBY_MOST
+while it holds no more players; with no network game, H3_NET_LOBBY_MOST */
 #define H3_NET_LOBBY_MOST 16
 short h3_net_lobby_most(boolean coop);
 /* LB / RB: this machine's player on the other team */
