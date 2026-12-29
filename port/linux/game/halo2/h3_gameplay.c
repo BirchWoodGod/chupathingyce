@@ -469,12 +469,14 @@ void platform_log(char const *format, ...);
 within its facing angle (the retail game's seat field, h2_vehicles.c wrote its
 cosine) of the unit's facing, on the level - a player beside two vehicles
 is offered the one he faces, as the retail game does; TRUE for a seat with none */
+static boolean h3_gameplay_seat_from_eye(struct unit_seat const *seat);
+
 boolean h3_gameplay_seat_faced(long unit_index, struct unit_seat const *seat, real_point3d const *entrance)
 {
 	struct unit_datum *unit;
 	real dx, dy, d, fx, fy, f, c;
 
-	if ((unsigned long)seat->unused[5] != UNIT_SEAT_FACING_MAGIC || !h3_gameplay_boarding_level_any())
+	if ((unsigned long)seat->unused[5] != UNIT_SEAT_FACING_MAGIC || !h3_gameplay_boarding_level_any() || h3_gameplay_seat_from_eye(seat))
 		return TRUE;
 	unit = unit_get(unit_index);
 	if (unit->unit.player_index == NONE)
@@ -492,118 +494,139 @@ boolean h3_gameplay_seat_faced(long unit_index, struct unit_seat const *seat, re
 	return (dx * fx + dy * fy) / (d * f) >= c;
 }
 
-/* (units.c's unit_find_nearby_seat, as Halo 3 does it) a Halo 3 seat is a candidate only when the unit's middle is
-within its entry radius of its entry marker AND inside that marker's cone (the angle between the marker's forward and the line from
-the marker to the unit, at most the cone). Warthog: each side its own door, the bonnet nothing, the rear the gunner; Mongoose: the
-driver from all round. The marker is the vehicle's own (its name as the made model keeps it - '_' as ' ' too); a seat whose marker
-is not found: -1 (the engine's entrance, as before). The answer: the distance to its entry marker when a candidate (it then stands
-for the engine's entrance distance: the made model's enter animation puts that elsewhere), a huge one when not. HALO_H3_SEAT_CONE=0:
-not tested */
+/* (units.c's unit_find_nearby_seat, as Halo 3 does it) a Halo 3 seat is a candidate only when the unit's eye - its
+camera's place - is within its entry radius of one of its entry markers, the marker's forward within its cone angle of
+the line from the marker to the eye (in space), and the line from the eye to the marker within its facing angle of the
+unit's aim. Every marker of the seat's entry name counts (the Warthog gunner's two); a player is never offered a seat
+its flags keep from players, nor one that needs a driver while there is none. Warthog: each side its own door, the
+bonnet nothing, the rear the gunner; Mongoose: the driver from all round. (Halo 3's units.cpp unit_test_seat_entrance_markers
+and unit_can_use_seat_entry_marker, summers-aaron/halo-3-xbox-360 f0728e3.) A seat with no marker found: -1 (the engine's
+entrance, as before). The answer: the distance to its nearest such marker when a candidate (it then stands for the
+engine's entrance distance; the original ranks candidates by its enter animation's points, which the made model puts
+elsewhere), a huge one when not. HALO_H3_SEAT_CONE=0: not tested. HALO_H3_SEAT_FROM_EYE=0: from the unit's middle, the
+cone on the level and the facing test at the engine's entrance, as before */
 #define UNIT_SEAT_H3_ENTRY_MAGIC 0x48334545UL   /* (also in h2_vehicles.c) */
-boolean h3_seat_entry_get(long index, char const **marker, float *cone, float *radius, float *place, float *forward);
+boolean h3_seat_entry_get(long index, char const **marker, float *cone, float *facing, float *radius, long *count);
+boolean h3_seat_entry_marker(long index, long m, float *place, float *forward);
 
-/* (for the Elephant, whose entries were missed) a place and a direction in the made model's frame - where h3_vehicles.c reads the
-entry markers (h2v_marker_place) - into the world by the vehicle OBJECT's own frame (its position, forward, up). An earlier version took
-the root node's matrix, which carries that node's default place and turn on top: the Elephant's root sits far from the
-model's origin, so its entries came out ~4.5 wu off (the player at its driver's door 4.5 wu from the entry, radius 1.5: no
-seat); the Warthog's root is near its origin, so it passed. HALO_H3_SEAT_ROOT_NODE=1: the root node's (tests) */
+static boolean h3_gameplay_seat_from_eye(struct unit_seat const *seat)
+{
+	static int off = -1;
+
+	if (off < 0)
+		off = getenv("HALO_H3_SEAT_FROM_EYE") && !atoi(getenv("HALO_H3_SEAT_FROM_EYE"));
+	return !off && (unsigned long)seat->unused[7] == UNIT_SEAT_H3_ENTRY_MAGIC;
+}
+
+/* an entry marker's place and forward - in the frame of the vehicle model's root node at its default, as h3_vehicles.c
+keeps them - into the world by that node's own matrix now: where the drawn model shows the marker. Before, model-frame
+places went on the vehicle object's own frame, whose origin is not the model's (a made Warthog's object origin sits
+0.32 above and 0.13 behind the hull's default place from its model origin): every Warthog entry came out that much high
+and forward. (Earlier still, the root node's matrix on model-frame places put the Elephant's entries ~4.5 wu off: its
+root sits far from its model's origin.) */
 static void h3_seat_model_to_world(long vehicle_index, float const *place, float const *forward, real_point3d *at, real_vector3d *facing)
 {
-	struct object_datum *vehicle = object_get(vehicle_index);
-	real_vector3d left;
+	real_matrix4x3 const *root = object_get_node_matrix(vehicle_index, 0);
 
-	static int root_node = -1;
-
-	if (root_node < 0)
-		root_node = getenv("HALO_H3_SEAT_ROOT_NODE") && atoi(getenv("HALO_H3_SEAT_ROOT_NODE"));
-	if (root_node)
-	{
-		real_matrix4x3 const *root = object_get_node_matrix(vehicle_index, 0);
-
-		at->x = root->position.x + root->forward.i * place[0] + root->left.i * place[1] + root->up.i * place[2];
-		at->y = root->position.y + root->forward.j * place[0] + root->left.j * place[1] + root->up.j * place[2];
-		at->z = root->position.z + root->forward.k * place[0] + root->left.k * place[1] + root->up.k * place[2];
-		facing->i = root->forward.i * forward[0] + root->left.i * forward[1] + root->up.i * forward[2];
-		facing->j = root->forward.j * forward[0] + root->left.j * forward[1] + root->up.j * forward[2];
-		facing->k = root->forward.k * forward[0] + root->left.k * forward[1] + root->up.k * forward[2];
-		return;
-	}
-	/* (the object's WORLD matrix - its position/forward/up are its parent's node's frame when it is
-	attached to one, a turret carried by a dropship) */
-	{
-		real_matrix4x3 m;
-
-		object_get_world_matrix(vehicle_index, &m);
-		(void)vehicle; (void)left;
-		at->x = m.position.x + m.forward.i * place[0] + m.left.i * place[1] + m.up.i * place[2];
-		at->y = m.position.y + m.forward.j * place[0] + m.left.j * place[1] + m.up.j * place[2];
-		at->z = m.position.z + m.forward.k * place[0] + m.left.k * place[1] + m.up.k * place[2];
-		facing->i = m.forward.i * forward[0] + m.left.i * forward[1] + m.up.i * forward[2];
-		facing->j = m.forward.j * forward[0] + m.left.j * forward[1] + m.up.j * forward[2];
-		facing->k = m.forward.k * forward[0] + m.left.k * forward[1] + m.up.k * forward[2];
-	}
+	at->x = root->position.x + root->forward.i * place[0] + root->left.i * place[1] + root->up.i * place[2];
+	at->y = root->position.y + root->forward.j * place[0] + root->left.j * place[1] + root->up.j * place[2];
+	at->z = root->position.z + root->forward.k * place[0] + root->left.k * place[1] + root->up.k * place[2];
+	facing->i = root->forward.i * forward[0] + root->left.i * forward[1] + root->up.i * forward[2];
+	facing->j = root->forward.j * forward[0] + root->left.j * forward[1] + root->up.j * forward[2];
+	facing->k = root->forward.k * forward[0] + root->left.k * forward[1] + root->up.k * forward[2];
 }
 
 real h3_gameplay_seat_candidate(long unit_index, long vehicle_index, struct unit_seat const *seat)
 {
 	static int off = -1;
 	char const *marker;
-	float cone, radius, place[3], forward[3];
+	float cone, facing_angle, radius, place[3], forward[3];
+	long count, m;
 	struct object_datum *unit;
-	real_point3d at;
+	real_point3d from, at;
 	real_vector3d to, facing;
-	real d, f, c;
+	real best = 1.0e30f;
+	boolean eye;
 
 	if (off < 0)
 		off = getenv("HALO_H3_SEAT_CONE") && !atoi(getenv("HALO_H3_SEAT_CONE"));
 	if (off || (unsigned long)seat->unused[7] != UNIT_SEAT_H3_ENTRY_MAGIC || !h3_gameplay_boarding_level_any() ||
-		!h3_seat_entry_get(seat->unused[6], &marker, &cone, &radius, place, forward) || !(unit = object_try_and_get(unit_index)) ||
-		!object_try_and_get(vehicle_index))
+		!h3_seat_entry_get(seat->unused[6], &marker, &cone, &facing_angle, &radius, &count) || count < 1 ||
+		!(unit = object_try_and_get(unit_index)) || !object_try_and_get(vehicle_index))
 		return -1.0f;
-	/* (the marker in the world: the vehicle object's frame on its place and forward in the made model's frame) */
-	h3_seat_model_to_world(vehicle_index, place, forward, &at, &facing);
-	to.i = unit->object.bounding_sphere_center.x - at.x;
-	to.j = unit->object.bounding_sphere_center.y - at.y;
-	to.k = unit->object.bounding_sphere_center.z - at.z;
-	d = magnitude3d(&to);
-	if (!(cone > 0.0f) || cone >= 3.14f || d < 0.05f)
-		return radius > 0.0f && d > radius ? 1.0e30f : d;
-	/* (the cone on the level: the unit's middle stands ~0.7 above its feet,
-	so above an entry marker at the feet's height - the Elephant's driver
-	entry on its deck - the line to it was tipped ~35 deg up and outside the
-	25-deg cone from every spot within the radius. The radius stays the
-	distance in space. HALO_H3_SEAT_CONE_LEVEL=0: in space, as before) */
+	eye = h3_gameplay_seat_from_eye(seat) && TEST_FLAG(_object_mask_unit, unit->object.type);
+	/* (Halo 3's own seat flags, kept in unused[1]: a seat invalid for players - the Scorpion's and the troop
+	Warthog's riders - is never a player's, and a seat not valid without a driver - the Mongoose's passenger - is
+	none while the vehicle has none (units.cpp unit_can_enter_seat, unit_consider_nearby_seats)) */
+	if (eye && (unsigned long)seat->unused[2] == UNIT_SEAT_H2_FLAGS_MAGIC)
 	{
-		static int level = -1;
+		unsigned long flags = (unsigned long)seat->unused[1];
 
-		if (level < 0)
-			level = !(getenv("HALO_H3_SEAT_CONE_LEVEL") && !atoi(getenv("HALO_H3_SEAT_CONE_LEVEL")));
-		if (level)
-		{
-			real flat = sqrtf(to.i * to.i + to.j * to.j), facing_flat = sqrtf(facing.i * facing.i + facing.j * facing.j);
-
-			c = flat < 0.05f || facing_flat < 0.01f ? 1.0f : (to.i * facing.i + to.j * facing.j) / (flat * facing_flat);
-		}
-		else
-		{
-			f = magnitude3d(&facing);
-			c = f > 0.0f ? (to.i * facing.i + to.j * facing.j + to.k * facing.k) / (d * f) : 1.0f;
-		}
+		if ((flags & (1UL << 16)) && ((struct unit_datum *)unit)->unit.player_index != NONE)
+			return best;
+		if ((flags & (1UL << 9)) && TEST_FLAG(_object_mask_unit, object_get(vehicle_index)->object.type) &&
+			((struct unit_datum *)object_get(vehicle_index))->unit.driver_object_index == NONE)
+			return best;
 	}
+	from = unit->object.bounding_sphere_center;
+	if (eye)
+		unit_get_camera_position(unit_index, &from);
+	for (m = 0; m < count && h3_seat_entry_marker(seat->unused[6], m, place, forward); m++)
 	{
-		/* (HALO_H3_SEAT_LOG=2: a player's tests, once a second a seat) */
-		static long last[64];
-		long e = seat->unused[6];
+		real d, c;
+		boolean pass;
 
-		if (HALO_ENV_TICK("HALO_H3_SEAT_LOG") && atoi(HALO_ENV_TICK("HALO_H3_SEAT_LOG")) >= 2 && e >= 0 && e < 64 &&
-			game_time_get() - last[e] >= 30 && ((struct unit_datum *)unit)->unit.player_index != NONE)
+		/* (the marker in the world, by the root node's matrix now) */
+		h3_seat_model_to_world(vehicle_index, place, forward, &at, &facing);
+		to.i = from.x - at.x;
+		to.j = from.y - at.y;
+		to.k = from.z - at.z;
+		d = magnitude3d(&to);
+		if (radius > 0.0f && d >= radius)
+			continue;
+		pass = TRUE;
+		if (cone > 0.0f && cone < 3.14f && d >= 0.05f)
 		{
-			last[e] = game_time_get();
-			platform_log("h3 seats: the player %.2f from %s's entry (radius %.2f), %.0f deg off its forward (cone %.0f): %s", d, seat->label,
-				radius, acosf(c < -1.0f ? -1.0f : c > 1.0f ? 1.0f : c) * 57.29578f, cone * 57.29578f, c >= cosf(cone) && !(radius > 0.0f && d > radius) ? "a candidate" : "not");
+			if (eye)
+			{
+				real f = magnitude3d(&facing);
+
+				c = f > 0.0f ? dot_product3d(&to, &facing) / (d * f) : 1.0f;
+			}
+			else
+			{
+				/* (before: the cone on the level, from the unit's middle) */
+				real flat = sqrtf(to.i * to.i + to.j * to.j), facing_flat = sqrtf(facing.i * facing.i + facing.j * facing.j);
+
+				c = flat < 0.05f || facing_flat < 0.01f ? 1.0f : (to.i * facing.i + to.j * facing.j) / (flat * facing_flat);
+			}
+			pass = c >= cosf(cone);
 		}
+		/* (the unit's aim within the facing angle of the line from its eye to the marker) */
+		if (pass && eye && facing_angle > 0.0f && facing_angle < 3.14f && d >= 0.05f)
+		{
+			real_vector3d const *aim = &((struct unit_datum *)unit)->unit.aiming_vector;
+			real a = magnitude3d(aim);
+
+			pass = a < 0.01f || -dot_product3d(&to, aim) / (d * a) >= cosf(facing_angle);
+		}
+		{
+			/* (HALO_H3_SEAT_LOG=2: a player's tests, once a second a seat) */
+			static long last[64];
+			long e = seat->unused[6];
+
+			if (HALO_ENV_TICK("HALO_H3_SEAT_LOG") && atoi(HALO_ENV_TICK("HALO_H3_SEAT_LOG")) >= 2 && e >= 0 && e < 64 &&
+				game_time_get() - last[e] >= 30 && ((struct unit_datum *)unit)->unit.player_index != NONE)
+			{
+				last[e] = game_time_get();
+				platform_log("h3 seats: the player's %s %.2f from %s's entry marker %ld (radius %.2f): %s", eye ? "eye" : "middle", d,
+					seat->label, m + 1, radius, pass ? "a candidate" : "not");
+			}
+		}
+		if (pass && d < best)
+			best = d;
 	}
-	return c >= cosf(cone) && !(radius > 0.0f && d > radius) ? d : 1.0e30f;
+	return best;
 }
 
 /* (the play harness) where a walker stands to take a Halo 3 seat: its entry marker moved half its entry radius
@@ -611,11 +634,13 @@ along the marker's forward - inside its radius and its cone. FALSE: not a Halo 3
 boolean h3_gameplay_seat_entry_point(long vehicle_index, struct unit_seat const *seat, real_point3d *at)
 {
 	char const *marker;
-	float cone, radius, place[3], forward[3], f;
+	float cone, facing_angle, radius, place[3], forward[3], f;
+	long count;
 	real_vector3d facing;
 
 	if ((HALO_ENV_TICK("HALO_H3_SEAT_CONE") && !atoi(HALO_ENV_TICK("HALO_H3_SEAT_CONE"))) || (unsigned long)seat->unused[7] != UNIT_SEAT_H3_ENTRY_MAGIC ||
-		!h3_seat_entry_get(seat->unused[6], &marker, &cone, &radius, place, forward) || !object_try_and_get(vehicle_index))
+		!h3_seat_entry_get(seat->unused[6], &marker, &cone, &facing_angle, &radius, &count) ||
+		!h3_seat_entry_marker(seat->unused[6], 0, place, forward) || !object_try_and_get(vehicle_index))
 		return FALSE;
 	h3_seat_model_to_world(vehicle_index, place, forward, at, &facing);
 	facing.k = 0.0f;
@@ -1672,6 +1697,30 @@ static void gp_seats(long unit_index)
 				(int)seat_index, seat->label, (unsigned long)seat->flags, unit_seat_entry_radius_h2(seat),
 				have ? "at" : "NONE", have ? entry.x : 0.0f, have ? entry.y : 0.0f, have ? entry.z : 0.0f,
 				have ? distance3d(&entry, &object->object.position) : 0.0f, free_seat ? "free" : (occupant != NONE ? "taken" : "not enterable"));
+			/* (its Halo 3 entry markers in the world, and from the vehicle's root node in that node's frame) */
+			if ((unsigned long)seat->unused[7] == UNIT_SEAT_H3_ENTRY_MAGIC)
+			{
+				char const *marker;
+				float cone, facing_angle, radius, place[3], forward[3];
+				long count, m;
+				real_matrix4x3 const *root = object_get_node_matrix(vehicle_index, 0);
+
+				if (h3_seat_entry_get(seat->unused[6], &marker, &cone, &facing_angle, &radius, &count))
+				{
+					for (m = 0; m < count && h3_seat_entry_marker(seat->unused[6], m, place, forward); m++)
+					{
+						real_point3d at;
+						real_vector3d facing, off;
+
+						h3_seat_model_to_world(vehicle_index, place, forward, &at, &facing);
+						vector_from_points3d(&root->position, &at, &off);
+						platform_log("gp seats:     entry '%s' %ld: at %.3f %.3f %.3f facing %.3f %.3f %.3f; from the root node %.3f %.3f %.3f; cone %.0f facing %.0f radius %.2f",
+							marker, m + 1, at.x, at.y, at.z, facing.i, facing.j, facing.k, dot_product3d(&off, &root->forward),
+							dot_product3d(&off, &root->left), dot_product3d(&off, &root->up), cone * 57.29578f, facing_angle * 57.29578f, radius);
+					}
+					platform_log("gp seats:     root node at %.3f %.3f %.3f", root->position.x, root->position.y, root->position.z);
+				}
+			}
 		}
 	}
 }
