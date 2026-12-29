@@ -75,6 +75,8 @@ enum
 {
 	H3AT_MAXIMUM = 16,
 	H3AT_MAXIMUM_MINES = 24,
+	/* (the players whose melee button is followed) */
+	H3AT_MAXIMUM_PLAYERS = 16,
 	H3AT_SCNR_VEHICLES = 0xE4,
 	H3AT_SCNR_VEHICLE_PALETTE = 0xF0,
 	H3AT_VEHICLE_SIZE = 0xA8,
@@ -778,11 +780,12 @@ with the gun: here gun and stand are one vehicle model.
 HALO_H3_TURRET_DETACH=0: not, as before */
 static struct
 {
-	long unit_index[16];
-	boolean melee_down[16];
-	/* (the melee button went down this tick; its press tore a turret off or let a support weapon go and is still held) */
-	boolean melee_pressed[16], melee_let_go[16];
-} h3at_detach;
+	long unit_index[H3AT_MAXIMUM_PLAYERS];
+	boolean melee_down[H3AT_MAXIMUM_PLAYERS];
+	/* (the melee button went down this tick; its press tore a turret off or let a support weapon go and is
+	still held) */
+	boolean melee_pressed[H3AT_MAXIMUM_PLAYERS], melee_let_go[H3AT_MAXIMUM_PLAYERS];
+} h3at_buttons;
 
 /* each player's melee button this tick: down, and newly pressed. A press that tore a turret off its stand or let a
 support weapon go strikes no blow with his other weapon for as long as it is held (h3at_detach_update,
@@ -795,16 +798,16 @@ static void h3at_melee_buttons_update(void)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		long p = iterator.absolute_index % 16;
+		long p = iterator.absolute_index % H3AT_MAXIMUM_PLAYERS;
 		struct unit_datum *unit = player->unit_index != NONE ? (struct unit_datum *)object_try_and_get(player->unit_index) : NULL;
 		boolean down = unit && TEST_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit);
-		boolean same_unit = h3at_detach.unit_index[p] == player->unit_index;
+		boolean same_unit = h3at_buttons.unit_index[p] == player->unit_index;
 
-		h3at_detach.melee_pressed[p] = down && !(same_unit && h3at_detach.melee_down[p]);
-		h3at_detach.melee_let_go[p] = down && same_unit && h3at_detach.melee_let_go[p];
-		h3at_detach.unit_index[p] = player->unit_index;
-		h3at_detach.melee_down[p] = down;
-		if (h3at_detach.melee_let_go[p])
+		h3at_buttons.melee_pressed[p] = down && !(same_unit && h3at_buttons.melee_down[p]);
+		h3at_buttons.melee_let_go[p] = down && same_unit && h3at_buttons.melee_let_go[p];
+		h3at_buttons.unit_index[p] = player->unit_index;
+		h3at_buttons.melee_down[p] = down;
+		if (h3at_buttons.melee_let_go[p])
 			SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
 	}
 }
@@ -842,7 +845,7 @@ static void h3at_support_update(void)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		long p = iterator.absolute_index % 16;
+		long p = iterator.absolute_index % H3AT_MAXIMUM_PLAYERS;
 		struct unit_datum *unit = player->unit_index != NONE ? (struct unit_datum *)object_try_and_get(player->unit_index) : NULL;
 		boolean switches;
 		short current;
@@ -853,14 +856,14 @@ static void h3at_support_update(void)
 			continue;
 		}
 		switches = unit->unit.desired_weapon_index != current && unit->unit.desired_weapon_index != NONE;
-		if (!switches && !h3at_detach.melee_pressed[p])
+		if (!switches && !h3at_buttons.melee_pressed[p])
 			continue;
 		if (h3at_log())
 			platform_log("h3 turret: tick %ld: player %ld %s: %s dropped", (long)game_time_get(), p, switches ? "switches" : "presses melee",
 				tag_get_name(object_get(unit->unit.weapon_object_indices[current])->definition_index));
-		if (h3at_detach.melee_pressed[p])
+		if (h3at_buttons.melee_pressed[p])
 		{
-			h3at_detach.melee_let_go[p] = TRUE;
+			h3at_buttons.melee_let_go[p] = TRUE;
 			SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
 		}
 		unit_drop_current_weapon(player->unit_index, TRUE);
@@ -877,14 +880,14 @@ static void h3at_detach_update(void)
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
-		long p = iterator.absolute_index % 16;
+		long p = iterator.absolute_index % H3AT_MAXIMUM_PLAYERS;
 		long unit_index = player->unit_index, vehicle_index, weapon_tag, weapon_index;
 		struct unit_datum *unit = unit_index != NONE ? (struct unit_datum *)object_try_and_get(unit_index) : NULL;
 		struct object_datum *vehicle;
 		struct object_placement_data placement;
 		char const *name;
 
-		if (!unit || !h3at_detach.melee_pressed[p] || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
+		if (!unit || !h3at_buttons.melee_pressed[p] || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
 			(vehicle_index = unit->object.parent_object_index) == NONE ||
 			!(vehicle = object_try_and_get(vehicle_index)) || vehicle->object.type != _object_type_vehicle ||
 			/* (a broken one has dropped its gun already) */
@@ -916,8 +919,8 @@ static void h3at_detach_update(void)
 		}
 		object_delete(vehicle_index);
 		/* (this press tore it off: it does not let it go too, nor strike a blow with the weapon he held) */
-		h3at_detach.melee_pressed[p] = FALSE;
-		h3at_detach.melee_let_go[p] = TRUE;
+		h3at_buttons.melee_pressed[p] = FALSE;
+		h3at_buttons.melee_let_go[p] = TRUE;
 		SET_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit, FALSE);
 		platform_log("h3 turret: player %ld tore %s off its stand at tick %ld", p, name, (long)game_time_get());
 	}
