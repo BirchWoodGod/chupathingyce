@@ -2225,6 +2225,7 @@ static void kit_begin(char const *command)
 			kit.vehicle_before = object_get(unit)->object.parent_object_index;
 			kit.exit_force = strstr(rest, "force") != NULL;
 			kit.press_tick = NONE;
+			kit.ram_speed = 99.0f;
 			object_get_origin(kit.vehicle_before, &kit.exit_here);
 			kit.deadline_ms = kit.started_ms + 9000;
 			kit.active = _kit_exit;
@@ -2865,8 +2866,13 @@ static void kit_run(void)
 			real speed;
 
 			object_get_origin(vehicle, &at);
-			speed = (real)sqrt(distance_squared3d(&at, &kit.exit_here)) * 30.0f / (real)MAX(ticks, 1);
-			kit.exit_here = at;
+			/* (a tick's speed: a frame between two ticks has not moved) */
+			if (ticks > 0)
+			{
+				kit.ram_speed = (real)sqrt(distance_squared3d(&at, &kit.exit_here)) * 30.0f / (real)ticks;
+				kit.exit_here = at;
+			}
+			speed = kit.ram_speed;
 			/* (nothing pressed for up to three seconds while it still rolls; then the button a third of a second on, a
 			third off, for six seconds) */
 			if (kit.press_tick == NONE && (speed < 0.5f || now - kit.started_tick >= 90))
@@ -3205,13 +3211,17 @@ static void kit_run(void)
 			return;
 		}
 		object_get_origin(vehicle, &here);
-		kit.ram_speed = (real)sqrt(distance_squared3d(&here, &kit.ram_here)) * 30.0f / (real)MAX(ticks, 1);
-		kit.ram_here = here;
-		kit.ram_peak = MAX(kit.ram_peak, kit.ram_speed);
+		/* (a frame between two ticks has not moved: the speed is a tick's) */
+		if (ticks > 0)
+		{
+			kit.ram_speed = (real)sqrt(distance_squared3d(&here, &kit.ram_here)) * 30.0f / (real)ticks;
+			kit.ram_here = here;
+			kit.ram_peak = MAX(kit.ram_peak, kit.ram_speed);
+		}
 		if (target)
 		{
 			at = target->object.bounding_sphere_center;
-			distance = kit_distance2d(&here, &at);
+			distance = (real)sqrt(distance_squared3d(&here, &at));
 			kit.ram_closest = MIN(kit.ram_closest, distance);
 			object_get_origin(kit.goal_object, &at);
 			moved = (real)sqrt(distance_squared3d(&at, &kit.shoot_from));
