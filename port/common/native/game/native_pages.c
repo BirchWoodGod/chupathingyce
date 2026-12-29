@@ -31,6 +31,10 @@ now - calloc's large blocks are given pages as they are written too) */
 #else
 #define NATIVE_PAGES_RESERVE 1
 #include <sys/mman.h>
+/* (strict C on Linux hides MAP_ANON: the Linux value, for a local build) */
+#ifndef MAP_ANON
+#define MAP_ANON 0x20
+#endif
 #endif
 
 /* (host memory: the C library's, never the Xbox address space's heap) */
