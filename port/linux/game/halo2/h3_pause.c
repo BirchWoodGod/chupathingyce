@@ -24,6 +24,7 @@ l (LB), r (RB).
 #include "h3_pause.h"
 #include "h3_sound.h"
 #include "h3_appearance.h"
+#include "h3_theater.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
@@ -470,6 +471,9 @@ boolean h3_pause_open(void)
 	short k;
 
 	if (h3_pause.open)
+		return TRUE;
+	/* (a film the Theater plays: START is its control pad's - h3_theater.c) */
+	if (h3_theater_start_pressed())
 		return TRUE;
 	/* (a Forge game: Halo 3's start menu there opens on its FORGE pane; its SETTINGS tab is this menu's) */
 	if (!h3_pause_settings_asked && h3_level_direct_loaded() && local_player_count() <= 1 && forge_menu_halo3_pause_open())
