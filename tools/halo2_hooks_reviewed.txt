@@ -312,6 +312,7 @@ source/game/players.c dd5e7bb2eeb4c323
 source/game/players.c ddb2627d2e47a723
 source/game/players.c e4fc6fa708ac47dc
 source/game/players.c f1dee2d9e1acbff7
+source/game/players.c f4a7c26fb3a1a616
 source/game/players.c f555df8f7b1e573f
 source/game/players.c fbcb7546e86af4c9
 source/hs/hs.c 5101b7723a5ee6e8
