@@ -55,6 +55,7 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
     pad BUTTONS MS [LX LY RX RY]  buttons by name joined with +: a b x y rt
                                   lt lb rb ls rs back, or none
     look YAW PITCH | look at enemy|objective|X Y Z | turn DEGREES
+    look at object NAME [RISE]    faces the middle of the nearest such object
     give NAME                     a weapon added to his own
     vehicle NAME [SEAT]           that vehicle made ahead of him and entered
     enter [NAME] [SEAT] [force]   walks to the nearest such vehicle's seat
@@ -103,6 +104,18 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
     sound start|stop              the sound device's frames to the WAV file
                                   debug.play_kit_sound names
     shot NAME                     a named screenshot
+    tap BUTTONS ON OFF COUNT      the buttons held ON game ticks and let go OFF
+                                  ticks, COUNT times, by the game's own ticks
+                                  (a hold of N ticks: tap rt N 0 1)
+    record on [NAME] | off        a line a game tick (lines "rec") of the held
+                                  weapon - rounds loaded and held, heat, age,
+                                  its triggers' state, rate and error -, the
+                                  aiming vector, each round that left it this
+                                  tick (its tag, speed in wu/s, its angle off
+                                  the aim) and the shield and body points of
+                                  the target: the nearest other biped, or the
+                                  nearest object so named. Ends at once; "off"
+                                  stops the lines
     quit                          the game left (the kit's files closed first)
     @...                          a test command passed on (@equip, @props, @aim)
 
@@ -140,6 +153,7 @@ exit, hijack, ram, grenade, deploy and shoot press the pad as a person does.
 #include "units/units.h"
 #include "units/unit_definitions.h"
 #include "items/weapons.h"
+#include "items/projectiles.h"
 #include "physics/collisions.h"
 #include "cutscene/cinematics.h"
 #include "interface/ui_widget.h"
@@ -241,6 +255,7 @@ enum
 	_kit_grenade,
 	_kit_launcher,
 	_kit_fall,
+	_kit_tap,
 
 	_kit_goal_point = 0,
 	_kit_goal_enemy,
@@ -320,6 +335,7 @@ static struct
 	long target_seen, grenade_tick, swap_tick, melee_tick;
 	short loaded_before;
 	long trigger_since; /* shoot: the tick the magazine last moved or the trigger was last let go */
+	long shots_base, shots_rounds, magazine_shots; /* shoot: the kit's shot count when it began; shots by rounds made, by magazine */
 	long kills_before;
 	boolean was_dead;
 
@@ -398,7 +414,7 @@ static struct
 	/* a fight's enemies by kind; a shot target's hurt */
 	struct { char name[32]; long aimed, killed; } kinds[KIT_KINDS];
 	short kind_count;
-	real shoot_dealt, shoot_lowest, shoot_last, shoot_age;
+	real shoot_dealt, shoot_lowest, shoot_last;
 	long shoot_unseen;
 
 	/* the HUD's widgets: last frame's, and the frame being drawn */
@@ -670,6 +686,9 @@ static long kit_nearest_object(long unit, char const *name, unsigned long mask, 
 		/* (a weapon or equipment someone holds is not lying about) */
 		if ((mask & (_object_mask_weapon | _object_mask_equipment)) && object->object.parent_object_index != NONE)
 			continue;
+		/* (a body is not a target) */
+		if (object->object.type <= _object_type_vehicle && TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			continue;
 		object_get_origin(iterator.index, &origin);
 		d = distance_squared3d(&origin, &here);
 		if (d < best_d)
@@ -698,12 +717,16 @@ static long kit_tag_named(char const *name, unsigned long const *groups, short g
 		tag_iterator_new(&tags, groups[g]);
 		while ((tag_index = tag_iterator_next(&tags)) != NONE)
 		{
-			char const *tag_name = tag_get_name(tag_index);
+			char const *tag_name = tag_get_name(tag_index), *short_name;
 			int score;
 
 			if (!strstr(tag_name, name))
 				continue;
-			score = 1 + (!strcmp(kit_short_name(tag_index), name) ? 4 : 0) + (!strncmp(tag_name, "h2\\", 3) ? 2 : 0);
+			/* (the title's own weapon before the Halo 1 kit's of the same name: "shotgun" is h2\weapons\h3_shotgun in a
+			   Halo 3 level, not weapons\shotgun\shotgun) */
+			short_name = kit_short_name(tag_index);
+			score = 1 + (!strcmp(short_name, name) || ((!strncmp(short_name, "h3_", 3) || !strncmp(short_name, "h2_", 3)) &&
+				!strcmp(short_name + 3, name)) ? 4 : 0) + (!strncmp(tag_name, "h2\\", 3) ? 2 : 0);
 			if (score > best_score)
 				best = tag_index, best_score = score;
 		}
@@ -1709,6 +1732,157 @@ static long kit_grenades(long unit)
 	return count;
 }
 
+/* ---------- private code: the record (a line a tick) */
+
+#define KIT_RECORD_SEEN 256
+
+static struct
+{
+	boolean on;
+	long target;
+	long last_tick;
+	/* tap: the buttons, ticks on and off, how many; the tick its first press is in (NONE: not begun) */
+	int tap_buttons, tap_pad;
+	long tap_on, tap_off, tap_count, tap_first;
+	boolean tap_over;
+	/* (the rounds made since the last line, as they were made: their tag, speed and angle off the aim) */
+	struct { long definition; real speed, angle; real_point3d at; } made[KIT_RECORD_SEEN];
+	short made_count;
+	/* (his shots: ticks in which a weapon of his made a round - a shotgun's pellets are one - recorded or not) */
+	long shots_made, shot_tick;
+} kit_record;
+
+/* (h2_projectiles.c, each round made) one of his own noted with its speed and angle off his aim as it leaves */
+void play_kit_projectile_new(long projectile_index)
+{
+	struct object_datum *round;
+	struct player_datum *player;
+	long unit, owner;
+	real speed, cosine = 0.0f;
+	real_vector3d const *v;
+	struct unit_datum *own;
+
+	if (!kit.on || (unit = kit_unit(&player)) == NONE || !(round = object_try_and_get(projectile_index)))
+	{
+		return;
+	}
+	own = unit_get(unit);
+	owner = round->object.owner_object_index;
+	if (owner != unit && (own->unit.current_weapon_index < 0 || own->unit.current_weapon_index >= MAXIMUM_WEAPONS_PER_UNIT ||
+		owner != own->unit.weapon_object_indices[own->unit.current_weapon_index]))
+	{
+		return;
+	}
+	if (game_in_progress() && (long)game_time_get() != kit_record.shot_tick)
+	{
+		kit_record.shot_tick = (long)game_time_get();
+		kit_record.shots_made++;
+	}
+	if (!kit_record.on || kit_record.made_count >= KIT_RECORD_SEEN)
+		return;
+	v = &round->object.translational_velocity;
+	speed = (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k);
+	if (speed > 0.0f)
+		cosine = (v->i * own->unit.aiming_vector.i + v->j * own->unit.aiming_vector.j + v->k * own->unit.aiming_vector.k) / speed;
+	if (cosine > 1.0f)
+		cosine = 1.0f;
+	kit_record.made[kit_record.made_count].definition = round->definition_index;
+	kit_record.made[kit_record.made_count].speed = speed * (real)TICKS_PER_SECOND;
+	kit_record.made[kit_record.made_count].angle = (real)acos(cosine) * 180.0f / _pi;
+	kit_record.made[kit_record.made_count].at = round->object.position;
+	kit_record.made_count++;
+}
+
+static void kit_record_line(long now)
+{
+	struct player_datum *player;
+	long unit = kit_unit(&player);
+	struct unit_datum *own = unit != NONE ? unit_get(unit) : NULL;
+	struct weapon_datum *weapon = own && own->unit.current_weapon_index >= 0 && own->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT ?
+		weapon_try_and_get(own->unit.weapon_object_indices[own->unit.current_weapon_index]) : NULL;
+	struct object_datum *target = kit_record.target != NONE ? object_try_and_get(kit_record.target) : NULL;
+	char line[4096], name[160];
+	size_t at = 0;
+	short k;
+
+	at += (size_t)snprintf(line + at, sizeof(line) - at, "{\"rec\":%ld", now);
+	if (own)
+	{
+		at += (size_t)snprintf(line + at, sizeof(line) - at, ",\"aim\":[%.4f,%.4f,%.4f]", own->unit.aiming_vector.i,
+			own->unit.aiming_vector.j, own->unit.aiming_vector.k);
+	}
+	if (weapon)
+	{
+		kit_json_string(name, sizeof(name), kit_short_name(weapon->definition_index));
+		at += (size_t)snprintf(line + at, sizeof(line) - at, ",\"w\":%s,\"loaded\":%d,\"held\":%d,\"heat\":%.4f,\"age\":%.4f,\"state\":%d,\"fired\":%ld,\"t\":[",
+			name, (int)weapon->weapon.magazines[0].rounds_loaded, (int)weapon->weapon.magazines[0].rounds_total, weapon->weapon.heat,
+			weapon->weapon.age, (int)weapon->weapon.state, weapon->weapon.game_time_last_fired);
+		for (k = 0; k < 2; k++)
+		{
+			struct weapon_trigger const *trigger = &weapon->weapon.triggers[k];
+
+			at += (size_t)snprintf(line + at, sizeof(line) - at, "%s[%d,%d,%.3f,%.4f]", k ? "," : "", (int)trigger->state,
+				(int)trigger->idle_ticks, trigger->rate_of_fire, trigger->error);
+		}
+		at += (size_t)snprintf(line + at, sizeof(line) - at, "],\"mag\":[%d,%d]", (int)weapon->weapon.magazines[0].state,
+			(int)weapon->weapon.magazines[0].state_timer);
+	}
+	/* (the rounds that left a weapon of his since the last line) */
+	at += (size_t)snprintf(line + at, sizeof(line) - at, ",\"new\":[");
+	for (k = 0; k < kit_record.made_count && at < sizeof(line) - 300; k++)
+	{
+		kit_json_string(name, sizeof(name), kit_short_name(kit_record.made[k].definition));
+		at += (size_t)snprintf(line + at, sizeof(line) - at, "%s[%s,%.2f,%.3f,%.2f,%.2f,%.2f]", k ? "," : "", name,
+			kit_record.made[k].speed, kit_record.made[k].angle, kit_record.made[k].at.x, kit_record.made[k].at.y, kit_record.made[k].at.z);
+	}
+	kit_record.made_count = 0;
+	at += (size_t)snprintf(line + at, sizeof(line) - at, "]");
+	if (target)
+	{
+		at += (size_t)snprintf(line + at, sizeof(line) - at, ",\"tgt\":[%.3f,%.3f,%s]",
+			target->object.shield_vitality * target->object.maximum_shield_vitality,
+			target->object.body_vitality * target->object.maximum_body_vitality,
+			TEST_FLAG(target->object.damage_flags, _object_dead_bit) ? "true" : "false");
+	}
+	snprintf(line + at, sizeof(line) - at, "}");
+	kit_emit(line);
+}
+
+/* (h2_spec_play.c, the end of each game tick) the record's line */
+void play_kit_tick(void)
+{
+	long now;
+
+	if (!kit.on || !halo2_mode_active() || !kit_in_level() || !game_in_progress())
+		return;
+	now = (long)game_time_get();
+	/* (the pad the next tick reads: set at the end of this one) */
+	if (kit.active == _kit_tap && !kit_record.tap_over)
+	{
+		long period = MAX(kit_record.tap_on + kit_record.tap_off, 1), from;
+
+		if (kit_record.tap_first == NONE)
+		{
+			kit_record.tap_first = now + 1;
+			kit_event("tap", "first press in tick %ld", kit_record.tap_first);
+		}
+		from = now + 1 - kit_record.tap_first;
+		if (from / period >= kit_record.tap_count)
+		{
+			kit_record.tap_pad = 0;
+			kit_record.tap_over = TRUE;
+		}
+		else
+			kit_record.tap_pad = from % period < kit_record.tap_on ? kit_record.tap_buttons : 0;
+	}
+	if (!kit_record.on)
+		return;
+	if (now == kit_record.last_tick)
+		return;
+	kit_record.last_tick = now;
+	kit_record_line(now);
+}
+
 static void kit_begin(char const *command)
 {
 	struct player_datum *player;
@@ -1990,10 +2164,26 @@ static void kit_begin(char const *command)
 		struct player_control *control = player_control_get(0);
 		real_point3d eye, at;
 		real yaw, pitch;
+		char name[96] = "";
+		real rise = 0.0f;
 
 		unit_get_head_position(unit, &eye);
 		if (!strcmp(word, "turn"))
 			control->desired_angles.yaw += (real)atof(rest) * _pi / 180.0f;
+		else if (sscanf(rest, "at object %95s %f", name, &rise) >= 1)
+		{
+			/* (the middle of the nearest living object so named, RISE above it: a target's chest, not its head) */
+			long target = kit_nearest_object(unit, name, ~0UL, NULL);
+
+			if (target == NONE)
+			{
+				kit_done(FALSE, "no object with \"%s\" in its tag's name in the level", name);
+				return;
+			}
+			at = object_get(target)->object.bounding_sphere_center;
+			control->desired_angles.yaw = (real)atan2(at.y - eye.y, at.x - eye.x);
+			control->desired_angles.pitch = (real)atan2(at.z + rise - eye.z, sqrt((at.x - eye.x) * (at.x - eye.x) + (at.y - eye.y) * (at.y - eye.y)));
+		}
 		else if (sscanf(rest, "at %f %f %f", &x, &y, &z) == 3 || (!strncmp(rest, "at enemy", 8) && kit_nearest_enemy(unit, FALSE, 400.0f, &at) != NONE &&
 			((x = at.x), (y = at.y), (z = at.z), TRUE)))
 		{
@@ -2007,7 +2197,7 @@ static void kit_begin(char const *command)
 		}
 		else
 		{
-			kit_done(FALSE, "look YAW PITCH | look at enemy | look at X Y Z | turn DEGREES (or no enemy)");
+			kit_done(FALSE, "look YAW PITCH | look at enemy | look at X Y Z | look at object NAME [RISE] | turn DEGREES (or no enemy)");
 			return;
 		}
 		while (control->desired_angles.yaw < 0.0f)
@@ -2321,12 +2511,13 @@ static void kit_begin(char const *command)
 		kit.shoot_dealt = 0.0f;
 		kit.shoot_lowest = kit.shoot_last = kit_vitality(kit.target);
 		kit.shoot_unseen = 0;
-		kit.shoot_age = kit_weapon_held(unit) ? kit_weapon_held(unit)->weapon.age : 0.0f;
 		object_get_origin(kit.target, &kit.shoot_from);
 		kit.shoot_vitality = kit_vitality(kit.target);
 		snprintf(kit.text, sizeof(kit.text), "%s", (FLAG(object_get(kit.target)->object.type) & _object_mask_biped) ?
 			tag_get_name(object_get(kit.target)->definition_index) : kit_object_label(kit.target));
 		kit.shots = 0;
+		kit.shots_base = kit_record.shots_made;
+		kit.shots_rounds = kit.magazine_shots = 0;
 		kit.loaded_before = -1;
 		kit.deadline_ms = kit.started_ms + (unsigned long)(timeout * 1000.0f);
 		kit.active = _kit_shoot;
@@ -2666,6 +2857,65 @@ static void kit_begin(char const *command)
 		kit.active = _kit_fall;
 		return;
 	}
+	if (!strcmp(word, "tap"))
+	{
+		char names[64] = "none";
+
+		kit_record.tap_on = 1, kit_record.tap_off = 1, kit_record.tap_count = 1;
+		sscanf(rest, "%63s %ld %ld %ld", names, &kit_record.tap_on, &kit_record.tap_off, &kit_record.tap_count);
+		kit_record.tap_buttons = kit_buttons_named(names);
+		kit_record.tap_pad = 0;
+		kit_record.tap_first = NONE;
+		kit_record.tap_over = FALSE;
+		kit.deadline_ms = kit.started_ms + 600000;
+		kit.active = _kit_tap;
+		return;
+	}
+	if (!strcmp(word, "record"))
+	{
+		char how[8] = "", name[96] = "";
+
+		sscanf(rest, "%7s %95s", how, name);
+		if (!strcmp(how, "off"))
+		{
+			kit_record.on = FALSE;
+			kit_done(TRUE, "record off");
+			return;
+		}
+		if (strcmp(how, "on"))
+		{
+			kit_done(FALSE, "record on [NAME] | record off");
+			return;
+		}
+		if (name[0])
+			kit_record.target = kit_nearest_object(unit, name, ~0UL, NULL);
+		else
+		{
+			struct object_iterator iterator;
+			real_point3d here, there;
+			real best = 0.0f;
+
+			kit_record.target = NONE;
+			object_get_origin(unit, &here);
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while (object_iterator_next(&iterator))
+			{
+				real distance;
+
+				if (iterator.index == unit || kit_dead(iterator.index))
+					continue;
+				object_get_origin(iterator.index, &there);
+				distance = distance_squared3d(&here, &there);
+				if (kit_record.target == NONE || distance < best)
+					kit_record.target = iterator.index, best = distance;
+			}
+		}
+		kit_record.made_count = 0;
+		kit_record.last_tick = NONE;
+		kit_record.on = TRUE;
+		kit_done(TRUE, "record on, target %s", kit_record.target != NONE ? tag_get_name(object_get(kit_record.target)->definition_index) : "none");
+		return;
+	}
 	if (!strcmp(word, "stop"))
 	{
 		kit_done(TRUE, "nothing was running");
@@ -2689,7 +2939,9 @@ static void kit_run(void)
 	kit.last_tick = now;
 	if (ticks < 0 || ticks > 30)
 		ticks = 1;
-	if (kit.active != _kit_pad)
+	if (kit.active == _kit_tap)
+		kit.pad_buttons = kit_record.tap_pad;
+	else if (kit.active != _kit_pad)
 	{
 		kit.pad_buttons = 0;
 		kit.pad_sticks[0] = kit.pad_sticks[1] = kit.pad_sticks[2] = kit.pad_sticks[3] = 0.0f;
@@ -2766,6 +3018,14 @@ static void kit_run(void)
 		}
 		return;
 	}
+	case _kit_tap:
+		if (kit_record.tap_over || late)
+		{
+			/* (let go now: the last hold would run on for its reads) */
+			test_input_hold_pad(0.0f, 0.0f, 0.0f, 0.0f, 0, 3);
+			kit_done(!late, "%ld presses", kit_record.tap_count);
+		}
+		break;
 	case _kit_pad:
 		if (late)
 			kit_done(TRUE, "");
@@ -3014,17 +3274,15 @@ static void kit_run(void)
 		boolean beam = weapon && (strstr(kit_short_name(weapon->definition_index), "laser") || strstr(kit_short_name(weapon->definition_index), "sentinel") ||
 			strstr(kit_short_name(weapon->definition_index), "flame"));
 
+		/* (his shots: the rounds his weapon made - a weapon with no magazine, the beam rifle's battery, counts too
+		   - or the magazine's rounds gone, whichever is more) */
 		if (weapon)
 		{
 			if (kit.loaded_before >= 0 && weapon->weapon.magazines[0].rounds_loaded < kit.loaded_before)
-				kit.shots += kit.loaded_before - weapon->weapon.magazines[0].rounds_loaded;
+				kit.magazine_shots += kit.loaded_before - weapon->weapon.magazines[0].rounds_loaded;
 			if (weapon->weapon.magazines[0].rounds_loaded != kit.loaded_before)
 				kit.trigger_since = now;
 			kit.loaded_before = weapon->weapon.magazines[0].rounds_loaded;
-			/* (a weapon with a battery and no rounds: each step its charge goes down is a shot) */
-			if (energy && weapon->weapon.age > kit.shoot_age + 0.00001f)
-				kit.shots++;
-			kit.shoot_age = weapon->weapon.age;
 		}
 		if (target)
 		{
@@ -3036,6 +3294,12 @@ static void kit_run(void)
 			kit.shoot_last = vitality;
 			kit.shoot_lowest = MIN(kit.shoot_lowest, vitality);
 		}
+		if (kit_record.shots_made - kit.shots_base > kit.shots_rounds)
+		{
+			kit.shots_rounds = kit_record.shots_made - kit.shots_base;
+			kit.trigger_since = now;
+		}
+		kit.shots = MAX(kit.magazine_shots, kit.shots_rounds);
 		if (!target || TEST_FLAG(target->object.damage_flags, _object_dead_bit) || (kit.shoot_vitality > 0.0f && kit_vitality(kit.target) <= 0.0f))
 		{
 			kit_done(TRUE, "%s %s after %ld shots, %ld ticks: health and shield %.0f, %.1f a shot, %.0f taken from it", kit.text, target ? "dead" : "gone",
@@ -3991,8 +4255,10 @@ void play_kit_update(void)
 		kit.self_valid = FALSE, kit.air = FALSE, kit.in_water = FALSE, kit.tracked_count = 0;
 	if (kit.active)
 		kit_run();
-	/* (the pad, held for the next reads: nothing held, nothing touched - a person's own pad plays) */
-	if (kit.active && (kit.pad_buttons || kit.pad_sticks[0] != 0.0f || kit.pad_sticks[1] != 0.0f || kit.pad_sticks[2] != 0.0f ||
+	/* (the pad, held for the next reads: nothing held, nothing touched - a person's own pad plays. A tap's and a
+	   shoot's let-go is sent too: the last press's hold would otherwise cover a 2-tick release, and a weapon that
+	   fires once a pull would not see the trigger let go) */
+	if (kit.active && (kit.active == _kit_tap || kit.active == _kit_shoot || kit.pad_buttons || kit.pad_sticks[0] != 0.0f || kit.pad_sticks[1] != 0.0f || kit.pad_sticks[2] != 0.0f ||
 		kit.pad_sticks[3] != 0.0f))
 		test_input_hold_pad(kit.pad_sticks[0], kit.pad_sticks[1], kit.pad_sticks[2], kit.pad_sticks[3], kit.pad_buttons, 3);
 	if ((kit.state_file || kit.state_to_log) && (ms - kit.state_written >= 1000 || !kit.state_written || kit.state_asked))

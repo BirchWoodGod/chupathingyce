@@ -53,6 +53,10 @@ void play_kit_text(wchar_t const *in, char *out, long size);
 void play_kit_menu_row(struct play_kit_menu *menu, char const *text, boolean focused);
 /* (halo2_mode.c, each pass of the main loop) the kit's work */
 void play_kit_update(void);
+/* (h2_spec_play.c, the end of each game tick) "record"'s line */
+void play_kit_tick(void);
+/* (h2_projectiles.c, a round just made) noted for "record"'s line */
+void play_kit_projectile_new(long projectile_index);
 /* (main.c's test commands) "@kit ..." */
 void play_kit_command(char const *text);
 /* (dsound_sdl.c's mix) the frames given to the sound device: kept in the WAV */
