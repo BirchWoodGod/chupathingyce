@@ -24027,6 +24027,8 @@ H3_ALIGN static boolean sky_dome_illum_parts(struct section *s, short dome, shor
 	}
 	s->part_count = kept;
 	return kept > 0;
+}
+
 /* a sky card of its own light - a sun's disc (h3_sky_cards.h): its self-illumination's colour times its intensity goes
 with its draws, as a lit layer's vertices' light does, and its map keeps the card's shape. Drawn as its map alone it was
 held at white: Valhalla's sun, 50 times that in its tag, a flat hard-edged disc with nothing past white for the bloom to

@@ -3308,7 +3308,6 @@ int h3_menu_basic_draw(void const *bounds)
 	case _basic_screen_main:
 	{
 		static char const *const labels[NUMBER_OF_BASIC_MAIN_ROWS] = { "HOST GAME", "FIND GAME", "ONLINE GAMES", "CONTROLS", "PROFILE",
-		static char const *const labels[NUMBER_OF_BASIC_MAIN_ROWS] = { "HOST GAME", "FIND GAME", "ONLINE GAMES", "CONTROLS", "PROFILE",
 			"CAMPAIGN", "FIREFIGHT", "HOST ONLINE GAME", "DIRECT IP", "MATCHMAKING", "FRIENDS", "CLAN", "THEATER", NULL, NULL, "FORGE" };
 		short rows[NUMBER_OF_BASIC_MAIN_ROWS], count = main_rows(rows), k;
 		char name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
