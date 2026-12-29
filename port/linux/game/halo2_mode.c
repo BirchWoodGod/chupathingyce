@@ -2596,8 +2596,11 @@ void halo2_mode_menu_update(void)
 	if (halo2_mode_game() == 3)
 	{
 		void h3_loading_watch(void);
+		void h3_achievements_frame(void);
 
 		h3_loading_watch();
+		/* (Halo 3's achievements: the grants the service does not have yet, their toasts - h3_achievements.c) */
+		h3_achievements_frame();
 	}
 	/* (tests: HALO_H2_DUMP_MAP_PICTURES, halo2/h2_map_picture.c) */
 	{

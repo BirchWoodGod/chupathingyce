@@ -77,6 +77,8 @@ boolean network_coop_active(void);
 #include "models/models.h"
 #include "objects/object_definitions.h"
 
+#include "../halo3/h3_achievements.h"
+
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -314,6 +316,7 @@ enum
 	_h3s_survival_enabled,  /* (ODST: campaign_survival_enabled - Firefight asked for, h3_survival.c) */
 	_h3s_coop,              /* (game_is_cooperative: a co-op mission - h3_coop.c -, alone 0) */
 	_h3s_coop_count,        /* (game_coop_player_count, player_count: the players in it, alone 1) */
+	_h3s_achievement,       /* (the skull awards, the achievement grants and the level's end's: h3_achievements.c) */
 	NUMBER_OF_H3S_FUNCTIONS,
 };
 
@@ -392,6 +395,9 @@ static struct
 	{ "object_set_shield", _h3s_object_set_shield }, { "unit_add_equipment", _h3s_unit_add_equipment },
 	{ "gp_boolean_get", _h3s_gp_get }, { "gp_integer_get", _h3s_gp_get }, { "gp_boolean_set", _h3s_gp_set }, { "gp_integer_set", _h3s_gp_set },
 	{ "campaign_survival_enabled", _h3s_survival_enabled },
+	{ "campaign_metagame_award_primary_skull", _h3s_achievement }, { "campaign_metagame_award_secondary_skull", _h3s_achievement },
+	{ "achievement_grant_to_player", _h3s_achievement }, { "achievement_grant_to_all_players", _h3s_achievement },
+	{ "achievement_post_chud_progression", _h3s_achievement }, { "game_award_level_complete_achievements", _h3s_achievement },
 };
 
 /* statements that do nothing here on purpose: this engine's
@@ -471,6 +477,7 @@ enum
 	_step_objective_reset,  /* (Firefight: ai_reset_objective: a: the call's expression) */
 	_step_gp,               /* (ODST: gp_boolean_set / gp_integer_set: a: the progress value's slot, b: the expression of its value) */
 	_step_camera,           /* (camera_set: a: the camera point, b: the expression of its ticks; camera_control: a: NONE, b: its value's) */
+	_step_achievement,      /* (a skull award, an achievement grant, the level's end's: a: the call's expression) */
 	NUMBER_OF_STEP_KINDS,
 };
 
@@ -3718,12 +3725,11 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 		weapon named's - this engine's made weapons keep Halo 3's names) */
 		unsigned char const *unit = expression_at(argument);
 		unsigned char const *weapon = unit ? expression_at(expression_next(unit)) : NULL;
-		long player = local_player_get_player_index(0), u;
+		long u;
 		char const *want, *slash;
 		struct unit_datum *datum;
 		short k;
 
-		(void)player;
 		if (!unit || !weapon || !expression_is_player(unit, 0) || (u = expression_player_unit(unit)) == NONE || !object_try_and_get(u))
 			return FALSE;
 		want = expression_text(weapon);
@@ -3749,12 +3755,11 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 		unsigned char const *target = viewer ? expression_at(expression_next(viewer)) : NULL;
 		unsigned char const *angle = target ? expression_at(expression_next(target)) : NULL;
 		unsigned char const *name = expression_at(get32(e + 0x10));
-		long player = local_player_get_player_index(0), u;
+		long u;
 		real_point3d eye, there;
 		real_vector3d facing;
 		float degrees = 30.0f, d[3], length;
 
-		(void)player;
 		if (!viewer || !target || !expression_is_player(viewer, 0) || (u = expression_player_unit(viewer)) == NONE || !object_try_and_get(u))
 			return FALSE;
 		/* (player1..3 in co-op: from where that one stands) */
@@ -3962,6 +3967,55 @@ static void unknown_tally(unsigned long datum)
 
 /* ---------- private code: a script's steps */
 
+/* a script's achievement call (h3_achievements.c): a skull award - (campaign_metagame_award_primary_skull <player>
+<skull>), the secondary one's the same -, a grant by name - (achievement_grant_to_player <player> <name>),
+(achievement_grant_to_all_players <name>) -, ODST's count on the way to one - (achievement_post_chud_progression
+<player> <name> <count>) - and the level's end's, which a mission calls before its closing scene. The player is the
+scripts' player0 to player3 or (players); another expression's is the one player when the mission is played alone */
+static void achievement_statement(unsigned long datum, char const *script)
+{
+	unsigned char const *call = expression_at(datum);
+	unsigned char const *head = call ? expression_at(get32(call + 0x10)) : NULL;
+	unsigned char const *first = head ? expression_at(expression_next(head)) : NULL;
+	unsigned char const *second = first ? expression_at(expression_next(first)) : NULL;
+	char const *name = head ? expression_text(head) : "";
+	short slot = first ? expression_player_slot(first, 0) : NONE;
+	float value = 0.0f;
+
+	if (!head)
+		return;
+	h3s.progress++;
+	if (slot == NONE && !h3_coop_active())
+		slot = 0;
+	if (!strcmp(name, "game_award_level_complete_achievements"))
+	{
+		run_event("achievement", "%s: the level's end's", script);
+		h3_achievements_mission_won(h3s.map, h3_insertion_asked() <= 0, FALSE);
+	}
+	else if (!strcmp(name, "achievement_grant_to_all_players") && first)
+	{
+		run_event("achievement", "%s grants %s to all", script, expression_text(first));
+		h3_achievements_script_grant(H3_ACHIEVEMENTS_ALL_PLAYERS, expression_text(first));
+	}
+	else if (slot == NONE || !second)
+		run_event("achievement", "%s: %s of a player not known", script, name);
+	else if (!strcmp(name, "achievement_grant_to_player"))
+	{
+		run_event("achievement", "%s grants %s to player %d", script, expression_text(second), (int)slot);
+		h3_achievements_script_grant(slot, expression_text(second));
+	}
+	else if (!strcmp(name, "achievement_post_chud_progression"))
+	{
+		if (expression_at(expression_next(second)) && evaluate(expression_next(second), &value, 0))
+			h3_achievements_script_progress(slot, expression_text(second), (long)value);
+	}
+	else if (evaluate(expression_next(first), &value, 0))
+	{
+		run_event("achievement", "%s awards %s %ld to player %d", script, name, (long)value, (int)slot);
+		h3_achievements_script_skull(slot, !strcmp(name, "campaign_metagame_award_primary_skull"), (long)value);
+	}
+}
+
 static long step_add(short kind, long a, long b)
 {
 	if (h3s.step_count >= H3S_MAXIMUM_STEPS)
@@ -4093,6 +4147,9 @@ static void flatten(unsigned long datum, int depth)
 	}
 	case _h3s_game_won:
 		step_add(_step_won, 0, 0);
+		break;
+	case _h3s_achievement:
+		step_add(_step_achievement, (long)datum, 0);
 		break;
 	case _h3s_zone_volume_enable:
 	{
@@ -6142,7 +6199,12 @@ static void script_run_steps(long script, long tick)
 				h3s.progress++;
 				platform_log("h3 campaign: %s calls game_won at tick %ld: the mission's scripts have reached its end", s->name, tick);
 				run_event("won", "%s calls game_won", s->name);
+				h3_achievements_mission_won(h3s.map, h3_insertion_asked() <= 0, FALSE);
 			}
+			s->pc++;
+			break;
+		case _step_achievement:
+			achievement_statement((unsigned long)step->a, s->name);
 			s->pc++;
 			break;
 		case _step_device:
@@ -7103,6 +7165,7 @@ static void test_tour(void)
 		h3s.progress++;
 		platform_log("h3 campaign: test tour of %s: every stop made: won", map);
 		run_event("won", "test tour");
+		h3_achievements_mission_won(h3s.map, h3_insertion_asked() <= 0, TRUE);
 		return;
 	}
 	zone_set_switch(stop_zone[step], "the test tour");
@@ -10797,7 +10860,7 @@ remake_later:
 		static char const *const kinds[] = { "end", "wait", "sleep", "place", "erase", "kill", "wake", "call", "set", "jump", "jump unless",
 			"zone set", "allegiance", "objective", "won", "bink", "text", "zone volume", "save", "device", "object", "teleport", "device group", "fly", "speed", "unload", "load", "enter",
 			"command script", "erase current", "unit kill", "player exit", "volume teleport", "point teleport", "vehicle exit", "vignette", "reserve seat", "device flag",
-			"kill volume", "ai grenades", "sleep other", "shield", "equipment", "sound", "disregard", "migrate", "survival", "wave", "objective reset", "progress", "camera" };
+			"kill volume", "ai grenades", "sleep other", "shield", "equipment", "sound", "disregard", "migrate", "survival", "wave", "objective reset", "progress", "camera", "achievement" };
 		typedef char kinds_names_every_step_kind[NUMBEROF(kinds) == NUMBER_OF_STEP_KINDS ? 1 : -1];
 
 		for (i = 0; i < h3s.script_count; i++)

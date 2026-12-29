@@ -57,6 +57,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "h2_rules.h"
 #include "h3_medals.h"
 #include "h3_results.h"
+#include "../halo3/h3_achievements.h"
 #include "h2_assault.h"
 #include "h2_territories.h"
 
@@ -937,6 +938,9 @@ void title_results_damage(long object_index, long definition_index, long owner_p
 	int headshot, int killing)
 {
 	(void)owner_object_index;
+	/* (Halo 3's achievements count a kill in a campaign game too) */
+	if (killing)
+		h3_achievements_unit_killed(object_index, definition_index, owner_player_index, headshot != 0);
 	if (!results.recording)
 		return;
 	if (killing)
@@ -1105,6 +1109,11 @@ void title_results_player_killed(long killing_player_index, long dead_player_ind
 		if (killer_player && player_position(killer_player, event->position))
 			event->marks |= TITLE_RESULTS_KILL_KILLER_POSITION;
 	}
+}
+
+char const *title_results_game_id(void)
+{
+	return game_connection() == _game_connection_network_client ? "" : results.game.id;
 }
 
 void title_results_update(void)

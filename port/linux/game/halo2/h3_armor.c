@@ -8,6 +8,13 @@ Here what each piece needs is armor_unlock_rules.h's and what a player
 proves is Delta's (delta_peer_game_player_staff: an account mark on a
 checked certificate). Nothing is copied from the original.
 
+The achievement pieces: this machine's first player proves them once the
+profile's own record holds every one of Halo 3's achievements
+(h3_achievements.c: earned here, whether the service has them yet or not).
+The maps name no achievement for a piece, so one piece's own is not known:
+all of them is the least that covers each. Another machine's player proves
+none (nothing signed carries them yet).
+
 Looks only: no game state. A host puts base in the place of what a player
 can't prove (h3_appearance.c), so the piece reaches no one.
 HALO_H3_ARMOR_LOG=1: each piece put back, once.
@@ -16,6 +23,8 @@ HALO_H3_ARMOR_LOG=1: each piece put back, once.
 #include "cseries.h"
 
 #include "h3_armor.h"
+#include "../halo3/h3_achievement_rules.h"
+#include "../halo3/h3_achievements.h"
 #include "../../src/armor_unlock_rules.h"
 #include "../../src/delta_peer.h"
 
@@ -64,7 +73,8 @@ unsigned h3_armor_proofs_local(short local_player_index)
 	{
 		h3_armor.local[local_player_index].at = now ? now : 1;
 		h3_armor.local[local_player_index].proofs =
-			delta_peer_game_player_staff(NONE, local_player_index, 1) ? ARMOR_UNLOCK_PROOF_STAFF : 0;
+			(delta_peer_game_player_staff(NONE, local_player_index, 1) ? ARMOR_UNLOCK_PROOF_STAFF : 0) |
+			(h3_achievements_owned_count(local_player_index) >= H3_ACHIEVEMENT_COUNT ? ARMOR_UNLOCK_PROOF_ACHIEVEMENT : 0);
 	}
 	return h3_armor.local[local_player_index].proofs;
 }

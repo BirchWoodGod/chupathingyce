@@ -79,6 +79,8 @@ HALO_H3_MEDAL_LOG=1: each event and medal in the log.
 #include "h3_results.h"
 #include "h3_sound1.h"
 #include "h3_spartan.h"
+#include "../halo3/h3_achievement_rules.h"
+#include "../halo3/h3_achievements.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -734,6 +736,29 @@ static boolean h3m_team_dead(long team_index, long but_player_index)
 	return players > 1;
 }
 
+/* a kill told to the achievements (h3_achievements.c), by its kind here: a
+stuck grenade, a blow, a splatter, the sword's and the laser's by the weapon
+held; whether the killer rides a Mongoose */
+static void h3m_achievements_tell(long killing_player_index, long killer_unit_index, int event, int weapon, short chain, short spree)
+{
+	struct unit_datum *unit = killer_unit_index != NONE ? unit_try_and_get(killer_unit_index) : NULL;
+	struct object_datum *vehicle = unit && unit->object.parent_object_index != NONE ? object_try_and_get(unit->object.parent_object_index) : NULL;
+	char const *vehicle_name = vehicle ? tag_get_name(vehicle->definition_index) : NULL;
+	struct h3_achievement_kill kill;
+
+	memset(&kill, 0, sizeof(kill));
+	kill.kind = event == H3M_GENERAL_KILL_STICKY ? H3_ACHIEVEMENT_KILL_STICKY :
+		event == H3M_GENERAL_KILL_COLLISION ? H3_ACHIEVEMENT_KILL_SPLATTER :
+		weapon == H3M_WEAPON_SWORD ? H3_ACHIEVEMENT_KILL_SWORD :
+		event == H3M_GENERAL_KILL_MELEE || event == H3M_GENERAL_KILL_SNEAK_MELEE ? H3_ACHIEVEMENT_KILL_MELEE :
+		event == H3M_GENERAL_KILL_LASER ? H3_ACHIEVEMENT_KILL_LASER : H3_ACHIEVEMENT_KILL_OTHER;
+	kill.assassination = event == H3M_GENERAL_KILL_SNEAK_MELEE;
+	kill.chain = chain;
+	kill.spree = spree;
+	kill.mongoose = vehicle_name && strstr(vehicle_name, "mongoose") != NULL;
+	h3_achievements_kill(killing_player_index, &kill);
+}
+
 /* ---------- public code */
 
 boolean h3_medals_level(void)
@@ -746,6 +771,7 @@ boolean h3_medals_level(void)
 
 void h3_medals_game_start(void)
 {
+	h3_achievements_game_start();
 	memset(h3m.players, 0, sizeof(h3m.players));
 	memset(h3m.shown, 0, sizeof(h3m.shown));
 	h3m.line_count = 0;
@@ -806,6 +832,10 @@ boolean h3_medals_kill_told(long killing_player_index, long killing_object_index
 		dead_record->spree_last = 0;
 		memset(dead_record->weapon_kills, 0, sizeof(dead_record->weapon_kills));
 	}
+	/* (the achievements' kills in a row end with a death, and with a teammate killed) */
+	h3_achievements_kills_forget(dead_player_index);
+	if (friendly_fire && killer && killing_player_index != dead_player_index)
+		h3_achievements_kills_forget(killing_player_index);
 	if (!killer)
 	{
 		h3m_event_tell(H3M_KIND_GENERAL, category == H3M_DAMAGE_FALLING ? H3M_GENERAL_KILL_FALLING : H3M_GENERAL_KILLED_BY_UNKNOWN, NONE,
@@ -854,6 +884,7 @@ boolean h3_medals_kill_told(long killing_player_index, long killing_object_index
 		platform_log("h3 medals: kill by %08lx of %08lx: category %d marks %x weapon %d -> event %d, chain %d spree %d, victim's spree %d",
 			(unsigned long)killing_player_index, (unsigned long)dead_player_index, (int)category, (unsigned)marks, weapon, event, (int)chain,
 			(int)spree, (int)victim_spree);
+	h3m_achievements_tell(killing_player_index, killer_alive ? killer->unit_index : NONE, event, weapon, chain, spree);
 	h3m_event_tell(H3M_KIND_GENERAL, event, killing_player_index, dead_player_index);
 	if (kind_flavor != NONE)
 		h3m_event_tell(H3M_KIND_FLAVOR, kind_flavor, killing_player_index, dead_player_index);

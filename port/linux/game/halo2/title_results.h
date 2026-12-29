@@ -211,5 +211,7 @@ void title_results_damage(long object_index, long definition_index, long owner_p
 void title_results_shots(long owner_object_index, long weapon_definition_index, short count);
 void title_results_player_killed(long killing_player_index, long dead_player_index, int friendly_fire);
 void title_results_update(void);
+/* the ID of the game being recorded, or of the last one ("" none, and on a machine that joined) */
+char const *title_results_game_id(void);
 
 #endif
