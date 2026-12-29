@@ -133,6 +133,8 @@ exit, hijack, ram, grenade, deploy and shoot press the pad as a person does.
 #include "scenario/scenario.h"
 #include "objects/objects.h"
 #include "objects/object_types.h"
+#include "objects/object_definitions.h"
+#include "physics/collision_model_definitions.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
 #include "items/weapons.h"
@@ -2329,9 +2331,16 @@ static void kit_begin(char const *command)
 		struct object_datum *own = object_get(unit);
 		real part = (real)atof(rest);
 
+		long collision_model_index = object_definition_get(own->definition_index)->object.collision_model.index;
+		struct collision_model *collision_model = collision_model_index != NONE ? collision_model_definition_get(collision_model_index) : NULL;
+
 		own->object.shield_vitality = PIN(part, 0.0f, 1.0f);
+		/* (and the wait a hit starts before the shield refills: his collision model's stun time, as damage sets it) */
+		if (collision_model)
+			own->object.shield_stun_ticks = (short)(collision_model->resistance.shield_stun_time * 30.0f);
 		kit.hurt = TRUE;
-		kit_done(TRUE, "shield at %.2f of %.0f, body %.2f", own->object.shield_vitality, own->object.maximum_shield_vitality, own->object.body_vitality);
+		kit_done(TRUE, "shield at %.2f of %.0f, body %.2f, the refill's wait %d ticks", own->object.shield_vitality, own->object.maximum_shield_vitality,
+			own->object.body_vitality, (int)own->object.shield_stun_ticks);
 		return;
 	}
 	if (!strcmp(word, "probe"))
