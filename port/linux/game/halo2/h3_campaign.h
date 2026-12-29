@@ -103,6 +103,11 @@ void h3_campaign_squad_places(
 mission's */
 void h3_campaign_clear(void);
 
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit) the mission's next enemy squad not in play yet, placed as its script would place it */
+boolean h3_campaign_test_place_enemy(float const *here, char const **name, long *count, float *at);
+#endif
+
 /* a tick of the game (hs_runtime.c) */
 void h3_campaign_update(void);
 

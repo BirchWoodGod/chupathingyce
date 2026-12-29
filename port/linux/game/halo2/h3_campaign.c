@@ -28,6 +28,7 @@ a starting location of the squad in bits 16..28), the index below.
 */
 
 #include "cseries.h"
+#include "play_kit.h"
 #include "h3_campaign.h"
 #include "h3_survival.h"
 #include "h3_coop.h"
@@ -9359,6 +9360,61 @@ static long volume_attached_object(short name)
 }
 
 #include "h3_campaign_play.inc"
+
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit) the mission's next enemy squad that a script places and that is not in play yet, placed as that
+script's ai_place would place it - the first in the scenario's order whose places are on the ground loaded. Its name, how
+many it was placed with and where its member nearest to here stands; FALSE: none left to place */
+boolean h3_campaign_test_place_enemy(float const *here, char const **name, long *count, float *at)
+{
+	struct scenario *scenario = global_scenario_get();
+	long squad, in_play = 0, unmade = 0, elsewhere = 0, friends = 0;
+
+	for (squad = 0; scenario && squad < h3s.squad_count; squad++)
+	{
+		struct h3s_squad *s = &h3s.squads[squad];
+		struct encounter_definition *encounter;
+
+		if (s->placed || s->created || s->retired)
+		{
+			in_play++;
+			continue;
+		}
+		if (s->vehicles || !s->named || s->encounter == NONE || s->encounter >= scenario->ai_encounters.count)
+		{
+			unmade++;
+			continue;
+		}
+		if (squad_deferred(s) || !squad_location_loaded(s))
+		{
+			elsewhere++;
+			continue;
+		}
+		encounter = TAG_BLOCK_GET_ELEMENT(&scenario->ai_encounters, s->encounter, struct encounter_definition);
+		if (encounter->team_index == CE_TEAM_HUMAN || encounter->team_index == CE_TEAM_PLAYER)
+		{
+			friends++;
+			continue;
+		}
+		s->wanted = TRUE;
+		encounter_prepare(s->encounter);
+		ai_scripting_place((long)s->encounter);
+		s->placed = TRUE;
+		s->created = TRUE;
+		s->placed_clock = h3s.clock;
+		s->spawned = ai_scripting_living_count((long)s->encounter);
+		run_event("place", "the play-test kit places %s: %d", s->name, (int)s->spawned);
+		if (s->spawned <= 0 || !play_squad_actor(squad, (real_point3d const *)here, (real_point3d *)at))
+			continue;
+		*name = s->name;
+		*count = s->spawned;
+		return TRUE;
+	}
+	platform_log("play kit: encounter: of %ld squads %ld were in play before, %ld are not made here (vehicle crews, never placed by a script, "
+		"no encounter), %ld stand on ground not loaded, %ld are friends", h3s.squad_count, in_play, unmade, elsewhere, friends);
+	return FALSE;
+}
+#endif
 
 static void run_update(void)
 {
