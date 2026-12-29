@@ -171,7 +171,7 @@ static void test_class(void)
 
 static int parse(const char *text, const char *handle, struct h3_rating *rating)
 {
-	return h3_ratings_parse(text, strlen(text), handle, rating);
+	return h3_ratings_parse(text, strlen(text), NULL, handle, rating);
 }
 
 static const char answer[] =
@@ -222,8 +222,8 @@ static void test_parse(void)
 	CHECK(!parse("{\"players\":[{\"handle\":\"a\"}]", "a", &rating));
 	CHECK(!parse("{\"players\":[{\"handle\":\"a\"}]} x", "a", &rating));
 	CHECK(!parse("[1,2]", NULL, &rating));
-	CHECK(!h3_ratings_parse(NULL, 0, NULL, &rating));
-	CHECK(!h3_ratings_parse(answer, sizeof(answer) / 2, "church", &rating) && !rating.valid);
+	CHECK(!h3_ratings_parse(NULL, 0, NULL, NULL, &rating));
+	CHECK(!h3_ratings_parse(answer, sizeof(answer) / 2, NULL, "church", &rating) && !rating.valid);
 }
 
 /* the test file in the service's place: asked once a refresh, the first player's for a profile with no handle */
@@ -233,8 +233,8 @@ static void test_kept(const char *folder)
 	char path[1024];
 	FILE *file;
 
-	CHECK(!h3_ratings_local("", 0, &rating) && !rating.valid);
-	CHECK(!h3_ratings_player("church", 7, &rating));
+	CHECK(!h3_ratings_local(NULL, "", 0, &rating) && !rating.valid);
+	CHECK(!h3_ratings_player(NULL, "church", 7, &rating));
 	snprintf(path, sizeof(path), "%s/ratings.json", folder);
 	file = fopen(path, "wb");
 	CHECK(file != NULL);
@@ -244,22 +244,108 @@ static void test_kept(const char *folder)
 	fclose(file);
 	setenv("HALO_TEST_H3_RATINGS", path, 1);
 	/* what was heard stays until a refresh */
-	CHECK(!h3_ratings_local("", 0, &rating));
+	CHECK(!h3_ratings_local(NULL, "", 0, &rating));
 	h3_ratings_refresh();
-	CHECK(h3_ratings_local("", 0, &rating) && rating.experience_base == 640);
-	CHECK(h3_ratings_player("Caboose", 7, &rating) && rating.experience_base == 3);
-	CHECK(!h3_ratings_player("tucker", 8, &rating));
-	CHECK(!h3_ratings_player("", 9, &rating));
-	CHECK(!h3_ratings_player(NULL, 9, &rating));
+	CHECK(h3_ratings_local(NULL, "", 0, &rating) && rating.experience_base == 640);
+	CHECK(h3_ratings_player(NULL, "Caboose", 7, &rating) && rating.experience_base == 3);
+	CHECK(!h3_ratings_player(NULL, "tucker", 8, &rating));
+	CHECK(!h3_ratings_player(NULL, "", 9, &rating));
+	CHECK(!h3_ratings_player(NULL, NULL, 9, &rating));
 	/* another profile: asked at once */
-	CHECK(h3_ratings_local("caboose", 5, &rating) && rating.experience_base == 3);
-	CHECK(!h3_ratings_local("tucker", 6, &rating));
+	CHECK(h3_ratings_local(NULL, "caboose", 5, &rating) && rating.experience_base == 3);
+	CHECK(!h3_ratings_local(NULL, "tucker", 6, &rating));
 	/* the file gone: no rating after the next refresh */
 	remove(path);
-	CHECK(h3_ratings_player("caboose", 7, &rating));
+	CHECK(h3_ratings_player(NULL, "caboose", 7, &rating));
 	h3_ratings_refresh();
-	CHECK(!h3_ratings_player("caboose", 7, &rating));
+	CHECK(!h3_ratings_player(NULL, "caboose", 7, &rating));
 	unsetenv("HALO_TEST_H3_RATINGS");
+}
+
+/* a player looked for by account ID where both sides have one; the rank model of the answer in the tables' place */
+static void test_accounts_and_models(const char *folder)
+{
+	static const char accounts[] =
+		"{\"players\":["
+		"{\"account_id\":\"00112233445566778899aabbccddeeff\",\"handle\":\"old_name\",\"experience\":{\"base\":50,\"penalty\":0},\"highest_skill\":1},"
+		"{\"handle\":\"plain\",\"experience\":{\"base\":7,\"penalty\":0},\"highest_skill\":1}]}";
+	/* (every rank ten times dearer, the officers' gates five lower) */
+	static const char models[] =
+		"{\"models\":[{\"title\":\"halo2\",\"grade_experience\":[[1,2,3,4]],\"rank_skill\":[1]},"
+		"{\"title\":\"halo3\",\"grade_experience\":[[0,0,0,0],[10,0,0,0],[20,30,0,0],[50,70,0,0],[100,150,0,0],[200,300,400,0],"
+		"[500,600,1500,3000],[700,850,2000,4000],[1000,1500,3000,6000],[2000,3000,6000,12000],[3000,4500,9000,18000],"
+		"[4000,6000,12000,24000],[5000,10000,20000,40000],[6000,12000,25000,50000]],"
+		"\"rank_skill\":[0,0,0,0,0,0,0,5,15,25,30,35,40,45]}]}";
+	/* (a rank short, a grade the rank has no icon for, a gate past the highest skill: none of them taken) */
+	static const char *const broken[] =
+	{
+		"{\"models\":[{\"title\":\"halo3\",\"grade_experience\":[[0,0,0,0],[9,0,0,0]],\"rank_skill\":[0,0,0,0,0,0,0,5,15,25,30,35,40,45]}]}",
+		"{\"models\":[{\"title\":\"halo3\",\"grade_experience\":[[0,0,0,0],[9,9,0,0],[20,30,0,0],[50,70,0,0],[100,150,0,0],[200,300,400,0],"
+		"[500,600,1500,3000],[700,850,2000,4000],[1000,1500,3000,6000],[2000,3000,6000,12000],[3000,4500,9000,18000],"
+		"[4000,6000,12000,24000],[5000,10000,20000,40000],[6000,12000,25000,50000]],\"rank_skill\":[0,0,0,0,0,0,0,5,15,25,30,35,40,45]}]}",
+		"{\"models\":[{\"title\":\"halo3\",\"grade_experience\":[[0,0,0,0],[9,0,0,0],[20,30,0,0],[50,70,0,0],[100,150,0,0],[200,300,400,0],"
+		"[500,600,1500,3000],[700,850,2000,4000],[1000,1500,3000,6000],[2000,3000,6000,12000],[3000,4500,9000,18000],"
+		"[4000,6000,12000,24000],[5000,10000,20000,40000],[6000,12000,25000,50000]],\"rank_skill\":[0,0,0,0,0,0,0,5,15,25,30,35,40,51]}]}",
+		"{\"models\":[{\"title\":\"halo3\",\"grade_experience\":[[0,0,0,0]",
+	};
+	struct h3_rating rating;
+	char path[1024];
+	FILE *file;
+	size_t k;
+
+	/* by account ID whatever the handle; by handle for a player of the answer with no account ID; never the wrong account */
+	CHECK(h3_ratings_parse(accounts, strlen(accounts), "00112233445566778899AABBCCDDEEFF", "new_name", &rating) && rating.experience_base == 50);
+	CHECK(h3_ratings_parse(accounts, strlen(accounts), "ffffffffffffffffffffffffffffffff", "plain", &rating) && rating.experience_base == 7);
+	CHECK(!h3_ratings_parse(accounts, strlen(accounts), "ffffffffffffffffffffffffffffffff", "old_name", &rating));
+	CHECK(h3_ratings_parse(accounts, strlen(accounts), NULL, "old_name", &rating) && rating.experience_base == 50);
+	CHECK(h3_ratings_parse(accounts, strlen(accounts), NULL, NULL, &rating) && rating.experience_base == 50);
+	/* the kept ratings: by account ID */
+	snprintf(path, sizeof(path), "%s/accounts.json", folder);
+	file = fopen(path, "wb");
+	CHECK(file != NULL);
+	if (file)
+	{
+		fputs(accounts, file);
+		fclose(file);
+		setenv("HALO_TEST_H3_RATINGS", path, 1);
+		h3_ratings_refresh();
+		CHECK(h3_ratings_player("00112233445566778899aabbccddeeff", "new_name", 3, &rating) && rating.experience_base == 50);
+		CHECK(!h3_ratings_player("0123456789abcdef0123456789abcdef", "old_name", 4, &rating));
+		CHECK(h3_ratings_player(NULL, "plain", 5, &rating) && rating.experience_base == 7);
+	}
+	/* the models: none in the answer, the defaults stay; Halo 3's whole model replaces them (no player there: zero) */
+	expect_rank(10, 0, 1, 4, 0, 6, __LINE__);
+	CHECK(!h3_ratings_parse(models, strlen(models), NULL, NULL, &rating));
+	expect_rank(10, 0, 1, 1, 0, 1, __LINE__);
+	expect_rank(100, 0, 1, 4, 0, 6, __LINE__);
+	expect_rank(700, 0, 4, 6, 1, 12, __LINE__);
+	expect_rank(700, 0, 5, 7, 0, 15, __LINE__);
+	CHECK(h3_ratings_next_rank_experience(100, 1) == 150);
+	CHECK(h3_ratings_next_rank_skill(700, 4) == 5);
+	/* a model that is not whole, or an answer not well formed, changes nothing */
+	for (k = 0; k < sizeof(broken) / sizeof(broken[0]); k++)
+	{
+		h3_ratings_parse(broken[k], strlen(broken[k]), NULL, NULL, &rating);
+		expect_rank(10, 0, 1, 1, 0, 1, __LINE__);
+	}
+	h3_ratings_tables_default();
+	expect_rank(10, 0, 1, 4, 0, 6, __LINE__);
+	/* the models' own test file, read before the players' */
+	snprintf(path, sizeof(path), "%s/models.json", folder);
+	file = fopen(path, "wb");
+	CHECK(file != NULL);
+	if (file)
+	{
+		fputs(models, file);
+		fclose(file);
+		setenv("HALO_TEST_H3_RATING_MODELS", path, 1);
+		h3_ratings_refresh();
+		CHECK(h3_ratings_player(NULL, "plain", 5, &rating) && rating.experience_base == 7);
+		expect_rank(10, 0, 1, 1, 0, 1, __LINE__);
+		unsetenv("HALO_TEST_H3_RATING_MODELS");
+	}
+	unsetenv("HALO_TEST_H3_RATINGS");
+	h3_ratings_tables_default();
 }
 
 int main(int argc, char **argv)
@@ -269,6 +355,7 @@ int main(int argc, char **argv)
 	test_class();
 	test_parse();
 	test_kept(argc > 1 ? argv[1] : ".");
+	test_accounts_and_models(argc > 1 ? argv[1] : ".");
 	if (failures)
 	{
 		printf("%d failures\n", failures);

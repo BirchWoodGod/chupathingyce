@@ -48,6 +48,8 @@ enum
 	H3_RATINGS_PLAYLISTS = 16,
 	H3_RATINGS_PLAYLIST_NAME = 32,
 	H3_RATINGS_HANDLE = 24,
+	/* (a Delta account ID: 32 hexadecimal digits) */
+	H3_RATINGS_ACCOUNT = 33,
 };
 
 /* the player classes (the service record's insignia): none, in training
@@ -98,6 +100,10 @@ struct h3_rank
 
 /* the rank of a player's experience (earned, penalty) and highest skill */
 void h3_ratings_rank(long experience_base, long experience_penalty, long highest_skill, struct h3_rank *rank);
+/* the tables the rank goes by are Halo 3's built-in defaults until the
+service's rank model for Halo 3 is read (h3_ratings_parse); this puts the
+defaults back */
+void h3_ratings_tables_default(void);
 /* a rank and grade's icon: 0 to 42, -1 for a grade the rank has not */
 short h3_ratings_icon(short rank, short grade);
 /* the experience the next promotion takes with the highest skill as it is
@@ -111,11 +117,14 @@ short h3_ratings_player_class(const struct h3_rating *rating);
 50, -1 where the player has none there */
 short h3_ratings_playlist_skill(const struct h3_rating *rating, const char *playlist);
 
-/* the service's answer (text, size bytes) read: the player named handle's
-numbers, or the first player's for a NULL or empty handle. Nonzero and the
-rating valid when the answer has that player; zero (the rating not valid)
-otherwise, or when the answer is not well formed */
-int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h3_rating *rating);
+/* the service's answer (text, size bytes) read, the one reader of it. Its
+player is the one with the account ID (32 hexadecimal digits) where both the
+caller and the answer's player have one, else the one named handle; the first
+player when neither is given. Nonzero and the rating valid when the answer
+has that player; zero (the rating not valid) otherwise, or when the answer is
+not well formed. A well formed answer's rank model for Halo 3 ("models"),
+when it is whole, becomes the tables the rank goes by */
+int h3_ratings_parse(const char *text, size_t size, const char *account, const char *handle, struct h3_rating *rating);
 
 /* ---------- the ratings kept for the menus
 
@@ -126,12 +135,14 @@ waits for an answer. */
 /* every rating kept is asked for again the next time it is wanted (the menu
 shown, another profile, a few seconds into the postgame) */
 void h3_ratings_refresh(void);
-/* this machine's first player's rating (handle: their Delta handle, "" or
-NULL when the profile is not linked; player: their 64-bit Delta ID);
-nonzero when it is valid */
-int h3_ratings_local(const char *handle, unsigned long long player, struct h3_rating *rating);
-/* another player's, by their verified Delta handle and ID; nonzero when it
-is valid. A player without a handle has none */
-int h3_ratings_player(const char *handle, unsigned long long player, struct h3_rating *rating);
+/* this machine's first player's rating (account: their Delta account ID's
+digits, "" or NULL none; handle: their Delta handle, "" or NULL when the
+profile is not linked; player: their 64-bit Delta ID); nonzero when it is
+valid */
+int h3_ratings_local(const char *account, const char *handle, unsigned long long player, struct h3_rating *rating);
+/* another player's, by their verified Delta account ID (and handle, 64-bit
+ID); nonzero when it is valid. A player with neither an account ID nor a
+handle has none */
+int h3_ratings_player(const char *account, const char *handle, unsigned long long player, struct h3_rating *rating);
 
 #endif

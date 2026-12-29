@@ -3,7 +3,8 @@ H3_RATINGS_PLAYERS.INC
 
 Whose rating a Halo 3 front end shows (part of h3_menu.c and of
 h3_menu_basic.c): this machine's player's by their Delta profile, another
-player's by the Delta handle they proved in the lobby's game (delta_peer.h).
+player's by the Delta account they proved in the lobby's game (delta_peer.h:
+its account ID, with the handle bound to it).
 A bot, a player who proved no handle and a player of another network have
 none. Nothing here waits: h3_ratings.h keeps the answers and asks again on
 its own.
@@ -44,16 +45,16 @@ static boolean h3_ratings_of_local(struct h3_rating *rating, char *handle, size_
 	}
 	if (handle)
 		snprintf(handle, handle_size, "%s", user.delta ? user.handle : "");
-	return h3_ratings_local(user.delta ? user.handle : "", user.id, rating) != 0;
+	return h3_ratings_local(user.player_id, user.delta ? user.handle : "", user.id, rating) != 0;
 #else
 	if (handle && handle_size)
 		handle[0] = 0;
-	return h3_ratings_local("", 0, rating) != 0;
+	return h3_ratings_local("", "", 0, rating) != 0;
 #endif
 }
 
-/* a roster row's player's rating: this machine's own, or another's by the Delta handle they proved in the lobby's game.
-A bot, or a player who proved none, has no rating */
+/* a roster row's player's rating: this machine's own, or another's by the Delta account they proved in the lobby's game
+(its ID; the handle bound to it goes along). A bot, or a player who proved none, has no rating */
 static boolean h3_ratings_of_player(struct h3_net_player const *player, struct h3_rating *rating)
 {
 	memset(rating, 0, sizeof(*rating));
@@ -68,14 +69,11 @@ static boolean h3_ratings_of_player(struct h3_net_player const *player, struct h
 		char account[2 * sizeof(identity.account) + 1];
 		size_t k;
 
-		if (!delta_peer_game_player_identity(player->machine, player->controller, &identity) || !identity.bound || identity.other_network ||
-			!identity.handle[0])
-		{
+		if (!delta_peer_game_player_identity(player->machine, player->controller, &identity) || !identity.bound || identity.other_network)
 			return FALSE;
-		}
 		for (k = 0; k < sizeof(identity.account); k++)
 			snprintf(account + 2 * k, 3, "%02x", identity.account[k]);
-		return h3_ratings_player(identity.handle, delta_identity_id_of(account), rating) != 0;
+		return h3_ratings_player(account, identity.handle, delta_identity_id_of(account), rating) != 0;
 	}
 #endif
 	return FALSE;

@@ -44,8 +44,8 @@ enum
 	H3_RATINGS_TRAINING_GAMES = 10,
 };
 
-/* the experience each rank's grades take (0: the rank has no such grade) */
-static const long grade_experience[H3_RATINGS_RANKS][H3_RATINGS_GRADES] =
+/* the experience each rank's grades take (0: the rank has no such grade): Halo 3's built-in defaults */
+static const long default_grade_experience[H3_RATINGS_RANKS][H3_RATINGS_GRADES] =
 {
 	{ 0, 0, 0, 0 },
 	{ 1, 0, 0, 0 },
@@ -63,8 +63,14 @@ static const long grade_experience[H3_RATINGS_RANKS][H3_RATINGS_GRADES] =
 	{ 600, 1200, 2500, 5000 },
 };
 
-/* the highest skill each rank takes */
-static const long rank_skill[H3_RATINGS_RANKS] = { 0, 0, 0, 0, 0, 0, 0, 10, 20, 30, 35, 40, 45, 50 };
+/* the highest skill each rank takes: the defaults */
+static const long default_rank_skill[H3_RATINGS_RANKS] = { 0, 0, 0, 0, 0, 0, 0, 10, 20, 30, 35, 40, 45, 50 };
+
+/* the tables in force: the defaults until the service's rank model for Halo 3 is read (h3_ratings_parse), as Halo 3 took
+newer tables from its title server when it had them */
+static long grade_experience[H3_RATINGS_RANKS][H3_RATINGS_GRADES];
+static long rank_skill[H3_RATINGS_RANKS];
+static int tables_set;
 
 static const short rank_icons[H3_RATINGS_RANKS][H3_RATINGS_GRADES] =
 {
@@ -86,6 +92,19 @@ static const short rank_icons[H3_RATINGS_RANKS][H3_RATINGS_GRADES] =
 
 /* ---------- the rank rule */
 
+void h3_ratings_tables_default(void)
+{
+	memcpy(grade_experience, default_grade_experience, sizeof(grade_experience));
+	memcpy(rank_skill, default_rank_skill, sizeof(rank_skill));
+	tables_set = 1;
+}
+
+static void tables_ready(void)
+{
+	if (!tables_set)
+		h3_ratings_tables_default();
+}
+
 short h3_ratings_icon(short rank, short grade)
 {
 	if (rank < 0 || rank >= H3_RATINGS_RANKS || grade < 0 || grade >= H3_RATINGS_GRADES)
@@ -97,6 +116,7 @@ void h3_ratings_rank(long experience_base, long experience_penalty, long highest
 {
 	long experience = experience_base - experience_penalty, step, open = 0, index;
 
+	tables_ready();
 	rank->experience = experience;
 	rank->rank = rank->grade = 0;
 	if (experience_base != 0)
@@ -210,6 +230,15 @@ short h3_ratings_playlist_skill(const struct h3_rating *rating, const char *play
 "penalty":N},"highest_skill":N,"games":{"ranked":N,"social":N,"custom":N},
 "playlists":[{"id":"team_slayer","skill":N}]}]}
 
+A player may also carry "account_id" (their Delta account ID's 32 hexadecimal
+digits): a player is looked for by it where both sides have one, by handle
+otherwise.
+
+The answer may hold the rank models too:
+"models":[{"title":"halo3","grade_experience":[[N,N,N,N], ... 14 ranks],
+"rank_skill":[N, ... 14 ranks]}]
+Halo 3's, when it is whole, replaces the built-in tables.
+
 A field not named here is passed over. */
 
 static long within(long long value, long minimum, long maximum)
@@ -288,8 +317,8 @@ static int playlists_read(struct json *json, struct h3_rating *rating)
 	return take(json, ']');
 }
 
-/* one player of the answer: their handle and numbers, kept within what Halo 3 keeps */
-static int player_read(struct json *json, char *handle, size_t handle_size, struct h3_rating *rating)
+/* one player of the answer: their account ID, handle and numbers, kept within what Halo 3 keeps */
+static int player_read(struct json *json, char *account, size_t account_size, char *handle, size_t handle_size, struct h3_rating *rating)
 {
 	static const char *const experience_names[] = { "base", "penalty" };
 	static const char *const games_names[] = { "ranked", "social", "custom" };
@@ -297,7 +326,7 @@ static int player_read(struct json *json, char *handle, size_t handle_size, stru
 	char name[32];
 
 	memset(rating, 0, sizeof(*rating));
-	handle[0] = 0;
+	handle[0] = account[0] = 0;
 	if (!take(json, '{'))
 		return 0;
 	if (!take(json, '}'))
@@ -310,6 +339,8 @@ static int player_read(struct json *json, char *handle, size_t handle_size, stru
 				return 0;
 			if (!strcmp(name, "handle"))
 				read = json_string(json, handle, handle_size);
+			else if (!strcmp(name, "account_id"))
+				read = json_string(json, account, account_size);
 			else if (!strcmp(name, "experience"))
 				read = numbers_read(json, experience_names, experience, 2);
 			else if (!strcmp(name, "highest_skill"))
@@ -348,15 +379,129 @@ static int same_handle(const char *a, const char *b)
 	return !*a && !*b;
 }
 
-int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h3_rating *rating)
+/* a list of whole numbers, count at most: how many it held in *held (more than count: not well formed for the caller) */
+static int number_list_read(struct json *json, long long *values, int count, int *held)
+{
+	*held = 0;
+	if (!take(json, '['))
+		return 0;
+	if (take(json, ']'))
+		return 1;
+	do
+	{
+		long long value;
+
+		if (!signed_number(json, &value))
+			return 0;
+		if (*held < count)
+			values[*held] = value;
+		(*held)++;
+	} while (take(json, ','));
+	return take(json, ']');
+}
+
+/* the tables of a rank model, as the answer's "models" member has them */
+struct model_tables
+{
+	int have;
+	long grade_experience[H3_RATINGS_RANKS][H3_RATINGS_GRADES];
+	long rank_skill[H3_RATINGS_RANKS];
+};
+
+/* one rank model: Halo 3's ("title":"halo3") kept in tables when it is whole - every rank's four grade thresholds
+("grade_experience") and every rank's skill gate ("rank_skill"), each within what Halo 3 keeps, a threshold only where
+the rank has that grade's icon. Another title's, or one that is not whole, is passed over */
+static int model_read(struct json *json, struct model_tables *tables)
+{
+	struct model_tables one;
+	char name[32], title[16] = "";
+	int ranks = 0, skills = 0, whole = 1, rank, grade;
+
+	memset(&one, 0, sizeof(one));
+	if (!take(json, '{'))
+		return 0;
+	if (!take(json, '}'))
+	{
+		do
+		{
+			if (!json_string(json, name, sizeof(name)) || !take(json, ':'))
+				return 0;
+			if (!strcmp(name, "title"))
+			{
+				if (!json_string(json, title, sizeof(title)))
+					return 0;
+			}
+			else if (!strcmp(name, "grade_experience"))
+			{
+				if (!take(json, '['))
+					return 0;
+				if (!take(json, ']'))
+				{
+					do
+					{
+						long long values[H3_RATINGS_GRADES];
+						int held;
+
+						if (!number_list_read(json, values, H3_RATINGS_GRADES, &held))
+							return 0;
+						if (held != H3_RATINGS_GRADES || ranks >= H3_RATINGS_RANKS)
+							whole = 0;
+						else
+						{
+							for (grade = 0; grade < H3_RATINGS_GRADES; grade++)
+							{
+								if (values[grade] < 0 || values[grade] > H3_RATINGS_MAXIMUM_EXPERIENCE ||
+									(values[grade] != 0 && rank_icons[ranks][grade] < 0))
+								{
+									whole = 0;
+								}
+								one.grade_experience[ranks][grade] = (long)values[grade];
+							}
+						}
+						ranks++;
+					} while (take(json, ','));
+					if (!take(json, ']'))
+						return 0;
+				}
+			}
+			else if (!strcmp(name, "rank_skill"))
+			{
+				long long values[H3_RATINGS_RANKS];
+
+				if (!number_list_read(json, values, H3_RATINGS_RANKS, &skills))
+					return 0;
+				for (rank = 0; rank < skills && rank < H3_RATINGS_RANKS; rank++)
+				{
+					if (values[rank] < 0 || values[rank] > H3_RATINGS_MAXIMUM_SKILL)
+						whole = 0;
+					one.rank_skill[rank] = (long)values[rank];
+				}
+			}
+			else if (!json_skip(json, 1))
+				return 0;
+		} while (take(json, ','));
+		if (!take(json, '}'))
+			return 0;
+	}
+	if (!strcmp(title, "halo3") && whole && ranks == H3_RATINGS_RANKS && skills == H3_RATINGS_RANKS)
+	{
+		one.have = 1;
+		*tables = one;
+	}
+	return 1;
+}
+
+int h3_ratings_parse(const char *text, size_t size, const char *account, const char *handle, struct h3_rating *rating)
 {
 	struct json json;
 	struct h3_rating found;
+	struct model_tables tables;
 	char name[32];
 	int have = 0;
 
 	memset(rating, 0, sizeof(*rating));
 	memset(&found, 0, sizeof(found));
+	tables.have = 0;
 	if (!text)
 		return 0;
 	json.at = text;
@@ -367,9 +512,12 @@ int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h
 	{
 		do
 		{
+			int players;
+
 			if (!json_string(&json, name, sizeof(name)) || !take(&json, ':'))
 				return 0;
-			if (strcmp(name, "players"))
+			players = !strcmp(name, "players");
+			if (!players && strcmp(name, "models"))
 			{
 				if (!json_skip(&json, 1))
 					return 0;
@@ -382,11 +530,19 @@ int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h
 			do
 			{
 				struct h3_rating one;
-				char one_handle[H3_RATINGS_HANDLE];
+				char one_account[H3_RATINGS_ACCOUNT], one_handle[H3_RATINGS_HANDLE];
 
-				if (!player_read(&json, one_handle, sizeof(one_handle), &one))
+				if (!players)
+				{
+					if (!model_read(&json, &tables))
+						return 0;
+					continue;
+				}
+				if (!player_read(&json, one_account, sizeof(one_account), one_handle, sizeof(one_handle), &one))
 					return 0;
-				if (!have && (!handle || !handle[0] || same_handle(handle, one_handle)))
+				/* (by account ID where both sides have one, else by handle; neither asked for: the first) */
+				if (!have && (account && account[0] && one_account[0] ? same_handle(account, one_account) :
+					!handle || !handle[0] ? !account || !account[0] : same_handle(handle, one_handle)))
 				{
 					found = one;
 					have = 1;
@@ -399,7 +555,16 @@ int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h
 			return 0;
 	}
 	skip_space(&json);
-	if (json.at != json.end || !have)
+	if (json.at != json.end)
+		return 0;
+	/* (the answer is well formed: its rank model for Halo 3 is the tables from here on) */
+	if (tables.have)
+	{
+		memcpy(grade_experience, tables.grade_experience, sizeof(grade_experience));
+		memcpy(rank_skill, tables.rank_skill, sizeof(rank_skill));
+		tables_set = 1;
+	}
+	if (!have)
 		return 0;
 	*rating = found;
 	return 1;
@@ -410,6 +575,8 @@ int h3_ratings_parse(const char *text, size_t size, const char *handle, struct h
 struct kept_rating
 {
 	int used;
+	/* who: their Delta account ID's digits ("" none), their handle, their 64-bit ID */
+	char account[H3_RATINGS_ACCOUNT];
 	char handle[H3_RATINGS_HANDLE];
 	unsigned long long player;
 	struct h3_rating rating;
@@ -427,28 +594,36 @@ void h3_ratings_refresh(void)
 	refresh_count++;
 }
 
-/* the test file's answer for a player: nonzero when HALO_TEST_H3_RATINGS names a file (the rating not valid when the
-file has no such player) */
-static int answer_from_file(const char *handle, struct h3_rating *rating)
+/* a test file read as the service's answer (h3_ratings_parse, the one reader): zero when it cannot be opened */
+static int file_parse(const char *path, const char *account, const char *handle, struct h3_rating *rating)
 {
-	const char *path = getenv("HALO_TEST_H3_RATINGS");
-	FILE *file;
+	FILE *file = fopen(path, "rb");
 	char *text;
-	size_t size;
 
-	memset(rating, 0, sizeof(*rating));
-	if (!path || !path[0])
+	if (!file)
 		return 0;
-	if (!(file = fopen(path, "rb")))
-		return 1;
 	if ((text = malloc(H3_RATINGS_ANSWER_MAXIMUM_SIZE)) != NULL)
 	{
-		size = fread(text, 1, H3_RATINGS_ANSWER_MAXIMUM_SIZE, file);
-		h3_ratings_parse(text, size, handle, rating);
+		size_t size = fread(text, 1, H3_RATINGS_ANSWER_MAXIMUM_SIZE, file);
+
+		h3_ratings_parse(text, size, account, handle, rating);
 		free(text);
 	}
 	fclose(file);
 	return 1;
+}
+
+/* the test files' answer for a player (the rating not valid when they have no such player): HALO_TEST_H3_RATINGS names
+the players' file, which may hold the rank models too; HALO_TEST_H3_RATING_MODELS a file of the models alone, read first */
+static void answer_from_files(const char *account, const char *handle, struct h3_rating *rating)
+{
+	const char *models = getenv("HALO_TEST_H3_RATING_MODELS"), *players = getenv("HALO_TEST_H3_RATINGS");
+
+	if (models && models[0])
+		file_parse(models, NULL, NULL, rating);
+	memset(rating, 0, sizeof(*rating));
+	if (players && players[0])
+		file_parse(players, account, handle, rating);
 }
 
 #if defined(HALO_GAME_BROWSER)
@@ -464,12 +639,14 @@ static void rating_from_service(const struct delta_rating *answer, struct h3_rat
 }
 #endif
 
-/* a kept rating asked for again where a refresh is due: the service's answer, the test file's while the service is not
-built, else none. While the service says to wait, what was last heard stays, and it is asked again a second later */
+/* a kept rating asked for again where a refresh is due: the service's answer (by the player's 64-bit ID), the test
+files' while the service is not built, else none. While the service says to wait, what was last heard stays, and it is
+asked again a second later */
 static void kept_ask(struct kept_rating *entry, int first_of_file)
 {
 	struct h3_rating rating;
 	time_t now = time(NULL);
+	const char *account = first_of_file ? NULL : entry->account, *handle = first_of_file ? NULL : entry->handle;
 
 	if (entry->asked == refresh_count || (entry->waited && now == entry->waited))
 		return;
@@ -487,27 +664,30 @@ static void kept_ask(struct kept_rating *entry, int first_of_file)
 		if (said == DELTA_SERVICE_OK)
 			rating_from_service(&answer, &rating);
 		else if (said == DELTA_SERVICE_NOT_YET)
-			answer_from_file(first_of_file ? NULL : entry->handle, &rating);
+			answer_from_files(account, handle, &rating);
 	}
 #else
-	answer_from_file(first_of_file ? NULL : entry->handle, &rating);
+	answer_from_files(account, handle, &rating);
 #endif
 	entry->rating = rating;
 	entry->asked = refresh_count;
 	entry->waited = 0;
 }
 
-int h3_ratings_local(const char *handle, unsigned long long player, struct h3_rating *rating)
+int h3_ratings_local(const char *account, const char *handle, unsigned long long player, struct h3_rating *rating)
 {
 	struct kept_rating *entry = &kept[0];
 
+	if (!account)
+		account = "";
 	if (!handle)
 		handle = "";
-	if (!entry->used || entry->player != player || strcmp(entry->handle, handle))
+	if (!entry->used || entry->player != player || strcmp(entry->handle, handle) || strcmp(entry->account, account))
 	{
 		memset(entry, 0, sizeof(*entry));
 		entry->used = 1;
 		entry->player = player;
+		snprintf(entry->account, sizeof(entry->account), "%s", account);
 		snprintf(entry->handle, sizeof(entry->handle), "%s", handle);
 	}
 	/* (a profile with no handle: the test file's first player) */
@@ -516,17 +696,23 @@ int h3_ratings_local(const char *handle, unsigned long long player, struct h3_ra
 	return rating->valid;
 }
 
-int h3_ratings_player(const char *handle, unsigned long long player, struct h3_rating *rating)
+int h3_ratings_player(const char *account, const char *handle, unsigned long long player, struct h3_rating *rating)
 {
 	struct kept_rating *entry = NULL;
 	int index, oldest = 1;
 
 	memset(rating, 0, sizeof(*rating));
-	if (!handle || !handle[0])
+	if (!account)
+		account = "";
+	if (!handle)
+		handle = "";
+	if (!account[0] && !handle[0])
 		return 0;
+	/* (kept by account ID where the player has one, by handle otherwise) */
 	for (index = 1; index < H3_RATINGS_KEPT; index++)
 	{
-		if (kept[index].used && same_handle(kept[index].handle, handle))
+		if (kept[index].used && (account[0] ? same_handle(kept[index].account, account) :
+			!kept[index].account[0] && same_handle(kept[index].handle, handle)))
 		{
 			entry = &kept[index];
 			break;
@@ -539,8 +725,9 @@ int h3_ratings_player(const char *handle, unsigned long long player, struct h3_r
 		entry = &kept[oldest];
 		memset(entry, 0, sizeof(*entry));
 		entry->used = 1;
-		snprintf(entry->handle, sizeof(entry->handle), "%s", handle);
+		snprintf(entry->account, sizeof(entry->account), "%s", account);
 	}
+	snprintf(entry->handle, sizeof(entry->handle), "%s", handle);
 	entry->player = player;
 	kept_ask(entry, 0);
 	*rating = entry->rating;
