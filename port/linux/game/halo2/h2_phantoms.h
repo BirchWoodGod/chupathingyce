@@ -23,6 +23,8 @@ each phantom object a slot; for one that is a lift, the lowest and highest
 points of its column (its marker's line inside it) */
 long h2_phantoms_lift_slots(void);
 boolean h2_phantoms_lift_get(long slot, real_point3d *bottom, real_point3d *top);
+/* (the play-test kit) a slot's volume of any kind: its kind's name, its middle in the world */
+boolean h2_phantoms_test_volume(long slot, char const **name, real_point3d *middle);
 
 /* (ragdolls_props.c) a physics prop awake: the phantoms its middle is in
 push its velocity (world units a second), the pull to the centre to rest
