@@ -32139,6 +32139,11 @@ struct h3_cache *h3_level_map_open(char const *name, char *why, long why_size)
 	return h3_cache_open(h3_maps_directory_of(name), name, why, why_size);
 }
 
+char const *h3_level_workshop_folder(char const *name)
+{
+	return name && name[0] ? h3_workshop_level_folder(h3_level_map_name(name)) : NULL;
+}
+
 H3_ALIGN static boolean direct_file_exists(char const *path)
 {
 	FILE *file = fopen(path, "rb");

@@ -32,6 +32,12 @@ and some cinematic music, weapon tails) or 5.1 (cinematics' foley and
 lines, some levels' beds). Each is one Vorbis stream of all its channels,
 named by the mono setup header; they are decoded whole and given out mixed
 to stereo (stream_downmix), as the voices here play mono or stereo.
+
+A Workshop level's item may ship banks of its own: its
+halo3\fmod\pc\sfx.<name>.fsb, each with its .fsb.info. h3_sound_banks_item
+opens them beside MCC's while the level is loaded. Their streams name the
+same setup headers, made from MCC's halo3.dll (never a DLL an item ships),
+and numbers of their own; they are looked up before MCC's.
 */
 
 #include "cseries.h"
@@ -64,12 +70,21 @@ is freed by h2_heap_free, which takes either) */
 void platform_log(char const *format, ...);
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 int halo2_files_mcc_install(char *path, unsigned long size);
+/* (posix_files.c and the Windows platform's) */
+void *posix_directory_open(const char *path);
+int posix_directory_next(void *directory, char *name, unsigned long name_size);
+void posix_directory_close(void *directory);
+int posix_find_entry_case_insensitive(const char *directory, const char *name, char *result, unsigned long result_size);
 
 /* ---------- constants */
 
 enum
 {
-	BANKS = 2,
+	/* MCC's two (sfx, english), then a Workshop item's own */
+	STOCK_BANKS = 2,
+	ITEM_BANKS = 8,
+	BANKS = STOCK_BANKS + ITEM_BANKS,
+	ITEM_BANK_NAME_SIZE = 96,
 	BANK_PATH_SIZE = 768,
 	SETUPS = 16,
 	/* a .info record: the stream's number at 0, its 16-bit PCM bytes at 4, its source file's name at 0x18 */
@@ -86,7 +101,7 @@ enum
 	MAXIMUM_FRAMES = 48000 * 600,
 };
 
-static char const *const bank_names[BANKS] = { "sfx", "english" };
+static char const *const bank_names[STOCK_BANKS] = { "sfx", "english" };
 
 /* ---------- structures */
 
@@ -102,6 +117,7 @@ struct setup
 	uint32_t crc;
 	unsigned char *bytes;   /* (NULL: not in the DLL) */
 	uint32_t size;
+	boolean tried;          /* (looked for in the DLL) */
 };
 
 struct bank
@@ -109,6 +125,13 @@ struct bank
 	FILE *file;
 	struct fsb5 fsb;
 	boolean open;
+};
+
+/* a bank's streams by number: MCC's banks' together, a Workshop item's banks' together */
+struct numbers
+{
+	struct bank_number *list;
+	long count;
 };
 
 static struct
@@ -120,8 +143,11 @@ static struct
 	char install[BANK_PATH_SIZE];
 	char why[160];
 	struct bank banks[BANKS];
-	struct bank_number *numbers;
-	long number_count;
+	struct numbers stock, item;
+	/* (a Workshop level's item: its folder as the game names it, its banks' names) */
+	char item_folder[BANK_PATH_SIZE];
+	char item_names[ITEM_BANKS][ITEM_BANK_NAME_SIZE];
+	long item_banks;
 	struct setup setups[SETUPS];
 	long setup_count, setups_made;
 	uint32_t ogg_crc[256];
@@ -247,53 +273,55 @@ static int number_compare(void const *a, void const *b)
 	return x < y ? -1 : x > y;
 }
 
-static boolean bank_open(int index)
+/* a bank (its .fsb and .fsb.info, path less ".fsb") opened into bank slot
+index, its streams' numbers added to the list; FALSE and banks.why if not */
+static boolean bank_open(int index, char const *path_stem, char const *label, struct numbers *numbers)
 {
 	struct bank *b = &banks.banks[index];
-	char path[BANK_PATH_SIZE + 64], error[160];
+	char path[BANK_PATH_SIZE + 2 * ITEM_BANK_NAME_SIZE], error[160];
 	unsigned char *info;
 	unsigned long info_size = 0, k;
 	long file_bytes;
 	struct bank_number *grown;
 
-	snprintf(path, sizeof(path), "%sfmod/pc/%s.fsb", banks.install, bank_names[index]);
+	snprintf(path, sizeof(path), "%s.fsb", path_stem);
 	b->file = fopen(path, "rb");
 	if (!b->file || fseek(b->file, 0, SEEK_END) != 0 || (file_bytes = ftell(b->file)) <= 0)
 	{
-		snprintf(banks.why, sizeof(banks.why), "%s.fsb cannot be read", bank_names[index]);
+		snprintf(banks.why, sizeof(banks.why), "%s.fsb cannot be read", label);
 		return FALSE;
 	}
 	if (!fsb5_open(bank_read, b->file, (uint64_t)file_bytes, 0, &b->fsb, error, sizeof(error)))
 	{
-		snprintf(banks.why, sizeof(banks.why), "%s.fsb: %s", bank_names[index], error);
+		snprintf(banks.why, sizeof(banks.why), "%s.fsb: %s", label, error);
 		return FALSE;
 	}
 	b->open = TRUE;
 	if (b->fsb.format != _fsb5_format_vorbis)
 	{
-		snprintf(banks.why, sizeof(banks.why), "%s.fsb is not Vorbis (format %d)", bank_names[index], (int)b->fsb.format);
+		snprintf(banks.why, sizeof(banks.why), "%s.fsb is not Vorbis (format %d)", label, (int)b->fsb.format);
 		return FALSE;
 	}
-	snprintf(path, sizeof(path), "%sfmod/pc/%s.fsb.info", banks.install, bank_names[index]);
+	snprintf(path, sizeof(path), "%s.fsb.info", path_stem);
 	info = file_read_all(path, 64UL << 20, &info_size);
 	if (!info || info_size % INFO_RECORD || info_size / INFO_RECORD != b->fsb.stream_count)
 	{
 		free(info);
-		snprintf(banks.why, sizeof(banks.why), "%s.fsb.info is missing or does not list the bank's %lu streams", bank_names[index],
+		snprintf(banks.why, sizeof(banks.why), "%s.fsb.info is missing or does not list the bank's %lu streams", label,
 			(unsigned long)b->fsb.stream_count);
 		return FALSE;
 	}
-	grown = realloc(banks.numbers, sizeof(*banks.numbers) * (size_t)(banks.number_count + (long)b->fsb.stream_count));
+	grown = realloc(numbers->list, sizeof(*numbers->list) * (size_t)(numbers->count + (long)b->fsb.stream_count));
 	if (!grown)
 	{
 		free(info);
 		snprintf(banks.why, sizeof(banks.why), "no memory for the banks' lists");
 		return FALSE;
 	}
-	banks.numbers = grown;
+	numbers->list = grown;
 	for (k = 0; k < b->fsb.stream_count; k++)
 	{
-		struct bank_number *n = &banks.numbers[banks.number_count++];
+		struct bank_number *n = &numbers->list[numbers->count++];
 
 		n->number = le32(info + INFO_RECORD * k);
 		n->stream = (uint32_t)k;
@@ -303,12 +331,30 @@ static boolean bank_open(int index)
 	return TRUE;
 }
 
-static struct bank_number const *number_find(uint32_t number)
+static void bank_close(int index)
+{
+	if (banks.banks[index].open)
+		fsb5_close(&banks.banks[index].fsb);
+	if (banks.banks[index].file)
+		fclose(banks.banks[index].file);
+	memset(&banks.banks[index], 0, sizeof(banks.banks[index]));
+}
+
+static struct bank_number const *numbers_find(struct numbers const *numbers, uint32_t number)
 {
 	struct bank_number key;
 
 	key.number = number;
-	return banks.numbers ? bsearch(&key, banks.numbers, (size_t)banks.number_count, sizeof(*banks.numbers), number_compare) : NULL;
+	return numbers->list ? bsearch(&key, numbers->list, (size_t)numbers->count, sizeof(*numbers->list), number_compare) : NULL;
+}
+
+/* a stream by number: the Workshop item's banks' first (their numbers
+are their own: none of MCC's, in the items checked), then MCC's */
+static struct bank_number const *number_find(uint32_t number)
+{
+	struct bank_number const *n = numbers_find(&banks.item, number);
+
+	return n ? n : numbers_find(&banks.stock, number);
 }
 
 /* ---------- private code: the setup headers from the DLL */
@@ -403,6 +449,9 @@ static unsigned char *setup_make(struct image const *image, uint32_t crc, uint32
 	return NULL;
 }
 
+/* the setup headers the open banks name made from the DLL, those not
+looked for before (a Workshop item's banks may name more): FALSE and
+banks.why when none of them all is there */
 static boolean setups_make(void)
 {
 	char path[BANK_PATH_SIZE + 16];
@@ -410,7 +459,7 @@ static boolean setups_make(void)
 	unsigned char *dll;
 	struct image image;
 	int b;
-	long k;
+	long k, asked = 0;
 
 	/* (the CRCs the banks name; an unopened bank's stream count is 0) */
 	for (b = 0; b < BANKS; b++)
@@ -426,6 +475,10 @@ static boolean setups_make(void)
 				banks.setups[banks.setup_count++].crc = crc;
 		}
 	}
+	for (k = 0; k < banks.setup_count; k++)
+		asked += !banks.setups[k].tried;
+	if (!asked)
+		return banks.setups_made > 0;
 	snprintf(path, sizeof(path), "%shalo3.dll", banks.install);
 	dll = file_read_all(path, DLL_MAXIMUM_BYTES, &size);
 	if (!dll || !image_read(&image, dll, size))
@@ -436,12 +489,16 @@ static boolean setups_make(void)
 	}
 	for (k = 0; k < banks.setup_count; k++)
 	{
-		banks.setups[k].bytes = setup_make(&image, banks.setups[k].crc, &banks.setups[k].size);
-		made += banks.setups[k].bytes != NULL;
+		if (!banks.setups[k].tried)
+		{
+			banks.setups[k].tried = TRUE;
+			banks.setups[k].bytes = setup_make(&image, banks.setups[k].crc, &banks.setups[k].size);
+			made += banks.setups[k].bytes != NULL;
+		}
 	}
 	free(dll);
-	banks.setups_made = (long)made;
-	if (!made)
+	banks.setups_made += (long)made;
+	if (!banks.setups_made)
 	{
 		snprintf(banks.why, sizeof(banks.why), "halo3.dll holds none of the banks' %ld Vorbis setup headers (another MCC build?)",
 			banks.setup_count);
@@ -522,26 +579,34 @@ static void stream_downmix(short *pcm, unsigned long frames, int channels)
 	}
 }
 
+/* the Workshop item's banks closed, their numbers forgotten */
+static void item_free(void)
+{
+	long k;
+
+	for (k = 0; k < ITEM_BANKS; k++)
+		bank_close(STOCK_BANKS + (int)k);
+	free(banks.item.list);
+	memset(&banks.item, 0, sizeof(banks.item));
+	memset(banks.item_names, 0, sizeof(banks.item_names));
+	banks.item_folder[0] = 0;
+	banks.item_banks = 0;
+}
+
 static void banks_free(void)
 {
 	int b;
 	long k;
 
-	for (b = 0; b < BANKS; b++)
-	{
-		if (banks.banks[b].open)
-			fsb5_close(&banks.banks[b].fsb);
-		if (banks.banks[b].file)
-			fclose(banks.banks[b].file);
-		memset(&banks.banks[b], 0, sizeof(banks.banks[b]));
-	}
+	item_free();
+	for (b = 0; b < STOCK_BANKS; b++)
+		bank_close(b);
 	for (k = 0; k < banks.setup_count; k++)
 		free(banks.setups[k].bytes);
 	memset(banks.setups, 0, sizeof(banks.setups));
 	banks.setup_count = banks.setups_made = 0;
-	free(banks.numbers);
-	banks.numbers = NULL;
-	banks.number_count = 0;
+	free(banks.stock.list);
+	memset(&banks.stock, 0, sizeof(banks.stock));
 	banks.ready = FALSE;
 }
 
@@ -718,21 +783,22 @@ boolean h3_sound_banks_open(char const *maps_directory, char *why, long why_size
 		char path[BANK_PATH_SIZE + 64];
 
 		/* (the dialogue's bank may be left out: the rest plays) */
-		for (b = 0; b < BANKS && ok; b++)
+		for (b = 0; b < STOCK_BANKS && ok; b++)
 		{
 			snprintf(path, sizeof(path), "%sfmod/pc/%s.fsb", banks.install, bank_names[b]);
 			if (b && !file_exists(path))
 				continue;
-			ok = bank_open(b);
+			snprintf(path, sizeof(path), "%sfmod/pc/%s", banks.install, bank_names[b]);
+			ok = bank_open(b, path, bank_names[b], &banks.stock);
 		}
 		if (ok)
 		{
-			qsort(banks.numbers, (size_t)banks.number_count, sizeof(*banks.numbers), number_compare);
+			qsort(banks.stock.list, (size_t)banks.stock.count, sizeof(*banks.stock.list), number_compare);
 			ok = setups_make();
 		}
 		if (ok)
 		{
-			for (b = 0; b < BANKS; b++)
+			for (b = 0; b < STOCK_BANKS; b++)
 			{
 				for (k = 0; k < (long)banks.banks[b].fsb.stream_count; k++)
 					decodable += stream_decodable(&banks.banks[b].fsb.streams[k]);
@@ -756,6 +822,120 @@ boolean h3_sound_banks_open(char const *maps_directory, char *why, long why_size
 		snprintf(why, (size_t)why_size, "%s", banks.why);
 	pthread_mutex_unlock(&banks.lock);
 	return banks.ready;
+}
+
+/* a Workshop item's fmod\pc folder (its halo3\fmod\pc, else fmod\pc,
+any case) below its host folder: FALSE if it has none */
+static boolean item_fmod_folder(char const *host, char *out, unsigned long out_size)
+{
+	static char const *const paths[2][3] = { { "halo3", "fmod", "pc" }, { "fmod", "pc", NULL } };
+	int k, part;
+
+	for (k = 0; k < 2; k++)
+	{
+		char at[BANK_PATH_SIZE], found[256];
+
+		snprintf(at, sizeof(at), "%s", host);
+		for (part = 0; part < 3 && paths[k][part]; part++)
+		{
+			size_t length = strlen(at);
+
+			if (!posix_find_entry_case_insensitive(at, paths[k][part], found, sizeof(found)) ||
+				length + 1 + strlen(found) + 1 >= sizeof(at))
+			{
+				break;
+			}
+			snprintf(at + length, sizeof(at) - length, "%s%s", length && at[length - 1] != '/' ? "/" : "", found);
+		}
+		if (part == 3 || !paths[k][part])
+			return snprintf(out, out_size, "%s/", at) < (int)out_size;
+	}
+	return FALSE;
+}
+
+static int name_compare(void const *a, void const *b)
+{
+	return strcmp((char const *)a, (char const *)b);
+}
+
+long h3_sound_banks_item(char const *item_folder)
+{
+	char host[BANK_PATH_SIZE], fmod[BANK_PATH_SIZE], name[256], path[BANK_PATH_SIZE + 2 * ITEM_BANK_NAME_SIZE];
+	char names[ITEM_BANKS][ITEM_BANK_NAME_SIZE];
+	long count = 0, k, streams = 0, decodable = 0, setups_before;
+	void *directory;
+
+	if (!item_folder)
+		item_folder = "";
+	if (!banks.lock_made)
+		return 0;
+	pthread_mutex_lock(&banks.lock);
+	if (!strcmp(banks.item_folder, item_folder))
+	{
+		count = banks.item_banks;
+		pthread_mutex_unlock(&banks.lock);
+		return count;
+	}
+	item_free();
+	snprintf(banks.item_folder, sizeof(banks.item_folder), "%s", item_folder);
+	host[0] = 0;
+	if (banks.ready && item_folder[0])
+		platform_translate_path(item_folder, host, sizeof(host));
+	/* (every .fsb of its fmod\pc with its .fsb.info beside it - sfx.<name>.fsb
+	in the items seen -, in name order) */
+	if (host[0] && item_fmod_folder(host, fmod, sizeof(fmod)) && (directory = posix_directory_open(fmod)) != NULL)
+	{
+		while (count < ITEM_BANKS && posix_directory_next(directory, name, sizeof(name)))
+		{
+			size_t length = strlen(name);
+
+			if (length > 4 && length < ITEM_BANK_NAME_SIZE && (name[length - 4] == '.' && (name[length - 3] | 0x20) == 'f' &&
+				(name[length - 2] | 0x20) == 's' && (name[length - 1] | 0x20) == 'b'))
+			{
+				snprintf(path, sizeof(path), "%s%s.info", fmod, name);
+				if (file_exists(path))
+					snprintf(names[count++], sizeof(names[0]), "%.*s", (int)(length - 4), name);
+			}
+		}
+		posix_directory_close(directory);
+		qsort(names, (size_t)count, sizeof(names[0]), name_compare);
+	}
+	setups_before = banks.setups_made;
+	for (k = 0; k < count; k++)
+	{
+		int slot = STOCK_BANKS + (int)banks.item_banks;
+
+		snprintf(path, sizeof(path), "%s%s", fmod, names[k]);
+		if (!bank_open(slot, path, names[k], &banks.item))
+		{
+			platform_log("h3 sound banks: Workshop item %s: %s: not read", item_folder, banks.why);
+			bank_close(slot);
+			continue;
+		}
+		snprintf(banks.item_names[banks.item_banks++], sizeof(banks.item_names[0]), "%s", names[k]);
+	}
+	if (banks.item_banks)
+	{
+		qsort(banks.item.list, (size_t)banks.item.count, sizeof(*banks.item.list), number_compare);
+		/* (the setup headers its banks name that MCC's don't) */
+		setups_make();
+		for (k = 0; k < banks.item_banks; k++)
+		{
+			struct fsb5 const *fsb = &banks.banks[STOCK_BANKS + k].fsb;
+			unsigned long n;
+
+			streams += (long)fsb->stream_count;
+			for (n = 0; n < fsb->stream_count; n++)
+				decodable += stream_decodable(&fsb->streams[n]);
+		}
+		platform_log("h3 sound banks: Workshop item %s: %ld banks of its own beside MCC's (%s%s%s), %ld streams, %ld decodable; "
+			"%ld more Vorbis setup headers from halo3.dll", item_folder, banks.item_banks, banks.item_names[0],
+			banks.item_banks > 1 ? ", " : "", banks.item_banks > 1 ? banks.item_names[1] : "", streams, decodable,
+			banks.setups_made - setups_before);
+	}
+	count = banks.item_banks;
+	pthread_mutex_unlock(&banks.lock);
+	return count;
 }
 
 boolean h3_sound_banks_ready(void)

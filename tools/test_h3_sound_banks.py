@@ -17,7 +17,9 @@ Also: a stream of four mono layers (MCC's quad sounds) is one Vorbis stream
 of four channels, given out mixed to stereo (MCC's 5.1 streams are read the
 same way; libvorbis's own 5.1 streams are not made here: their residue type
 2 over five channels is one stb_vorbis decodes otherwise than FFmpeg, and
-MCC's banks have none).
+MCC's banks have none); a
+Workshop item's own bank (its halo3/fmod/pc/sfx.<name>.fsb) is found
+beside MCC's while it is open, and not once it is closed.
 Skipped without a C compiler or without FFmpeg's libvorbis encoder."""
 import shutil
 import struct
@@ -52,15 +54,39 @@ STB_UNIT = r"""
 #include "stb_vorbis.c"
 """
 HARNESS = r"""
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include "cseries.h"
 #include "h3_sound_banks.h"
 void platform_log(char const *f, ...) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc('\n', stderr); }
 void platform_translate_path(const char *x, char *h, unsigned long n) { snprintf(h, n, "%s", x); }
 int halo2_files_mcc_install(char *p, unsigned long n) { (void)p; (void)n; return 0; }
-/* harness MAPS OUT NUMBER...: each number's stream decoded to OUT/<number>.raw */
+void *posix_directory_open(const char *path) { return opendir(path); }
+int posix_directory_next(void *d, char *name, unsigned long size)
+{
+	struct dirent *e;
+	while ((e = readdir((DIR *)d)) != NULL)
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) { snprintf(name, size, "%s", e->d_name); return 1; }
+	return 0;
+}
+void posix_directory_close(void *d) { closedir((DIR *)d); }
+int posix_find_entry_case_insensitive(const char *dir, const char *name, char *result, unsigned long size)
+{
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	int found = 0;
+	if (!d) return 0;
+	while (!found && (e = readdir(d)) != NULL)
+		if (!strcasecmp(e->d_name, name)) { snprintf(result, size, "%s", e->d_name); found = 1; }
+	closedir(d);
+	return found;
+}
+/* harness MAPS OUT NUMBER...: each number's stream decoded to OUT/<number>.raw;
+an argument item:<folder> opens a Workshop item's banks (item: none) */
 int main(int argc, char **argv)
 {
 	char why[200];
@@ -68,8 +94,10 @@ int main(int argc, char **argv)
 	if (!h3_sound_banks_open(argv[1], why, sizeof(why))) { printf("refused: %s\n", why); return 1; }
 	for (i = 3; i < argc; i++)
 	{
-		unsigned long n = strtoul(argv[i], NULL, 16), frames = 0, bytes = 0, got = 0;
+		unsigned long n, frames = 0, bytes = 0, got = 0;
 		int channels = 0; long rate = 0; short *pcm = NULL; char path[600]; FILE *f;
+		if (!strncmp(argv[i], "item:", 5)) { printf("item %ld\n", h3_sound_banks_item(argv[i] + 5)); continue; }
+		n = strtoul(argv[i], NULL, 16);
 		if (!h3_sound_banks_find(n, &frames, &channels, &rate, &bytes)) { printf("%08lx none\n", n); continue; }
 		if (!h3_sound_banks_decode(n, &pcm, &got)) { printf("%08lx failed\n", n); continue; }
 		snprintf(path, sizeof(path), "%s/%08lx.raw", argv[2], n);
@@ -82,6 +110,7 @@ int main(int argc, char **argv)
 """
 NUMBER = 0x5EED0001
 OTHER = 0x5EED0002
+ITEM_NUMBER = 0x5EED0101
 BASE = 0x180000000
 
 
@@ -203,7 +232,8 @@ def install(root, setup, dll_crc, streams, numbers):
 
 def run(harness, maps, out, *numbers):
     out.mkdir(exist_ok=True)
-    return subprocess.run([str(harness), maps, str(out)] + ["%08x" % n for n in numbers], capture_output=True, text=True)
+    return subprocess.run([str(harness), maps, str(out)] + [n if isinstance(n, str) else "%08x" % n for n in numbers],
+                          capture_output=True, text=True)
 
 
 def test_a_stream_decodes_as_ffmpeg_decodes_it(harness, stream, tmp_path):
@@ -286,3 +316,24 @@ def test_a_quad_stream_decodes_mixed_to_stereo(harness, tmp_path):
     assert len(ours) >= len(expected) > len(ours) - 2 * 256
     assert max(abs(a - b) for a, b in zip(ours, expected)) <= 6
 
+
+def test_a_workshop_items_bank_is_found_beside_mccs_while_open(harness, stream, tmp_path):
+    crc = zlib.crc32(stream["setup"])
+    bank = (stream["audio"], stream["samples"], crc)
+    maps = install(tmp_path / "mcc", stream["setup"], crc, [bank], [NUMBER])
+    item = tmp_path / "workshop" / "2900000001"
+    pc = item / "Halo3" / "fmod" / "PC"
+    pc.mkdir(parents=True)
+    (pc / "sfx.testitem.fsb").write_bytes(fsb5([bank]))
+    (pc / "sfx.testitem.fsb.info").write_bytes(info([ITEM_NUMBER]))
+    result = run(harness, maps, tmp_path / "out", ITEM_NUMBER, "item:" + str(item) + "/", NUMBER, ITEM_NUMBER, "item:",
+                 ITEM_NUMBER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == "%08x none" % ITEM_NUMBER
+    assert lines[1] == "item 1"
+    assert lines[2].startswith("%08x %d" % (NUMBER, stream["samples"]))
+    assert lines[3].startswith("%08x %d" % (ITEM_NUMBER, stream["samples"]))
+    assert lines[4] == "item 0"
+    assert lines[5] == "%08x none" % ITEM_NUMBER
+    assert "1 banks of its own beside MCC's (sfx.testitem)" in result.stderr

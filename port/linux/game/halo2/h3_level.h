@@ -85,6 +85,10 @@ item's folder, when name is the level made from it; else
 h3_cache_open(h3_maps_directory_of(name), name). NULL and why if not */
 struct h3_cache;
 struct h3_cache *h3_level_map_open(char const *name, char *why, long why_size);
+/* the item folder (h3_workshop_level_folder) of the level's map `name`
+opens by, as h3_level_map_open names it: an MCC Workshop level's; NULL for
+any other map */
+char const *h3_level_workshop_folder(char const *name);
 
 /* (cache_files.c, a direct Halo 3 level made) the tag cache room it came to,
 kept in memory (no file): the next prepare of that level writes it at the

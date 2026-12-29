@@ -537,8 +537,8 @@ static char const *halo3_workshop_check(char const *folder, char const *level, c
 /* (halo2_mode_workshop_map) a Halo 3 Workshop map: the mode's files MCC's,
 no changed halo3.dll asked for (4 of the 272 items surveyed: this game
 can't use one), an MCC Halo 3 map whose pages read (halo3_workshop_check).
-Its FMOD sound banks (22% of items) aren't read by Halo 3's sound here: it
-plays without them, and says so once */
+Its FMOD sound banks (22% of items) are read beside MCC's while its level
+is loaded (h3_sound_banks.c); said once */
 static void halo3_workshop_map(struct halo2_mode_workshop *made, char const *id, char const *stem, char const *level)
 {
 	char path[400], why[H2_WORKSHOP_WHY_SIZE];
@@ -578,8 +578,7 @@ static void halo3_workshop_map(struct halo2_mode_workshop *made, char const *id,
 		if (k == 8)
 		{
 			snprintf(said[next++ % 8], H2_WORKSHOP_ID_SIZE, "%s", id);
-			platform_log("halo3: Workshop item %s ships %ld FMOD sound banks: Halo 3's sound here doesn't read them, so its maps "
-				"play without their own sounds", id, banks);
+			platform_log("halo3: Workshop item %s ships %ld FMOD sound banks: its levels read them beside MCC's", id, banks);
 		}
 	}
 	made->ok = TRUE;

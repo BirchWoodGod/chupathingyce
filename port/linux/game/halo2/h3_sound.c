@@ -65,6 +65,7 @@ HALO_H3_SOUND=0: the stand-ins as before.
 void platform_log(char const *format, ...);
 struct h3_cache *h3_level_map_open(char const *name, char *why, long why_size);
 char const *h3_maps_directory_of(char const *name);
+char const *h3_level_workshop_folder(char const *name);
 
 /* ---------- constants */
 
@@ -448,12 +449,20 @@ void h3_sounds_map_loaded(char const *map_name)
 	}
 	/* (MCC's maps' samples are in its FMOD sound banks, read with the
 	setup headers of the player's own halo3.dll: h3_sound_banks.c. Without
-	them, the stand-ins as they are) */
-	if (!h3_cache_is_x360(h3_sound.cache) && !h3_sound_banks_open(h3_maps_directory_of(map_name), why, sizeof(why)))
+	them, the stand-ins as they are. A Workshop level's item may ship banks
+	of its own, opened beside MCC's - found from MCC's maps folder, the one
+	with its shared.map) */
+	if (!h3_cache_is_x360(h3_sound.cache))
 	{
-		platform_log("h3 sound: %s: MCC's sound banks not read (%s): the stand-in sounds play as they are", map_name, why);
-		h3_sounds_unloaded();
-		return;
+		char const *item = h3_level_workshop_folder(map_name);
+
+		if (!h3_sound_banks_open(h3_maps_directory_of(item ? "shared" : map_name), why, sizeof(why)))
+		{
+			platform_log("h3 sound: %s: MCC's sound banks not read (%s): the stand-in sounds play as they are", map_name, why);
+			h3_sounds_unloaded();
+			return;
+		}
+		h3_sound_banks_item(item);
 	}
 	/* (a Halo 3 level's own sound played natively - h3_sound1.c -,
 	no stand-in given Halo 3's; the main menu as before. HALO_H3_SOUND1=0: the stand-ins given Halo 3's samples) */

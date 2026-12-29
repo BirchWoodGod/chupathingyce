@@ -72,6 +72,22 @@ The permutation's sample count at 0x04 is rounded to a multiple of 128. The
 bank's own sample count for the stream is the exact one, and it is the one
 used.
 
+## Workshop items' own banks
+
+A Halo 3 Workshop item may ship sound banks of its own, for the sounds its
+maps add: `halo3/fmod/pc/sfx.<name>.fsb` with `sfx.<name>.fsb.info` in the
+item's folder (Hugetowers and Joust do). They are the same
+kind of FSB5 Vorbis bank with the same `.info` records, and their streams
+name the same two setup headers as MCC's banks. Their stream numbers are
+their own: none of Hugetowers' 1,978 is one of MCC's.
+
+While a Workshop level (`<file>@<item id>`) is loaded, the engine opens
+every `.fsb` of the item's `halo3/fmod/pc` (or `fmod/pc`) that has its
+`.fsb.info` beside it, in name order, up to eight, and looks a stream up
+in them before MCC's banks. The setup headers come from MCC's own
+`halo3.dll`, never from a DLL the item ships. Another level closes them.
+An item with no banks (most of them) plays from MCC's banks alone.
+
 ## The setup headers in halo3.dll
 
 A Vorbis stream needs three headers before its audio packets:

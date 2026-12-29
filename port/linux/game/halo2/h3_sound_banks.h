@@ -45,6 +45,16 @@ boolean h3_sound_banks_find(
 	long *rate,
 	unsigned long *bytes);
 
+/* (a Workshop level loaded) its item's own banks - every <name>.fsb with
+its .fsb.info in the item's halo3\fmod\pc (or fmod\pc), sfx.<name>.fsb in
+the items seen - opened beside MCC's once those are open, their streams
+found by number before MCC's while the level is loaded: item_folder the
+item's folder as the game names it (d:\maps_halo3_workshop\<id>\); NULL or
+"" for none, the last item's closed. Their Vorbis setup headers come from
+MCC's halo3.dll as MCC's do. The banks open */
+long h3_sound_banks_item(
+	char const *item_folder);
+
 /* whether a bank lists the stream (decodable here or not) */
 boolean h3_sound_banks_listed(
 	unsigned long number);
