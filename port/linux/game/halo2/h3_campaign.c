@@ -11543,6 +11543,13 @@ static void campaign_kills_update(void)
 	}
 	if (h3s.switching)
 		return;
+	/* (a cinematic in a structure BSP of its own - its scene's, not the one the player stands in -: the player is not
+	judged against it while it plays. 130_epilogue's opening, 130lb_earth, switched to BSP 0 with the player in BSP 1:
+	killed below that world every update, the revert started the cinematic again, and the mission never got past it.
+	HALO_H3_CINEMATIC_KILL=1: judged, as before) */
+	if (h3cin.playing != NONE && h3_level_parts_installed() != h3cin.return_bsp &&
+		!(HALO_ENV_TICK("HALO_H3_CINEMATIC_KILL") && atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_KILL"))))
+		return;
 	/* (the harness's move into another structure BSP's volume is not judged by the made BSP's world
 	until that BSP is made (segment_check takes 3 ticks; 1 s at most): on 100 the player was put "below the world" of BSP 3 at the beach
 	volume and put back 205 units away, six times. HALO_H3_ASSIST_GRACE=0: judged at once, as before) */
