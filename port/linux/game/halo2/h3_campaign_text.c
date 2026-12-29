@@ -624,6 +624,10 @@ static void h3ct_subtitle_draw(void)
 			return;
 		size *= 20.0f / 11.0f * H3CT_TITLE_SIZE;
 		font = H3_FONT_OURS;
+		/* (our face has Latin-1 alone: the subtitles' curly quotes (U+2018/9, U+201C/D) and dashes (U+2013/4) in their plain forms) */
+		for (c = 0; part[c]; c++)
+			part[c] = part[c] == 0x2018 || part[c] == 0x2019 ? L'\'' : part[c] == 0x201C || part[c] == 0x201D ? L'"' :
+				part[c] == 0x2013 || part[c] == 0x2014 ? L'-' : part[c];
 	}
 	color = ((pixel32)(255.0f * alpha + 0.5f) << 24) | ((pixel32)(255.0f * H3CT_SUBTITLE_RED + 0.5f) << 16) |
 		((pixel32)(255.0f * H3CT_SUBTITLE_GREEN + 0.5f) << 8) | (pixel32)(255.0f * H3CT_SUBTITLE_BLUE + 0.5f);
