@@ -1222,6 +1222,8 @@ static short kit_seat_named(long vehicle, char const *name)
 /* ---------- private code: the record (a line a tick) */
 
 #define KIT_RECORD_SEEN 256
+#define KIT_RECORD_LINE 4096
+#define KIT_RECORD_ROUND_ROOM 300   /* (a round's entry and the line's end) */
 
 static struct
 {
@@ -1288,7 +1290,7 @@ static void kit_record_line(long now)
 	struct weapon_datum *weapon = own && own->unit.current_weapon_index >= 0 && own->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT ?
 		weapon_try_and_get(own->unit.weapon_object_indices[own->unit.current_weapon_index]) : NULL;
 	struct object_datum *target = kit_record.target != NONE ? object_try_and_get(kit_record.target) : NULL;
-	char line[4096], name[160];
+	char line[KIT_RECORD_LINE], name[160];
 	size_t at = 0;
 	short k;
 
@@ -1316,7 +1318,7 @@ static void kit_record_line(long now)
 	}
 	/* (the rounds that left a weapon of his since the last line) */
 	at += (size_t)snprintf(line + at, sizeof(line) - at, ",\"new\":[");
-	for (k = 0; k < kit_record.made_count && at < sizeof(line) - 300; k++)
+	for (k = 0; k < kit_record.made_count && at < sizeof(line) - KIT_RECORD_ROUND_ROOM; k++)
 	{
 		kit_json_string(name, sizeof(name), kit_short_name(kit_record.made[k].definition));
 		at += (size_t)snprintf(line + at, sizeof(line) - at, "%s[%s,%.2f,%.3f,%.2f,%.2f,%.2f]", k ? "," : "", name,
