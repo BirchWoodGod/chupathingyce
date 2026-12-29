@@ -1400,7 +1400,8 @@ static void front_roster(float x, float y, float width, boolean coop)
 		snprintf(line, sizeof(line), "PAGE %ld OF %ld", page + 1, pages);
 		ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), x + width, y + 1.0f, UI_ALIGN_RIGHT, FRONT_TEXT, line);
 	}
-	/* (a page's players down the first column, then the second, the columns as even as they go) */
+	/* (a page's players down the first column, then the second, the columns as even as they go - the basic front end's
+	roster_draw's order) */
 	per_column = count - first < page_rows ? count - first : page_rows;
 	per_column = (per_column + columns - 1) / columns;
 	for (k = first; k < count && k < first + page_rows; k++)
