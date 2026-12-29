@@ -16,6 +16,12 @@ field and its source) is gathered here:
   an event with where the killer and the victim were.
 - Each second: who holds an objective (a flag, the bomb, a ball, the hill)
   and where, as Halo 2's results did, and each flag scored.
+- (Halo 3's and ODST's) each living player's position every
+  network.events_positions seconds, for heatmaps, as Halo 1's events batch
+  samples them.
+- (Halo 3's and ODST's) each player's home network: the network whose
+  root key signed the issuer certificate of the card the host checked for
+  them (Delta Peer's verified names). A player with no card has none.
 - At the end: the game's own statistics and scores (the engine's), the
   title's medals (Halo 2's own record, h2_medals.c; Halo 3's, h3_medals.c),
   the variant's settings, the teams and the machines.
@@ -46,6 +52,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../src/browser.h"
 #include "../../src/game_report.h"
 #include "../../src/event_log.h"
+#include "../../src/delta_peer.h"
 #include "titles.h"
 #if HALO_MPBOTS
 #include "mpbots.h"
@@ -71,6 +78,8 @@ const char *build_identity_user_agent(void);
 int browser_dedicated(void);
 char *getenv(char const *name);
 struct network_game *network_game_server_get_game(struct network_game_server *server);
+/* delta_peer_game.c's */
+int delta_peer_game_player_identity(int machine_index, int local_player, struct delta_peer_identity *identity);
 long game_engine_report_lines(struct browser_report_player *players, long maximum);
 
 /* ---------- constants */
@@ -118,6 +127,10 @@ static struct
 		long ball_tick, hill_tick;
 		long spree, best_spree;
 		long alive_ticks;
+		/* the tick of the player's next position sample (0: not yet seen alive) */
+		long position_tick;
+		/* the tick the player's home network is looked for next */
+		long home_tick;
 	} seen[TITLE_RESULTS_PLAYERS];
 	struct title_results_game game;
 	/* (a Halo 3 game's: its teams' scores as the document has them, looked
@@ -192,6 +205,49 @@ static boolean player_position(struct player_datum const *player, float *positio
 	long unit = player->unit_index != NONE ? player->unit_index : player->dead_unit_index;
 
 	return object_position(unit, position);
+}
+
+/* the title a document says: Project Ark's report key ("halo2", "halo3").
+ODST is never reported (titles.h): its document is made only for a test,
+HALO_TEST_ODST_RESULTS=1, as "halo3odst" */
+static char const *document_title(void)
+{
+	static int odst_test = -1;
+	int title = title_current();
+
+	if (titles_report_key(title))
+		return titles_report_key(title);
+	if (odst_test < 0)
+		odst_test = getenv("HALO_TEST_ODST_RESULTS") && atoi(getenv("HALO_TEST_ODST_RESULTS")) != 0;
+	return title == TITLE_HALO3ODST && odst_test ? titles_key(title) : NULL;
+}
+
+/* whether a title's games sample their players' positions (Halo 3 and
+ODST; Halo 2's are its own to turn on) */
+static boolean positions_sampled(void)
+{
+	int title = title_current();
+
+	return title == TITLE_HALO3 || title == TITLE_HALO3ODST;
+}
+
+/* (Halo 3's and ODST's; Halo 2's are its own to name) a player's home
+network, from the card the host checked for their machine and controller,
+once one is there: a card's network never changes while it stands */
+static void player_home(struct title_results_player *entry, struct player_datum const *player)
+{
+	struct delta_peer_identity identity;
+	int title = title_current();
+
+	/* (a bot plays on the host's machine: never the host's card) */
+	if (entry->home[0] || entry->bot || (title != TITLE_HALO3 && title != TITLE_HALO3ODST))
+		return;
+	if (!delta_peer_game_player_identity(player->network_player_data.machine_index,
+		player->network_player_data.controller_index, &identity) || !identity.network[0])
+	{
+		return;
+	}
+	snprintf(entry->home, sizeof(entry->home), "%s", identity.network);
 }
 
 static boolean player_is_bot(long player_index)
@@ -370,7 +426,8 @@ static void begin(void)
 		results.slot_of[index] = -1;
 		results.datum_of[index] = NONE;
 	}
-	game->title = titles_report_key(title_current());
+	game->title = document_title();
+	game->positions_seconds = positions_sampled() ? event_upload_position_seconds() : 0;
 	event_upload_random(id, sizeof(id));
 	for (index = 0; index < 16; index++)
 		snprintf(game->id + index * 2, 3, "%02x", id[index]);
@@ -445,6 +502,24 @@ static void holder_event(int slot, int kind, int objective, struct player_datum 
 	csmemcpy(event->position, position, sizeof(position));
 }
 
+/* a living player's position, when its sample is due (the first a tick
+later per slot, up to a second, so the players' samples spread out) */
+static void position_sample(int slot, struct player_datum const *player, long tick)
+{
+	long interval = (long)results.game.positions_seconds * TICKS_PER_SECOND;
+	float position[3];
+
+	if (interval <= 0)
+		return;
+	if (!results.seen[slot].position_tick)
+		results.seen[slot].position_tick = tick + 1 + slot % TICKS_PER_SECOND;
+	if (tick < results.seen[slot].position_tick || !object_position(player->unit_index, position))
+		return;
+	title_results_position_add(&results.game, seconds_now(), slot, position);
+	/* (read again: a full room doubles the interval) */
+	results.seen[slot].position_tick = tick + (long)results.game.positions_seconds * TICKS_PER_SECOND;
+}
+
 /* each tick: the players, their time alive, and the objectives' holders */
 /* (once a frame; elapsed: the ticks since the last, 0 in a frame of no
 new tick) */
@@ -485,8 +560,17 @@ static void track(long tick, long elapsed)
 			continue;
 		}
 		unit = player->unit_index != NONE ? unit_try_and_get(player->unit_index) : NULL;
+		/* (looked for once a second until there is one) */
+		if (tick >= results.seen[slot].home_tick)
+		{
+			results.seen[slot].home_tick = tick + TICKS_PER_SECOND;
+			player_home(entry, player);
+		}
 		if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+		{
 			results.seen[slot].alive_ticks += elapsed;
+			position_sample(slot, player, tick);
+		}
 		/* who holds what (Halo 2's objective holder samples) */
 		switch (engine)
 		{
@@ -890,6 +974,9 @@ static void finish(void)
 	}
 	platform_log("Title results: game %s ended: %d players, %d events (%ld dropped), %s", game->id, game->player_count,
 		game->event_count, game->events_dropped, game->bots ? "with bots" : "no bots");
+	if (game->positions_seconds > 0)
+		platform_log("Title results: game %s: %d positions, every %d s at the end (%ld dropped); %lu bytes", game->id,
+			game->position_count, game->positions_seconds, game->positions_dropped, (unsigned long)length);
 	/* (Halo 3's team scores: whether they were the final ones, seen again in the postgame) */
 	if (h3_type != _h3_results_game_none && game->teams)
 	{
@@ -1115,7 +1202,7 @@ void title_results_update(void)
 
 	if (results.scores_check_time && !results.recording)
 		scores_check(hosting && game_engine_running());
-	if (!hosting || !game_engine_running() || !titles_report_key(title_current()))
+	if (!hosting || !game_engine_running() || !document_title())
 	{
 		if (results.recording)
 		{

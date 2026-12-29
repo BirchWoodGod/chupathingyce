@@ -128,7 +128,8 @@ carnage report when one came.
  "teams": [{"team", "place", "score", "kills", "deaths", "assists",
             "betrayals", "suicides"}],
  "machines": [{"machine", "host", "initial_host", "connected", "bot"}],
- "players": [{"slot", "name", "team", "bot", "quit", "machine", "color"?,
+ "players": [{"slot", "name", "team", "bot", "quit", "machine",
+              "home"? (Halo 3), "color"?,
               "place", "score", "kills", "deaths", "assists", "betrayals",
               "suicides", "joined", "left" (seconds since the start; -1
               still in),
@@ -146,7 +147,9 @@ carnage report when one came.
              "victim_pos"?, "headshot"?, "betrayal"?, "suicide"?}
           | {"t", "kind": "holder" | "flag_score", "player",
              "objective": flag|bomb|ball|hill|vip|juggernaut, "pos"}],
- "limits": {"events" (4000), "dropped"}}
+ "positions"?: [[t, slot, x, y, z]] (Halo 3),
+ "limits": {"events" (4000), "dropped", "positions"? (16000),
+            "positions_seconds"?, "positions_dropped"?}}
 ```
 
 `t` is seconds since the game started. Positions are world units
@@ -154,7 +157,8 @@ carnage report when one came.
 A kill with `killer` -1 is a death no player caused (a fall, a kill volume);
 `suicide` is a player's own kill.
 Past 4000 events, the rest are dropped and counted. Unlike the originals'
-1000-entry ring, nothing is overwritten.
+1000-entry ring, nothing is overwritten. `positions` has a room of its own,
+so samples never push out an event.
 
 ### Halo 2's statistics, by the original's names
 
@@ -308,3 +312,36 @@ map. It is left out when the tag has none.
 Halo 3's carriers are sampled as Halo 2's holders, about once a second:
 the flag's (`flag`), Assault's bomb's (`bomb`), the VIP (`vip`) and the
 juggernaut (`juggernaut`); the ball and the hill as before.
+
+#### Halo 3's home networks
+
+A Halo 3 player's `home` is the domain of the network that vouches for
+them (`"chupathingy.org"`): the one whose root key signed the issuer
+certificate (CISS) of the card the host checked for them at the join
+(Delta Peer's verified names, [peer.md](peer.md#verified-names);
+[federation.md](federation.md)). With their account it names them across
+networks, and a mixed game's results can go to each player's home network.
+A player with no checked card (a bot, a guest without a certificate, an
+older build, a game not played over Delta Peer) has no `home`: the host's
+word is never taken for it.
+
+#### Halo 3's positions
+
+For heatmaps, `positions` holds each living player's position every
+`network.events_positions` seconds (2; 0 for none), the rows Halo 1's events
+batch has ([stats.md](stats.md#the-batch)): `[t, slot, x, y, z]`. Each
+player's first sample comes up to a second after they are first seen
+alive, so the players' samples spread out; a dead player has none. Past
+16000 rows, every other one of each player's is dropped and the interval
+doubles, so a long game stays covered from its start to its end;
+`limits.positions_seconds` is the interval at the end and
+`limits.positions_dropped` counts the rows dropped. The member is left out
+when there is no row.
+
+The original sent no such samples. Its heatmaps came from the events it
+kept in its game result (`game/game_results.cpp`): kills with the killer's
+and the victim's positions (`game_results_insert_kill_event`), and an
+objective carrier's position with its carry type, CTF, Assault, Oddball or
+King, at most one every 2 seconds across all players
+(`game_results_insert_carry_event`). This document sends those as its kill
+and holder events.
