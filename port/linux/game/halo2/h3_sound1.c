@@ -65,7 +65,9 @@ Not yet: AI combat chatter (the characters' dialogue - next), the vehicle
 engines' scale crossfades and collisions, shell casings, occlusion.
 
 Logs: HALO_H3_SOUND1_LOG=1 (every start), =2 (and the Custom Edition sounds
-seen). HALO_H3_SOUND1_TEST="tick:cmd;..." starts sounds for tests.
+seen), =3 (and, as the level loads, how many of each kind of sound's takes
+have samples here, with the tags that lack some). HALO_H3_SOUND1_TEST=
+"tick:cmd;..." starts sounds for tests.
 */
 
 /* (glibc names the recursive mutex type only with its extensions on) */
@@ -3208,6 +3210,106 @@ boolean h3_sound1_active(void)
 	return s1.active;
 }
 
+/* (HALO_H3_SOUND1_LOG=3) every sound tag of the map, as sound_get would
+read it: how many of its takes (permutations) have samples here, by the
+kind of sound its name gives - the announcer (sound\dialog\multiplayer...),
+the other dialogue, music, the interface's (a \ui\ folder) and the rest -,
+and each tag with a take that has none, with why */
+static void coverage_log(void)
+{
+	enum { KINDS = 5, LISTED = 400 };
+	static char const *const kinds[KINDS] = { "announcer", "dialogue", "music", "interface", "other" };
+	unsigned long tags[KINDS] = { 0 }, whole[KINDS] = { 0 }, takes[KINDS] = { 0 }, playable[KINDS] = { 0 };
+	unsigned long codec_other = 0, unlisted = 0, undecodable = 0, chunks_bad = 0, listed = 0;
+	long tag, k;
+
+	for (tag = 0; tag < s1.tag_count; tag++)
+	{
+		struct h3_cache_tag t;
+		char const *name;
+		char lower[256];
+		unsigned char const *codec_bytes = NULL;
+		long range_count, first_range, codec, r, total = 0, good = 0;
+		int kind;
+		char const *why = "";
+
+		if (!h3_cache_tag_get(s1.cache, tag, &t) || t.group_tag != 'snd!' || !t.address)
+			continue;
+		name = h3_cache_tag_name(s1.cache, tag);
+		for (k = 0; name && name[k] && k < (long)sizeof(lower) - 1; k++)
+			lower[k] = (char)(name[k] >= 'A' && name[k] <= 'Z' ? name[k] + 32 : name[k]);
+		lower[k] = 0;
+		kind = !strncmp(lower, "sound\\dialog\\multiplayer", 24) ? 0 : !strncmp(lower, "sound\\dialog\\", 13) ? 1 :
+			!strncmp(lower, "sound\\music\\", 12) ? 2 : strstr(lower, "\\ui\\") ? 3 : 4;
+		range_count = field8(t.address + 3);
+		codec = field16(t.address + 4);
+		first_range = field16(t.address + 6);
+		if (range_count > S1_RANGES)
+			range_count = S1_RANGES;
+		if (codec >= 0 && codec < s1.codec_count)
+			codec_bytes = h3_cache_at(s1.cache, s1.codecs + 3 * (unsigned long)codec, 3);
+		for (r = 0; first_range >= 0 && first_range + range_count <= s1.range_count && r < range_count; r++)
+		{
+			unsigned long encoded = field32(s1.ranges + 0xC * (unsigned long)(first_range + r) + 8);
+			long first = (long)(encoded & 0xFFFFF), count = (long)((encoded >> 20) & 0x3F);
+
+			for (k = 0; k < count && first + k < s1.permutation_count; k++)
+			{
+				unsigned long pa = s1.permutations_at + 0x14 * (unsigned long)(first + k);
+
+				total++;
+				if (!codec_bytes || codec_bytes[2] != 7)
+				{
+					codec_other++;
+					why = "its codec is not one read here";
+				}
+				else if (s1.banks)
+				{
+					unsigned long number = field32(pa + 0x10);
+
+					if (h3_sound_banks_find(number, NULL, NULL, NULL, NULL))
+						good++;
+					else if (h3_sound_banks_listed(number))
+						undecodable++, why = "a bank stream not decoded here";
+					else
+						unlisted++, why = "its stream in no bank open";
+				}
+				else
+				{
+					long first_chunk = (long)field32(pa + 8), chunk_count = field16(pa + 0xC), c;
+					unsigned long offset, size;
+
+					if (chunk_count < 1 || first_chunk < 0 || first_chunk + chunk_count > s1.chunk_count)
+					{
+						chunks_bad++;
+						why = "no samples in the map";
+						continue;
+					}
+					offset = field32(s1.chunks + 0x20 * (unsigned long)first_chunk);
+					size = field32(s1.chunks + 0x20 * (unsigned long)first_chunk + 4) & 0x3FFFFFFUL;
+					for (c = 1; c < chunk_count && field32(s1.chunks + 0x20 * (unsigned long)(first_chunk + c)) == offset + size; c++)
+						size += field32(s1.chunks + 0x20 * (unsigned long)(first_chunk + c) + 4) & 0x3FFFFFFUL;
+					if (c < chunk_count || !size || size % XMA_PACKET)
+						chunks_bad++, why = "its chunks are not one stream";
+					else
+						good++;
+				}
+			}
+		}
+		tags[kind]++;
+		takes[kind] += (unsigned long)total;
+		playable[kind] += (unsigned long)good;
+		whole[kind] += total > 0 && good == total;
+		if (good < total && listed++ < LISTED)
+			platform_log("h3 sound1: %s: sound %s (%s): %ld of %ld takes play (%s)", s1.map, name, kinds[kind], good, total, why);
+	}
+	for (k = 0; k < KINDS; k++)
+		platform_log("h3 sound1: %s: %s sounds: %lu tags, %lu with every take playing; %lu of %lu takes play", s1.map, kinds[k], tags[k],
+			whole[k], playable[k], takes[k]);
+	platform_log("h3 sound1: %s: takes not played: %lu codec, %lu in no bank, %lu not decoded, %lu no samples in the map", s1.map,
+		codec_other, unlisted, undecodable, chunks_bad);
+}
+
 void h3_sound1_level_loaded(struct h3_cache *cache, char const *map_name)
 {
 	long i;
@@ -3358,6 +3460,8 @@ with every weapon's. HALO_H3_SOUND1_MB= another) */
 			}
 		}
 	}
+	if (s1_log(3))
+		coverage_log();
 	s1.test = getenv("HALO_H3_SOUND1_TEST");
 	s1.test_next = 0;
 	s1.ticks = 0;

@@ -45,6 +45,10 @@ boolean h3_sound_banks_find(
 	long *rate,
 	unsigned long *bytes);
 
+/* whether a bank lists the stream (decodable here or not) */
+boolean h3_sound_banks_listed(
+	unsigned long number);
+
 /* a stream's samples decoded: 16-bit, interleaved (*pcm, malloc'd - free
 it), *frames a channel; FALSE when it cannot be (safe on any thread) */
 boolean h3_sound_banks_decode(

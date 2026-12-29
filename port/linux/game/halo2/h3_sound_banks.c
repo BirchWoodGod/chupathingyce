@@ -763,6 +763,11 @@ boolean h3_sound_banks_ready(void)
 	return banks.ready;
 }
 
+boolean h3_sound_banks_listed(unsigned long number)
+{
+	return banks.ready && number_find((uint32_t)number) != NULL;
+}
+
 boolean h3_sound_banks_find(unsigned long number, unsigned long *frames, int *channels, long *rate, unsigned long *bytes)
 {
 	struct bank_number const *n;
