@@ -247,6 +247,21 @@ commit starts with them on */
 void h3_water_splash_sprites_enable(
 	boolean on);
 
+/* (a mission made in parts) the staged splashes' sprites' datums (after
+h3_water_splash_bitmaps_map) into datums - H3_WATER_SPLASH_KINDS x
+H3_WATER_SPLASH_EMITTERS, NONE past a kind's emitters - and each kind's
+emitter count into counts */
+void h3_water_splash_staged_bitmaps(
+	long *datums,
+	short *counts);
+
+/* (a part put in) the live splashes' sprites the part's own bitmaps' datums
+(as h3_water_splash_staged_bitmaps gives them); a kind whose emitter count is
+not the live one's is left without sprites */
+void h3_water_splash_sprites_put(
+	long const *datums,
+	short const *counts);
+
 /* (the level's make) a kind's splash */
 void h3_water_splash_set(
 	int kind,

@@ -3711,6 +3711,20 @@ H3_ALIGN static void splash_fingerprint(int kind, struct h3_water_splash const *
 /* one kind's effect (effe: its events' parts - a rwrd - and particle
 systems' emitters) or ripple read; no_air: its systems "air only" left out
 (a detonation under the water) */
+/* (a part made in play) a kind's splash read for the part: its emitters'
+sprites' bitmaps are the part's own made bitmaps - their indices kept for
+its tags' datums (part_splash_map) -, the level's splashes untouched */
+H3_ALIGN static void part_splash_keep(int kind, struct h3_water_splash const *s)
+{
+	long e;
+
+	if (kind < 0 || kind >= H3_WATER_SPLASH_KINDS)
+		return;
+	make_part.splash_count[kind] = (short)s->emitter_count;
+	for (e = 0; e < s->emitter_count && e < H3_WATER_SPLASH_EMITTERS; e++)
+		make_part.splash[kind * H3_WATER_SPLASH_EMITTERS + e] = s->emitters[e].bitmap;
+}
+
 H3_ALIGN static void splash_read(struct build *build, int kind, char const *name, boolean no_air)
 {
 	struct h3_cache *cache = build->cache;
@@ -3724,6 +3738,11 @@ H3_ALIGN static void splash_read(struct build *build, int kind, char const *name
 	if (tag == NONE)
 	{
 		s.has_ripple = splash_ripple(cache, h3_cache_find_tag(cache, 'rwrd', name), &s.ripple);
+		if (make_part.active)
+		{
+			part_splash_keep(kind, &s);
+			return;
+		}
 		splash_fingerprint(kind, &s, s.has_ripple);
 		if (s.has_ripple)
 			h3_water_splash_set(kind, &s);
@@ -3792,7 +3811,8 @@ H3_ALIGN static void splash_read(struct build *build, int kind, char const *name
 						splash_movement(cache, template_t.address + 0x14, &m->gravity, &m->drag);
 					splash_movement(cache, a + h3fxt_emitter_at(H3FXT_EMITTER_MOVEMENTS), &m->gravity, &m->drag);
 				}
-				platform_log("h3 water: splash %s: %s emitter %ld shape %d env %d billboard %d%s%s%s: start %s rate %s life %s radius %s "
+				if (!make_part.active)
+					platform_log("h3 water: splash %s: %s emitter %ld shape %d env %d billboard %d%s%s%s: start %s rate %s life %s radius %s "
 					"angle %s speed %s size %s scale %s alpha %s black %s; gravity %.2f drag %.2f delay %.2f, sprite %ld (%d sprites)",
 					name, tag_short_name(h3_cache_tag_name(cache, prt3)), k, (int)m->shape, (int)environment, (int)m->billboard,
 					m->additive ? " added" : "", m->black_point ? " black-point" : "", inherit ? " inherits" : "",
@@ -3805,11 +3825,16 @@ H3_ALIGN static void splash_read(struct build *build, int kind, char const *name
 			}
 		}
 	}
-	if (s.has_ripple)
+	if (s.has_ripple && !make_part.active)
 		platform_log("h3 water: splash %s: ripple radius %.3f amplitude %.3f spread %.3f, %.2f..%.2f s, flags %lx, pendulum %.2f %.2f, "
 			"pattern %.1f..%.1f, foam %.3f/%.3f %.2f s", name, s.ripple.radius, s.ripple.amplitude, s.ripple.spread, s.ripple.duration[0],
 			s.ripple.duration[1], s.ripple.flags, s.ripple.phase_speed, s.ripple.phase_repeat, s.ripple.pattern[0], s.ripple.pattern[1],
 			s.ripple.foam_radius, s.ripple.foam_fade, s.ripple.foam_duration);
+	if (make_part.active)
+	{
+		part_splash_keep(kind, &s);
+		return;
+	}
 	splash_fingerprint(kind, &s, TRUE);
 	h3_water_splash_set(kind, &s);
 }
@@ -3973,6 +3998,16 @@ H3_ALIGN static void water_splashes_read(struct build *build)
 
 	if (env_float("HALO_H3_WATER_SPLASHES", 1.0f) == 0.0f)
 		return;
+	/* (a part made in play: only its sprites' bitmaps, made with the part - part_splash_keep) */
+	if (make_part.active)
+	{
+		for (i = 0; i < H3_WATER_SPLASH_KINDS * H3_WATER_SPLASH_EMITTERS; i++)
+			make_part.splash[i] = NONE;
+		memset(make_part.splash_count, 0, sizeof(make_part.splash_count));
+		for (i = 0; i < (int)(sizeof(kinds) / sizeof(kinds[0])); i++)
+			splash_read(build, kinds[i].kind, kinds[i].name, kinds[i].kind == H3_WATER_SPLASH_FRAG_DETONATION || kinds[i].kind == H3_WATER_SPLASH_PLASMA_DETONATION);
+		return;
+	}
 	h3fxt_hash_begin(&splash_fingerprint_all);
 	for (i = 0; i < (int)(sizeof(kinds) / sizeof(kinds[0])); i++)
 		splash_read(build, kinds[i].kind, kinds[i].name, kinds[i].kind == H3_WATER_SPLASH_FRAG_DETONATION || kinds[i].kind == H3_WATER_SPLASH_PLASMA_DETONATION);
@@ -30707,6 +30742,18 @@ void h3_load_progress_end(char const *name)
 	pthread_mutex_unlock(&h3lp.lock);
 }
 
+/* (a part made in play, its tags laid) its splashes' sprites' datums: its
+own made bitmaps' (part_splash_keep's indices) */
+H3_ALIGN static void part_splash_map(struct h3_part *p, long bitmap_first)
+{
+	long i;
+
+	for (i = 0; i < H3_WATER_SPLASH_KINDS * H3_WATER_SPLASH_EMITTERS; i++)
+		p->splash[i] = make_part.splash[i] != NONE ? (long)tag_id(bitmap_first + make_part.splash[i]) : NONE;
+	memcpy(p->splash_count, make_part.splash_count, sizeof(p->splash_count));
+	p->splash_kept = TRUE;
+}
+
 H3_ALIGN static boolean level_make(
 	char const *maps_directory,
 	char const *name,
@@ -30811,7 +30858,6 @@ H3_ALIGN static boolean level_make(
 	h3_lightprobe_size = H3_LIGHTPROBE_SIZE_STANDARD;
 	h3_lightprobe_step = 1;
 	h3_lightprobe_small_side = 0;
-	h3_odst = FALSE;
 	h3_x360 = h3_cache_is_x360(build->cache);
 	/* (the loading screen's bar: the make's share of it, less an MCC map's
 	native bitmaps' wait after it - h3_level_native_bitmaps_warm) */
@@ -30829,11 +30875,15 @@ H3_ALIGN static boolean level_make(
 	the Pelican) read signed averaged x y -0.2..-0.8 and |xy| 0.9..1.3, no normal map's; unsigned they average 0.005
 	with |xy| 0.04..0.37, as the CTX1 maps beside them. HALO_H3_DXN_UNSIGNED=0: never, =1 always) */
 	dxn_unsigned = h3_x360 && (getenv("HALO_H3_DXN_UNSIGNED") ? atoi(getenv("HALO_H3_DXN_UNSIGNED")) != 0 : TRUE);
+	/* (set once, never cleared first: a part made on the worker sets it again while the game
+	thread reads it - the HUD's, the view's and the sandbox's ODST rules) */
 #if !defined(HALO_VITA) && !defined(HALO_GXM_NULL)
 	h3_odst = (h3_cache_find_tag(build->cache, 'achi', NULL) != NONE || h3_cache_find_tag(build->cache, 'aigl', NULL) != NONE) &&
 		!(getenv("HALO_H3_ODST") && !atoi(getenv("HALO_H3_ODST")));
-	if (h3_odst)
+	if (h3_odst && !make_part.active)
 		platform_log("h3 level: %s is a Halo 3: ODST map: read by ODST's layouts", name);
+#else
+	h3_odst = FALSE;
 #endif
 	{
 		long sbsp = h3_cache_find_tag(build->cache, 'sbsp', NULL);
@@ -30854,6 +30904,9 @@ H3_ALIGN static boolean level_make(
 			water_volumes_read(build->cache, build->scenario);
 			water_splashes_read(build);
 		}
+		/* (a part made in play: its own bitmaps for the splashes' sprites) */
+		else if (part_splash_sprites())
+			water_splashes_read(build);
 		/* a campaign level's structure BSP: the one the Chief's first
 		starting location is in (a cluster of its holds it; the smallest
 		such cluster's), with the lightmap BSP of its place in the map's order - the
@@ -31314,8 +31367,9 @@ part_things_done:
 	bitmap_first = layout.soso_first + soso_count;
 	collision_first = bitmap_first + build->bitmap_count;
 	/* (the water splashes' sprites: their made bitmaps' tag datums - the
-	level's own make's alone: a part made on the worker has none of them) */
-	if (!make_part.active)
+	level's own make's alone: a part made on the worker has none of them.
+	In parts, below: once the part's tags are in their room) */
+	if (!make_part.active && !(parts_mode && part_splash_sprites()))
 		h3_water_splash_bitmaps_map(tag_id, bitmap_first);
 	collision_count = 0;
 	for (i = 0; i < build->slot_count; i++)
@@ -31472,6 +31526,24 @@ part_sandbox_done:
 		parts.part[parts.bsp_of_ce[0]].tag_count = part_count;
 		platform_log("h3 parts: the level's own tags 0..%ld, the part's from %ld (%ld of room %ld)", parts.tag_base - 1, parts.tag_base,
 			part_count, parts.tag_room);
+	}
+	/* (in parts: the water splashes' sprites' datums where the part's
+	bitmaps lie in its room - each part its own, put in with it. Taken
+	before the room was laid, the first part's named other tags - 010
+	halted at once, 'expected bitm, got jpt!' - and the sprites were left
+	out of every part) */
+	if (parts_mode && part_splash_sprites())
+	{
+		if (!make_part.active)
+		{
+			struct h3_part *first = &parts.part[parts.bsp_of_ce[0]];
+
+			h3_water_splash_bitmaps_map(tag_id, bitmap_first);
+			h3_water_splash_staged_bitmaps(first->splash, first->splash_count);
+			first->splash_kept = TRUE;
+		}
+		else
+			part_splash_map(make_part.part, bitmap_first);
 	}
 	result->tag_count = tag_count;
 	/* each level object's own change colours by its made definition's tag datum, for
