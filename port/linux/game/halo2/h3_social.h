@@ -33,6 +33,14 @@ Make Leader, Kick From Clan; Leave Clan on one's own), a recruit's Take
 Back Recruit, a recruiting clan's Join Clan and Decline. Recruit to Clan
 is on a friend's card. What a rank may do is the site's to decide.
 
+Messages (Delta's inbox, delta_inbox.h: on the 360 the Guide listed them):
+the friends list's second row. Its screen lists friend requests, game,
+party and clan invites, newest first, the new ones marked; A on one reads
+it (on Delta, so every copy agrees) and opens its card, whose actions
+answer it - Accept or Decline, Join Game, Join Party, Join Clan - or block
+its sender. An accepted game invite joins through Halo 3's invite join;
+one to another game's is answered there.
+
 SPDX-FileCopyrightText: 2026 The Chupathingy contributors
 SPDX-FileCopyrightText: 2026 Milenko x Horrible Dev
 SPDX-License-Identifier: GPL-3.0-or-later
@@ -62,6 +70,11 @@ enum
 	H3_SOCIAL_CLAN_INVITE = 1 << 20,
 	/* the member is this player */
 	H3_SOCIAL_YOU = 1 << 21,
+	/* the friends list's messages row: A opens the messages' screen */
+	H3_SOCIAL_MESSAGES_ROW = 1 << 22,
+	/* the messages' screen's rows: a message (its index: the row's message), a new one */
+	H3_SOCIAL_MESSAGE = 1 << 23,
+	H3_SOCIAL_UNREAD = 1 << 24,
 };
 
 /* what the player card offers */
@@ -88,6 +101,10 @@ enum
 	_h3_social_leave,
 	_h3_social_clan_join,
 	_h3_social_clan_decline,
+	/* (messages: their answer, by the message's kind; its sender blocked) */
+	_h3_social_message_accept,
+	_h3_social_message_decline,
+	_h3_social_block,
 	NUMBER_OF_H3_SOCIAL_ACTIONS
 };
 
@@ -105,6 +122,8 @@ struct h3_social_row
 	/* (a member's rank, delta_clans.h's; a recruiting clan's ID) */
 	short rank;
 	int clan;
+	/* (a message's index in the messages as last read) */
+	short message;
 };
 
 /* the friends screen opened or closed: the friends asked for while it is up */
@@ -121,6 +140,13 @@ clan, the clans that recruited the player; one row saying why when none), its ti
 int h3_social_clan_rows(struct h3_social_row *rows, int most);
 void h3_social_clan_title(char *text, int size);
 void h3_social_clan_line(struct h3_social_row const *row, char *text, int size);
+
+/* the messages' screen: its rows (newest first; one row saying why when none), its title ("MESSAGES (2 NEW)"), the
+line under the list for a row, and how many are new (DELTA_SERVICE_OFFLINE / _WAITING: none to say) */
+int h3_social_message_rows(struct h3_social_row *rows, int most);
+void h3_social_messages_title(char *text, int size);
+void h3_social_message_line(struct h3_social_row const *row, char *text, int size);
+int h3_social_messages_unread(void);
 
 /* the player card opened on a row (FALSE for the row that says why there are none) */
 int h3_social_card_open(struct h3_social_row const *row);

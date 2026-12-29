@@ -16,7 +16,12 @@ h3_menu_social.inc, h3_menu_basic.c's FRIENDS) on Delta's friends service.
 - the clan: the friends list's first row, its roster (this player first,
   then the recruits waiting) or the clans that recruited the player, and
   each card's clan actions as the player's rank allows; Recruit to Clan on
-  a friend's card; the acts reach the clans service by its own words.
+  a friend's card; the acts reach the clans service by its own words;
+- messages: the friends list's messages row with the new count, the
+  list newest first, a message read when opened, its card's answers by
+  kind (an invite to another game's declined only), accepted and
+  declined through the inbox's acts, an accepted game invite joined
+  through Halo 3's invite join, a sender blocked.
 
 Needs a C compiler; no game assets.
 """
@@ -65,6 +70,26 @@ CLAN = r"""{"clan": {"id": 4, "name": "Blood Gulch Blues", "tag": "BGB", "motto"
    {"handle": "caboose", "display": "Caboose", "rank": "member", "you": false, "online": true, "playing": false},
    {"handle": "grif", "display": "Grif", "rank": "member", "you": false, "online": false, "playing": false}]},
  "clan_invites": [], "clan_invited": [{"handle": "sister"}]}
+"""
+
+MESSAGES = r"""{"you": {"handle": "church", "display": "Church"},
+ "friends": [{"handle": "tucker", "display": "Tucker", "since": 1, "online": true, "playing": false, "joinable": false,
+   "game": null}],
+ "requests": {"incoming": [{"handle": "donut", "display": "Donut", "time": 1766800000}], "outgoing": []},
+ "invites": [], "pending_invites": [], "recent": [],
+ "messages": [
+  {"id": "invite:a1b2c3d4e5f60718", "kind": "game_invite", "from": "sarge", "display": "Sarge", "time": 1766800300,
+   "expires": 4102444800, "unread": true, "text": "Invited you to play Halo 3: Valhalla.", "invite": "a1b2c3d4e5f60718",
+   "title": "halo3"},
+  {"id": "invite:b1b2c3d4e5f60718", "kind": "game_invite", "from": "simmons", "display": "Simmons", "time": 1766800200,
+   "expires": 4102444800, "unread": true, "text": "Invited you to play Halo 2: Lockout.", "invite": "b1b2c3d4e5f60718",
+   "title": "halo2"},
+  {"id": "friend:donut:1766800000", "kind": "friend_request", "from": "donut", "display": "Donut", "time": 1766800000,
+   "unread": false, "text": "Wants to be your friend."},
+  {"id": "party:7:1766799000", "kind": "party_invite", "from": "tucker", "display": "Tucker", "time": 1766799000,
+   "unread": false, "text": "Invited you to their party."}],
+ "messages_unread": 2,
+ "cursor": "test-1"}
 """
 
 PROGRAM = r"""
@@ -179,7 +204,8 @@ static int clans(void)
 
 	h3_social_screen(1);
 	count = h3_social_rows(rows, H3_SOCIAL_ROWS);
-	CHECK(count == 8 && (rows[0].flags & H3_SOCIAL_CLAN_ROW) && !strcmp(rows[0].column, "[BGB]"), "the clan first on FRIENDS");
+	CHECK(count == 9 && (rows[0].flags & H3_SOCIAL_CLAN_ROW) && !strcmp(rows[0].column, "[BGB]"), "the clan first on FRIENDS");
+	CHECK((rows[1].flags & H3_SOCIAL_MESSAGES_ROW) && !strcmp(rows[1].column, "None New"), "then the messages");
 	CHECK(!h3_social_card_open(&rows[0]), "the clan's row opens its screen, not a card");
 	clan_count = h3_social_clan_rows(clan_rows, H3_SOCIAL_ROWS);
 	h3_social_clan_title(title, (int)sizeof(title));
@@ -220,11 +246,100 @@ static int clans(void)
 	return failures != 0;
 }
 
+static struct h3_social_row message_rows[H3_SOCIAL_ROWS];
+static int message_count;
+
+static struct h3_social_row const *message_of(char const *handle)
+{
+	int k;
+
+	message_count = h3_social_message_rows(message_rows, H3_SOCIAL_ROWS);
+	for (k = 0; k < message_count; k++)
+		if (!strcmp(message_rows[k].handle, handle))
+			return &message_rows[k];
+	return NULL;
+}
+
+static void message_card(char const *handle, char *text, int size)
+{
+	short actions[H3_SOCIAL_ACTIONS];
+	struct h3_social_row const *row = message_of(handle);
+	int n, k;
+
+	text[0] = 0;
+	if (!row || !h3_social_card_open(row))
+		return;
+	n = h3_social_actions(actions, H3_SOCIAL_ACTIONS);
+	for (k = 0; k < n; k++)
+		snprintf(text + strlen(text), (size_t)(size - (int)strlen(text)), "%s%s", k ? "," : "", h3_social_action_name(actions[k]));
+}
+
+static int messages(void)
+{
+	char text[512], title[64], line[200];
+
+	h3_social_screen(1);
+	count = h3_social_rows(rows, H3_SOCIAL_ROWS);
+	CHECK((rows[0].flags & H3_SOCIAL_MESSAGES_ROW) && !strcmp(rows[0].column, "2 New"), "the messages row first, its new count");
+	CHECK(!h3_social_card_open(&rows[0]), "the messages row opens its screen, not a card");
+	h3_social_messages_title(title, (int)sizeof(title));
+	CHECK(!strcmp(title, "MESSAGES (2 NEW)"), title);
+	message_count = h3_social_message_rows(message_rows, H3_SOCIAL_ROWS);
+	CHECK(message_count == 4 && !strcmp(message_rows[0].handle, "sarge") && !strcmp(message_rows[0].column, "Game Invite") &&
+		(message_rows[0].flags & H3_SOCIAL_UNREAD) && !(message_rows[2].flags & H3_SOCIAL_UNREAD), "the list as the site sent it");
+	h3_social_message_line(&message_rows[1], line, (int)sizeof(line));
+	CHECK(strstr(line, "New. Invited you to play Halo 2") && strstr(line, "Accept it in that game"), line);
+
+	/* (opened: read on Delta; its answers by kind) */
+	message_card("sarge", text, (int)sizeof(text));
+	CHECK(!strcmp(text, "Accept Game Invite,Decline Game Invite,Send Friend Request,Block"), text);
+	CHECK(h3_social_busy(), "the read mark out");
+	h3_social_update();
+	CHECK(!h3_social_busy() && h3_social_messages_unread() == 1, "read: one new left");
+	message_card("simmons", text, (int)sizeof(text));
+	CHECK(!strcmp(text, "Decline Game Invite,Send Friend Request,Block"), "another game's invite: declined only");
+	/* (an answer chosen while the read mark is out: sent after it) */
+	CHECK(h3_social_act(_h3_social_message_decline), "a decline queued behind the read");
+	h3_social_update();
+	CHECK(h3_social_busy(), "the decline sent after the read");
+	h3_social_update();
+	CHECK(h3_social_done() && !message_of("simmons") && h3_social_messages_unread() == 0, "declined: gone");
+	message_card("donut", text, (int)sizeof(text));
+	CHECK(!strcmp(text, "Accept Friend Request,Decline Friend Request,Block"), text);
+	CHECK(h3_social_act(_h3_social_message_accept), "a request accepted");
+	h3_social_update();
+	CHECK(h3_social_done() && !message_of("donut") && row_of("donut") && strcmp(row_of("donut")->column, "Friend Request"),
+		"Donut a friend now");
+	message_card("tucker", text, (int)sizeof(text));
+	CHECK(!strcmp(text, "Join Party,Decline Party Invite,Block"), "a friend's party invite: no request to send");
+	CHECK(h3_social_act(_h3_social_message_accept), "the party joined");
+	h3_social_update();
+	CHECK(h3_social_said(title, (int)sizeof(title), line, (int)sizeof(line)) && !strcmp(title, "PARTY"), line);
+	setenv("HALO_TEST_H3_SOCIAL_JOIN", "!Their game is full.", 1);
+	message_card("sarge", text, (int)sizeof(text));
+	CHECK(h3_social_act(_h3_social_message_accept), "an invite to a full game accepted");
+	h3_social_update();
+	CHECK(h3_social_said(title, (int)sizeof(title), line, (int)sizeof(line)) && !strcmp(title, "MESSAGES") &&
+		!strcmp(line, "Their game is full.") && message_of("sarge"), "refused: said, the invite kept");
+	setenv("HALO_TEST_H3_SOCIAL_JOIN", "halo://join/0123456789abcdef0123", 1);
+	joined[0] = 0;
+	message_card("sarge", text, (int)sizeof(text));
+	CHECK(h3_social_act(_h3_social_message_accept), "the invite accepted");
+	h3_social_update();
+	CHECK(!strcmp(joined, "halo://join/0123456789abcdef0123") && h3_social_done(), "joined through Halo 3's invite join");
+	message_count = h3_social_message_rows(message_rows, H3_SOCIAL_ROWS);
+	CHECK(message_count == 1 && !message_rows[0].handle[0] && !strcmp(message_rows[0].name, "NO MESSAGES"), "none left");
+	printf("%s\n", failures ? "FAILED" : "PASS");
+	return failures != 0;
+}
+
 int main(int argc, char **argv)
 {
 	char text[512], title[32], line[200], name[32], status[96];
 
 	setenv("HALO_TEST_H3_SOCIAL", argv[1], 1);
+	if (argc > 2 && !strcmp(argv[2], "messages"))
+		return messages();
 	if (argc > 2)
 	{
 		setenv("HALO_TEST_H3_CLAN", argv[2], 1);
@@ -234,9 +349,10 @@ int main(int argc, char **argv)
 	count = h3_social_rows(rows, H3_SOCIAL_ROWS);
 
 	/* ---------- the list's order and its second column */
-	CHECK(count == 7, "everyone on the list, and the recent player");
-	CHECK(index_of("sarge") == 0 && !strcmp(rows[0].column, "Game Invite"), "an invite first");
-	CHECK(index_of("donut") == 1 && !strcmp(rows[1].column, "Friend Request"), "then a request");
+	CHECK(count == 8, "the messages row, everyone on the list, and the recent player");
+	CHECK(index_of("messages") == 0 && (rows[0].flags & H3_SOCIAL_MESSAGES_ROW), "the messages row first");
+	CHECK(index_of("sarge") == 1 && !strcmp(rows[1].column, "Game Invite"), "an invite first");
+	CHECK(index_of("donut") == 2 && !strcmp(rows[2].column, "Friend Request"), "then a request");
 	CHECK(index_of("tucker") < index_of("grif") && index_of("simmons") < index_of("grif"), "online before offline");
 	CHECK(index_of("doc") == count - 2 && !strcmp(rows[count - 2].column, "Request Sent"), "a request sent after them");
 	CHECK(index_of("lopez") == count - 1 && !strcmp(rows[count - 1].column, "Recent Player"), "a recent player last");
@@ -315,6 +431,7 @@ int main(int argc, char **argv)
 """
 
 SOURCES = [HALO2 / "h3_social.c", SERVICES / "delta_services.c", SERVICES / "delta_social.c", SERVICES / "delta_clans.c",
+           SERVICES / "delta_inbox.c",
            SERVICES / "delta_presence.c", SERVICES / "delta_titles.c", SERVICES / "delta_identity.c",
            SERVICES / "delta_planned.c", SRC / "social.c", SRC / "discord_activity.c", SRC / "delta_profile.c"]
 
@@ -342,6 +459,11 @@ def test_h3_social(tmp_path):
     clan = tmp_path / "clan.json"
     clan.write_text(CLAN)
     result = subprocess.run([str(binary), str(state), str(clan)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.strip().endswith("PASS")
+    messages = tmp_path / "messages.json"
+    messages.write_text(MESSAGES)
+    result = subprocess.run([str(binary), str(messages), "messages"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout
     assert result.stdout.strip().endswith("PASS")
 

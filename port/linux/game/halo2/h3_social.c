@@ -14,6 +14,14 @@ a request's, Send Game Invite and Remove Friend. Reference: Halo 3's
 player select actions (gui_player_select_screen_widget.cpp) and gamercard
 actions (online_guide_xenon.cpp) in summers-aaron/halo-3 at fd0106503.
 
+Messages: on the 360 the Guide listed them and Halo 3 took only what came
+of them (an accepted game invite, user_interface_messages.cpp's
+XN_LIVE_INVITE_ACCEPTED, joined through the invite join). Here they are
+Delta's inbox (delta_inbox.h) in Halo 3's selection screen, answered with
+the inbox's acts as Halo 2's MESSAGES answers them. Reference:
+summers-aaron/halo-3-xbox-360 at f0728e3 (user_interface_messages.cpp,
+user_interface_messages's invite handling).
+
 SPDX-FileCopyrightText: 2026 The Chupathingy contributors
 SPDX-FileCopyrightText: 2026 Milenko x Horrible Dev
 SPDX-License-Identifier: GPL-3.0-or-later
@@ -60,15 +68,42 @@ static char const *const h3_social_names[NUMBER_OF_H3_SOCIAL_ACTIONS][2] =
 	{ "Leave Clan", "Leave your clan. If you're its only member, it ends." },
 	{ "Join Clan", "Join them. You can be in one clan." },
 	{ "Decline", "Say no. They aren't told." },
+	/* (a message's answers: their words by its kind, h3_social_message_words) */
+	{ "Accept", "Say yes." },
+	{ "Decline", "Say no. They aren't told." },
+	{ "Block", "No more requests, invites or messages from them." },
 };
+
+/* (a message's answers by its kind: the open message's, set when its card opens) */
+static int h3_social_message_kind;
+
+static char const *h3_social_message_words(short action, int line)
+{
+	/* (friend request, game invite, party invite, clan recruit: inbox kinds 1-4) */
+	static char const *const words[5][2][2] =
+	{
+		{ { "Accept", "Say yes." }, { "Decline", "Say no. They aren't told." } },
+		{ { "Accept Friend Request", "Add them to your friends list." }, { "Decline Friend Request", "Say no. They aren't told." } },
+		{ { "Accept Game Invite", "Join the game they invited you to." }, { "Decline Game Invite", "Say no to this invite." } },
+		{ { "Join Party", "Join their party and follow them into games." }, { "Decline Party Invite", "Say no to this invite." } },
+		{ { "Join Clan", "Join them. You can be in one clan." }, { "Decline Clan Invite", "Say no. They aren't told." } },
+	};
+	int kind = h3_social_message_kind > 0 && h3_social_message_kind < 5 ? h3_social_message_kind : 0;
+
+	return words[kind][action == _h3_social_message_decline][line];
+}
 
 char const *h3_social_action_name(short action)
 {
+	if (action == _h3_social_message_accept || action == _h3_social_message_decline)
+		return h3_social_message_words(action, 0);
 	return action >= 0 && action < NUMBER_OF_H3_SOCIAL_ACTIONS ? h3_social_names[action][0] : "";
 }
 
 char const *h3_social_action_line(short action)
 {
+	if (action == _h3_social_message_accept || action == _h3_social_message_decline)
+		return h3_social_message_words(action, 1);
 	return action >= 0 && action < NUMBER_OF_H3_SOCIAL_ACTIONS ? h3_social_names[action][1] : "";
 }
 
@@ -88,6 +123,10 @@ int h3_social_rows(struct h3_social_row *rows, int most)
 void h3_social_row_line(struct h3_social_row const *row, char *text, int size) { snprintf(text, (size_t)size, "%s", row->status); }
 int h3_social_clan_rows(struct h3_social_row *rows, int most) { return h3_social_rows(rows, most); }
 void h3_social_clan_title(char *text, int size) { snprintf(text, (size_t)size, "%s", "CLAN"); }
+int h3_social_message_rows(struct h3_social_row *rows, int most) { return h3_social_rows(rows, most); }
+void h3_social_messages_title(char *text, int size) { snprintf(text, (size_t)size, "%s", "MESSAGES"); }
+void h3_social_message_line(struct h3_social_row const *row, char *text, int size) { snprintf(text, (size_t)size, "%s", row->status); }
+int h3_social_messages_unread(void) { return 0; }
 void h3_social_clan_line(struct h3_social_row const *row, char *text, int size) { snprintf(text, (size_t)size, "%s", row->status); }
 int h3_social_card_open(struct h3_social_row const *row) { (void)row; return 0; }
 void h3_social_card(char *name, int name_size, char *status, int status_size)
@@ -113,6 +152,7 @@ int h3_social_done(void) { return 0; }
 #include "../../src/delta_services/delta_clans.h"
 #include "../../src/delta_services/delta_stats.h"
 #include "../../src/delta_services/delta_file_share.h"
+#include "../../src/delta_services/delta_inbox.h"
 #include "../../src/delta_services/adapters/delta_adapters.h"
 
 boolean halo2_mode_join_invite(char const *link, int open);
@@ -130,6 +170,13 @@ static struct
 	/* the card's player, as their row was when it opened */
 	struct h3_social_row card;
 	char invite[DELTA_SOCIAL_INVITE_ID_SIZE];
+	/* the messages as last read (their answer), the one whose card is open; its read mark out, an answer chosen
+	meanwhile (sent after it) */
+	struct delta_inbox_message messages[H3_SOCIAL_ROWS];
+	int message_count;
+	struct delta_inbox_message message;
+	boolean reading;
+	short queued;
 	/* the clan as last read, and its answer */
 	struct delta_clans_roster roster;
 	int roster_answer;
@@ -253,6 +300,24 @@ int h3_social_rows(struct h3_social_row *rows, int most)
 		h3_social_clan_line(row, row->status, (int)sizeof(row->status));
 		row->flags = H3_SOCIAL_CLAN_ROW;
 	}
+	/* (then the messages: their own screen) */
+	if (found >= 0 && count < most)
+	{
+		struct h3_social_row *row = &rows[count++];
+		int unread = h3_social_messages_unread();
+
+		memset(row, 0, sizeof(*row));
+		delta_services_copy(row->handle, (int)sizeof(row->handle), "messages");
+		delta_services_copy(row->name, (int)sizeof(row->name), "Messages");
+		if (unread > 0)
+			snprintf(row->column, sizeof(row->column), "%d New", unread);
+		else
+			delta_services_copy(row->column, (int)sizeof(row->column), "None New");
+		snprintf(row->status, sizeof(row->status), unread == 1 ? "%d new message.\nFriend requests, game invites and recruits." :
+			unread > 1 ? "%d new messages.\nFriend requests, game invites and recruits." :
+			"Friend requests, game invites and recruits.", unread);
+		row->flags = H3_SOCIAL_MESSAGES_ROW;
+	}
 	for (k = 0; k < found && count < most; k++)
 	{
 		struct h3_social_row *row = &rows[count++];
@@ -288,15 +353,18 @@ int h3_social_rows(struct h3_social_row *rows, int most)
 			count++;
 		}
 	}
-	if (count > 1 || (count == 1 && !(rows[0].flags & H3_SOCIAL_CLAN_ROW)))
+	/* (the clan's and messages' rows ahead of the people) */
+	for (j = 0; j < count && (rows[j].flags & (H3_SOCIAL_CLAN_ROW | H3_SOCIAL_MESSAGES_ROW)); j++)
+		;
+	if (count > j)
 		return count;
-	/* (none: one row saying why, after the clan's) */
-	if (count == 1 && found == 0 && count < most)
+	/* (none: one row saying why, after the clan's and messages') */
+	if (j > 0 && found == 0 && count < most)
 	{
-		memset(&rows[1], 0, sizeof(rows[1]));
-		delta_services_copy(rows[1].name, (int)sizeof(rows[1].name), "NO FRIENDS YET");
-		delta_services_copy(rows[1].status, (int)sizeof(rows[1].status), "Add a friend by their Delta handle, then play together here.");
-		return 2;
+		memset(&rows[j], 0, sizeof(rows[j]));
+		delta_services_copy(rows[j].name, (int)sizeof(rows[j].name), "NO FRIENDS YET");
+		delta_services_copy(rows[j].status, (int)sizeof(rows[j].status), "Add a friend by their Delta handle, then play together here.");
+		return j + 1;
 	}
 	/* (none: one row saying why) */
 	memset(&rows[0], 0, sizeof(rows[0]));
@@ -431,15 +499,103 @@ void h3_social_clan_line(struct h3_social_row const *row, char *text, int size)
 		snprintf(text, (size_t)size, "%s", "You're in no clan. Join one that recruits you, or make one on the Delta site or in Halo 2.");
 }
 
+int h3_social_messages_unread(void)
+{
+	h3_social_start();
+	return delta_inbox_unread(title_current());
+}
+
+int h3_social_message_rows(struct h3_social_row *rows, int most)
+{
+	int found, k;
+
+	if (!rows || most <= 0)
+		return 0;
+	h3_social_start();
+	found = delta_inbox_messages(title_current(), h3_social.messages, H3_SOCIAL_ROWS);
+	h3_social.message_count = found > 0 ? found : 0;
+	for (k = 0; k < h3_social.message_count && k < most; k++)
+	{
+		struct delta_inbox_message const *message = &h3_social.messages[k];
+		struct h3_social_row *row = &rows[k];
+
+		memset(row, 0, sizeof(*row));
+		delta_services_copy(row->handle, (int)sizeof(row->handle), message->from);
+		delta_services_copy(row->name, (int)sizeof(row->name), message->name);
+		delta_services_copy(row->column, (int)sizeof(row->column), delta_inbox_kind_name(message->kind));
+		delta_services_copy(row->status, (int)sizeof(row->status), message->text);
+		row->flags = H3_SOCIAL_MESSAGE | (message->unread ? H3_SOCIAL_UNREAD : 0);
+		row->message = (short)k;
+	}
+	if (k > 0)
+		return k;
+	/* (none: one row saying why) */
+	memset(&rows[0], 0, sizeof(rows[0]));
+	delta_services_copy(rows[0].name, (int)sizeof(rows[0].name), found == DELTA_SERVICE_WAITING ? "LOADING" :
+		found < 0 ? "NOT SIGNED IN" : "NO MESSAGES");
+	delta_services_copy(rows[0].status, (int)sizeof(rows[0].status), found == DELTA_SERVICE_WAITING ?
+		"Your messages are on their way." : found < 0 ? "Sign in to Delta from the Guide to get messages." :
+		"Friend requests, game invites and recruits show up here.");
+	return 1;
+}
+
+void h3_social_messages_title(char *text, int size)
+{
+	int unread = delta_inbox_unread(title_current());
+
+	if (unread > 0)
+		snprintf(text, (size_t)size, "MESSAGES (%d NEW)", unread);
+	else
+		snprintf(text, (size_t)size, "%s", "MESSAGES");
+}
+
+void h3_social_message_line(struct h3_social_row const *row, char *text, int size)
+{
+	struct delta_inbox_message const *message;
+
+	if (!row || !(row->flags & H3_SOCIAL_MESSAGE) || row->message < 0 || row->message >= h3_social.message_count)
+	{
+		snprintf(text, (size_t)size, "%s", row ? row->status : "");
+		return;
+	}
+	message = &h3_social.messages[row->message];
+	/* (an invite to another game's: answered there) */
+	if (message->kind == DELTA_INBOX_GAME_INVITE && message->title && message->title != title_current())
+		snprintf(text, (size_t)size, "%s%s\n%s", message->unread ? "New. " : "", message->text,
+			"Accept it in that game, or decline it here.");
+	else
+		snprintf(text, (size_t)size, "%s%s", message->unread ? "New. " : "", message->text);
+}
+
 int h3_social_card_open(struct h3_social_row const *row)
 {
 	struct delta_social_friend people[H3_SOCIAL_ROWS];
 	int found, k;
 
-	if (!row || !row->handle[0] || (row->flags & H3_SOCIAL_CLAN_ROW))
+	if (!row || !row->handle[0] || (row->flags & (H3_SOCIAL_CLAN_ROW | H3_SOCIAL_MESSAGES_ROW)))
 		return 0;
 	h3_social.card = *row;
 	h3_social.invite[0] = 0;
+	/* (a message's: opened is read, on Delta - quietly; the card answers it) */
+	if (row->flags & H3_SOCIAL_MESSAGE)
+	{
+		char line[H3_SOCIAL_LINE];
+
+		if (row->message < 0 || row->message >= h3_social.message_count)
+			return 0;
+		h3_social.message = h3_social.messages[row->message];
+		h3_social_message_kind = h3_social.message.kind;
+		h3_social.queued = -1;
+		platform_log("h3 social: message %s from %s opened (%s)", h3_social.message.id, row->handle,
+			h3_social.message.unread ? "unread" : "read");
+		if (h3_social.message.unread && !h3_social_busy() &&
+			delta_social_act(DELTA_SOCIAL_ACT_MESSAGE_READ, h3_social.message.id, line, (int)sizeof(line)) == DELTA_SERVICE_WAITING)
+		{
+			h3_social.reading = TRUE;
+			h3_social.since = system_milliseconds();
+		}
+		return 1;
+	}
 	/* (the invite's ID, which the row doesn't keep) */
 	found = delta_social_people(title_current(), people, H3_SOCIAL_ROWS);
 	for (k = 0; k < found; k++)
@@ -453,7 +609,8 @@ int h3_social_card_open(struct h3_social_row const *row)
 
 void h3_social_card(char *name, int name_size, char *status, int status_size)
 {
-	unsigned flags = (h3_social.card.flags & (H3_SOCIAL_RECENT | H3_SOCIAL_MEMBER | H3_SOCIAL_RECRUITED | H3_SOCIAL_CLAN_INVITE)) ? 0 :
+	unsigned flags = (h3_social.card.flags & (H3_SOCIAL_RECENT | H3_SOCIAL_MEMBER | H3_SOCIAL_RECRUITED | H3_SOCIAL_CLAN_INVITE |
+		H3_SOCIAL_MESSAGE)) ? 0 :
 		delta_social_flags(title_current(), h3_social.card.handle);
 
 	/* (as the state comes: their flags now - an invite answered, a request taken -; kept when they've left the list) */
@@ -461,6 +618,18 @@ void h3_social_card(char *name, int name_size, char *status, int status_size)
 		h3_social.card.flags = flags;
 	snprintf(name, (size_t)name_size, "%s", h3_social.card.name);
 	snprintf(status, (size_t)status_size, "%s", h3_social.card.status);
+}
+
+/* whether a player is on the friends list, a request either way included */
+static boolean h3_social_listed(char const *handle)
+{
+	struct delta_social_friend people[H3_SOCIAL_ROWS];
+	int found = delta_social_people(title_current(), people, H3_SOCIAL_ROWS), k;
+
+	for (k = 0; k < found; k++)
+		if (!strcmp(people[k].handle, handle))
+			return TRUE;
+	return FALSE;
 }
 
 static int h3_social_can_invite(void)
@@ -478,6 +647,23 @@ int h3_social_actions(short *actions, int most)
 #define ADD(action) do { if (count < most) actions[count++] = (short)(action); } while (0)
 	if (!h3_social.card.handle[0])
 		return 0;
+	/* (a message's: its answers - an invite to another game's declined only -, Send Friend Request to a sender who
+	isn't a friend, Block) */
+	if (flags & H3_SOCIAL_MESSAGE)
+	{
+		struct delta_inbox_message const *message = &h3_social.message;
+
+		if (message->kind >= DELTA_INBOX_FRIEND_REQUEST && message->kind <= DELTA_INBOX_CLAN_INVITE)
+		{
+			if (message->kind != DELTA_INBOX_GAME_INVITE || !message->title || message->title == title_current())
+				ADD(_h3_social_message_accept);
+			ADD(_h3_social_message_decline);
+		}
+		if (message->kind != DELTA_INBOX_FRIEND_REQUEST && !h3_social_listed(message->from))
+			ADD(_h3_social_add);
+		ADD(_h3_social_block);
+		return count;
+	}
 	/* (the clan's rows: what this player's rank may do to theirs) */
 	if (flags & (H3_SOCIAL_MEMBER | H3_SOCIAL_RECRUITED | H3_SOCIAL_CLAN_INVITE))
 	{
@@ -565,7 +751,7 @@ int h3_social_actions(short *actions, int most)
 
 int h3_social_busy(void)
 {
-	return h3_social.acting || h3_social.joining || h3_social.clan_acting;
+	return h3_social.acting || h3_social.joining || h3_social.clan_acting || h3_social.reading;
 }
 
 int h3_social_act(short action)
@@ -579,6 +765,8 @@ int h3_social_act(short action)
 		DELTA_CLANS_ACT_RECRUIT, DELTA_CLANS_ACT_UNRECRUIT, DELTA_CLANS_ACT_PROMOTE, DELTA_CLANS_ACT_DEMOTE,
 		DELTA_CLANS_ACT_TRANSFER, DELTA_CLANS_ACT_KICK, DELTA_CLANS_ACT_LEAVE, DELTA_CLANS_ACT_ACCEPT,
 		DELTA_CLANS_ACT_DECLINE,
+		/* (messages) */
+		DELTA_SOCIAL_ACT_MESSAGE_ACCEPT, DELTA_SOCIAL_ACT_MESSAGE_DECLINE, DELTA_SOCIAL_ACT_BLOCK,
 	};
 	char line[H3_SOCIAL_LINE];
 	char const *who = h3_social.card.handle;
@@ -586,6 +774,13 @@ int h3_social_act(short action)
 
 	if (action < 0 || action >= NUMBER_OF_H3_SOCIAL_ACTIONS || !h3_social.card.handle[0])
 		return 0;
+	/* (a message's answer chosen while its read mark is out: sent right after it) */
+	if (h3_social.reading && !h3_social.acting && !h3_social.joining && !h3_social.clan_acting &&
+		(action == _h3_social_message_accept || action == _h3_social_message_decline || action == _h3_social_block))
+	{
+		h3_social.queued = action;
+		return 1;
+	}
 	if (h3_social_busy())
 	{
 		h3_social_say("FRIENDS", "Still sending. Try again in a moment.");
@@ -618,7 +813,7 @@ int h3_social_act(short action)
 		}
 		h3_social.joining = TRUE;
 	}
-	else if (action >= _h3_social_recruit)
+	else if (action >= _h3_social_recruit && action <= _h3_social_clan_decline)
 	{
 		/* (a clan's act: a member's handle, none to leave, a recruiting clan's ID) */
 		char clan[16];
@@ -640,13 +835,15 @@ int h3_social_act(short action)
 	}
 	else
 	{
-		/* (an invite's answers name the invite) */
+		/* (an invite's answers name the invite, a message's the message) */
 		if (action == _h3_social_invite_accept || action == _h3_social_invite_decline)
 			who = h3_social.invite;
+		else if (action == _h3_social_message_accept || action == _h3_social_message_decline)
+			who = h3_social.message.id;
 		answer = delta_social_act(acts[action], who, line, (int)sizeof(line));
 		if (answer != DELTA_SERVICE_WAITING)
 		{
-			h3_social_say("FRIENDS", line);
+			h3_social_say((h3_social.card.flags & H3_SOCIAL_MESSAGE) ? "MESSAGES" : "FRIENDS", line);
 			return 0;
 		}
 		h3_social.acting = TRUE;
@@ -694,6 +891,22 @@ void h3_social_update(void)
 		h3_social.done = TRUE;
 		return;
 	}
+	if (h3_social.reading)
+	{
+		short queued = h3_social.queued;
+
+		link[0] = line[0] = 0;
+		answer = delta_social_act_answer(link, (int)sizeof(link), line, (int)sizeof(line));
+		if (answer == DELTA_SERVICE_WAITING && system_milliseconds() - h3_social.since < H3_SOCIAL_WAIT_MS)
+			return;
+		/* (read or not, quietly: the list says it as the site keeps it) */
+		h3_social.reading = FALSE;
+		h3_social.queued = -1;
+		platform_log("h3 social: message %s read: %s", h3_social.message.id, delta_service_result_text(answer));
+		if (queued >= 0)
+			h3_social_act(queued);
+		return;
+	}
 	if (!h3_social.acting && !h3_social.joining)
 		return;
 	link[0] = line[0] = 0;
@@ -716,14 +929,22 @@ void h3_social_update(void)
 	h3_social.acting = FALSE;
 	if (answer != DELTA_SERVICE_OK)
 	{
-		h3_social_say("FRIENDS", answer == DELTA_SERVICE_WAITING || !line[0] ? "Can't do that right now." : line);
+		h3_social_say((h3_social.card.flags & H3_SOCIAL_MESSAGE) ? "MESSAGES" : "FRIENDS",
+			answer == DELTA_SERVICE_WAITING || !line[0] ? "Can't do that right now." : line);
 		return;
 	}
-	if (h3_social.action == _h3_social_invite_accept && link[0])
+	if ((h3_social.action == _h3_social_invite_accept ||
+		(h3_social.action == _h3_social_message_accept && h3_social.message.kind == DELTA_INBOX_GAME_INVITE)) && link[0])
 	{
 		h3_social_join_link(link);
 		return;
 	}
+	if (h3_social.action == _h3_social_message_accept && h3_social.message.kind == DELTA_INBOX_PARTY_INVITE)
+		h3_social_say("PARTY", line[0] ? line : "You're in their party. You follow them into their games.");
+	else if (h3_social.action == _h3_social_message_accept && h3_social.message.kind == DELTA_INBOX_CLAN_INVITE)
+		h3_social_say("CLAN", line[0] ? line : "You joined their clan.");
+	else if (h3_social.action == _h3_social_block)
+		h3_social_say("MESSAGES", "Blocked. No more requests or invites from them.");
 	if (h3_social.action == _h3_social_invite || h3_social.action == _h3_social_add)
 		h3_social_say("FRIENDS", h3_social.action == _h3_social_invite ? "Game invite sent." : "Friend request sent.");
 	h3_social.done = TRUE;
@@ -766,6 +987,8 @@ static struct
 	struct delta_services_backend backend;
 	struct social_state state;
 	int serial, asked, answered, act;
+	/* (the kind of the message the last act answered) */
+	int message_kind;
 	char handle[SOCIAL_HANDLE_SIZE];
 	struct delta_clans_roster roster;
 } h3_social_test;
@@ -833,16 +1056,75 @@ static void h3_social_test_drop_request(struct social_request *requests, int *co
 	}
 }
 
+/* (a message answered or its sender blocked: gone from the list, as the site drops it; one read: not new) */
+static void h3_social_test_message(int act, char const *id)
+{
+	struct social_state *state = &h3_social_test.state;
+	int k;
+
+	for (k = 0; k < state->message_count; k++)
+	{
+		struct social_message *message = &state->messages[k];
+
+		if (act == DELTA_SOCIAL_ACT_BLOCK ? strcmp(message->from, id) : strcmp(message->id, id))
+			continue;
+		if (message->unread && state->messages_unread > 0)
+			state->messages_unread--;
+		message->unread = 0;
+		if (act == DELTA_SOCIAL_ACT_MESSAGE_READ)
+			return;
+		h3_social_test.message_kind = message->kind;
+		memmove(message, message + 1, sizeof(*message) * (size_t)(state->message_count - k - 1));
+		state->message_count--;
+		k--;
+	}
+}
+
 static int h3_social_test_act(int act, char const *handle)
 {
 	struct social_state *state = &h3_social_test.state;
 	int k;
 
 	h3_social_test.act = act;
+	h3_social_test.message_kind = 0;
 	delta_services_copy(h3_social_test.handle, (int)sizeof(h3_social_test.handle), handle);
 	platform_log("h3 social: test: act %d on %s", act, handle);
 	switch (act)
 	{
+	case DELTA_SOCIAL_ACT_MESSAGE_READ:
+	case DELTA_SOCIAL_ACT_MESSAGE_DECLINE:
+	case DELTA_SOCIAL_ACT_BLOCK:
+		h3_social_test_message(act, handle);
+		break;
+	case DELTA_SOCIAL_ACT_MESSAGE_ACCEPT:
+		/* (a friend request's: its sender a friend now, as Accept Friend Request does) */
+		for (k = 0; k < state->message_count; k++)
+		{
+			if (!strcmp(state->messages[k].id, handle) && state->messages[k].kind == SOCIAL_MESSAGE_FRIEND_REQUEST)
+			{
+				char from[SOCIAL_HANDLE_SIZE];
+
+				snprintf(from, sizeof(from), "%s", state->messages[k].from);
+				h3_social_test_message(act, handle);
+				h3_social_test.message_kind = SOCIAL_MESSAGE_FRIEND_REQUEST;
+				return h3_social_test_act(DELTA_SOCIAL_ACT_ACCEPT, from);
+			}
+			/* (a game invite whose join the canned answer refuses: kept, read, as the site keeps it) */
+			if (!strcmp(state->messages[k].id, handle) && state->messages[k].kind == SOCIAL_MESSAGE_GAME_INVITE)
+			{
+				char const *answer = getenv("HALO_TEST_H3_SOCIAL_JOIN");
+
+				h3_social_test.message_kind = SOCIAL_MESSAGE_GAME_INVITE;
+				if (!answer || !answer[0] || answer[0] == '!')
+				{
+					h3_social_test_message(DELTA_SOCIAL_ACT_MESSAGE_READ, handle);
+					h3_social_test.serial++;
+					return ++h3_social_test.asked;
+				}
+			}
+		}
+		h3_social_test_message(act, handle);
+		break;
 	case DELTA_SOCIAL_ACT_ADD:
 		if (state->outgoing_count < SOCIAL_MAXIMUM_REQUESTS)
 		{
@@ -918,7 +1200,8 @@ static int h3_social_test_act(int act, char const *handle)
 static int h3_social_test_act_answer(int serial, char *link, int size, char *line, int line_size)
 {
 	(void)serial;
-	if (h3_social_test.act == DELTA_SOCIAL_ACT_INVITE_ACCEPT)
+	if (h3_social_test.act == DELTA_SOCIAL_ACT_INVITE_ACCEPT ||
+		(h3_social_test.act == DELTA_SOCIAL_ACT_MESSAGE_ACCEPT && h3_social_test.message_kind == SOCIAL_MESSAGE_GAME_INVITE))
 		return h3_social_test_link(link, size, line, line_size);
 	link[0] = 0;
 	return DELTA_SERVICE_OK;
@@ -1145,9 +1428,9 @@ static void h3_social_test_start(void)
 	h3_social_test.serial = 1;
 	delta_services_use(&h3_social_test.backend);
 	h3_social_test.on = TRUE;
-	platform_log("h3 social: test: a friends state of %d friends, %d requests, %d invites kept here (HALO_TEST_H3_SOCIAL)%s",
+	platform_log("h3 social: test: a friends state of %d friends, %d requests, %d invites, %d messages kept here (HALO_TEST_H3_SOCIAL)%s",
 		h3_social_test.state.friend_count, h3_social_test.state.request_count,
-		h3_social_test.state.invite_count + h3_social_test.state.pending_count,
+		h3_social_test.state.invite_count + h3_social_test.state.pending_count, h3_social_test.state.message_count,
 		h3_social_test.backend.clan_roster == h3_social_test_clan ? ", and a clan (HALO_TEST_H3_CLAN)" : "");
 }
 #endif

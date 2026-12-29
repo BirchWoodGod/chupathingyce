@@ -142,6 +142,8 @@ enum
 	_basic_screen_player,
 	/* (FRIENDS' clan row: the clan's roster) */
 	_basic_screen_clan,
+	/* (FRIENDS' messages row: Delta's messages) */
+	_basic_screen_messages,
 	NUMBER_OF_BASIC_SCREENS,
 
 	_basic_up = 0,
@@ -1294,9 +1296,11 @@ static struct
 	int count;
 	struct h3_social_row clan_rows[H3_SOCIAL_ROWS];
 	int clan_count;
+	struct h3_social_row message_rows[H3_SOCIAL_ROWS];
+	int message_count;
 	short actions[H3_SOCIAL_ACTIONS];
 	int action_count;
-	/* (the card's screen came from: FRIENDS or the clan's) */
+	/* (the card's screen came from: FRIENDS, the clan's or the messages') */
 	short card_from;
 } basic_social;
 
@@ -1304,6 +1308,7 @@ static void basic_social_read(void)
 {
 	basic_social.count = h3_social_rows(basic_social.rows, H3_SOCIAL_ROWS);
 	basic_social.clan_count = h3_social_clan_rows(basic_social.clan_rows, H3_SOCIAL_ROWS);
+	basic_social.message_count = h3_social_message_rows(basic_social.message_rows, H3_SOCIAL_ROWS);
 	basic_social.action_count = h3_social_actions(basic_social.actions, H3_SOCIAL_ACTIONS);
 }
 
@@ -1375,6 +1380,7 @@ static short row_count(void)
 	case _basic_screen_friends: return (short)basic_social.count;
 	case _basic_screen_player: return (short)basic_social.action_count;
 	case _basic_screen_clan: return (short)basic_social.clan_count;
+	case _basic_screen_messages: return (short)basic_social.message_count;
 	}
 	return 0;
 }
@@ -1593,9 +1599,12 @@ static void basic_accept(void)
 		break;
 	case _basic_screen_friends:
 	case _basic_screen_clan:
+	case _basic_screen_messages:
 	{
-		struct h3_social_row const *rows = basic.screen == _basic_screen_clan ? basic_social.clan_rows : basic_social.rows;
-		int count = basic.screen == _basic_screen_clan ? basic_social.clan_count : basic_social.count;
+		struct h3_social_row const *rows = basic.screen == _basic_screen_clan ? basic_social.clan_rows :
+			basic.screen == _basic_screen_messages ? basic_social.message_rows : basic_social.rows;
+		int count = basic.screen == _basic_screen_clan ? basic_social.clan_count :
+			basic.screen == _basic_screen_messages ? basic_social.message_count : basic_social.count;
 
 		if (focus < 0 || focus >= count)
 			break;
@@ -1605,6 +1614,14 @@ static void basic_accept(void)
 			platform_log("h3 menu: basic: CLAN (%d rows)", basic_social.clan_count);
 			screen_open(_basic_screen_clan);
 			basic.focus[_basic_screen_clan] = 0;
+			break;
+		}
+		if (rows[focus].flags & H3_SOCIAL_MESSAGES_ROW)
+		{
+			basic_social_read();
+			platform_log("h3 menu: basic: MESSAGES (%d rows)", basic_social.message_count);
+			screen_open(_basic_screen_messages);
+			basic.focus[_basic_screen_messages] = 0;
 			break;
 		}
 		if (h3_social_card_open(&rows[focus]))
@@ -1722,9 +1739,10 @@ static void back(void)
 		screen_open(_basic_screen_main);
 		break;
 	case _basic_screen_player:
-		screen_open(basic_social.card_from == _basic_screen_clan ? _basic_screen_clan : _basic_screen_friends);
+		screen_open(basic_social.card_from);
 		break;
 	case _basic_screen_clan:
+	case _basic_screen_messages:
 		screen_open(_basic_screen_friends);
 		break;
 	/* (MATCHMAKING's B: the leader's search stopped, as the 360's searching screen's B; else the main screen - a party
@@ -2224,6 +2242,14 @@ static void clan_row(short k, char *text, long size, char *value, long value_siz
 	snprintf(value, (size_t)value_size, "%s", basic_social.clan_rows[k].column);
 }
 
+static void message_row(short k, char *text, long size, char *value, long value_size)
+{
+	/* (a new one marked, as Halo 2's list marks it) */
+	snprintf(text, (size_t)size, "%s%s", (basic_social.message_rows[k].flags & H3_SOCIAL_UNREAD) ? "* " : "",
+		basic_social.message_rows[k].name);
+	snprintf(value, (size_t)value_size, "%s", basic_social.message_rows[k].column);
+}
+
 static void action_row(short k, char *text, long size, char *value, long value_size)
 {
 	(void)value;
@@ -2435,11 +2461,12 @@ void h3_menu_basic_update(void)
 	{
 		char title[32], text[H3_SOCIAL_LINE];
 
-		if (basic.screen == _basic_screen_friends || basic.screen == _basic_screen_player || basic.screen == _basic_screen_clan)
+		if (basic.screen == _basic_screen_friends || basic.screen == _basic_screen_player || basic.screen == _basic_screen_clan ||
+			basic.screen == _basic_screen_messages)
 			basic_social_read();
 		h3_social_update();
 		if (h3_social_done() && basic.screen == _basic_screen_player)
-			screen_open(basic_social.card_from == _basic_screen_clan ? _basic_screen_clan : _basic_screen_friends);
+			screen_open(basic_social.card_from);
 		if (h3_social_said(title, (int)sizeof(title), text, (int)sizeof(text)))
 			note(text);
 	}
@@ -2652,7 +2679,7 @@ void h3_menu_basic_update(void)
 int h3_menu_basic_draw(void const *bounds)
 {
 	static char const *const titles[NUMBER_OF_BASIC_SCREENS] = { "CUSTOM GAMES", "CUSTOM GAMES LOBBY", "SELECT MAP", "FIND GAME", "ONLINE GAMES",
-		"PROFILE", "CAMPAIGN", "FIREFIGHT", "DIRECT IP", "MATCHMAKING", "SELECT PLAYLIST", "FRIENDS", "PLAYER DETAILS", "CLAN" };
+		"PROFILE", "CAMPAIGN", "FIREFIGHT", "DIRECT IP", "MATCHMAKING", "SELECT PLAYLIST", "FRIENDS", "PLAYER DETAILS", "CLAN", "MESSAGES" };
 	boolean odst = halo3odst_mode_active();
 	char const *game_title = odst ? "HALO 3: ODST" : "HALO 3";
 	short focus = basic.focus[basic.screen];
@@ -2946,6 +2973,20 @@ int h3_menu_basic_draw(void const *bounds)
 		h3_social_clan_line(focus >= 0 && focus < basic_social.clan_count ? &basic_social.clan_rows[focus] : NULL, detail,
 			(int)sizeof(detail));
 		wrapped_width_draw(380.0f, y + 34.0f, 200.0f, 8, 10.0f, BASIC_DIM, detail);
+		break;
+	}
+	case _basic_screen_messages:
+	{
+		char title[64], detail[H3_SOCIAL_LINE + 96];
+
+		h3_social_messages_title(title, (int)sizeof(title));
+		text_draw(TRUE, 14.0f, x + 8.0f, y + 2.0f, UI_ALIGN_LEFT, BASIC_WHITE, title);
+		list_draw(x, y + 30.0f, 300.0f, (short)basic_social.message_count, focus, message_row);
+		if (focus >= 0 && focus < basic_social.message_count)
+		{
+			h3_social_message_line(&basic_social.message_rows[focus], detail, (int)sizeof(detail));
+			wrapped_width_draw(380.0f, y + 34.0f, 200.0f, 8, 10.0f, BASIC_DIM, detail);
+		}
 		break;
 	}
 	case _basic_screen_player:
