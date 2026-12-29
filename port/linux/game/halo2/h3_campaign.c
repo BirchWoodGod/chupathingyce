@@ -10485,7 +10485,13 @@ void h3_campaign_update(void)
 	were when it saved, if it saved in this level made; else from their
 	start, or as the player came into this structure BSP) */
 	else if (h3s.started && game_state_port_revert_count() != h3s.checkpoint.reverts_seen && checkpoint_restore())
-		;
+	{
+		/* (what a saved game taken back is compared with: "the saved game taken back") */
+		char line[400];
+
+		h3_campaign_checkpoint_line(line, sizeof(line));
+		platform_log("h3 campaign: after the revert: %s", line);
+	}
 	else if (h3s.started && tick < h3s.last_tick && h3s.arrival.taken)
 	{
 		arrival_restore();
