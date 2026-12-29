@@ -47,6 +47,9 @@ static long const h3o_default_scores[H3O_GAMES][2] = { { 25, 50 }, { 3, 3 }, { 5
 /* (TIME LIMIT's: minutes, 0 No Limit) */
 static short const h3o_time_limits[] = { 0, 1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30, 45, 60 };
 static char const *const h3o_skills[] = { "easy", "normal", "heroic", "legendary" };
+/* (ASSAULT SETTINGS' BOMB ARMING TIME: seconds; NONE the game type's own - the level's built-in variant's -, the
+choices this engine's: the game type's range is 0 to 30) */
+static short const h3o_arming_times[] = { NONE, 0, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30 };
 
 /* OPTIONS' rows, in pages as Halo 3's: the first SCORE TO WIN, TEAM <TYPE> and its categories (GENERAL SETTINGS, and
 this port's BOTS); GENERAL SETTINGS' NUMBER OF ROUNDS (one round here, this engine plays no more), TIME LIMIT, FRIENDLY
@@ -63,9 +66,11 @@ enum
 	_h3o_friendly_fire,
 	_h3o_bots,
 	_h3o_bot_skill,
+	_h3o_assault_page,
+	_h3o_arming,
 	NUMBER_OF_H3O_ROWS
 };
-enum { _h3o_page_main, _h3o_page_general, _h3o_page_bots };
+enum { _h3o_page_main, _h3o_page_general, _h3o_page_bots, _h3o_page_assault };
 
 /* XBOX LIVE's rows: the game list's Halo 3 games, as the basic front end's ONLINE GAMES lists them (h3_menu_basic.c) -
 Delta, this port's network, under the 360's Xbox LIVE */
@@ -96,6 +101,8 @@ static struct
 	short built_in[H3O_GAMES];
 	short time_limit;
 	boolean no_friendly_fire;
+	/* (ASSAULT SETTINGS' BOMB ARMING TIME: seconds, NONE the game type's) */
+	short arming;
 	/* OPTIONS' rows for the game: its page's */
 	short rows[NUMBER_OF_H3O_ROWS];
 	short row_count;
@@ -138,6 +145,7 @@ static void h3o_defaults(void)
 	h3o.set = TRUE;
 	h3o.network = H3_NET_LOCAL;
 	h3o.sub = NONE;
+	h3o.arming = NONE;
 	for (g = 0; g < H3O_GAMES; g++)
 		h3o.score[g] = h3o_default_scores[g][0];
 }
@@ -180,6 +188,8 @@ static void h3o_game(struct h3_net_game *out)
 	out->time_limit = h3o.time_limit;
 	out->teams = h3o_team_game(game);
 	out->no_friendly_fire = h3o.no_friendly_fire;
+	out->assault_arming_set = game == 4 && h3o.arming != NONE;
+	out->assault_arming = out->assault_arming_set ? h3o.arming : 0;
 }
 
 /* the campaign lobby's mission as h3_net.c hosts it: network co-op on that level at the chosen difficulty */
@@ -219,6 +229,11 @@ static void h3o_rows_make(boolean forge)
 		h3o.rows[h3o.row_count++] = _h3o_bot_skill;
 		return;
 	}
+	if (h3o.page == _h3o_page_assault)
+	{
+		h3o.rows[h3o.row_count++] = _h3o_arming;
+		return;
+	}
 	if (h3o.page == _h3o_page_general)
 	{
 		h3o.rows[h3o.row_count++] = _h3o_rounds;
@@ -230,6 +245,8 @@ static void h3o_rows_make(boolean forge)
 		h3o.rows[h3o.row_count++] = _h3o_score;
 	if (game == 0 || game == 2 || game == 3)
 		h3o.rows[h3o.row_count++] = _h3o_teams;
+	if (game == 4)
+		h3o.rows[h3o.row_count++] = _h3o_assault_page;
 	h3o.rows[h3o.row_count++] = _h3o_general;
 	h3o.rows[h3o.row_count++] = _h3o_bots_page;
 }
@@ -239,7 +256,7 @@ static boolean h3o_row_changes(short row)
 {
 	short which = row >= 0 && row < h3o.row_count ? h3o.rows[row] : NONE;
 
-	return which != NONE && which != _h3o_general && which != _h3o_bots_page && which != _h3o_rounds;
+	return which != NONE && which != _h3o_general && which != _h3o_bots_page && which != _h3o_assault_page && which != _h3o_rounds;
 }
 
 /* OPTIONS' A on a row: a category's page opened (TRUE), else the row's value one on */
@@ -247,11 +264,11 @@ static boolean h3o_open_page(short row)
 {
 	short which = row >= 0 && row < h3o.row_count ? h3o.rows[row] : NONE;
 
-	if (which != _h3o_general && which != _h3o_bots_page)
+	if (which != _h3o_general && which != _h3o_bots_page && which != _h3o_assault_page)
 		return FALSE;
-	h3o.page = which == _h3o_general ? _h3o_page_general : _h3o_page_bots;
+	h3o.page = which == _h3o_general ? _h3o_page_general : which == _h3o_assault_page ? _h3o_page_assault : _h3o_page_bots;
 	h3o_rows_make(FALSE);
-	platform_log("h3 menu: options: %s", which == _h3o_general ? "GENERAL SETTINGS" : "BOTS");
+	platform_log("h3 menu: options: %s", which == _h3o_general ? "GENERAL SETTINGS" : which == _h3o_assault_page ? "ASSAULT SETTINGS" : "BOTS");
 	return TRUE;
 }
 
@@ -265,7 +282,7 @@ static short h3o_close_page(void)
 	h3o.page = _h3o_page_main;
 	h3o_rows_make(FALSE);
 	for (k = 0; k < h3o.row_count; k++)
-		if (h3o.rows[k] == (from == _h3o_page_general ? _h3o_general : _h3o_bots_page))
+		if (h3o.rows[k] == (from == _h3o_page_general ? _h3o_general : from == _h3o_page_assault ? _h3o_assault_page : _h3o_bots_page))
 			return k;
 	return 0;
 }
@@ -297,6 +314,8 @@ static void h3o_row_name(short row, wchar_t *out, long size)
 	case _h3o_time_limit: name = "TIME LIMIT"; break;
 	case _h3o_bots: name = "BOTS"; break;
 	case _h3o_bot_skill: name = "BOT SKILL"; break;
+	case _h3o_assault_page: name = "ASSAULT SETTINGS"; break;
+	case _h3o_arming: name = "BOMB ARMING TIME"; break;
 	}
 	wide_from_ascii(out, size, name);
 }
@@ -313,7 +332,15 @@ static void h3o_row_value(short row, wchar_t *out, long size)
 	case _h3o_teams: snprintf(made, sizeof(made), "%s", h3o.teams[game] ? "ENABLED" : "DISABLED"); break;
 	case _h3o_rounds: snprintf(made, sizeof(made), "1"); break;
 	/* (a category: Xenia's triangle, drawn as ">") */
-	case _h3o_general: case _h3o_bots_page: snprintf(made, sizeof(made), ">"); break;
+	case _h3o_general: case _h3o_bots_page: case _h3o_assault_page: snprintf(made, sizeof(made), ">"); break;
+	case _h3o_arming:
+		if (h3o.arming == NONE)
+			snprintf(made, sizeof(made), "DEFAULT");
+		else if (h3o.arming == 0)
+			snprintf(made, sizeof(made), "INSTANT");
+		else
+			snprintf(made, sizeof(made), "%d SECOND%s", (int)h3o.arming, h3o.arming == 1 ? "" : "S");
+		break;
 	case _h3o_friendly_fire: snprintf(made, sizeof(made), "%s", h3o.no_friendly_fire ? "DISABLED" : "ENABLED"); break;
 	case _h3o_time_limit:
 		if (h3o.time_limit)
@@ -369,6 +396,8 @@ static void h3o_row_description(short row, wchar_t *out, long size)
 		text = "Computer players who join your game.";
 		break;
 	case _h3o_bot_skill: text = "How well the bots play."; break;
+	case _h3o_assault_page: text = "Bomb arming time."; break;
+	case _h3o_arming: text = "How long the bomb's carrier stands in the enemy's goal to arm it. Default: the game type's own."; break;
 	}
 	wide_from_ascii(out, size, text);
 }
@@ -391,6 +420,13 @@ static void h3o_change(short row, short delta)
 		break;
 	case _h3o_friendly_fire:
 		h3o.no_friendly_fire = (boolean)!h3o.no_friendly_fire;
+		break;
+	case _h3o_arming:
+		count = (short)NUMBEROF(h3o_arming_times);
+		for (k = 0; k < count && h3o_arming_times[k] != h3o.arming; k++)
+			;
+		k = (short)(k >= count ? 0 : (k + delta + count) % count);
+		h3o.arming = h3o_arming_times[k];
 		break;
 	case _h3o_teams:
 		/* (as Halo 3's OPTIONS: the score to win kept - Xenia's TEAM KING OF THE HILL turned DISABLED keeps 150; the

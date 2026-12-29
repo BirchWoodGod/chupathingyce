@@ -250,7 +250,14 @@ enum
 	/* (the carrier may drive and gun) */
 	_assault_carrier_drives_bit = 4,
 	_assault_sticky_arming_bit = 5,
+	/* (this engine's: on a Halo 3 level the arming time is the variant's own - the lobby's BOMB ARMING TIME -, not
+	its level's built-in variant's) */
+	_assault_own_arming_bit = 7,
 };
+
+/* the longest arming time Halo 3's Assault keeps (its variant's range) and Halo 2's */
+#define H3A_MAXIMUM_ARMING_SECONDS 30
+#define H2A_MAXIMUM_ARMING_SECONDS 15
 
 /* an Assault game type's settings, in the variant's bytes where CTF's are
 (CTF's own first, zero) */
@@ -468,7 +475,8 @@ void assault_variant_clamp(
 	csmemset(settings.ctf, 0, sizeof(settings.ctf));
 	settings.version = ASSAULT_VARIANT_VERSION;
 	settings.mode = (byte)PIN(settings.mode, 0, NUMBER_OF_ASSAULT_MODES - 1);
-	settings.arming_seconds = (byte)PIN(settings.arming_seconds, 0, 15);
+	settings.arming_seconds = (byte)PIN(settings.arming_seconds, 0,
+		TEST_FLAG(settings.flags, _assault_own_arming_bit) ? H3A_MAXIMUM_ARMING_SECONDS : H2A_MAXIMUM_ARMING_SECONDS);
 	settings.fuse_seconds = (byte)PIN(settings.fuse_seconds, 0, 15);
 	settings.reset_seconds = (short)PIN(settings.reset_seconds, 0, 0x7FFF);
 	settings.carrier_speed = (byte)PIN(settings.carrier_speed, 0, 2);
@@ -477,6 +485,31 @@ void assault_variant_clamp(
 	settings.round_seconds = (short)PIN(settings.round_seconds, 0, 3600);
 	memcpy(&variant->game_engine_variant, &settings, sizeof(settings));
 	variant->universal_variant.teams = TRUE;
+}
+
+void h2_assault_variant_set_arming(
+	struct game_variant *variant,
+	long seconds)
+{
+	struct assault_variant settings;
+
+	if (!assault_variant(variant))
+		return;
+	memcpy(&settings, &variant->game_engine_variant, sizeof(settings));
+	SET_FLAG(settings.flags, _assault_own_arming_bit, seconds >= 0);
+	settings.arming_seconds = (byte)(seconds >= 0 ? PIN(seconds, 0, H3A_MAXIMUM_ARMING_SECONDS) : settings.arming_seconds);
+	memcpy(&variant->game_engine_variant, &settings, sizeof(settings));
+}
+
+long h2_assault_variant_arming(
+	struct game_variant const *variant)
+{
+	struct assault_variant settings;
+
+	if (!assault_variant(variant))
+		return NONE;
+	memcpy(&settings, &variant->game_engine_variant, sizeof(settings));
+	return TEST_FLAG(settings.flags, _assault_own_arming_bit) ? (long)PIN(settings.arming_seconds, 0, H3A_MAXIMUM_ARMING_SECONDS) : NONE;
 }
 
 /* MCC's Halo 2 Assault variants (their settings as the files have them) */
@@ -2086,7 +2119,7 @@ static boolean h2a_initialize_for_new_map(void)
 
 	memcpy(&settings, &variant->game_engine_variant, sizeof(settings));
 	h2a.mode = PIN(settings.mode, 0, NUMBER_OF_ASSAULT_MODES - 1);
-	h2a.arming_ticks = MAX(PIN(settings.arming_seconds, 0, 15) * TICKS_PER_SECOND, 1);
+	h2a.arming_ticks = MAX(PIN(settings.arming_seconds, 0, H2A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND, 1);
 	h2a.fuse_ticks = PIN(settings.fuse_seconds, 0, 15) * TICKS_PER_SECOND;
 	h2a.reset_ticks = PIN(settings.reset_seconds, 0, 0x7FFF) * TICKS_PER_SECOND;
 	h2a.flags = settings.flags;
@@ -2120,6 +2153,8 @@ static boolean h2a_initialize_for_new_map(void)
 		if (h3)
 		{
 			h2a.mode = PIN(h3->assault_game, 0, NUMBER_OF_ASSAULT_MODES - 1);
+			/* (an arming time of 0 arms the bomb the tick its carrier is in the goal area, as the original's timer
+			counts from -1 to the arming ticks) */
 			h2a.arming_ticks = MAX(h3->assault_arming_seconds * TICKS_PER_SECOND, 1);
 			h2a.h3_disarm_ticks = h3->assault_disarming_seconds * TICKS_PER_SECOND;
 			h2a.h3_fuse_seconds = h3->assault_fuse_seconds;
@@ -2132,10 +2167,13 @@ static boolean h2a_initialize_for_new_map(void)
 			h2a.round_ticks = h3->round_minutes * 60 * TICKS_PER_SECOND;
 			if (h2a.rounds > 1 && getenv("HALO_H3_ROUND_SECONDS") && atoi(getenv("HALO_H3_ROUND_SECONDS")) > 0)
 				h2a.round_ticks = atoi(getenv("HALO_H3_ROUND_SECONDS")) * TICKS_PER_SECOND;
-			/* (a test's arming time: the levels' own variants arm at once) */
-			if (getenv("HALO_ASSAULT_TEST_ARMING") && atoi(getenv("HALO_ASSAULT_TEST_ARMING")) > 0)
-				h2a.arming_ticks = PIN(atoi(getenv("HALO_ASSAULT_TEST_ARMING")), 1, 30) * TICKS_PER_SECOND;
 		}
+		/* (the game type's own arming time where its variant has one - the lobby's -, not the level's) */
+		if (TEST_FLAG(settings.flags, _assault_own_arming_bit))
+			h2a.arming_ticks = MAX(PIN(settings.arming_seconds, 0, H3A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND, 1);
+		/* (a test's arming time: the levels' own variants arm at once) */
+		if (getenv("HALO_ASSAULT_TEST_ARMING") && atoi(getenv("HALO_ASSAULT_TEST_ARMING")) > 0)
+			h2a.arming_ticks = PIN(atoi(getenv("HALO_ASSAULT_TEST_ARMING")), 1, H3A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND;
 		if (h2a.h3_sudden_death_ticks != 0)
 			h2a.flags |= FLAG(_assault_sudden_death_bit);
 		/* (each bomb's spawn point: the first the level places for the game played, symmetric or not) */
@@ -2151,8 +2189,9 @@ static boolean h2a_initialize_for_new_map(void)
 				platform_log("assault: bomb %ld spawns at (%.2f %.2f %.2f)", slot, h2a.spawns[slot].point.x, h2a.spawns[slot].point.y,
 					h2a.spawns[slot].point.z);
 		}
-		platform_log("assault: Halo 3's rules, %s: %ld s disarming, %ld s fuse, %ld s reset, respawn %ld, reset on disarm %d, "
+		platform_log("assault: Halo 3's rules, %s: %ld s arming%s, %ld s disarming, %ld s fuse, %ld s reset, respawn %ld, reset on disarm %d, "
 			"sudden death %ld s, early victory %ld", h3 ? "the level's settings" : "the level has none: the original's defaults",
+			h2a.arming_ticks / TICKS_PER_SECOND, TEST_FLAG(settings.flags, _assault_own_arming_bit) ? " (the game type's own)" : "",
 			h2a.h3_disarm_ticks / TICKS_PER_SECOND, h2a.h3_fuse_seconds, h2a.h3_reset_seconds, h2a.h3_respawn, (int)h2a.h3_reset_on_disarm,
 			h2a.h3_sudden_death_ticks == NONE ? -1L : h2a.h3_sudden_death_ticks / TICKS_PER_SECOND, h2a.h3_early_victory);
 	}
@@ -2199,7 +2238,8 @@ static boolean h2a_initialize_for_new_map(void)
 	}
 	platform_log("assault: %s: %s, %ld s arming, %ld s fuse, %ld s reset, %ld rounds of %ld s, %ld to win, carrier speed %.2f%s%s%s", h2a.map_name,
 		h2a.mode == _assault_single_bomb ? "single bomb" : h2a.mode == _assault_neutral_bomb ? "neutral bomb" : "multi bomb",
-		h2a.arming_ticks / TICKS_PER_SECOND, h2a.fuse_ticks / TICKS_PER_SECOND, h2a.reset_ticks / TICKS_PER_SECOND, h2a.rounds,
+		h2a.arming_ticks / TICKS_PER_SECOND, h2a.h3 ? h2a.h3_fuse_seconds : h2a.fuse_ticks / TICKS_PER_SECOND,
+		h2a.h3 ? h2a.h3_reset_seconds : h2a.reset_ticks / TICKS_PER_SECOND, h2a.rounds,
 		h2a.round_ticks / TICKS_PER_SECOND, (long)variant->universal_variant.score_to_win, h2a_carrier_speed(),
 		TEST_FLAG(h2a.flags, _assault_carrier_drives_bit) ? ", the carrier drives" : "",
 		TEST_FLAG(h2a.flags, _assault_sticky_arming_bit) ? ", sticky arming" : "",
@@ -2351,6 +2391,45 @@ static void h2a_player_killed_player(long killing_player_index, long killing_obj
 }
 
 /* every machine: the bombs' and plates' nav points */
+/* (a Halo 3 level) a team has a player carrying a bomb */
+static boolean h2a_h3_team_carries(long team)
+{
+	long slot;
+
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		if (h2a.carriers[slot] != NONE && h2a_team(h2a.carriers[slot]) == team)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* (a Halo 3 level) the team that sees a goal area's marker, as Halo 3's Assault marks them: a team whose player carries
+a bomb sees the goal areas it may arm the bomb at; in One Bomb the defenders see their own until a bomb is armed on it.
+NONE: both teams; H2A_NONE: neither */
+static long h2a_h3_plate_seen_by(long plate)
+{
+	struct h2a_plate const *p = &h2a.plates[plate];
+	long team, seen = H2A_NONE, slot;
+	boolean bomb_on = FALSE;
+
+	if (!h2a_in_game(p->games))
+		return H2A_NONE;
+	for (team = 0; team < H2A_TEAMS; team++)
+	{
+		if (team != p->team && h2a_plate_armable(plate, team) && h2a_h3_team_carries(team))
+			seen = seen == H2A_NONE ? team : NONE;
+	}
+	for (slot = 0; slot < H2A_SLOTS; slot++)
+	{
+		if (h2a.planted[slot] && h2a.arming_plates[slot] == plate)
+			bomb_on = TRUE;
+	}
+	if (h2a.mode == _assault_single_bomb && p->team == h2a.defender && !bomb_on)
+		seen = seen == H2A_NONE ? p->team : NONE;
+	return seen;
+}
+
 static void h2a_update_goals(void)
 {
 	long slot, plate;
@@ -2359,7 +2438,10 @@ static void h2a_update_goals(void)
 	{
 		real_point3d position;
 
-		if (h2a.bombs[slot] == NONE || !weapon_try_and_get(h2a.bombs[slot]) || !h2a_slot_in_play(slot))
+		/* (a Halo 3 level: a carried bomb has no marker of its own - its carrier's teammates see the bomb over his head,
+		h3_hud_waypoints.c -, one on the ground or planted is everyone's) */
+		if (h2a.bombs[slot] == NONE || !weapon_try_and_get(h2a.bombs[slot]) || !h2a_slot_in_play(slot) ||
+			(h2a.h3 && h2a.carriers[slot] != NONE))
 		{
 			game_engine_clear_goal_position((short)(H2A_GOAL_BOMB + slot));
 			continue;
@@ -2368,7 +2450,16 @@ static void h2a_update_goals(void)
 		/* (everyone's, but its own carrier's) */
 		game_engine_set_goal_position((short)(H2A_GOAL_BOMB + slot), &position, 0.0f, "flag_blue", NONE, NONE, h2a.carriers[slot]);
 	}
-	for (plate = 0; plate < h2a.plate_count && H2A_GOAL_PLATE + plate < 32; plate++)
+	for (plate = 0; h2a.h3 && plate < h2a.plate_count && H2A_GOAL_PLATE + plate < 32; plate++)
+	{
+		long seen = h2a_h3_plate_seen_by(plate);
+
+		if (seen != H2A_NONE)
+			game_engine_set_goal_position((short)(H2A_GOAL_PLATE + plate), &h2a.plates[plate].point, 0.0f, "default", NONE, (short)seen, NONE);
+		else
+			game_engine_clear_goal_position((short)(H2A_GOAL_PLATE + plate));
+	}
+	for (plate = 0; !h2a.h3 && plate < h2a.plate_count && H2A_GOAL_PLATE + plate < 32; plate++)
 	{
 		long carrier = NONE;
 

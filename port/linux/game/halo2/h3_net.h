@@ -35,6 +35,8 @@ struct h3_net_game
 	short time_limit;            /* minutes, 0 none */
 	boolean teams;
 	boolean no_friendly_fire;    /* (GENERAL SETTINGS' FRIENDLY FIRE: DISABLED) */
+	boolean assault_arming_set;  /* (ASSAULT SETTINGS' BOMB ARMING TIME set: its seconds; not set, the game type's own) */
+	short assault_arming;
 	/* (the campaign lobby's: a mission played as network co-op - map levels\solo\<mission>\<mission> - at this
 	difficulty, h3_coop.c) */
 	boolean coop;

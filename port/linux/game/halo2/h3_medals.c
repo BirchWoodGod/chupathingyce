@@ -39,7 +39,8 @@ decompilation's:
   10 kills without dying with a sniper rifle, a shotgun, the sword, or by
   splatter; a spree of 5 or more ended (the dead player's); a kill made
   while dead; in a team game, four or more in a chain that leave the other
-  team with no one alive; the flag's and the ball's carrier kills.
+  team with no one alive; the flag's, the bomb's and the ball's carrier
+  kills.
 Not raised (stated): Perfection, Bulltrue, Hijack and Skyjack, Wheelman,
 the juggernaut's, VIP's and infection's, and the hill's.
 
@@ -73,6 +74,7 @@ HALO_H3_MEDAL_LOG=1: each event and medal in the log.
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 
+#include "h2_assault.h"
 #include "h3_cache.h"
 #include "h3_level.h"
 #include "h3_medals.h"
@@ -794,7 +796,7 @@ boolean h3_medals_kill_told(long killing_player_index, long killing_object_index
 	struct h3m_player *killer_record = h3m_player(killing_player_index), *dead_record = h3m_player(dead_player_index);
 	short marks = dead_unit ? dead_unit->unit.last_damage_category : 0, category = (short)(marks & 0xFF);
 	short victim_spree = dead_record ? dead_record->spree_last : 0;
-	boolean killer_alive, dead_carried_flag;
+	boolean killer_alive, dead_carried_flag, bomb_game = assault_active();
 	int event = H3M_GENERAL_KILL, kind_flavor = NONE, weapon;
 	short chain, spree;
 
@@ -859,13 +861,20 @@ boolean h3_medals_kill_told(long killing_player_index, long killing_object_index
 		h3m_event_tell(H3M_KIND_FLAVOR, kind_flavor, killing_player_index, dead_player_index);
 	if (!killer_alive)
 		h3m_event_tell(H3M_KIND_FLAVOR, H3M_FLAVOR_FROM_THE_GRAVE, killing_player_index, dead_player_index);
-	/* the objectives' carriers */
-	if (dead_carried_flag)
+	/* the objectives' carriers: Assault's bomb is a flag weapon too, but its
+	carrier's killer earns the bomb's line and medal, and a kill made with
+	the bomb in hand earns nothing more (that medal is capture the flag's) */
+	if (dead_carried_flag && bomb_game)
+	{
+		h3m_event_tell(H3M_KIND_GENERAL, H3M_GENERAL_KILL_BOMB_CARRIER, killing_player_index, dead_player_index);
+		h3m_event_tell(H3M_KIND_FLAVOR, H3M_FLAVOR_KILLED_BOMB_CARRIER, killing_player_index, dead_player_index);
+	}
+	else if (dead_carried_flag)
 	{
 		h3m_event_tell(H3M_KIND_GENERAL, H3M_GENERAL_KILL_FLAG_CARRIER, killing_player_index, dead_player_index);
 		h3m_event_tell(H3M_KIND_FLAVOR, H3M_FLAVOR_KILLED_FLAG_CARRIER, killing_player_index, dead_player_index);
 	}
-	if (killer_alive && h3m_unit_carries_flag(killer->unit_index))
+	if (!bomb_game && killer_alive && h3m_unit_carries_flag(killer->unit_index))
 		h3m_event_tell(H3M_KIND_FLAVOR, H3M_FLAVOR_FLAG_KILL, killing_player_index, dead_player_index);
 	/* the chain's, the spree's */
 	if (chain >= 2)

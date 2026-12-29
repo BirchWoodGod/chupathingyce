@@ -31,6 +31,7 @@ Halo 3 mode alone (halo3_mode_active); none of it in the Vita / null builds.
 
 #include "cseries.h"
 #include "h3_net.h"
+#include "h2_assault.h"
 
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
 
@@ -366,6 +367,9 @@ static void game_apply(void)
 		game_engine_get_variant_by_name(&variant, "slayer");
 	if (h3n.game.score_to_win > 0)
 		variant.universal_variant.score_to_win = h3n.game.score_to_win;
+	/* (Assault's arming time where the lobby set one: the variant's own, h2_assault.c) */
+	if (h3n.game.assault_arming_set)
+		h2_assault_variant_set_arming(&variant, h3n.game.assault_arming);
 	game_variant_options_default(&variant, &options);
 	options.time_limit = h3n.game.time_limit;
 	options.friendly_fire = h3n.game.no_friendly_fire ? _friendly_fire_off : _friendly_fire_on;
@@ -1334,6 +1338,10 @@ boolean h3_net_game_get(struct h3_net_game *out)
 	out->teams = game->variant.universal_variant.teams;
 	out->time_limit = game->variant_options.time_limit;
 	out->no_friendly_fire = game->variant_options.friendly_fire == _friendly_fire_off;
+	out->assault_arming = (short)h2_assault_variant_arming(&game->variant);
+	out->assault_arming_set = out->assault_arming != NONE;
+	if (!out->assault_arming_set)
+		out->assault_arming = 0;
 	return TRUE;
 }
 

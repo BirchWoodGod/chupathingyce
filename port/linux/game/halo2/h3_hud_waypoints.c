@@ -44,6 +44,7 @@ PC only (HALO_H3_HUD_WAYPOINTS=0: this engine's nav point arrows as before).
 #include "units/units.h"
 #include "memory/data.h"
 #include "h3_font.h"
+#include "h2_assault.h"
 
 #undef malloc
 #undef free
@@ -978,6 +979,16 @@ void h3_hud_waypoints_players(short local_player_index)
 			foot a few pixels over the triangle, its letters the triangle's
 			height over 1.1 on the full screen at the largest size) */
 			h3w_sprite_draw(_marker_teammate, x, y - 0.5f * high, scale, h3w_color(state), 1.0f);
+			/* (a teammate carrying Assault's bomb: the bomb's icon over his triangle, his name over that - the
+			original's carrier navpoint has the bomb's icon) */
+			if (h2_assault_carrying(iterator.datum_index))
+			{
+				short sequence = marker_sprites[_marker_bomb].sequence, index = marker_sprites[_marker_bomb].sprite;
+				float icon = h3w_sprite_high(sequence, index, scale);
+
+				h3w_sprite_index_draw(sequence, index, x, y - high - 0.5f * icon, scale, 0.0f, h3w_color(_navpoint_color_normal), 1.0f);
+				high += icon;
+			}
 			h3w_name_draw(player->name, x, y - high - 9.0f * scale * unit_size, 18.75f * scale * unit_size, h3w_color(_navpoint_color_normal), 1.0f);
 		}
 		if (h3w_log_on() && (game_time_get() % 30) == 0)

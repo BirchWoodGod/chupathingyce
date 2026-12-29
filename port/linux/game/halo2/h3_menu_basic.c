@@ -187,6 +187,8 @@ enum
 	_basic_lobby_score,
 	_basic_lobby_time_limit,
 	_basic_lobby_friendly_fire,
+	/* (Assault's: BOMB ARMING TIME) */
+	_basic_lobby_arming,
 	_basic_lobby_bots,
 	_basic_lobby_bot_skill,
 	_basic_lobby_start,
@@ -243,6 +245,9 @@ static struct
 #define BASIC_GAMES 15
 /* (TIME LIMIT's minutes, 0 no limit; BOT SKILL's names, mpbots.skill's) */
 static short const basic_time_limits[] = { 0, 1, 2, 3, 4, 5, 8, 10, 15, 20, 25, 30, 45, 60 };
+/* (BOMB ARMING TIME's: seconds, NONE the game type's own - the level's built-in variant's -; the game type's range is 0
+to 30) */
+static short const basic_arming_times[] = { NONE, 0, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30 };
 static char const *const basic_skills[] = { "easy", "normal", "heroic", "legendary" };
 
 /* Halo 3: ODST (halo3odst_mode_active): offline, its own rows on the main screen, CAMPAIGN and FIREFIGHT, in place of
@@ -317,6 +322,9 @@ static struct
 	long score[BASIC_GAMES];
 	short time_limit;
 	boolean no_friendly_fire;
+	/* (BOMB ARMING TIME: seconds, NONE the game type's; arming_known once it has been changed) */
+	short arming;
+	boolean arming_known;
 	struct basic_map maps[BASIC_MAXIMUM_MAPS];
 	short map_count;
 	struct h3_net_listed listed[BASIC_LISTED_GAMES];
@@ -823,6 +831,8 @@ static void lobby_game(struct h3_net_game *out)
 	out->score_to_win = basic.score[basic.game] ? basic.score[basic.game] : basic_games[basic.game].score;
 	out->time_limit = basic.time_limit;
 	out->no_friendly_fire = basic.no_friendly_fire;
+	out->assault_arming_set = !strcmp(out->variant, "bomb") && basic.arming_known && basic.arming != NONE;
+	out->assault_arming = out->assault_arming_set ? basic.arming : 0;
 }
 
 static short skill_index(void)
@@ -869,6 +879,17 @@ static boolean option_change(short row, short delta)
 		break;
 	case _basic_lobby_friendly_fire:
 		basic.no_friendly_fire = (boolean)!basic.no_friendly_fire;
+		break;
+	case _basic_lobby_arming:
+		if (strcmp(basic_games[basic.game].variant, "bomb"))
+			return FALSE;
+		if (!basic.arming_known)
+			basic.arming = NONE, basic.arming_known = TRUE;
+		count = (short)NUMBEROF(basic_arming_times);
+		for (k = 0; k < count && basic_arming_times[k] != basic.arming; k++)
+			;
+		k = (short)(k >= count ? 0 : (k + delta + count) % count);
+		basic.arming = basic_arming_times[k];
 		break;
 	case _basic_lobby_bots:
 	{
@@ -2628,6 +2649,20 @@ int h3_menu_basic_draw(void const *bounds)
 			row_draw(x, y + 22.0f * row++, 300.0f, !joined && focus == _basic_lobby_time_limit, !joined, "TIME LIMIT", joined && !game.map[0] ? "" : value);
 			row_draw(x, y + 22.0f * row++, 300.0f, !joined && focus == _basic_lobby_friendly_fire, !joined, "FRIENDLY FIRE",
 				joined && !game.map[0] ? "" : game.no_friendly_fire ? "DISABLED" : "ENABLED");
+			{
+				boolean assault = !strcmp(game.variant, "bomb");
+
+				if (!assault)
+					value[0] = 0;
+				else if (!game.assault_arming_set)
+					snprintf(value, sizeof(value), "DEFAULT");
+				else if (game.assault_arming == 0)
+					snprintf(value, sizeof(value), "INSTANT");
+				else
+					snprintf(value, sizeof(value), "%d SECOND%s", (int)game.assault_arming, game.assault_arming == 1 ? "" : "S");
+				row_draw(x, y + 22.0f * row++, 300.0f, !joined && focus == _basic_lobby_arming, !joined && assault, "BOMB ARMING TIME",
+					joined && !game.map[0] ? "" : value);
+			}
 			if (!joined)
 			{
 				char const *skill = basic_skills[skill_index()];

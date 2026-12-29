@@ -79,6 +79,13 @@ struct game_engine *assault_engine_get(
 	void);
 boolean assault_active(
 	void);
+/* (Halo 3's lobby) a variant's own bomb arming time in seconds, played on a Halo 3 level in place of its level's built-in
+variant's (seconds NONE: the level's again); the variant's own (NONE: none, the level's is played) */
+void h2_assault_variant_set_arming(
+	struct game_variant *variant,
+	long seconds);
+long h2_assault_variant_arming(
+	struct game_variant const *variant);
 /* (game_engine_port_player_goals) where a bot goes: its bomb, the plate
 its bomb is armed on, the enemy's bomb; how many */
 long assault_bot_goals(
