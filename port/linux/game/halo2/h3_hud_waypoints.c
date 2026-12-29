@@ -181,7 +181,7 @@ static struct
 	struct
 	{
 		long first, last;
-	} fired[16];
+	} fired[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 } h3w;
 
 /* ---------- private code: settings */

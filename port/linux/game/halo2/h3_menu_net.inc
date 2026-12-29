@@ -631,8 +631,8 @@ static void h3o_online_fill(void)
 		row->players = (short)(games[k].players - online->bots);
 		if (!online->bots && games[k].roster_count > games[k].players)
 			online->bots = (short)(games[k].roster_count - games[k].players);
-		/* (Halo 3's games hold 16 players: this engine advertises its own most) */
-		row->maximum = (short)(games[k].maximum_players > 16 ? 16 : games[k].maximum_players);
+		/* (the game's own most, as its host advertises it: a server may take more than Halo 3's 16) */
+		row->maximum = (short)games[k].maximum_players;
 		online->closed = games[k].joins_locked;
 		online->locked = games[k].locked;
 		row->open = !online->closed;
