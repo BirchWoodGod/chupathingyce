@@ -645,7 +645,7 @@ static struct sr_weapon_interval
 	short burst;
 } const sr_weapon_intervals[] =
 {
-	{ "h3_battle_rifle", 15, 3 },   /* measured: a pull in update U fires U, U+2, U+4; a single pull is ignored (not stored) to U+14, accepted from U+15 */
+	{ "h3_battle_rifle", 15, 3 },   /* a pull in update U fires U, U+2, U+4; the next from U+15 (HALO_H3_SPEC_SEMI=0 only: the semi-automatic rule below gives 14 or 15) */
 	{ "h3_magnum", 14, 1 },
 	{ "h3_sniper_rifle", 24, 1 },
 	{ "h3_shotgun", 32, 1 },
