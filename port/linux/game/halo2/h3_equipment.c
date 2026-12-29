@@ -2112,7 +2112,8 @@ static void h3e_deployed_update(void)
 
 The host's word on the level's equipment, to its clients. Entries of 44 bytes, little endian, each whole by itself
 (a message is any number of them, in any order; one of a kind not known is passed over):
-	0	kind: 1 what a player carries, 2 a pickup, 3 a deployed object (4: a device group of a multiplayer level, below)
+	0	kind: 1 what a player carries, 2 a pickup, 3 a deployed object (4: a device group of a multiplayer level, below;
+		5: a spike's or a firebomb's detonation, h3_grenades.c)
 	1	which: the player (its index among the game's players), the pickup's or the deployed object's slot
 	2	flags: bit 0 there (a player carries it, the pickup lies there, the object is deployed); a pickup's
 		bit 1: one a player dropped; a deployed object's bit 1: at rest, bit 2 (not there): it ended in its
@@ -2138,7 +2139,10 @@ a second, and to a machine that has loaded. A campaign level's text its scripts 
 objectives, navigation points: kinds 5 and 6, h3_campaign_text.c) goes the same way, in the same messages, and so does
 each sound call its scripts play (kind 7, h3_campaign.c), reliably once as it plays, and a campaign level's machines'
 positions and named objects' states (kinds 8 and 9, h3_campaign_devices.inc) and the looping sounds its scripts keep
-playing (kind 10, h3_campaign.c) and the items it has out of the map (kind 11, h3_campaign.c). */
+playing (kind 10, h3_campaign.c) and the items it has out of the map (kind 11, h3_campaign.c).
+
+A Halo 3 spike's or firebomb's detonation (kind 12: h3_grenades.c says its layout) goes in a message of its own, reliably
+to every client as the grenade goes off, whether or not the level has equipment. */
 
 enum
 {
@@ -2153,6 +2157,7 @@ enum
 	H3E_NET_OBJECT_STATES = 9,
 	H3E_NET_LOOP = 10,              /* (h3_campaign.c's: the scripts' looping sounds) */
 	H3E_NET_PARKED = 11,            /* (h3_campaign.c's: the items out of the map) */
+	H3E_NET_DETONATION = 12,        /* (h3_grenades.c's) */
 	H3E_NET_DEVICE_GROUPS = 64,     /* (the groups looked at) */
 	H3E_NET_TEXT_ENTRIES = 17,      /* (then the campaign text's: its state and 16 navigation points) */
 	H3E_NET_DEVICES_ENTRIES = 32,   /* (then a campaign level's machines and named objects) */
@@ -2572,7 +2577,19 @@ void h3_equipment_net_handle(void const *entries, short count, long machine_inde
 	unsigned char const *bytes = (unsigned char const *)entries;
 	short index;
 
-	if (machine_index != NONE || !network_game_distributed_client() || !h3e_net_on() || !h3_level_direct_loaded())
+	if (machine_index != NONE || !network_game_distributed_client() || !h3_level_direct_loaded())
+		return;
+	/* (a grenade's detonation: h3_grenades.c's, whatever the equipment's switch) */
+	if (count > 0 && bytes[0] == H3E_NET_DETONATION)
+	{
+		for (index = 0; index < count; index++)
+		{
+			if (bytes[(size_t)index * H3E_NET_ENTRY_SIZE] == H3E_NET_DETONATION)
+				h3_grenades_net_told(bytes + (size_t)index * H3E_NET_ENTRY_SIZE);
+		}
+		return;
+	}
+	if (!h3e_net_on())
 		return;
 	/* (a multiplayer level's device groups and a campaign level's text come in messages of their own) */
 	if (count > 0 && (bytes[0] == H3E_NET_DEVICE_GROUP || bytes[0] == H3E_NET_TEXT_STATE || bytes[0] == H3E_NET_TEXT_NAV_POINT ||
@@ -3419,14 +3436,28 @@ boolean h3_equipment_test_command(
 		platform_log("test command: equip deploy: player %d (carries %s)", player,
 			player >= 0 && player < H3E_MAXIMUM_PLAYERS && h3e.carried[player] != NONE ? h3e.kinds[h3e.carried[player]].pickup_name : "nothing");
 	}
-	/* "@equip throw <spike|firebomb> [speed]": a Halo 3 grenade thrown by the first local player (h3_grenades.c) */
+	/* "@equip throw <spike|firebomb> [speed [player]]": a Halo 3 grenade thrown by the first local player, or by the
+	game's player of that index (a host's, a dedicated server's: h3_grenades.c) */
 	else if (sscanf(command, "@equip throw %63s", name) == 1)
 	{
 		long player_index = local_player_get_player_index(0);
-		struct player_datum *p = player_index != NONE ? player_try_and_get(player_index) : NULL;
+		struct player_datum *p;
 		float speed = 10.0f;
+		int which = -1;
 
-		sscanf(command, "@equip throw %*s %f", &speed);
+		sscanf(command, "@equip throw %*s %f %d", &speed, &which);
+		if (which >= 0)
+		{
+			long index;
+
+			player_index = NONE;
+			for (index = data_next_index(player_data, NONE); index != NONE && player_index == NONE; index = data_next_index(player_data, index))
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(index) == which)
+					player_index = index;
+			}
+		}
+		p = player_index != NONE ? player_try_and_get(player_index) : NULL;
 		if (!p || p->unit_index == NONE || !h3_grenades_test_throw(p->unit_index, name, speed))
 			platform_log("test command: equip throw: no %s thrown", name);
 	}

@@ -59,8 +59,11 @@ Halo 2's level objects and the joiner never spawned, with stamp 1 on both;
 sheets than its joiner: 72 more tags on Guardian, h3_effects.inc;
 5: 0.9.4 - a Halo 3 level's digest takes its static objects and the lists
 its damage messages name, for a joiner on the other set of its files,
-h2_tag_map.c) */
-#define H2_NET_BUILD_STAMP 5
+h2_tag_map.c;
+6: (preview build) 5's digest and Halo 3's equipment message carrying the
+host's grenade detonations (kind 12), whose things every machine throws and
+only the host's damage, h3_grenades.c) */
+#define H2_NET_BUILD_STAMP 6
 
 enum
 {
