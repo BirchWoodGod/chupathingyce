@@ -36,11 +36,18 @@ both (delta_content_other_set_playable, delta_content.c), and after the level
 is loaded the host's digest of what it plays by comes with its stamp: the
 joiner's must be the same or it leaves and says so (h2_tag_map_digest). It
 covers the level's collision, its start points, netgame flags and netgame
-items (places rounded to 1/64), and the multiplayer weapons' numbers.
+items (places rounded to 1/64), and the multiplayer weapons' numbers. A
+Halo 3 level's (Xbox 360 and MCC files) also covers what its damage
+messages name by index besides tags: the static objects that can take
+damage, which each machine places itself, and the collision regions,
+materials and nodes, and the seats, of the objects the scenario places.
 
 HALO_H2_TAG_MAP_DUMP=<folder>: each level's keys written to
 <folder>/<map>.txt (index, group, key, name; a graph's animations' count and
-names; the netgame flags), for a test's comparison of two sets.
+names; a collision model's regions, materials and nodes; a unit's seats;
+the netgame flags), and when the digest is made the level's objects to
+<folder>/<map>-objects.txt (index, type, key, place), for a test's
+comparison of two sets.
 HALO_H2_TAG_MAP_LOG=1: a line every ten seconds of the keys this copy turned
 and those it had no tag for.
 
@@ -63,12 +70,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
 #include "structures/structure_bsp_definitions.h"
 #include "physics/collision_bsp_definitions.h"
 #include "items/weapon_definitions.h"
+#include "items/item_definitions.h"
 #include "items/projectile_definitions.h"
 #include "objects/damage_effect_definitions.h"
 #include "models/model_animation_definitions.h"
 #include "objects/objects.h"
+#include "objects/object_definitions.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
+#include "units/biped_definitions.h"
+#include "units/vehicle_definitions.h"
+#include "physics/collision_model_definitions.h"
 
 #include "network_distributed.h"
 #include "halo2_mode.h"
@@ -85,6 +97,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 void platform_log(char const *format, ...);
 unsigned long system_milliseconds(void);
 boolean h2_net_kinds_on(void);
+boolean h3_level_direct_loaded(void);
 char const *cache_file_loaded_map_name(void);
 unsigned long tag_get_group_tag(long tag_index);
 boolean tag_index_is_group(long tag_index, long group_tag);
@@ -162,7 +175,9 @@ static struct
 	unsigned long digest;
 	unsigned long digest_generation;
 	long digest_weapons;
-	unsigned long digest_part[5];
+	/* (a Halo 3 level's) the static objects it took */
+	long digest_statics;
+	unsigned long digest_part[9];
 	long digest_parts;
 } h2_tag_map;
 
@@ -199,23 +214,59 @@ static void h2_tag_map_free(void)
 	h2_tag_map.count = 0;
 }
 
-static void h2_tag_map_dump(void)
+/* (the dump) a collision model's lists by name, in order */
+static void h2_tag_map_dump_collision(
+	FILE *file,
+	struct collision_model const *model)
+{
+	long k;
+
+	fprintf(file, "\tregions");
+	for (k = 0; k < model->resistance.regions.count; k++)
+		fprintf(file, "%c%s", k ? ',' : ' ', (char const *)tag_block_get_element_with_size(&model->resistance.regions, k, 0x54));
+	fprintf(file, "\tmaterials");
+	for (k = 0; k < model->resistance.materials.count; k++)
+	{
+		struct damage_resistance_material const *material =
+			TAG_BLOCK_GET_ELEMENT(&model->resistance.materials, k, struct damage_resistance_material);
+
+		fprintf(file, "%c%s:%lx:%d", k ? ',' : ' ', material->name, (unsigned long)material->flags, (int)material->material_type);
+	}
+	fprintf(file, "\tnodes");
+	for (k = 0; k < model->nodes.count; k++)
+		fprintf(file, "%c%s", k ? ',' : ' ', TAG_BLOCK_GET_ELEMENT(&model->nodes, k, struct collision_node)->name);
+}
+
+/* (the dump) <folder>/<map><suffix>.txt opened for writing, its path in path
+(the map's name with its folders' and drive's marks made '_'); NULL with
+no dump asked for */
+static FILE *h2_tag_map_dump_open(
+	char const *suffix,
+	char *path,
+	size_t size)
 {
 	char const *folder = getenv("HALO_H2_TAG_MAP_DUMP");
 	char const *map = cache_file_loaded_map_name();
-	char path[400];
-	FILE *file;
 	long i;
 
 	if (!folder || !folder[0])
-		return;
-	snprintf(path, sizeof(path), "%s/%s.txt", folder, map && map[0] ? map : "level");
+		return NULL;
+	snprintf(path, size, "%s/%s%s.txt", folder, map && map[0] ? map : "level", suffix);
 	for (i = (long)strlen(folder) + 1; path[i]; i++)
 	{
 		if (path[i] == '\\' || path[i] == '/' || path[i] == ':')
 			path[i] = '_';
 	}
-	if (!(file = fopen(path, "w")))
+	return fopen(path, "w");
+}
+
+static void h2_tag_map_dump(void)
+{
+	char path[400];
+	FILE *file;
+	long i;
+
+	if (!(file = h2_tag_map_dump_open("", path, sizeof(path))))
 		return;
 	for (i = 0; i < h2_tag_map.count; i++)
 	{
@@ -237,6 +288,20 @@ static void h2_tag_map_dump(void)
 				names = h2_tag_map_hash(names, animation->name);
 			}
 			fprintf(file, "\t%ld animations %08lx", (long)graph->animations.count, names);
+		}
+		/* (a collision model: its regions', materials' and nodes' names, which a
+		damage message names by their order; a unit: its seats', likewise) */
+		if (group == 'coll' && tag_index_is_group(h2_tag_map.indices[i], 'coll'))
+			h2_tag_map_dump_collision(file, collision_model_definition_get(h2_tag_map.indices[i]));
+		if ((group == BIPED_DEFINITION_TAG || group == VEHICLE_DEFINITION_TAG) &&
+			tag_index_is_group(h2_tag_map.indices[i], group))
+		{
+			struct unit_definition const *unit = (struct unit_definition const *)tag_get(group, h2_tag_map.indices[i]);
+			long k;
+
+			fprintf(file, "\tseats");
+			for (k = 0; k < unit->unit.seats.count; k++)
+				fprintf(file, "%c%s", k ? ',' : ' ', TAG_BLOCK_GET_ELEMENT(&unit->unit.seats, k, struct unit_seat)->label);
 		}
 		fprintf(file, "\n");
 	}
@@ -768,20 +833,234 @@ static char const *const h2_tag_map_digest_weapons[] =
 	"shotgun", "smg", "sniper_rifle", "ball", "assault_bomb",
 };
 
+/* (a Halo 3 level) the multiplayer weapons the digest may take, as the
+level's maker names them ("h2\\weapons\\h3_" and the Halo 3 tag's last
+part), of those the scenario places (h2_tag_map_digest_h3_placed): MCC's
+own (the silenced SMG, the automag, the red plasma rifle, the golf club)
+are never placed by a map both sets have */
+static char const *const h2_tag_map_digest_h3_weapons[] =
+{
+	"assault_rifle", "battle_rifle", "beam_rifle", "brute_shot", "covenant_carbine", "energy_blade", "excavator",
+	"flak_cannon", "flamethrower", "gravity_hammer", "machinegun_turret", "magnum", "needler", "plasma_cannon",
+	"plasma_pistol", "plasma_rifle", "rocket_launcher", "sentinel_gun", "shotgun", "smg", "sniper_rifle",
+	"spartan_laser", "spike_rifle",
+};
+
 static boolean h2_tag_map_digest_weapon_named(
-	char const *name)
+	char const *name,
+	boolean halo3)
 {
 	static char const prefix[] = "h2\\weapons\\";
+	char const *const *names = halo3 ? h2_tag_map_digest_h3_weapons : h2_tag_map_digest_weapons;
+	int count = halo3 ? (int)NUMBEROF(h2_tag_map_digest_h3_weapons) : (int)NUMBEROF(h2_tag_map_digest_weapons);
 	int i;
 
 	if (!name || strncmp(name, prefix, sizeof(prefix) - 1))
 		return FALSE;
-	for (i = 0; i < (int)NUMBEROF(h2_tag_map_digest_weapons); i++)
+	name += sizeof(prefix) - 1;
+	if (halo3)
 	{
-		if (!strcmp(name + sizeof(prefix) - 1, h2_tag_map_digest_weapons[i]))
+		if (strncmp(name, "h3_", 3))
+			return FALSE;
+		name += 3;
+	}
+	for (i = 0; i < count; i++)
+	{
+		if (!strcmp(name, names[i]))
 			return TRUE;
 	}
 	return FALSE;
+}
+
+/* (a Halo 3 level) whether the scenario places the weapon - its weapon
+palette, or an item collection of its netgame items -, or it is one every
+game type hands out (the assault rifle, the magnum): each set's level makes
+other weapons too (MCC's Valhalla makes eight the 360's does not: the
+carbine, the plasma rifle, the fuel rod gun, ... as MCC's multiplayer
+globals hand them out), which the digest leaves to the game types */
+static boolean h2_tag_map_digest_h3_placed(
+	struct scenario *scenario,
+	long tag_index)
+{
+	char const *name = tag_get_name(tag_index);
+	long k, p;
+
+	if (name && (strstr(name, "\\h3_assault_rifle") || strstr(name, "\\h3_magnum")))
+		return TRUE;
+	for (k = 0; k < scenario->weapon_palette.count; k++)
+	{
+		if (TAG_BLOCK_GET_ELEMENT(&scenario->weapon_palette, k, struct scenario_object_palette_entry)->reference.index == tag_index)
+			return TRUE;
+	}
+	for (k = 0; k < scenario->netgame_equipment.count; k++)
+	{
+		long collection = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_equipment, k,
+			struct scenario_netgame_equipment)->item_collection.index;
+		struct item_collection_definition const *items;
+
+		if (collection == NONE || !tag_index_is_group(collection, ITEM_COLLECTION_DEFINITION_TAG))
+			continue;
+		items = (struct item_collection_definition const *)tag_get(ITEM_COLLECTION_DEFINITION_TAG, collection);
+		for (p = 0; p < items->permutations.count; p++)
+		{
+			if (TAG_BLOCK_GET_ELEMENT(&items->permutations, p, struct item_permutation_definition)->item.index == tag_index)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (the dump, when the digest is made: the level's objects are there) each
+object's index, type, tag key and place, for a comparison of the objects two
+sets of files place at each index */
+static void h2_tag_map_dump_objects(void)
+{
+	char path[400];
+	FILE *file;
+	struct object_iterator iterator;
+	struct object_datum *object;
+
+	if (!(file = h2_tag_map_dump_open("-objects", path, sizeof(path))))
+		return;
+	object_iterator_new(&iterator, _object_mask_all, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		fprintf(file, "%ld\ttype %d\t%08lx\t(%ld %ld %ld)\t%s\n", (long)(short)iterator.index, (int)object_header_get(iterator.index)->type,
+			h2_tag_map_key(object->definition_index), (long)floor((double)object->object.position.x * 64.0 + 0.5),
+			(long)floor((double)object->object.position.y * 64.0 + 0.5), (long)floor((double)object->object.position.z * 64.0 + 0.5),
+			tag_get_name(object->definition_index));
+	}
+	/* (and the scenario's palettes, whose definitions the digest takes) */
+	if (global_scenario_get())
+	{
+		struct scenario *scenario = global_scenario_get();
+		struct { char const *name; struct tag_block const *block; } const palettes[] =
+		{
+			{ "scenery", &scenario->scenery_palette }, { "biped", &scenario->biped_palette },
+			{ "vehicle", &scenario->vehicle_palette }, { "equipment", &scenario->equipment_palette },
+			{ "weapon", &scenario->weapon_palette }, { "machine", &scenario->machine_palette },
+			{ "control", &scenario->control_palette },
+		};
+		long p, k;
+
+		for (p = 0; p < (long)NUMBEROF(palettes); p++)
+		{
+			for (k = 0; k < palettes[p].block->count; k++)
+			{
+				long tag_index = TAG_BLOCK_GET_ELEMENT(palettes[p].block, k, struct scenario_object_palette_entry)->reference.index;
+
+				fprintf(file, "palette %s %ld\t%08lx\t%s\n", palettes[p].name, k, h2_tag_map_key(tag_index),
+					tag_index != NONE ? tag_get_name(tag_index) : "");
+			}
+		}
+	}
+	fclose(file);
+	platform_log("halo2: the level's objects written to %s", path);
+}
+
+/* (a Halo 3 level) a name's 32 bits into the digest */
+static void h2_tag_map_digest_name(
+	struct content_sha256 *context,
+	char const *name)
+{
+	unsigned int hash = (unsigned int)h2_tag_map_hash(0, name);
+
+	content_sha256_add(context, &hash, sizeof(hash));
+}
+
+/* (a Halo 3 level) the lists a damage message names by their order: an
+object definition's collision model's regions, materials (with their flags
+and types: a head's, say) and nodes, and a unit's seats */
+static void h2_tag_map_digest_definition(
+	struct content_sha256 *context,
+	long tag_index,
+	boolean keyed)
+{
+	struct _object_definition const *object;
+	long k;
+
+	if (keyed)
+		h2_tag_map_digest_key(context, tag_index);
+	if (tag_index == NONE || !tag_index_is_group(tag_index, 'obje'))
+		return;
+	object = &((struct object_definition const *)tag_get('obje', tag_index))->object;
+	if (object->collision_model.index != NONE && tag_index_is_group(object->collision_model.index, 'coll'))
+	{
+		struct collision_model const *model = collision_model_definition_get(object->collision_model.index);
+
+		for (k = 0; k < model->resistance.regions.count; k++)
+			h2_tag_map_digest_name(context, (char const *)tag_block_get_element_with_size(&model->resistance.regions, k, 0x54));
+		content_sha256_add(context, &model->resistance.regions.count, sizeof(model->resistance.regions.count));
+		for (k = 0; k < model->resistance.materials.count; k++)
+		{
+			struct damage_resistance_material const *material =
+				TAG_BLOCK_GET_ELEMENT(&model->resistance.materials, k, struct damage_resistance_material);
+
+			h2_tag_map_digest_name(context, material->name);
+			content_sha256_add(context, &material->flags, sizeof(material->flags));
+			content_sha256_add(context, &material->material_type, sizeof(material->material_type));
+		}
+		content_sha256_add(context, &model->resistance.materials.count, sizeof(model->resistance.materials.count));
+		for (k = 0; k < model->nodes.count; k++)
+			h2_tag_map_digest_name(context, TAG_BLOCK_GET_ELEMENT(&model->nodes, k, struct collision_node)->name);
+		content_sha256_add(context, &model->nodes.count, sizeof(model->nodes.count));
+	}
+	if (tag_index_is_group(tag_index, 'unit'))
+	{
+		struct unit_definition const *unit = (struct unit_definition const *)tag_get('unit', tag_index);
+
+		for (k = 0; k < unit->unit.seats.count; k++)
+			h2_tag_map_digest_name(context, TAG_BLOCK_GET_ELEMENT(&unit->unit.seats, k, struct unit_seat)->label);
+		content_sha256_add(context, &unit->unit.seats.count, sizeof(unit->unit.seats.count));
+	}
+}
+
+/* (a Halo 3 level) whether one of the scenario's palettes names the
+definition */
+static boolean h2_tag_map_in_palettes(
+	struct scenario *scenario,
+	long tag_index)
+{
+	struct tag_block const *const palettes[] =
+	{
+		&scenario->scenery_palette, &scenario->biped_palette, &scenario->vehicle_palette, &scenario->equipment_palette,
+		&scenario->weapon_palette, &scenario->machine_palette, &scenario->control_palette,
+	};
+	long p, k;
+
+	for (p = 0; p < (long)NUMBEROF(palettes); p++)
+	{
+		for (k = 0; k < palettes[p]->count; k++)
+		{
+			if (TAG_BLOCK_GET_ELEMENT(palettes[p], k, struct scenario_object_palette_entry)->reference.index == tag_index)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (a Halo 3 level) a scenario palette's definitions, in its order */
+static void h2_tag_map_digest_palette(
+	struct content_sha256 *context,
+	struct tag_block const *palette)
+{
+	long k, taken = 0;
+
+	for (k = 0; k < palette->count; k++)
+	{
+		long tag_index = TAG_BLOCK_GET_ELEMENT(palette, k, struct scenario_object_palette_entry)->reference.index;
+		char const *name = tag_index != NONE ? tag_get_name(tag_index) : NULL;
+
+		/* (not the instanced geometry's: its entries' numbers name other pieces
+		on each set - MCC's Guardian's machine palette names "object 305" where
+		the 360's does, two other definitions - and its objects are the static
+		targets' part) */
+		if (name && !strncmp(name, "h3\\instances\\", 13))
+			continue;
+		h2_tag_map_digest_definition(context, tag_index, TRUE);
+		taken++;
+	}
+	content_sha256_add(context, &taken, sizeof(taken));
 }
 
 /* (the net stamp's three bytes) the digest of this level's play: its
@@ -867,8 +1146,11 @@ unsigned long h2_tag_map_digest(void)
 		tag_iterator_new(&iterator, WEAPON_DEFINITION_TAG);
 		while ((tag_index = tag_iterator_next(&iterator)) != NONE && weapon_count < NUMBEROF(weapons))
 		{
-			if (h2_tag_map_digest_weapon_named(tag_get_name(tag_index)))
+			if (h2_tag_map_digest_weapon_named(tag_get_name(tag_index), h3_level_direct_loaded()) &&
+				(!h3_level_direct_loaded() || h2_tag_map_digest_h3_placed(scenario, tag_index)))
+			{
 				weapons[weapon_count++] = tag_index;
+			}
 		}
 		for (i = 1; i < weapon_count; i++)
 		{
@@ -886,16 +1168,79 @@ unsigned long h2_tag_map_digest(void)
 		h2_tag_map.digest_weapons = (long)weapon_count;
 	}
 	h2_tag_map_digest_part(&context);
+	/* (a Halo 3 level: what its damage messages name by index besides the
+	tags - the static objects each machine places itself, at the same
+	indices, and the lists of the definitions the scenario places, by name -
+	and what the two sets of its files were measured to differ in) */
+	if (h3_level_direct_loaded())
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+		long placed = 0;
+
+		object_iterator_new(&iterator, _object_mask_scenery | _object_mask_device, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			long absolute = (long)(short)iterator.index;
+			byte type = object_header_get(iterator.index)->type;
+			char const *name = tag_get_name(object->definition_index);
+			long collision = object_definition_get(object->definition_index)->object.collision_model.index;
+			struct collision_model const *model = collision != NONE && tag_index_is_group(collision, 'coll') ?
+				collision_model_definition_get(collision) : NULL;
+
+			/* (the ones a damage message can name: those with a body or shields to
+			take it - network_damage.c's static targets -; the rest of the level's
+			instanced geometry is ordered by each set's own instance definitions:
+			on Sandtrap three pieces are scenery on the 360's files and machines on
+			MCC's, made in another order) */
+			if (!model || !(model->resistance.maximum_body_vitality > 0.0f || model->resistance.maximum_shield_vitality > 0.0f))
+				continue;
+			/* (and only the level's own: its instanced geometry and what its
+			palettes place, not what play made since - a deployable cover's
+			shield, which a joiner that loaded earlier or later has or not) */
+			if ((!name || strncmp(name, "h3\\instances\\", 13)) && !h2_tag_map_in_palettes(scenario, object->definition_index))
+				continue;
+			content_sha256_add(&context, &absolute, sizeof(absolute));
+			content_sha256_add(&context, &type, sizeof(type));
+			h2_tag_map_digest_place(&context, &object->object.position.x, 3);
+			/* (the level's instanced geometry, made objects - "h3\\instances\\object 305" -
+			by its own numbering, which the two sets' files count differently - MCC's
+			Guardian has two more instance definitions -: by its lists, not its name) */
+			h2_tag_map_digest_definition(&context, object->definition_index,
+				!name || strncmp(name, "h3\\instances\\", 13));
+			placed++;
+		}
+		content_sha256_add(&context, &placed, sizeof(placed));
+		h2_tag_map_digest_part(&context);
+		h2_tag_map_digest_palette(&context, &scenario->scenery_palette);
+		h2_tag_map_digest_part(&context);
+		h2_tag_map_digest_palette(&context, &scenario->biped_palette);
+		h2_tag_map_digest_palette(&context, &scenario->vehicle_palette);
+		h2_tag_map_digest_palette(&context, &scenario->equipment_palette);
+		h2_tag_map_digest_palette(&context, &scenario->weapon_palette);
+		h2_tag_map_digest_part(&context);
+		h2_tag_map_digest_palette(&context, &scenario->machine_palette);
+		h2_tag_map_digest_palette(&context, &scenario->control_palette);
+		h2_tag_map_digest_part(&context);
+		h2_tag_map.digest_statics = placed;
+	}
 	content_sha256_end(&context, digest);
 	h2_tag_map.digest = ((unsigned long)digest[0] << 16 | (unsigned long)digest[1] << 8 | digest[2]) & 0xFFFFFF;
 	if (!h2_tag_map.digest)
 		h2_tag_map.digest = 1;
 	h2_tag_map.digest_generation = halo_map_generation;
+	h2_tag_map_dump_objects();
 	platform_log("halo2: this level's play digest %06lx (its collision, %ld start points, %ld flags, %ld netgame items, %ld weapons;"
 		" so far after each: %06lx %06lx %06lx %06lx %06lx)",
 		h2_tag_map.digest, (long)scenario->players.count, (long)scenario->netgame_flags.count,
 		(long)scenario->netgame_equipment.count, h2_tag_map.digest_weapons, h2_tag_map.digest_part[0],
 		h2_tag_map.digest_part[1], h2_tag_map.digest_part[2], h2_tag_map.digest_part[3], h2_tag_map.digest_part[4]);
+	if (h2_tag_map.digest_parts > 5)
+	{
+		platform_log("halo3: and %ld static targets, the palettes' definitions (scenery; units and items; devices); after each:"
+			" %06lx %06lx %06lx %06lx", h2_tag_map.digest_statics, h2_tag_map.digest_part[5], h2_tag_map.digest_part[6],
+			h2_tag_map.digest_part[7], h2_tag_map.digest_part[8]);
+	}
 	return h2_tag_map.digest;
 }
 

@@ -123,6 +123,9 @@ More on each: [Maps](maps.md), [MCC Workshop](mcc.md), [SPV3](spv3.md),
 - **Halo 2 on either set.** On the twelve maps the Xbox shipped with, Xbox
   and MCC players join the same Halo 2 game. Each sees their own files. The
   game plays by the Xbox's rules on both. MCC's other maps still need the
-  host's files, and so does Halo 3 for now.
+  host's files.
+- **Halo 3 on either set.** On Guardian and Valhalla, Xbox 360 and MCC
+  players join the same Halo 3 game. Each sees their own files. Halo 3's
+  other maps still need the host's files.
 - **Your files carry over.** Saves, profiles and settings stay when you
   update.

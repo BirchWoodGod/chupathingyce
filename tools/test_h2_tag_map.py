@@ -126,3 +126,29 @@ def test_places_are_digested_rounded():
     for place in ("&start->position.x, 3", "&flag->position.x, 3", "&equipment->position.x, 3", "&flag->facing, 1"):
         assert f"h2_tag_map_digest_place(&context, {place});" in digest
     assert "* 64.0 + 0.5" in function(read(TAG_MAP), "static void h2_tag_map_digest_place(")
+
+
+def test_halo3_joins_across_sets_on_its_measured_maps_alone():
+    content = read(ROOT / "port" / "linux" / "src" / "delta_services" / "delta_content.c")
+    measured = re.search(r"delta_content_halo3_measured\[\] =\s*\{(.*?)\};", content, re.S).group(1)
+    assert sorted(re.findall(r'"([a-z_]+)"', measured)) == ["guardian", "riverworld"]
+    playable = function(content, "int delta_content_other_set_playable(")
+    assert "DELTA_CONTENT_KIND_XBOX360" in playable and "TITLE_HALO3" in playable
+
+
+def test_a_halo3_levels_digest_takes_what_its_damage_messages_name():
+    """Halo 2's digest is as it was: the Halo 3 parts are behind the Halo 3 level's check"""
+    text = read(TAG_MAP)
+    digest = function(text, "unsigned long h2_tag_map_digest(void)")
+    gated = digest[digest.index("if (h3_level_direct_loaded())\n\t{"):]
+    assert "_object_mask_scenery | _object_mask_device" in gated
+    assert "maximum_body_vitality > 0.0f" in gated and "maximum_shield_vitality > 0.0f" in gated
+    for palette in ("scenery", "biped", "vehicle", "equipment", "weapon", "machine", "control"):
+        assert f"h2_tag_map_digest_palette(&context, &scenario->{palette}_palette);" in gated
+    definition = function(text, "static void h2_tag_map_digest_definition(")
+    for part in ("resistance.regions", "resistance.materials", "material->flags", "material->material_type",
+                 "model->nodes", "unit->unit.seats"):
+        assert part in definition
+    weapons = function(text, "static boolean h2_tag_map_digest_weapon_named(")
+    assert '"h3_"' in weapons
+    assert "h2_tag_map_digest_h3_placed(scenario, tag_index)" in digest
