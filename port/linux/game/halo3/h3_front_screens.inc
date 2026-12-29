@@ -1376,26 +1376,45 @@ static void front_game_row(short k, char *text, long size, char *value, long val
 }
 
 /* the roster at the right of a lobby: its count and its most (co-op's: the campaign lobby's) over the party's
-nameplates (the team's colour, else the host's own) */
+nameplates (the team's colour, else the host's own). Past 16 players (a server's lobby) the plates go into two
+columns, 32 to a page, the pages taking turns as the basic front end's do */
 static void front_roster(float x, float y, float width, boolean coop)
 {
-	struct h3_net_player players[H3_NET_LOBBY_MOST];
-	long count = h3_net_players(players, NUMBEROF(players)), k;
+	struct h3_net_player players[H3_NET_PLAYERS];
+	long count = h3_net_players(players, NUMBEROF(players)), k, columns, page_rows, pages, first = 0, per_column;
+	float plate_width;
 	char line[64];
 
 	online_across(x - 24.0f, y - 2.0f, width + 24.0f, 20.0f, 0x040916u, 0.0f, 0.55f, 0.65f);
 	snprintf(line, sizeof(line), "%ld %s (%d MAX)", count, count == 1 ? "PLAYER" : "PLAYERS", (int)h3_net_lobby_most(coop));
 	ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), x - 12.0f, y, UI_ALIGN_LEFT, FRONT_TEXT, line);
-	for (k = 0; k < count; k++)
+	columns = count > BASIC_ROSTER_COLUMN_ROWS ? 2 : 1;
+	plate_width = columns > 1 ? 0.5f * (width - 4.0f) : width;
+	page_rows = columns * BASIC_ROSTER_COLUMN_ROWS;
+	pages = (count + page_rows - 1) / page_rows;
+	if (pages > 1)
+	{
+		long page = (long)((system_milliseconds() / BASIC_ROSTER_PAGE_MS) % (unsigned long)pages);
+
+		first = page * page_rows;
+		snprintf(line, sizeof(line), "PAGE %ld OF %ld", page + 1, pages);
+		ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), x + width, y + 1.0f, UI_ALIGN_RIGHT, FRONT_TEXT, line);
+	}
+	/* (a page's players down the first column, then the second, the columns as even as they go) */
+	per_column = count - first < page_rows ? count - first : page_rows;
+	per_column = (per_column + columns - 1) / columns;
+	for (k = first; k < count && k < first + page_rows; k++)
 	{
 		char name[64];
-		float top = y + 24.0f + 18.0f * (float)k;
+		long column = per_column > 0 ? (k - first) / per_column : 0, row = per_column > 0 ? (k - first) % per_column : 0;
+		float left = x + (float)column * (plate_width + 4.0f), top = y + 24.0f + 18.0f * (float)row;
 
-		utf8_of_wide(players[k].name, 12, name, sizeof(name));
-		online_plate(x, top, width, 17.0f, players[k].team == 0 ? 0xB0302Cu : players[k].team == 1 ? 0x2C54B0u : 0x68743Au);
-		ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), x + 10.0f, top + 1.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "Player");
+		utf8_of_wide(players[k].name, columns > 1 ? 9 : 12, name, sizeof(name));
+		online_plate(left, top, plate_width, 17.0f, players[k].team == 0 ? 0xB0302Cu : players[k].team == 1 ? 0x2C54B0u : 0x68743Au);
+		ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), left + 10.0f, top + 1.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "Player");
 		if (players[k].host || players[k].bot)
-			ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), x + width - 8.0f, top + 2.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u, players[k].host ? "HOST" : "BOT");
+			ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), left + plate_width - 8.0f, top + 2.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u,
+				players[k].host ? "HOST" : "BOT");
 	}
 	if (!count)
 		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x, y + 26.0f, UI_ALIGN_LEFT, FRONT_ICE, "Just you, for now.");
