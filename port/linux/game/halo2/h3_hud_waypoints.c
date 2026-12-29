@@ -979,7 +979,7 @@ void h3_hud_waypoints_players(short local_player_index)
 			foot a few pixels over the triangle, its letters the triangle's
 			height over 1.1 on the full screen at the largest size) */
 			h3w_sprite_draw(_marker_teammate, x, y - 0.5f * high, scale, h3w_color(state), 1.0f);
-			/* (a teammate carrying Assault's bomb: the bomb's icon over his triangle, his name over that - the
+			/* (a teammate carrying Assault's bomb: the bomb's icon over the triangle, the name over that - the
 			original's carrier navpoint has the bomb's icon) */
 			if (h2_assault_carrying(iterator.datum_index))
 			{

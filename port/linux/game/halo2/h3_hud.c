@@ -2937,8 +2937,11 @@ static boolean score_display_draw(short local_player_index)
 	values.state[CHUD_STATE_SCREEN] = 0x0001;
 	values.state[CHUD_STATE_ZOOM] = 0x0001;
 	values.state[CHUD_STATE_SCOREBOARD] = (unsigned short)(0x0001 | (game.enemy_present ? 0x0002 : 0) | 0x0004 | (time_left ? 0x0020 : 0));
-	/* (who holds the game's object: CTF's flags its own bits, the ball's and the others' 6 and 7) */
-	if (global_variant.game_engine_index == game_engine_ctf)
+	/* (who holds the game's object: CTF's flags its own bits, the ball's and the others' 6 and 7. Assault - on CTF's
+	engine here - sets none: the original's Assault fills no flag state, so its scoreboard draws no flag icons) */
+	if (assault_active())
+		;
+	else if (global_variant.game_engine_index == game_engine_ctf)
 		values.state[CHUD_STATE_SCOREBOARD] |= (unsigned short)((game.friendly_holds ? 0x0100 : 0) | (game.enemy_holds ? 0x0200 : 0));
 	else
 		values.state[CHUD_STATE_SCOREBOARD] |= (unsigned short)((game.friendly_holds ? 0x0040 : 0) | (game.enemy_holds ? 0x0080 : 0));
