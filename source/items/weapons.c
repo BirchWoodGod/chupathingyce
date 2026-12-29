@@ -724,7 +724,7 @@ boolean weapon_put_away(
 			effect_delete(weapon->weapon.overheated_effect_index);
 			weapon->weapon.overheated_effect_index = NONE;
 		}
-		
+
 		first_person_weapon_message_from_weapon(weapon_index, 11);
 		put_away = TRUE;
 	}
@@ -2037,7 +2037,7 @@ static boolean weapon_magazine_state_change_ok(
 {
 	struct weapon_datum *weapon = weapon_get(weapon_index);
 
-	return 
+	return
 		weapon->weapon.triggers[0].state==_trigger_idle &&
 		weapon->weapon.triggers[1].state==_trigger_idle &&
 		weapon->weapon.state == _weapon_state_idle;
@@ -2318,7 +2318,7 @@ static long weapon_effect_new(
 		if (group_tag!=EFFECT_DEFINITION_TAG)
 		{
 			match_vassert("c:\\halo\\SOURCE\\items\\weapons.c", 2514, group_tag==SOUND_DEFINITION_TAG, NULL);
-			
+
 			if (group_tag==SOUND_DEFINITION_TAG)
 			{
 				object_impulse_sound_new(object_index, effect_index, NONE, global_origin3d, global_forward3d, effect_scale);
@@ -2766,8 +2766,11 @@ static void trigger_create_projectiles(
 						real_point3d camera_position;
 
 						unit_get_camera_position(owner_object_index, &camera_position);
-						/* port: keep MCC spawns off their owner (chester's, without
-						his shoulder camera's muzzle shots, which we don't have) */
+						/* port: the object the line from the camera to the start
+						passes: none; MCC's ray's owner, to keep its spawns off him
+						(chester's, without his shoulder camera's muzzle shots,
+						which we don't have); on a Halo 3 level the firing unit's
+						root object */
 						object_force_inside_bsp_ignoring(projectile_object_index, &camera_position,
 							mcc_ray ? owner_object_index : HALO2_ELSE(__extension__ ({ boolean h3_level_direct_loaded(void); /* port: on a Halo 3 level the line from the camera to a round's start passes whoever fires it, as Halo 3's does: his own head met there put the round back at his eye, flying beside its aim */ h3_level_direct_loaded() ? object_get_ultimate_parent(owner_object_index) : NONE; }), NONE));
 					}
