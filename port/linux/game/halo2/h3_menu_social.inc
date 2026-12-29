@@ -293,7 +293,16 @@ static void h3s_update(short screen)
 		h3s.said_leaving = FALSE;
 	if (screen == _h3m_screen_friends || screen == _h3m_screen_player || screen == _h3m_screen_clan ||
 		screen == _h3m_screen_messages)
+	{
+		short rows;
+
 		h3s_read();
+		/* (a row gone under the focus - an answered message, a removed friend, a kicked member, the last of the list:
+		the focus on the row now last, as Halo 3's list keeps its focused item in it) */
+		rows = h3s_row_count(screen);
+		if (rows > 0 && h3m.focus[h3m.depth - 1] >= rows)
+			h3m.focus[h3m.depth - 1] = (short)(rows - 1);
+	}
 	else if (screen != _h3m_screen_dialog)
 		h3_social_screen(0);
 	h3_social_update();
