@@ -15,9 +15,10 @@ streams: that is the one lookup here.
 
 The install is the setting halo3.mcc_folder (HALO_H3_MCC_FOLDER: MCC's
 folder, or its halo3 folder), else the folder the maps are in when it is
-MCC's (its parent holds fmod\pc and halo3.dll). Without the DLL or the
-banks nothing opens, and Halo 3 levels on MCC's maps keep the sounds they
-had before (one log line says why).
+MCC's (its parent holds fmod\pc and halo3.dll), else MCC's in a Steam
+library. Without the DLL or the banks nothing opens, and Halo 3 levels on
+MCC's maps keep the sounds they had before (one log line says why). A
+Workshop level's item's own banks open beside MCC's (h3_sound_banks_item).
 */
 
 #ifndef __H3_SOUND_BANKS_H

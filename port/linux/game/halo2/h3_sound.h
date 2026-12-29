@@ -1,9 +1,10 @@
 /*
 H3_SOUND.H
 
-Halo 3's sounds from the player's Xbox 360 maps in a Halo 3 level
-(h3_sound.c): the level's stand-in sounds given Halo 3's permutations, made
-Xbox ADPCM by the sound cache as they load.
+Halo 3's sounds from the player's maps in a Halo 3 level (h3_sound.c): the
+level's stand-in sounds given Halo 3's permutations - the Xbox 360 map's
+XMA2, or MCC's bank streams (h3_sound_banks.h) -, made Xbox ADPCM by the
+sound cache as they load.
 */
 
 #ifndef __H3_SOUND_H

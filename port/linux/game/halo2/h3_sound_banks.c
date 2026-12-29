@@ -536,7 +536,7 @@ static int stream_out_channels(struct fsb5_stream const *s)
 }
 
 /* whether a stream can be decoded here: mono, stereo, quad (four layers)
-or 5.1, its setup header made */
+or 5.1 - the banks hold no other -, its setup header made */
 static boolean stream_decodable(struct fsb5_stream const *s)
 {
 	int channels = stream_vorbis_channels(s);
