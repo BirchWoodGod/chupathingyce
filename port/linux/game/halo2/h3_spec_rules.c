@@ -378,6 +378,7 @@ void h3_spec_king_contested(long player_index)
 #include "units/biped_definitions.h"
 #include "items/projectiles.h"
 #include "items/weapons.h"
+#include "items/weapon_definitions.h"
 #include "items/projectile_definitions.h"
 #include "memory/data.h"
 
@@ -975,11 +976,31 @@ boolean h3_spec_weapon_burst_pending(long weapon_index)
 	return FALSE;
 }
 
+/* (a pull while the trigger's magazine reloads or chambers: weapons.c
+begins the firing, no round leaves) */
+static boolean sr_magazine_busy(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
+	struct weapon_trigger_definition *trigger = definition->weapon.triggers.count > 0 ?
+		TAG_BLOCK_GET_ELEMENT(&definition->weapon.triggers, 0, struct weapon_trigger_definition) : NULL;
+
+	return trigger && trigger->magazine_index >= 0 && trigger->magazine_index < 2 &&
+		trigger->magazine_index < definition->weapon.magazines.count &&
+		weapon->weapon.magazines[trigger->magazine_index].state != _magazine_idle;
+}
+
+/* a pull starts the next wait only when a round can leave: one made while
+the magazine reloads fires nothing, and the wait it started made the first
+round after the reload late (magnum: the press every 2 updates kept for
+each due update, the round 60 updates after the reload began, not 47; the
+battle rifle held through it 64, not 51) */
 void h3_spec_weapon_fired(long weapon_index)
 {
 	long i, now = (long)game_time_get();
 
-	if (!h3_spec_rules() || sr_rule_holder(weapon_index) == NONE || sr_weapon_interval(weapon_index) <= 0)
+	if (!h3_spec_rules() || sr_rule_holder(weapon_index) == NONE || sr_weapon_interval(weapon_index) <= 0 ||
+		sr_magazine_busy(weapon_index))
 		return;
 	sr_weapons_validate();
 	for (i = 0; i < SR_MAXIMUM_WEAPONS; i++)
