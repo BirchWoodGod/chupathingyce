@@ -662,14 +662,24 @@ missile pod 15.5 -> 16, brute shot 11 -> 12); the carbine's 5.1 + 2
 fired every 7 updates with one 8 in ten (7 x9, 8, 7 x3) - the fraction
 carries: a shot fired in the update its wait ran out in (now + 1 > due)
 starts the next wait from the due time, a later one from its own update.
-The recovery times are the retail tags'. The battle rifle keeps its
-U+15 above. HALO_H3_SPEC_SEMI=0: the fixed table above alone */
+The recovery times are the retail tags'. A burst weapon waits from its
+burst's first round: its other rounds at the barrel's rate, then the
+recovery + 2 - the battle rifle's 3 rounds 2 apart, 8.4 + 2: the next
+burst due 14.4 updates after the last began, the fraction carried as
+above. Measured on the original: a lone pull 14 updates after a burst
+fires, one released before is lost; pulls every 2 updates give bursts
+14, 16, 14, 14 apart, every 3 15, every 4 16. Halo 3 carries the
+recovery's fraction from burst to burst the same way. HALO_H3_SPEC_SEMI=0:
+the fixed table above alone */
 static struct sr_semi
 {
 	char const *name;
 	real recovery;      /* s, the tag's "fire recovery" */
+	short burst;        /* rounds a pull (0: one) */
+	short spacing;      /* updates between a burst's rounds: 30 / the barrel's rounds a second */
 } const sr_semi[] =
 {
+	{ "h3_battle_rifle", 0.28f, 3, 2 },
 	{ "h3_magnum", 0.4f },
 	{ "h3_sniper_rifle", 0.7f },
 	{ "h3_shotgun", 1.0f },
@@ -883,8 +893,8 @@ static short sr_weapon_interval(long weapon_index)
 			{
 				if (!strcmp(name + 11, sr_semi[i].name))
 				{
-					sr_weapon_burst = 1;
-					sr_weapon_semi = sr_semi[i].recovery * 30.0f + 2.0f;
+					sr_weapon_burst = sr_semi[i].burst > 1 ? sr_semi[i].burst : 1;
+					sr_weapon_semi = sr_semi[i].recovery * 30.0f + 2.0f + (real)((sr_weapon_burst - 1) * sr_semi[i].spacing);
 					return (short)ceilf(sr_weapon_semi);
 				}
 			}
