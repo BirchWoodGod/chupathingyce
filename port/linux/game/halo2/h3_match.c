@@ -117,6 +117,11 @@ int h3_match_cancel(void) { return 0; }
 int h3_match_help(void) { return 0; }
 int h3_match_server_list(void) { return 0; }
 int h3_match_party(char names[][32], int most, int *leader) { (void)names; (void)most; *leader = -1; return 0; }
+void h3_match_playlist_id(char *id, int size)
+{
+	if (size > 0)
+		id[0] = 0;
+}
 
 #else
 
@@ -216,6 +221,16 @@ static short chosen_index(void)
 			return k;
 	}
 	return count > 0 ? 0 : NONE;
+}
+
+void h3_match_playlist_id(char *id, int size)
+{
+	short index = chosen_index();
+
+	if (size > 0)
+		id[0] = 0;
+	if (index != NONE)
+		guide_match_playlist_id(index, id, size);
 }
 
 int h3_match_choose(short index)

@@ -85,6 +85,7 @@ this front end alone, never to this engine's menus or its Guide).
 #include "h3_coop.h"
 #include "halo_join_reasons.h"
 #include "h2_nameplate.h"
+#include "../halo3/h3_ratings.h"
 
 /* (the roster bar's nameplates: roster_unfocused_ui's images on the 360's files) */
 #define H3M_NAMEPLATE_BARS 4
@@ -199,7 +200,8 @@ enum
 	H3M_MAXIMUM_ROWS = 32,
 	H3M_MAXIMUM_TEXTURES = 96,
 	H3M_MAXIMUM_SEQUENCES = 12,
-	H3M_MAXIMUM_FRAMES = 32,
+	/* (the most sprites a sheet has: the skill numbers' 51) */
+	H3M_MAXIMUM_FRAMES = 64,
 	H3M_MAXIMUM_STRINGS = 4400,
 	H3M_MAXIMUM_CAMERAS = 32,
 	H3M_MAXIMUM_ANIMATIONS = 320,
@@ -272,6 +274,10 @@ enum
 	START MATCHMAKING's search, the 360's own searching screen over the lobby) */
 	_h3m_screen_playlists,
 	_h3m_screen_searching,
+	/* (a player's service record - a pane in the start menu's frame, opened from the roster - and the promotion's dialog,
+	drawn over whatever screen is up: ../halo3/h3_menu_ranks.inc) */
+	_h3m_screen_service_record,
+	_h3m_screen_rank_dialog,
 	NUMBER_OF_H3M_SCREENS
 };
 
@@ -305,6 +311,8 @@ static char const *const h3m_screen_tags[NUMBER_OF_H3M_SCREENS] =
 	"ui\\halox\\pregame_lobby\\selection\\pregame_selection",
 	"ui\\halox\\pregame_lobby\\selection\\pregame_selection",
 	"ui\\halox\\matchmaking\\matchmaking_searching",
+	"ui\\halox\\start_menu\\panes\\hq_service_record\\start_menu_hq_service_record",
+	"ui\\halox\\spartan_program\\spartan_rank",
 };
 
 /* this engine's controls page (menu_controls.c), where the build has it */
@@ -422,7 +430,7 @@ static char const *const (*pane_rows(short screen, short *count))[2]
 static char const *const h3m_screen_groups[NUMBER_OF_H3M_SCREENS] = { NULL, NULL, NULL, NULL, "gametype_image", "map_image", "*", "*", "*",
 	"*", "*", NULL, NULL, NULL, NULL, NULL, "*", "*", "*", "*", "*", NULL,
 	/* (SELECT NETWORK MODE - the selection screen's network_mode group, its picture) */
-	"network_mode", NULL, "network_mode", NULL, "hopper_image", NULL };
+	"network_mode", NULL, "network_mode", NULL, "hopper_image", NULL, NULL, NULL };
 static char const *const h3m_screen_legends[NUMBER_OF_H3M_SCREENS] =
 {
 	"main_menu_offline", "a_select_b_back", "a_select_b_back", "pregame_lobby_offline", "a_select_b_cancel", "a_select_b_cancel",
@@ -430,13 +438,14 @@ static char const *const h3m_screen_legends[NUMBER_OF_H3M_SCREENS] =
 	"pregame_lobby_offline", "pregame_lobby_offline", "pregame_lobby_offline", "pregame_lobby_offline",
 	"a_confirm_b_cancel", "a_confirm_b_cancel", "a_select_b_done", "a_select_b_done", "a_select_b_done",
 	"a_select_b_cancel", "a_select_b_back", "a_select_b_cancel", "a_select_b_cancel", "a_select_b_back",
-	"a_select_b_cancel", "matchmaking_search_online",
+	"a_select_b_cancel", "matchmaking_search_online", "b_done", "default",
 };
 
 /* (a lobby: its header, status, roster and the scene's screen effect) */
 /* (a screen drawn over the one under it, which stays: the lobbies' selections) */
 #define H3M_IS_PANE(s) (((s) >= _h3m_screen_settings && (s) < _h3m_screen_settings + H3M_PANES) || (s) == _h3m_screen_settings_button || \
-	(s) == _h3m_screen_settings_stick || ((s) >= _h3m_screen_settings_model && (s) <= _h3m_screen_settings_emblem))
+	(s) == _h3m_screen_settings_stick || ((s) >= _h3m_screen_settings_model && (s) <= _h3m_screen_settings_emblem) || \
+	(s) == _h3m_screen_service_record)
 #define H3M_IS_OVERLAY(s) ((s) == _h3m_screen_selection || (s) == _h3m_screen_selection_map || (s) == _h3m_screen_difficulty || \
 	(s) == _h3m_screen_level || (s) == _h3m_screen_switch_lobby || (s) == _h3m_screen_network || (s) == _h3m_screen_dialog || \
 	(s) == _h3m_screen_browser || (s) == _h3m_screen_options || (s) == _h3m_screen_playlists)
@@ -882,6 +891,8 @@ static struct
 	char service_tag[8];
 	char solo_mission[32];
 	short solo_difficulty;
+	/* (the highest rank icon whose promotion was announced: NONE none yet) */
+	short rank_announced;
 } h3p;
 
 /* (a widget's scale, rotation and sprite of the moment: widget_state's, taken by the next bitmap drawn) */
@@ -2609,6 +2620,7 @@ static void profile_read(void)
 	h3p.options[_h3m_slot_colors][4] = 19;
 	h3p.options[_h3m_slot_colors][5] = 18;
 	h3p.solo_difficulty = 1;
+	h3p.rank_announced = NONE;
 	h3p.read = TRUE;
 	file = profile_path(path, sizeof(path), 0) ? fopen(path, "r") : NULL;
 	if (!file)
@@ -2654,6 +2666,8 @@ static void profile_read(void)
 			h3p.appearance_chosen = v[0] != 0;
 		else if (!strcmp(word, "service_tag"))
 			sscanf(line, "%*s %7s", h3p.service_tag);
+		else if (!strcmp(word, "rank_announced") && n > 0)
+			h3p.rank_announced = (short)v[0];
 		else if (!strcmp(word, "solo"))
 		{
 			int difficulty = 1;
@@ -2711,6 +2725,8 @@ static void profile_save(void)
 		fprintf(file, "service_tag %s\n", h3p.service_tag);
 	if (h3p.solo_saved && h3p.solo_mission[0])
 		fprintf(file, "solo %s %d\n", h3p.solo_mission, (int)h3p.solo_difficulty);
+	if (h3p.rank_announced >= 0)
+		fprintf(file, "rank_announced %d\n", (int)h3p.rank_announced);
 	fclose(file);
 	platform_log("h3 menu: Halo 3's settings saved to %s", path);
 	look_to_store();
@@ -3852,6 +3868,7 @@ static boolean h3o_network_accept(short focus);
 static void h3o_live_gone(void);
 static void h3o_live_list_open(void);
 static void h3o_direct_open(void);
+static void h3r_read(struct h3_cache *cache);
 
 static void h3m_load(void)
 {
@@ -4014,6 +4031,9 @@ static void h3m_load(void)
 	h3m.matte_tag = getenv("HALO_H3_MENU_CARD_MATTE") && !atoi(getenv("HALO_H3_MENU_CARD_MATTE")) ? NONE :
 		h3_cache_find_tag(cache, 'bitm', "levels\\ui\\mainmenu\\objects\\matte_appearance\\bitmaps\\matte_appearance");
 	texture_want(h3m.matte_tag);
+	/* (the ranks' names and the insignia; this machine's player's rating asked for again each time the menu is loaded) */
+	h3r_read(cache);
+	h3_ratings_refresh();
 	textures_read(cache);
 	for (s = _h3m_screen_settings; s < _h3m_screen_settings + H3M_PANES; s++)
 	{
@@ -4348,6 +4368,9 @@ static short screen_row_count(short screen)
 	case _h3m_screen_lobby_matchmaking: return 4;
 	case _h3m_screen_playlists: return h3_match_playlist_count();
 	case _h3m_screen_searching: return 0;
+	/* (the service record's four insignia) */
+	case _h3m_screen_service_record: return 4;
+	case _h3m_screen_rank_dialog: return 0;
 	case _h3m_screen_selection: return (short)(H3M_LIST_HEADERS + NUMBEROF(h3m_types));
 	case _h3m_screen_settings_button: return h3m_spinners[_h3m_slot_controls][2].count > 0 ? h3m_spinners[_h3m_slot_controls][2].count : 1;
 	case _h3m_screen_settings_stick: return h3m_spinners[_h3m_slot_controls][3].count > 0 ? h3m_spinners[_h3m_slot_controls][3].count : 1;
@@ -5360,6 +5383,8 @@ static void local_profile_name(wchar_t *out, long size)
 	}
 }
 
+#include "../halo3/h3_menu_ranks.inc"
+
 static void screen_texts_draw(short which, struct h3m_screen const *screen, short focus)
 {
 	long k;
@@ -5386,8 +5411,14 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 		text[0] = 0;
 		if (!group_shown(which, focus, t->group))
 			continue;
+		/* (the service record's and the promotion dialog's: the player's rating in the map's words) */
+		if (which == _h3m_screen_service_record || which == _h3m_screen_rank_dialog)
+		{
+			if (!(which == _h3m_screen_service_record ? h3r_record_text(screen, t, focus, text, H3M_TEXT) : h3r_dialog_text(screen, t, text, H3M_TEXT)))
+				continue;
+		}
 		/* (the dialog's title and message - SWITCH NETWORK?, the disc's texts) */
-		if (which == _h3m_screen_dialog && h3o.refusal_on && (!strcmp(t->name, "title") || !strcmp(t->name, "message")))
+		else if (which == _h3m_screen_dialog && h3o.refusal_on && (!strcmp(t->name, "title") || !strcmp(t->name, "message")))
 		{
 			/* (a refused join: why, in this dialog - the reason's lines one under the other) */
 			char made[sizeof(h3o.refusal)];
@@ -6146,14 +6177,15 @@ static void screen_draw(short which, short focus)
 			continue;
 		/* (a widget listed twice, the same bitmap at the same bounds: drawn once - but a screen
 		blur's, flag 4, its darkening over the blur, this engine drawing it without the blur) */
-		for (j = 0; j < count && !(screen->bitmaps[k].flags & FLAG(4)); j++)
+		/* (the promotion dialog's two rank groups hold the same widgets at the same places, the new rank's over the old's: both drawn) */
+		for (j = 0; j < count && !(screen->bitmaps[k].flags & FLAG(4)) && which != _h3m_screen_rank_dialog; j++)
 		{
 			if (order[j]->tag == screen->bitmaps[k].tag && !memcmp(order[j]->bounds, screen->bitmaps[k].bounds, sizeof(order[j]->bounds)))
 				break;
 		}
 		/* (a screen blur's always: the loop above stops at once for it, j 0 -
 		it was left out whenever another widget came before it) */
-		if (j == count || (screen->bitmaps[k].flags & FLAG(4)))
+		if (j == count || (screen->bitmaps[k].flags & FLAG(4)) || which == _h3m_screen_rank_dialog)
 			order[count++] = &screen->bitmaps[k];
 	}
 	qsort(order, (size_t)count, sizeof(order[0]), depth_compare);
@@ -6167,7 +6199,7 @@ static void screen_draw(short which, short focus)
 		if (b->group[0])
 			group_event(b->animation, color);
 		/* (the appearance panes' card: its field in the player's colour, as the roster's bar) */
-		if (H3M_IS_PANE(which) && !strncmp(b->name, "base_color", 10))
+		if ((H3M_IS_PANE(which) || which == _h3m_screen_rank_dialog) && !strncmp(b->name, "base_color", 10))
 		{
 			unsigned long rgb = player_color();
 			int c;
@@ -6266,6 +6298,13 @@ static void screen_draw(short which, short focus)
 		/* (the EMBLEM pane's grids of icons are not laid out - its rows are spinners -: their items' frames left out) */
 		if (which == _h3m_screen_settings_emblem && !strcmp(b->name, "emblem") && b->bounds[2] == 68)
 			continue;
+		/* (the service record's and the promotion's rank and skill pictures: the sprite of the player's) */
+		if (which == _h3m_screen_service_record || which == _h3m_screen_rank_dialog)
+		{
+			frame = which == _h3m_screen_service_record ? h3r_record_frame(b) : h3r_dialog_frame(screen, b);
+			if (frame == H3R_HIDDEN)
+				continue;
+		}
 		/* (the difficulty's picture: its sprite the difficulty's) */
 		if (!strcmp(b->name, "difficulty_image"))
 			frame = which == _h3m_screen_lobby_campaign ? h3m.difficulty : focus;
@@ -6389,6 +6428,12 @@ static void screen_draw(short which, short focus)
 			emblem_lists_draw(screen, focus);
 			list.rows = 0;
 		}
+		/* (the service record's one list is its insignia) */
+		else if (which == _h3m_screen_service_record)
+		{
+			h3r_insignia_draw(screen, focus);
+			list.rows = 0;
+		}
 		else if (which == _h3m_screen_settings_emblem && h3m.screens[_h3m_screen_settings_controls].list_count > 0)
 		{
 			struct h3m_list const *plain = &h3m.screens[_h3m_screen_settings_controls].lists[0];
@@ -6409,8 +6454,9 @@ static void screen_draw(short which, short focus)
 
 			list.point[0] = (short)(list.point[0] + main_spare(&from));
 		}
+		/* (a lobby whose roster has the focus: none of its own rows lit) */
 		if (list.rows > 0)
-			list_draw(which, &list, rows, focus);
+			list_draw(which, &list, rows, H3M_IS_LOBBY(which) && h3m_phase.top && h3r_shown.roster_focus != NONE ? NONE : focus);
 	}
 	/* the settings pane's description of its focused row (its display group's text, in the column) */
 	/* (not where the focused row's own group holds a text: its description, at its own place) */
@@ -6464,6 +6510,8 @@ static void screen_draw(short which, short focus)
 			"experience_hilite", "name_hilite", "service_tag", "ring_of_light" };
 		char const *const *names = hilite ? lit : plain;
 		long n = hilite ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain), q, b2;
+		/* (the row the roster's focus is on, drawn focused: ../halo3/h3_menu_ranks.inc) */
+		short lit_row = H3M_IS_LOBBY(which) && h3m_phase.top ? h3r_shown.roster_focus : NONE;
 		short top = (short)(roster->point[0] + (roster->rows > 0 ? roster->row_top[0] : 0)), left = roster->point[1];
 		struct h3m_bitmap const *drawn[24];
 		long drawn_count = 0;
@@ -6483,8 +6531,16 @@ static void screen_draw(short which, short focus)
 			players[0].team = which == _h3m_screen_lobby_forge ? 0 : (char)NONE;
 			player_count = 1;
 		}
+		if (H3M_IS_LOBBY(which) && h3m_phase.top)
+		{
+			h3r_shown.roster_rows = (short)player_count;
+			if (h3r_shown.roster_focus >= player_count)
+				h3r_shown.roster_focus = (short)(player_count - 1);
+		}
 		for (r = 0; r < player_count; r++)
 		{
+		names = hilite || r == lit_row ? lit : plain;
+		n = hilite || r == lit_row ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
 		drawn_count = 0;
 		top = (short)(roster->point[0] + (roster->rows > r ? roster->row_top[r] : 34 * r));
 		for (b2 = 0; b2 < h3m_roster.bitmap_count; b2++)
@@ -6536,9 +6592,13 @@ static void screen_draw(short which, short focus)
 				h3m_plate_bar = 0;
 				continue;
 			}
-			/* (the rank: the sheets' first sprite - a new profile's, this engine keeps no rank) */
-			bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1,
-				strstr(drawn[q]->name, "skill") || strstr(drawn[q]->name, "experience") ? 0 : NONE, color);
+			/* (the rank's icon and the skill's number: the row's player's, none for a player with no rating) */
+			{
+				short sprite = h3r_roster_frame(drawn[q], &players[r]);
+
+				if (sprite != H3R_HIDDEN)
+					bitmap_draw(drawn[q], (float)(top + drawn[q]->bounds[0]) + offset[1], (float)(left + drawn[q]->bounds[1]) + offset[0], -1, sprite, color);
+			}
 		}
 		for (q = 0; q < h3m_roster.text_count; q++)
 		{
@@ -6556,6 +6616,10 @@ static void screen_draw(short which, short focus)
 			{
 				/* (Halo 3's service tag: the player's own - the appearance pane's -, service_tag_now) */
 				char tag[8];
+
+				/* (another player's is not known here) */
+				if (r == lit_row && !hilite && !players[r].local)
+					continue;
 
 				service_tag_now(tag, sizeof(tag));
 				wide_from_ascii(text, NUMBEROF(text), tag);
@@ -7246,6 +7310,9 @@ static void screen_open(short screen, short focus)
 	unsigned long now = ui_now();
 
 	lobby_map_for(screen);
+	/* (a lobby opened: its own rows have the focus, not its roster) */
+	if (H3M_IS_LOBBY(screen))
+		h3r_shown.roster_focus = NONE;
 
 	if (h3m.depth < (short)NUMBEROF(h3m.stack))
 	{
@@ -7810,6 +7877,12 @@ static boolean accept(void)
 	short screen = h3m.stack[h3m.depth - 1], focus = h3m.focus[h3m.depth - 1];
 	boolean accepted = TRUE;
 
+	/* (the roster in focus: A opens the row's player's service record) */
+	if (H3M_IS_LOBBY(screen) && h3r_shown.roster_focus != NONE)
+		return h3r_roster_accept(screen);
+	/* (the service record: nothing to pick) */
+	if (screen == _h3m_screen_service_record)
+		return FALSE;
 	switch (screen)
 	{
 	case _h3m_screen_main:
@@ -8233,6 +8306,12 @@ static void back(void)
 		snprintf(h3p.service_tag, sizeof(h3p.service_tag), "%s", h3m_tag_edit.before);
 		return;
 	}
+	/* (the roster in focus: B back to the lobby's rows) */
+	if (H3M_IS_LOBBY(h3m.stack[h3m.depth - 1]) && h3r_shown.roster_focus != NONE)
+	{
+		h3r_shown.roster_focus = NONE;
+		return;
+	}
 	/* (a row being changed: B takes back the value it had) */
 	if (h3m.editing)
 	{
@@ -8486,6 +8565,7 @@ void h3_menu_update(void)
 		settings read and set in the game all the same - brightness, subtitles, crouch; before, the defaults) */
 		if (!h3p.read && global_scenario_index != NONE)
 			profile_read();
+		h3r_game_update();
 		return;
 	}
 	h3m_load();
@@ -8531,6 +8611,8 @@ void h3_menu_update(void)
 	if (h3o.refusal_on && h3m.stack[h3m.depth - 1] != _h3m_screen_dialog && h3m.depth < (short)NUMBEROF(h3m.stack))
 		screen_open(_h3m_screen_dialog, 0);
 	screen = h3m.stack[h3m.depth - 1];
+	/* (this machine's player's rank: a promotion announced) */
+	h3r_update(screen);
 	camera_update(scene_of_stack(), now);
 	actors_update(scene_of_stack());
 	/* (the lobby's characters' idles played: h3_menu_characters.c) */
@@ -8625,6 +8707,22 @@ void h3_menu_update(void)
 				else
 					*c = (char)('0' + (*c - '0' + (input == _h3m_up ? 1 : 9)) % 10);
 				sound_play(input == _h3m_left || input == _h3m_right ? H3_MENU_SOUND_CURSOR_HORIZONTAL : H3_MENU_SOUND_CURSOR);
+				break;
+			}
+			/* (a lobby's roster: right reaches it, left leaves it, up and down move in it) */
+			if (h3r_roster_input(screen, input))
+			{
+				sound_play(input == _h3m_left || input == _h3m_right ? H3_MENU_SOUND_CURSOR_HORIZONTAL : H3_MENU_SOUND_CURSOR);
+				break;
+			}
+			/* (the service record's insignia, side by side: left and right move among them) */
+			if (screen == _h3m_screen_service_record)
+			{
+				if (input == _h3m_left || input == _h3m_right)
+				{
+					h3m.focus[h3m.depth - 1] = (short)((h3m.focus[h3m.depth - 1] + (input == _h3m_left ? rows - 1 : 1)) % rows);
+					sound_play(H3_MENU_SOUND_CURSOR_HORIZONTAL);
+				}
 				break;
 			}
 			/* (the EMBLEM pane's lists: left and right pick the list, up and down its icon - live on the
@@ -8928,6 +9026,13 @@ int h3_menu_draw(void)
 		}
 		memset(&h3m_phase, 0, sizeof(h3m_phase));
 		h3m_phase.now = now;
+		/* (a promotion's dialog, over everything: it takes no keys and leaves on its own) */
+		if (h3r_shown.dialog)
+		{
+			h3m_phase.at = h3m_phase.shown = h3r_shown.dialog_at;
+			screen_draw(_h3m_screen_rank_dialog, 0);
+			h3m_phase.at = h3m_phase.shown = 0;
+		}
 	}
 	return TRUE;
 }

@@ -86,6 +86,9 @@ int h3_match_playlist(short index, char *name, int name_size, char *line, int li
 /* PLAYLIST's pick (kept for this run; -1 none: the first that can be
 searched): nonzero if picked, zero for one that can't be searched */
 int h3_match_choose(short index);
+/* the picked playlist's ID as the site names it ("" none): a player's skill
+in it is the rating's by this ID */
+void h3_match_playlist_id(char *id, int size);
 /* START MATCHMAKING: the picked playlist searched; nonzero if it was */
 int h3_match_start(void);
 /* the leader's search stopped; nonzero if it was */
