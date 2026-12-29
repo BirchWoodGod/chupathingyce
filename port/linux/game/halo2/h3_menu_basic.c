@@ -759,6 +759,19 @@ static short map_of_file(char const *name)
 	return NONE;
 }
 
+/* (a co-op game's) whether a campaign level's map is in this machine's Halo 3 files */
+static boolean basic_campaign_map_here(char const *file)
+{
+	char path[160];
+	FILE *map;
+
+	snprintf(path, sizeof(path), H3_MAPS_FOLDER "%s.map", file);
+	map = fopen(path, "rb");
+	if (map)
+		fclose(map);
+	return map != NULL;
+}
+
 /* ---------- public code: a map's name and picture for this engine's lobby (browser_screen.c)
 
 After a game started outside Halo 3's front end (a split screen game this engine's lobby made) the lobby's card
@@ -1937,7 +1950,7 @@ static void basic_accept(void)
 			note(basic.listed[focus].open ? "That game is another version's." : "That game is closed.");
 			break;
 		}
-		if (map_of_file(basic.listed[focus].map) == NONE)
+		if (map_of_file(basic.listed[focus].map) == NONE && !(basic.listed[focus].coop && basic_campaign_map_here(basic.listed[focus].map)))
 		{
 			note("That game's map isn't in your Halo 3 files.");
 			break;
@@ -2815,7 +2828,8 @@ static void game_row(short k, char *text, long size, char *value, long value_siz
 	struct h3_net_listed const *game = &basic.listed[k];
 	short map = map_of_file(game->map);
 
-	snprintf(text, (size_t)size, "%s  -  %s", game->leader[0] ? game->leader : "Player", map != NONE ? basic.maps[map].title : game->map);
+	snprintf(text, (size_t)size, "%s  -  %s%s", game->leader[0] ? game->leader : "Player", map != NONE ? basic.maps[map].title : game->map,
+		game->coop ? " (CO-OP)" : "");
 	/* (the game's own most, as its host advertises it) */
 	snprintf(value, (size_t)value_size, "%d/%d%s", (int)game->players, (int)game->maximum,
 		game->playing ? "  IN GAME" : "");
@@ -2999,8 +3013,10 @@ void h3_menu_basic_update(void)
 		basic.dialog_title = NULL;
 		platform_log("h3 menu: basic: dialog: %s", basic.dialog);
 	}
-	/* (ODST's CAMPAIGN screen: controllers 2 to 4 join and leave, h3_coop.c) */
-	h3_coop_lobby_update((halo3odst_mode_active() && basic.screen == _basic_screen_campaign) || (h3_front_ours() && front_campaign_here()));
+	/* (ODST's CAMPAIGN screen, and the custom games lobby hosted here: controllers 2 to 4 join and leave - split screen,
+	h3_coop.c; a joined game's lobby takes none) */
+	h3_coop_lobby_update((halo3odst_mode_active() && basic.screen == _basic_screen_campaign) || (h3_front_ours() && front_campaign_here()) ||
+		(basic.screen == _basic_screen_lobby && h3_net_mode() != H3_NET_JOINED));
 	if (!was_on)
 	{
 		/* (the profile last played made player 1's again, as Halo's menus make it: the game's name, controls and look are
