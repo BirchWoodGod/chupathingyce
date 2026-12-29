@@ -2800,6 +2800,9 @@ void h3_menu_basic_update(void)
 	struct front_press before;
 
 	h3fs_remember_played();
+	/* (Chupathingy's own front end: the menus' sounds kept from the Halo 3 level up, the background's or a game's) */
+	if (h3_front_ours() && h3_sound1_active())
+		h3fs_sounds_keep();
 	basic.on = h3_menu_basic_active() && main_menu_is_active() && game_in_progress();
 	if (!basic.on)
 	{
@@ -2995,10 +2998,7 @@ void h3_menu_basic_update(void)
 #endif
 	/* (Chupathingy's own front end over its level: the camera on its path) */
 	if (h3_front_ours() && h3_front_scene_up())
-	{
 		h3fs_camera_update(now);
-		h3fs_sounds_keep();
-	}
 	scripted = test_press();
 	if (basic.screen == _basic_screen_profile && basic.naming)
 		name_keys();
