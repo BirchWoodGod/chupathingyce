@@ -1210,7 +1210,7 @@ void h2_spec_vehicle_cap(long vehicle_index, boolean grounded)
 	vehicle turns its heading too (measured: the Ghost's heading 183 deg/s with its yaw velocity at 167) -
 	held to the cap by turning the step's result back about the vertical) */
 	{
-		static struct { long vehicle; long tick; real heading; } last[16];
+		static struct { long vehicle; long tick; real heading; } last[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];   /* (a driver each, at most) */
 		static unsigned long last_generation;
 		long tick = (long)game_time_get();
 		real heading = atan2f(vehicle->object.forward.j, vehicle->object.forward.i);
@@ -1224,12 +1224,12 @@ void h2_spec_vehicle_cap(long vehicle_index, boolean grounded)
 			memset(last, 0, sizeof(last));
 			last_generation = spec_generation();
 		}
-		for (k = 0; k < 16; k++)
+		for (k = 0; k < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; k++)
 		{
 			if (last[k].vehicle != 0 && last[k].tick > tick)
 				last[k].vehicle = 0;
 		}
-		for (k = 0; k < 16; k++)
+		for (k = 0; k < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; k++)
 		{
 			if (last[k].vehicle == vehicle_index)
 				slot = k;
@@ -2975,6 +2975,13 @@ void h2_spec_dual_projectile(long weapon_index, long owner_index, long projectil
 	struct h2_weapon_fields const *fields;
 	real scale;
 
+	/* (HALO_H2_VEHICLE_TRIGGER_LOG=1: each round a vehicle's gun fires, h2_vehicle_boost.c's log's) */
+	if (HALO_ENV_ONCE("HALO_H2_VEHICLE_TRIGGER_LOG") && owner_index != NONE && object_try_and_get(owner_index) &&
+		object_get(owner_index)->object.type == _object_type_vehicle && object_try_and_get(projectile_index))
+	{
+		platform_log("h2 vehicle triggers %ld: %s fires %s", (long)game_time_get(), tag_get_name(object_get(owner_index)->definition_index),
+			tag_get_name(object_get(projectile_index)->definition_index));
+	}
 	if (factor <= 0.0f || (fields = h2_weapon_fields_get(weapon_get(weapon_index)->definition_index)) == NULL)
 		return;
 	/* (the fields' scale is 1 where the tag gives none) */

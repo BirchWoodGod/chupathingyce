@@ -82,6 +82,14 @@ told before the game starts, in one line ("This server uses MCC's Halo 2
 files. Yours are the Xbox files."). A host that sends none is checked for
 nothing, and older copies ignore it.
 
+Halo 2's Xbox and MCC files are let into one game on the maps measured to
+play the same (`delta_content_other_set_playable`: the twelve the Xbox
+shipped with). The game's messages then name tags by group and name, not
+by index (`port/linux/game/halo2/h2_tag_map.c`), and the host sends a digest
+of what its level plays by with its build stamp. A joiner whose digest
+differs leaves with one line ("This server's map plays differently from
+your files.").
+
 ## Online service providers
 
 The services can come from another provider for the games it covers:
@@ -228,5 +236,6 @@ for byte what it was. The game doesn't send `activity` yet: the site takes
 it, and the presence service can make it, but presence without a game
 comes later.
 
-These are internal until the Delta specification takes them up: the
-registry here carries the title numbers.
+The spec has these: [services.md](https://github.com/ChupathingyCE/delta-spec/blob/main/services.md)
+and the registry's [titles](https://github.com/ChupathingyCE/delta-spec/blob/main/registry.md#titles).
+This page adds where Chupathingy's code does each part.

@@ -34,8 +34,8 @@ The Steam Deck's build (steamdeck) is ninja linux64 configured with
 updates of its own. It goes into dist/chupathingyce-steamdeck-<config>
 with the Linux build's files and the Deck's launcher, chupathingy-deck.sh
 (port/linux/steamdeck), which Steam's "Add a Non-Steam Game" starts. It is a
-test build: the release does not publish it until the command repository's
-manifest says so.
+test build, published from 0.9.3a as Chupathingy-<version>-SteamDeck.zip
+while the command repository's manifest says so.
 
 The dedicated server (server-x86, server-x64, server-arm64:
 tools/server_build.py) is built against musl, so that it is one static
@@ -97,14 +97,21 @@ OUTPUTS = {
 # the builds made by another's ninja target, with options of their own
 BUILT_AS = {"steamdeck": "linux64"}
 # the Steam Deck's launcher and its notes, beside the game (port/linux/steamdeck)
-STEAM_DECK_FILES = ["port/linux/steamdeck/chupathingy-deck.sh", "port/linux/steamdeck/README-steamdeck.txt"]
+# (packaged: the file that makes it a packaged install, packaged_install.h:
+# it is updated by downloading the next one, its data and settings in
+# ~/.local/share/chupathingyce)
+STEAM_DECK_FILES = ["port/linux/steamdeck/chupathingy-deck.sh", "port/linux/steamdeck/README-steamdeck.txt",
+    "port/linux/steamdeck/packaged"]
 # RecompLauncher's description of the game (recomplauncher.com's format),
 # copied into each desktop download and the AppImage's root
 RECOMPLAUNCHER_FILE = "recomplauncher.json"
 # the servers' Alpine Linux (--alpine), and Docker's name for each one's
 # architecture
 ALPINE_IMAGE = "alpine:3.22"
-ALPINE_PACKAGES = ["clang", "lld", "llvm", "gcc", "musl-dev", "linux-headers", "python3", "samurai", "ccache"]
+# (libstdc++-dev: the C++ library's static archive, for a Halo 2 server's Jolt
+# Physics, tools/server_build.py)
+ALPINE_PACKAGES = ["clang", "lld", "llvm", "gcc", "libstdc++-dev", "musl-dev", "linux-headers", "python3", "samurai",
+                   "ccache"]
 DOCKER_PLATFORMS = {"server-x86": "linux/386", "server-x64": "linux/amd64", "server-arm64": "linux/arm64"}
 # each Android build's Gradle output folder (app/build.gradle) and its
 # Gradle options
