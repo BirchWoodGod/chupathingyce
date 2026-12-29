@@ -119,7 +119,7 @@ static struct
 		long alive_ticks;
 	} seen[TITLE_RESULTS_PLAYERS];
 	struct title_results_game game;
-	/* (a Halo 3 game's: its teams' scores as the document has them, looked
+	/* (a team game's: its teams' scores as the document has them, looked
 	at again a few seconds into the postgame; 0: not to look) */
 	long scores_check_time;
 	long scores_sent[TITLE_RESULTS_TEAMS];
@@ -889,8 +889,8 @@ static void finish(void)
 	}
 	platform_log("Title results: game %s ended: %d players, %d events (%ld dropped), %s", game->id, game->player_count,
 		game->event_count, game->events_dropped, game->bots ? "with bots" : "no bots");
-	/* (Halo 3's team scores: whether they were the final ones, seen again in the postgame) */
-	if (h3_type != _h3_results_game_none && game->teams)
+	/* (the team scores: whether they were the final ones, seen again in the postgame) */
+	if (game->teams)
 	{
 		for (slot = 0; slot < game->team_count; slot++)
 			results.scores_sent[slot] = game->team_rows[slot].score;
@@ -899,7 +899,7 @@ static void finish(void)
 	event_upload_submit_title_results(json, length, game->id);
 }
 
-/* (a Halo 3 game's postgame, a few seconds after its document was written)
+/* (a team game's postgame, a few seconds after its document was written)
 its teams' scores now against the document's, logged: the document is
 written as the game ends, and these show whether a game type still changed
 a team's score after that */
