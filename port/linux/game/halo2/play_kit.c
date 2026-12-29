@@ -56,8 +56,39 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
     give NAME                     a weapon added to his own
     vehicle NAME [SEAT]           that vehicle made ahead of him and entered
     enter [NAME] [SEAT] [force]   walks to the nearest such vehicle's seat
-                                  and presses the action button there
-    exit                          the action button held until he is out
+                                  and holds the action button there for two
+                                  seconds, then taps it for two; says which
+                                  took. Only "force" seats him by the kit
+    exit                          the action button held three seconds, then
+                                  tapped for three, until he is out
+    seat enemy NAME [SEAT]        (setup, by force) the nearest enemy put in
+                                  such a vehicle, one made ahead if need be
+    hijack [NAME] [TIMEOUT]       walks to the nearest vehicle with an enemy
+                                  in it and holds the action button at it;
+                                  aboard, strikes for three seconds; says
+                                  what became of the enemy
+    ram enemy|NAME [TIMEOUT]      from a driver's seat straight at an enemy
+                                  on foot (ok: killed) or an object (ok: it
+                                  moved): the speed at the meeting
+    grenade enemy|NAME|X Y Z      one grenade thrown at it
+    track start NAME|loose|dead|vehicles [RADIUS]
+                                  those objects near him watched from now on
+                                  ("dead": each biped that dies there)
+    track report [SECONDS]        after that long, a line for each: how far it
+                                  went, its top speed, at rest or not, gone,
+                                  what is under it
+    launcher N [warp]             the level's N-th launching volume (man
+    teleporter N [warp]           cannon, lift, jump pad) or teleporter walked
+                                  into (warp: stood in it at once): the flight
+                                  or where it sent him
+    fall HEIGHT                   put that far up and let go: the landing's
+                                  speed and what it cost him
+    hurt PART                     (setup) his shield set to a part of full
+    observe SECONDS               nothing pressed: his shield and body (lowest,
+                                  highest, when the shield began to rise and
+                                  was full), objects that appeared near, the
+                                  near enemies' health, flights, teleports
+    probe [DISTANCE]              what his aim's line meets first
     drive X Y Z | enemy | objective [TIMEOUT]   as goto, from a driver's seat
     deploy [NAME]                 the equipment button (NAME given first)
     spawn NAME [ahead D | X Y Z]  an object made (vehicle, weapon, equipment,
@@ -77,9 +108,15 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
   every frame given to the sound device from the start, its header made
   good every second so that a run cut short still leaves a file.
 
+Whatever runs, his own body is watched: a line "air" for each flight (a
+jump pad, a lift, a man cannon, a fall: from, to, up, down, along, ticks,
+the speed down at the end, health before and after), "teleport" when he is
+somewhere else in one tick, "water" when he wades in and when he is out.
+
 Nothing here moves, seats, heals or hurts anything for the player except
-the commands that say so (give, vehicle, spawn, enter ... force): goto,
-fight, drive, enter, exit, deploy and shoot press the pad as a person does.
+the commands that say so (give, vehicle, spawn, warp, fall, hurt, seat,
+enter ... force, launcher/teleporter ... warp): goto, fight, drive, enter,
+exit, hijack, ram, grenade, deploy and shoot press the pad as a person does.
 */
 
 #include "cseries.h"
@@ -111,6 +148,7 @@ fight, drive, enter, exit, deploy and shoot press the pad as a person does.
 #include "../mcc_grenades.h"
 #include "h3_equipment.h"
 #include "ragdolls_props.h"
+#include "h2_phantoms.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -159,6 +197,10 @@ enum
 	KIT_HUD_NAME = 64,
 	KIT_WAY = 48,
 	KIT_NEAR = 8,
+	KIT_TRACKED = 128,
+	KIT_PADS = 16,
+	KIT_KNOWN = 384,
+	KIT_KINDS = 12,
 
 	/* the pad's buttons, as test_input_hold_pad takes them */
 	KIT_PAD_RT = 1,
@@ -187,6 +229,13 @@ enum
 	_kit_exit,
 	_kit_deploy,
 	_kit_shoot,
+	_kit_observe,
+	_kit_track_report,
+	_kit_hijack,
+	_kit_ram,
+	_kit_grenade,
+	_kit_launcher,
+	_kit_fall,
 
 	_kit_goal_point = 0,
 	_kit_goal_enemy,
@@ -206,6 +255,17 @@ enum
 #define KIT_ARRIVE 1.2f
 
 /* ---------- state */
+
+/* an object watched ("track") */
+struct kit_tracked
+{
+	long object;
+	char name[40];
+	boolean corpse, gone;
+	real_point3d first, last;
+	real path, peak;             /* how far along its way; its top speed, units a second */
+	long born_tick, moved_tick, gone_tick;
+};
 
 static struct
 {
@@ -281,6 +341,60 @@ static struct
 	/* the player seen last */
 	boolean alive_before;
 	long vehicle_before;
+
+	/* entering and leaving a seat, boarding */
+	boolean forced, tapped, exit_force, hurt;
+	real_point3d exit_here;
+	real_point3d pads[KIT_PADS];
+	short pad_count;
+	long hijack_occupant, board_tick;
+	short hijack_seat;
+	real hijack_vitality, hijack_closest;
+
+	/* ramming */
+	boolean ram_enemy, ram_near;
+	long ram_contacts, ram_contact_tick;
+	real ram_vitality, ram_speed, ram_contact_speed, ram_peak, ram_closest;
+	real_point3d ram_here;
+
+	long grenades_before;
+
+	/* the objects watched */
+	struct kit_tracked tracked[KIT_TRACKED];
+	short tracked_count;
+	boolean track_dead;
+	long track_dead_tick;
+	real track_radius;
+	real_point3d track_centre;
+
+	/* his own body watched: flights, teleports, water */
+	boolean self_valid, self_seated, air, warped, in_water, air_died;
+	real_point3d self_here, air_from, air_peak, teleport_to, water_from;
+	real self_vitality, air_vitality, air_fall_speed, air_up, air_down, air_along, air_lost, water_deepest;
+	long air_tick, air_events, teleport_events, water_events, water_tick, water_in_tick, self_tick;
+	char air_text[320], teleport_text[160];
+
+	/* a launcher or a teleporter gone into, a fall */
+	boolean launch_teleporter, launch_warp, launch_found;
+	int launch_index;
+	long launch_air, launch_teleports;
+	real_point3d launch_middle, launch_exit;
+	real fall_height, fall_vitality;
+
+	/* observe */
+	real observe_shield_first, observe_shield_low, observe_shield_high, observe_last_shield, observe_body_first, observe_body_low;
+	real observe_enemies, observe_enemies_low;
+	short observe_enemy_count;
+	long observe_rise_tick, observe_full_tick, observe_air, observe_teleports, observe_first;
+	char observe_new[240];
+	long known[KIT_KNOWN];
+	short known_count;
+
+	/* a fight's enemies by kind; a shot target's hurt */
+	struct { char name[32]; long aimed, killed; } kinds[KIT_KINDS];
+	short kind_count;
+	real shoot_dealt, shoot_lowest, shoot_last, shoot_age;
+	long shoot_unseen;
 
 	/* the HUD's widgets: last frame's, and the frame being drawn */
 	char hud[2][KIT_HUD_ELEMENTS][KIT_HUD_NAME];
@@ -634,7 +748,7 @@ static void kit_wav_header(FILE *file, unsigned long frames, int channels, int r
 
 static void kit_done(boolean ok, char const *format, ...)
 {
-	char why[320], text[KIT_COMMAND * 2], reason[700], line[1400];
+	char why[800], text[KIT_COMMAND * 2], reason[1700], line[2600];
 	va_list arguments;
 
 	va_start(arguments, format);
@@ -653,7 +767,7 @@ static void kit_done(boolean ok, char const *format, ...)
 
 static void kit_event(char const *kind, char const *format, ...)
 {
-	char what[320], text[700], line[900];
+	char what[640], text[1400], line[1700];
 	va_list arguments;
 
 	va_start(arguments, format);
@@ -986,6 +1100,8 @@ static void kit_walk_begin(long unit, long now)
 
 /* ---------- private code: the fight */
 
+static void kit_fight_kind(long object_index, boolean killed);
+
 static void kit_fight(long unit, struct player_datum *player, long now, long ticks)
 {
 	struct unit_datum *own = unit_get(unit);
@@ -1016,13 +1132,18 @@ static void kit_fight(long unit, struct player_datum *player, long now, long tic
 		if (target_vitality < kit.target_vitality)
 			kit.dealt += kit.target_vitality - target_vitality;
 		if (kit_dead(kit.target) && !kit.was_dead)
+		{
 			kit.kills++;
+			kit_fight_kind(kit.target, TRUE);
+		}
 	}
 	enemy = kit_nearest_enemy(unit, TRUE, KIT_FIGHT_RANGE, &at);
 	if (enemy != kit.target)
 	{
 		kit.target = enemy;
 		kit.target_seen = now;
+		if (enemy != NONE)
+			kit_fight_kind(enemy, FALSE);
 	}
 	kit.target_vitality = kit_vitality(kit.target);
 	kit.was_dead = kit.target == NONE || kit_dead(kit.target);
@@ -1194,6 +1315,389 @@ static short kit_seat_named(long vehicle, char const *name)
 			return k;
 	}
 	return NONE;
+}
+
+/* ---------- private code: the ground, the tracked objects, his own flights */
+
+#define KIT_GROUND_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) | \
+	FLAG(_collision_test_objects_machines_bit) | FLAG(_collision_test_objects_vehicles_bit) | FLAG(_collision_test_front_facing_surfaces_bit))
+
+/* how far under a point the level or a solid object is, within a reach: -1 nothing */
+static real kit_ground_under(long ignore, real_point3d const *point, real reach)
+{
+	struct collision_result collision;
+	real_point3d from = *point;
+	real_vector3d down;
+
+	from.z += 0.2f;
+	down.i = down.j = 0.0f, down.k = -(reach + 0.2f);
+	if (!collision_test_vector(KIT_GROUND_FLAGS, &from, &down, ignore, &collision))
+		return -1.0f;
+	return MAX(from.z - collision.point.z - 0.2f, 0.0f);
+}
+
+/* an object's name for a report: a Halo 3 crate's own, else its tag's last name */
+static char const *kit_object_label(long object_index)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	char const *crate = object && halo3_mode_active() ? h3_objphys_object_name(object_index) : NULL;
+
+	if (crate)
+		return strrchr(crate, '\\') ? strrchr(crate, '\\') + 1 : crate;
+	return object ? kit_short_name(object->definition_index) : "";
+}
+
+/* where a tracked object is: a body's middle (a dead biped's limbs move about an origin that may stay) */
+static void kit_tracked_place(long object_index, boolean corpse, real_point3d *at)
+{
+	if (corpse)
+		*at = object_get(object_index)->object.bounding_sphere_center;
+	else
+		object_get_origin(object_index, at);
+}
+
+static boolean kit_track_add(long object_index, long now, boolean corpse)
+{
+	struct kit_tracked *tracked;
+	short k;
+
+	for (k = 0; k < kit.tracked_count; k++)
+	{
+		if (kit.tracked[k].object == object_index)
+			return FALSE;
+	}
+	if (kit.tracked_count >= KIT_TRACKED || !object_try_and_get(object_index))
+		return FALSE;
+	tracked = &kit.tracked[kit.tracked_count++];
+	csmemset(tracked, 0, sizeof(*tracked));
+	tracked->object = object_index;
+	tracked->corpse = corpse;
+	snprintf(tracked->name, sizeof(tracked->name), "%s", kit_object_label(object_index));
+	kit_tracked_place(object_index, corpse, &tracked->first);
+	tracked->last = tracked->first;
+	tracked->born_tick = now;
+	tracked->moved_tick = NONE;
+	return TRUE;
+}
+
+/* the tracked objects, each pass: how far each went, how fast at most, when it last moved, whether it is gone */
+static void kit_track_update(long unit, long now, long ticks)
+{
+	short k;
+
+	for (k = 0; k < kit.tracked_count; k++)
+	{
+		struct kit_tracked *tracked = &kit.tracked[k];
+		real_point3d at;
+		real d;
+
+		if (tracked->gone)
+			continue;
+		if (!object_try_and_get(tracked->object))
+		{
+			tracked->gone = TRUE;
+			tracked->gone_tick = now;
+			continue;
+		}
+		kit_tracked_place(tracked->object, tracked->corpse, &at);
+		d = (real)sqrt(distance_squared3d(&at, &tracked->last));
+		if (d > 0.002f)
+		{
+			tracked->path += d;
+			tracked->peak = MAX(tracked->peak, d * 30.0f / (real)MAX(ticks, 1));
+			tracked->moved_tick = now;
+			tracked->last = at;
+		}
+	}
+	/* (the dead: each biped that dies near the place asked, from the tick it is seen dead) */
+	if (kit.track_dead && now - kit.track_dead_tick >= 5)
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		kit.track_dead_tick = now;
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (iterator.index == unit || !TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+				distance_squared3d(&object->object.bounding_sphere_center, &kit.track_centre) > kit.track_radius * kit.track_radius)
+				continue;
+			kit_track_add(iterator.index, now, TRUE);
+		}
+	}
+}
+
+/* a flight of his own ended (landed, or died): a line of its own, kept for the command that waits on it */
+static void kit_air_end(long now, real_point3d const *land, real vitality, boolean died)
+{
+	real up = kit.air_peak.z - kit.air_from.z, down = kit.air_peak.z - land->z, along = kit_distance2d(&kit.air_from, land);
+	long ticks = now - kit.air_tick;
+
+	kit.air = FALSE;
+	if (ticks < 12 || (up < 1.0f && down < 1.5f && along < 4.0f && !died))
+		return;
+	snprintf(kit.air_text, sizeof(kit.air_text), "from %.1f %.1f %.1f to %.1f %.1f %.1f: up %.1f, down %.1f, %.1f along, %ld ticks in the air, "
+		"%.1f units a second down at the end, health and shield %.0f -> %.0f%s%s", kit.air_from.x, kit.air_from.y, kit.air_from.z, land->x, land->y, land->z,
+		up, down, along, ticks, kit.air_fall_speed, kit.air_vitality, died ? 0.0f : vitality, died ? " (he died)" : "", kit.sturdy ? " (kept sturdy: no damage shows)" : "");
+	kit.air_up = up, kit.air_down = down, kit.air_along = along;
+	kit.air_lost = kit.air_vitality - (died ? 0.0f : vitality);
+	kit.air_died = died;
+	kit.air_events++;
+	kit_event("air", "%s", kit.air_text);
+}
+
+/* his own body watched each pass, whatever command runs: a flight (a jump pad, a lift, a man cannon, a fall), a
+teleport, the water he wades into */
+static void kit_self_watch(long unit, long now, long ticks)
+{
+	struct object_datum *own;
+	real_point3d here;
+	real vitality, ground;
+	boolean seated;
+
+	if (unit == NONE || kit_dead(unit))
+	{
+		if (kit.air && kit.self_valid)
+			kit_air_end(now, &kit.self_here, 0.0f, TRUE);
+		kit.air = FALSE;
+		kit.self_valid = FALSE;
+		kit.in_water = FALSE;
+		return;
+	}
+	own = object_get(unit);
+	object_get_origin(unit, &here);
+	vitality = kit_vitality(unit);
+	seated = own->object.parent_object_index != NONE;
+	if (seated)
+		kit.air = FALSE;
+	else if (kit.self_valid && !kit.self_seated)
+	{
+		real moved = (real)sqrt(distance_squared3d(&here, &kit.self_here));
+
+		/* (further in a tick than anything throws him: sent by a teleporter - or put there by this kit's warp) */
+		if (moved > 4.0f * (real)MAX(ticks, 1))
+		{
+			if (!kit.warped)
+			{
+				snprintf(kit.teleport_text, sizeof(kit.teleport_text), "from %.1f %.1f %.1f to %.1f %.1f %.1f (%.1f units)", kit.self_here.x, kit.self_here.y,
+					kit.self_here.z, here.x, here.y, here.z, moved);
+				kit.teleport_to = here;
+				kit.teleport_events++;
+				kit_event("teleport", "%s", kit.teleport_text);
+			}
+			kit.air = FALSE;
+		}
+		else
+		{
+			ground = kit_ground_under(unit, &here, 0.6f);
+			if (ground < 0.0f || ground > 0.35f)
+			{
+				if (!kit.air)
+				{
+					kit.air = TRUE;
+					kit.air_tick = now;
+					kit.air_from = kit.self_here;
+					kit.air_peak = here;
+					kit.air_vitality = kit.self_vitality;
+				}
+				if (here.z > kit.air_peak.z)
+					kit.air_peak = here;
+				kit.air_fall_speed = (kit.self_here.z - here.z) * 30.0f / (real)MAX(ticks, 1);
+			}
+			else if (kit.air)
+				kit_air_end(now, &here, vitality, FALSE);
+		}
+	}
+	kit.warped = FALSE;
+	/* (the water: a line when he wades in and when he is out, the deepest he stood) */
+	if (now - kit.water_tick >= 10 || now < kit.water_tick)
+	{
+		struct location location;
+		real depth;
+
+		kit.water_tick = now;
+		scenario_location_from_point(&location, &here);
+		depth = location.cluster_index != NONE ? scenario_location_water_depth(&location, &here) : 0.0f;
+		if (!(depth > 0.05f && depth < 1000.0f))
+			depth = 0.0f;
+		if (depth > 0.0f && !kit.in_water)
+		{
+			kit.in_water = TRUE;
+			kit.water_in_tick = now;
+			kit.water_from = here;
+			kit.water_deepest = depth;
+			kit.water_events++;
+			kit_event("water", "in at %.1f %.1f %.1f, %.2f deep", here.x, here.y, here.z, depth);
+		}
+		else if (depth > 0.0f)
+			kit.water_deepest = MAX(kit.water_deepest, depth);
+		else if (kit.in_water)
+		{
+			kit.in_water = FALSE;
+			kit_event("water", "out at %.1f %.1f %.1f after %ld ticks, deepest %.2f, %.1f units gone through it, health and shield %.0f", here.x, here.y, here.z,
+				now - kit.water_in_tick, kit.water_deepest, kit_distance2d(&here, &kit.water_from), vitality);
+		}
+	}
+	kit.self_here = here;
+	kit.self_vitality = vitality;
+	kit.self_seated = seated;
+	kit.self_valid = TRUE;
+}
+
+/* the nearest vehicle (of a name) with an enemy in one of its seats: NONE */
+static long kit_enemy_vehicle(long unit, char const *name, long *occupant_out, short *seat_out)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	real_point3d here;
+	long best = NONE;
+	real best_d = 1.0e12f;
+
+	object_get_origin(unit, &here);
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_definition *definition = unit_definition_get(object->definition_index);
+		real_point3d origin;
+		real d;
+		short k;
+
+		if (name[0] && !kit_object_named(iterator.index, object, name))
+			continue;
+		object_get_origin(iterator.index, &origin);
+		d = distance_squared3d(&origin, &here);
+		if (d >= best_d)
+			continue;
+		for (k = 0; k < definition->unit.seats.count; k++)
+		{
+			long occupant = unit_seat_occupant(iterator.index, k);
+
+			if (occupant != NONE && kit_enemy(unit, occupant, NULL))
+			{
+				best = iterator.index, best_d = d;
+				if (occupant_out)
+					*occupant_out = occupant;
+				if (seat_out)
+					*seat_out = k;
+				break;
+			}
+		}
+	}
+	return best;
+}
+
+/* the objects near him that were not there when the watch began: their names, once each */
+static void kit_observe_new(long unit, boolean begin)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	real_point3d here;
+
+	object_get_origin(unit, &here);
+	if (begin)
+		kit.known_count = 0;
+	object_iterator_new(&iterator, ~0UL, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		real_point3d origin;
+		short k;
+
+		object_get_origin(iterator.index, &origin);
+		if (iterator.index == unit || distance_squared3d(&origin, &here) > 12.0f * 12.0f)
+			continue;
+		for (k = 0; k < kit.known_count && kit.known[k] != iterator.index; k++)
+			;
+		if (k < kit.known_count || kit.known_count >= KIT_KNOWN)
+			continue;
+		kit.known[kit.known_count++] = iterator.index;
+		/* (not what he fires, nor the bodies that walk in) */
+		if (!begin && (FLAG(object->object.type) & (_object_mask_scenery | _object_mask_equipment | _object_mask_machine)) &&
+			!strstr(kit.observe_new, kit_object_label(iterator.index)) && strlen(kit.observe_new) + 48 < sizeof(kit.observe_new))
+		{
+			size_t at = strlen(kit.observe_new);
+
+			snprintf(kit.observe_new + at, sizeof(kit.observe_new) - at, "%s%s", at ? ", " : "", kit_object_label(iterator.index));
+			if (kit.observe_first == NONE)
+				kit.observe_first = iterator.index;
+		}
+	}
+}
+
+/* the health and shield of the enemies within a distance of him, summed */
+static real kit_enemies_vitality(long unit, real range, short *count)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	real_point3d here;
+	real sum = 0.0f;
+
+	object_get_origin(unit, &here);
+	*count = 0;
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		if (!kit_enemy(unit, iterator.index, NULL) || distance_squared3d(&object->object.bounding_sphere_center, &here) > range * range)
+			continue;
+		sum += kit_vitality(iterator.index);
+		(*count)++;
+	}
+	return sum;
+}
+
+/* a kind of enemy he aimed at or killed, counted by its tag's last name */
+static void kit_fight_kind(long object_index, boolean killed)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	char const *name = object ? kit_short_name(object->definition_index) : "";
+	short k;
+
+	if (!name[0])
+		return;
+	for (k = 0; k < kit.kind_count && strcmp(kit.kinds[k].name, name); k++)
+		;
+	if (k >= kit.kind_count)
+	{
+		if (kit.kind_count >= KIT_KINDS)
+			return;
+		k = kit.kind_count++;
+		csmemset(&kit.kinds[k], 0, sizeof(kit.kinds[k]));
+		snprintf(kit.kinds[k].name, sizeof(kit.kinds[k].name), "%s", name);
+	}
+	if (killed)
+		kit.kinds[k].killed++;
+	else
+		kit.kinds[k].aimed++;
+}
+
+static void kit_fight_kinds_text(char *out, size_t size)
+{
+	size_t at = 0;
+	short k;
+
+	out[0] = 0;
+	for (k = 0; k < kit.kind_count && at + 48 < size; k++)
+		at += (size_t)snprintf(out + at, size - at, "%s%s %ld of %ld", at ? ", " : "", kit.kinds[k].name, kit.kinds[k].killed, kit.kinds[k].aimed);
+}
+
+/* the weapon in his hands: NULL */
+static struct weapon_datum *kit_weapon_held(long unit)
+{
+	struct unit_datum *own = unit != NONE ? unit_get(unit) : NULL;
+
+	return own && own->unit.current_weapon_index >= 0 && own->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT &&
+		own->unit.weapon_object_indices[own->unit.current_weapon_index] != NONE ?
+		weapon_try_and_get(own->unit.weapon_object_indices[own->unit.current_weapon_index]) : NULL;
+}
+
+static long kit_grenades(long unit)
+{
+	struct unit_datum *own = unit_get(unit);
+	long count = 0;
+	short k;
+
+	for (k = 0; k < NUMBEROF(own->unit.grenade_counts); k++)
+		count += own->unit.grenade_counts[k];
+	return count;
 }
 
 static void kit_begin(char const *command)
@@ -1374,6 +1878,7 @@ static void kit_begin(char const *command)
 		/* (his own health and shield put back to full every pass: the bots stay mortal, as the engine's deathless
 		switch - every player's - does not leave them) */
 		kit.sturdy = strcmp(rest, "off") != 0;
+		kit.hurt = FALSE;
 		kit_done(TRUE, "%s", kit.sturdy ? "on" : "off");
 		return;
 	}
@@ -1465,6 +1970,7 @@ static void kit_begin(char const *command)
 		else
 		{
 			at.x = by ? at.x + x : x, at.y = by ? at.y + y : y, at.z = by ? at.z + z : z;
+			kit.warped = TRUE;
 			object_set_position(unit, &at, NULL, NULL);
 			kit_done(TRUE, "at %.1f %.1f %.1f", at.x, at.y, at.z);
 		}
@@ -1557,6 +2063,7 @@ static void kit_begin(char const *command)
 		kit.target = NONE;
 		kit.shots = kit.kills = kit.deaths = kit.melees = kit.grenades_thrown = kit.swaps = 0;
 		kit.dealt = kit.taken = 0.0f;
+		kit.kind_count = 0;
 		kit.own_vitality = kit_vitality(unit);
 		kit.loaded_before = own->unit.current_weapon_index >= 0 && own->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT &&
 			weapon_try_and_get(own->unit.weapon_object_indices[own->unit.current_weapon_index]) ?
@@ -1690,9 +2197,20 @@ static void kit_begin(char const *command)
 				(int)unit_definition_get(object_get(kit.goal_object)->definition_index)->unit.seats.count);
 			return;
 		}
+		{
+			struct unit_seat *asked = TAG_BLOCK_GET_ELEMENT(&unit_definition_get(object_get(kit.goal_object)->definition_index)->unit.seats, kit.seat, struct unit_seat);
+
+			if (unit_seat_boarding_target(kit.goal_object, kit.seat) != NONE || strstr(asked->label, "board"))
+			{
+				kit_done(FALSE, "%s has no seat to sit in at %d (\"%s\" is a boarder's place: hijack tries it)",
+					tag_get_name(object_get(kit.goal_object)->definition_index), (int)kit.seat, asked->label);
+				return;
+			}
+		}
 		kit.goal_kind = _kit_goal_point;
 		kit.driving = FALSE;
 		kit.press_tick = NONE;
+		kit.forced = kit.tapped = FALSE;
 		kit_walk_begin(unit, now);
 		kit.deadline_ms = kit.started_ms + 60000;
 		kit.active = _kit_enter;
@@ -1705,7 +2223,10 @@ static void kit_begin(char const *command)
 		else
 		{
 			kit.vehicle_before = object_get(unit)->object.parent_object_index;
-			kit.deadline_ms = kit.started_ms + 6000;
+			kit.exit_force = strstr(rest, "force") != NULL;
+			kit.press_tick = NONE;
+			object_get_origin(kit.vehicle_before, &kit.exit_here);
+			kit.deadline_ms = kit.started_ms + 9000;
 			kit.active = _kit_exit;
 		}
 		return;
@@ -1745,6 +2266,21 @@ static void kit_begin(char const *command)
 
 			snprintf(give, sizeof(give), "@equip give %ld %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(local_player_get_player_index(0)), rest);
 			h3_equipment_test_command(give);
+			if (halo3_mode_active() && !h3_equipment_carried(0) && strchr(rest, '_'))
+			{
+				/* (the pickups' names run the words together: "bubbleshield_equipment") */
+				char joined[96];
+				size_t in, out = 0;
+
+				for (in = 0; rest[in] && out + 1 < sizeof(joined); in++)
+				{
+					if (rest[in] != '_')
+						joined[out++] = rest[in];
+				}
+				joined[out] = 0;
+				snprintf(give, sizeof(give), "@equip give %ld %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(local_player_get_player_index(0)), joined);
+				h3_equipment_test_command(give);
+			}
 		}
 		carried = halo3_mode_active() ? h3_equipment_carried(0) : NULL;
 		if (!carried)
@@ -1763,19 +2299,321 @@ static void kit_begin(char const *command)
 
 		timeout = 10.0f;
 		sscanf(rest, "%95s %f", name, &timeout);
-		kit.target = !strcmp(name, "enemy") ? kit_nearest_enemy(unit, FALSE, 400.0f, NULL) : kit_nearest_object(unit, name, ~0UL, NULL);
+		kit.target = !strcmp(name, "enemy") ? kit_nearest_enemy(unit, TRUE, KIT_FIGHT_RANGE, NULL) : kit_nearest_object(unit, name, ~0UL, NULL);
+		if (kit.target == NONE && !strcmp(name, "enemy"))
+			kit.target = kit_nearest_enemy(unit, FALSE, 400.0f, NULL);
 		if (kit.target == NONE)
 		{
 			kit_done(FALSE, "no object with \"%s\" in its tag's name in the level", name);
 			return;
 		}
+		kit.shoot_dealt = 0.0f;
+		kit.shoot_lowest = kit.shoot_last = kit_vitality(kit.target);
+		kit.shoot_unseen = 0;
+		kit.shoot_age = kit_weapon_held(unit) ? kit_weapon_held(unit)->weapon.age : 0.0f;
 		object_get_origin(kit.target, &kit.shoot_from);
 		kit.shoot_vitality = kit_vitality(kit.target);
-		snprintf(kit.text, sizeof(kit.text), "%s", tag_get_name(object_get(kit.target)->definition_index));
+		snprintf(kit.text, sizeof(kit.text), "%s", (FLAG(object_get(kit.target)->object.type) & _object_mask_biped) ?
+			tag_get_name(object_get(kit.target)->definition_index) : kit_object_label(kit.target));
 		kit.shots = 0;
 		kit.loaded_before = -1;
 		kit.deadline_ms = kit.started_ms + (unsigned long)(timeout * 1000.0f);
 		kit.active = _kit_shoot;
+		return;
+	}
+	if (!strcmp(word, "hurt"))
+	{
+		/* (a test's setup: his shield set to a part of full, his body left - what a regenerator or a recharge then does
+		with it is the game's) */
+		struct object_datum *own = object_get(unit);
+		real part = (real)atof(rest);
+
+		own->object.shield_vitality = PIN(part, 0.0f, 1.0f);
+		kit.hurt = TRUE;
+		kit_done(TRUE, "shield at %.2f of %.0f, body %.2f", own->object.shield_vitality, own->object.maximum_shield_vitality, own->object.body_vitality);
+		return;
+	}
+	if (!strcmp(word, "probe"))
+	{
+		/* (what a line from his eye along his aim meets first: the level, an object by its name, a bubble shield's surface) */
+		struct player_control *control = player_control_get(0);
+		struct collision_result collision;
+		real_point3d eye, end;
+		real_vector3d to;
+		real reach = rest[0] ? (real)atof(rest) : 30.0f;
+		boolean hit;
+
+		unit_get_head_position(unit, &eye);
+		to.i = (real)(cos(control->desired_angles.yaw) * cos(control->desired_angles.pitch)) * reach;
+		to.j = (real)(sin(control->desired_angles.yaw) * cos(control->desired_angles.pitch)) * reach;
+		to.k = (real)sin(control->desired_angles.pitch) * reach;
+		end.x = eye.x + to.i, end.y = eye.y + to.j, end.z = eye.z + to.k;
+		hit = collision_test_vector(KIT_GROUND_FLAGS | FLAG(_collision_test_objects_bipeds_bit), &eye, &to, unit, &collision);
+		if (halo3_mode_active() && h3_equipment_projectile_line(&eye, &end, hit, &collision))
+			kit_done(TRUE, "a bubble shield's surface at %.2f units", (real)sqrt(distance_squared3d(&eye, &collision.point)));
+		else if (!hit)
+			kit_done(TRUE, "nothing within %.0f units", reach);
+		else if (collision.type == _collision_result_object && object_try_and_get(collision.object_index))
+			kit_done(TRUE, "%s at %.2f units", kit_object_label(collision.object_index), (real)sqrt(distance_squared3d(&eye, &collision.point)));
+		else
+			kit_done(TRUE, "the level at %.2f units", (real)sqrt(distance_squared3d(&eye, &collision.point)));
+		return;
+	}
+	if (!strcmp(word, "observe"))
+	{
+		/* (what happens to him and about him for some seconds, nothing pressed: his shield's and body's lowest and
+		highest, when the shield began to rise and when it was full, the objects that appeared near, the enemies' health) */
+		struct object_datum *own = object_get(unit);
+
+		timeout = (real)atof(rest);
+		kit.observe_shield_first = kit.observe_shield_low = kit.observe_shield_high = own->object.shield_vitality;
+		kit.observe_body_first = kit.observe_body_low = own->object.body_vitality;
+		kit.observe_rise_tick = kit.observe_full_tick = NONE;
+		kit.observe_last_shield = own->object.shield_vitality;
+		kit.observe_new[0] = 0;
+		kit.observe_first = NONE;
+		kit.observe_air = kit.air_events;
+		kit.observe_teleports = kit.teleport_events;
+		kit.observe_enemies = kit_enemies_vitality(unit, 10.0f, &kit.observe_enemy_count);
+		kit.observe_enemies_low = kit.observe_enemies;
+		kit_observe_new(unit, TRUE);
+		kit.deadline_ms = kit.started_ms + (unsigned long)((timeout > 0.0f ? timeout : 5.0f) * 1000.0f);
+		kit.active = _kit_observe;
+		return;
+	}
+	if (!strcmp(word, "track"))
+	{
+		/* (objects watched from now while other commands run - "track start NAME|loose|dead|vehicles [RADIUS]" -, and
+		"track report [SECONDS]": after that long, where each went, how fast at most, whether it came to rest, what is
+		under it) */
+		char what[16] = "", name[64] = "";
+		real radius = 20.0f;
+
+		sscanf(rest, "%15s %63s %f", what, name, &radius);
+		if (!strcmp(what, "start"))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+			boolean loose = !strcmp(name, "loose"), dead = !strcmp(name, "dead"), vehicles = !strcmp(name, "vehicles");
+
+			kit.tracked_count = 0;
+			kit.track_dead = dead;
+			kit.track_radius = radius;
+			kit.track_dead_tick = now;
+			object_get_origin(unit, &kit.track_centre);
+			object_iterator_new(&iterator, dead ? 0UL : vehicles ? _object_mask_vehicle : ~0UL, 0);
+			while (!dead && (object = object_iterator_next(&iterator)) != NULL)
+			{
+				real_point3d origin;
+
+				object_get_origin(iterator.index, &origin);
+				if (iterator.index == unit || object->object.parent_object_index != NONE ||
+					distance_squared3d(&origin, &kit.track_centre) > radius * radius)
+					continue;
+				/* (loose: a Halo 3 level's crates, a Halo 2 level's - its 'bloc' objects -, and the weapons and equipment
+				lying about) */
+				if (loose ? !((halo3_mode_active() && h3_objphys_object_name(iterator.index)) || tag_get_group_tag(object->definition_index) == 'bloc' ||
+					(FLAG(object->object.type) & (_object_mask_weapon | _object_mask_equipment))) :
+					!vehicles && !kit_object_named(iterator.index, object, name))
+					continue;
+				kit_track_add(iterator.index, now, FALSE);
+			}
+			if (dead)
+				kit_done(TRUE, "every biped that dies within %.0f units of %.1f %.1f %.1f", radius, kit.track_centre.x, kit.track_centre.y, kit.track_centre.z);
+			else
+				kit_done(kit.tracked_count > 0, "%d objects within %.0f units of %.1f %.1f %.1f", (int)kit.tracked_count, radius, kit.track_centre.x,
+					kit.track_centre.y, kit.track_centre.z);
+		}
+		else if (!strcmp(what, "report"))
+		{
+			kit.deadline_ms = kit.started_ms + (unsigned long)(atof(name) * 1000.0);
+			kit.active = _kit_track_report;
+		}
+		else
+			kit_done(FALSE, "track start NAME|loose|dead|vehicles [RADIUS] | track report [SECONDS]");
+		return;
+	}
+	if (!strcmp(word, "seat"))
+	{
+		/* (a test's setup, by force: "seat enemy NAME [SEAT]" puts the nearest enemy in such a vehicle - one made ahead
+		when the level has none with that seat free -, so that a hijack or a ram has someone to meet) */
+		static unsigned long const vehicles[] = { 'vehi' };
+		char who[16] = "", name[96] = "", seat_name[32] = "";
+		long enemy, vehicle, definition;
+		real_point3d at;
+		real yaw = 0.0f;
+		short seat;
+
+		sscanf(rest, "%15s %95s %31s", who, name, seat_name);
+		enemy = !strcmp(who, "enemy") ? kit_nearest_enemy(unit, FALSE, 400.0f, NULL) : NONE;
+		if (enemy == NONE || object_get(enemy)->object.parent_object_index != NONE)
+		{
+			kit_done(FALSE, enemy == NONE ? "seat enemy NAME [SEAT]: no living enemy" : "the nearest enemy is in a seat already");
+			return;
+		}
+		vehicle = kit_nearest_object(unit, name, _object_mask_vehicle, NULL);
+		seat = vehicle != NONE ? kit_seat_named(vehicle, seat_name) : NONE;
+		if (vehicle == NONE || seat == NONE || unit_seat_filled(vehicle, seat))
+		{
+			definition = kit_tag_named(name, vehicles, 1);
+			if (definition == NONE)
+			{
+				kit_done(FALSE, "no vehicle tag has \"%s\" in its name here", name);
+				return;
+			}
+			kit_point_ahead(unit, 7.0f, &at, &yaw);
+			at.z += 0.6f;
+			vehicle = kit_make(definition, &at, yaw);
+			seat = vehicle != NONE ? kit_seat_named(vehicle, seat_name) : NONE;
+		}
+		if (vehicle != NONE && seat != NONE && unit_enter_seat(enemy, vehicle, seat))
+			kit_done(TRUE, "%s %08lx in seat %d of %s %08lx (by force)", kit_short_name(object_get(enemy)->definition_index), (unsigned long)enemy, (int)seat,
+				tag_get_name(object_get(vehicle)->definition_index), (unsigned long)vehicle);
+		else
+			kit_done(FALSE, "the enemy not seated (vehicle %08lx, seat %d)", (unsigned long)vehicle, (int)seat);
+		return;
+	}
+	if (!strcmp(word, "hijack"))
+	{
+		/* (walks to the nearest vehicle with an enemy in it and holds the action button at it, as a player boards) */
+		char name[96] = "";
+
+		timeout = 25.0f;
+		sscanf(rest, "%95s %f", name, &timeout);
+		if (name[0] >= '0' && name[0] <= '9')
+			timeout = (real)atof(name), name[0] = 0;
+		if (object_get(unit)->object.parent_object_index != NONE)
+		{
+			kit_done(FALSE, "he is in a seat: exit first");
+			return;
+		}
+		kit.goal_object = kit_enemy_vehicle(unit, name, &kit.hijack_occupant, &kit.hijack_seat);
+		if (kit.goal_object == NONE)
+		{
+			kit_done(FALSE, "no vehicle with \"%s\" in its tag's name has an enemy in it", name);
+			return;
+		}
+		kit.hijack_vitality = kit_vitality(kit.hijack_occupant);
+		kit.board_tick = NONE;
+		kit.press_tick = NONE;
+		kit.hijack_closest = 1.0e9f;
+		kit.goal_kind = _kit_goal_object;
+		kit.driving = FALSE;
+		kit_walk_begin(unit, now);
+		kit.deadline_ms = kit.started_ms + (unsigned long)(timeout * 1000.0f);
+		kit.active = _kit_hijack;
+		return;
+	}
+	if (!strcmp(word, "ram"))
+	{
+		/* (from a driver's seat: straight at an enemy on foot or at an object, the stick full forward - a splatter, a
+		crate struck) */
+		char what[96] = "";
+
+		timeout = 20.0f;
+		sscanf(rest, "%95s %f", what, &timeout);
+		if (object_get(unit)->object.parent_object_index == NONE)
+		{
+			kit_done(FALSE, "not in a vehicle");
+			return;
+		}
+		kit.ram_enemy = !strcmp(what, "enemy");
+		kit.goal_object = kit.ram_enemy ? kit_nearest_enemy(unit, FALSE, 400.0f, NULL) :
+			kit_nearest_object(unit, strchr(what, ':') ? strchr(what, ':') + 1 : what, ~0UL, NULL);
+		if (kit.goal_object == NONE || kit.goal_object == object_get(unit)->object.parent_object_index)
+		{
+			kit_done(FALSE, kit.ram_enemy ? "no living enemy" : "no object with \"%s\" in its name in the level", what);
+			return;
+		}
+		snprintf(kit.text, sizeof(kit.text), "%s", kit_object_label(kit.goal_object));
+		kit.ram_vitality = kit_vitality(kit.goal_object);
+		object_get_origin(kit.goal_object, &kit.shoot_from);
+		object_get_origin(unit, &kit.ram_here);
+		kit.ram_contacts = 0;
+		kit.ram_speed = kit.ram_contact_speed = kit.ram_peak = 0.0f;
+		kit.ram_closest = 1.0e9f;
+		kit.ram_near = FALSE;
+		kit.ram_contact_tick = NONE;
+		kit.goal_kind = _kit_goal_object;
+		kit.driving = TRUE;
+		kit_walk_begin(unit, now);
+		kit.deadline_ms = kit.started_ms + (unsigned long)(timeout * 1000.0f);
+		kit.active = _kit_ram;
+		return;
+	}
+	if (!strcmp(word, "grenade"))
+	{
+		/* (a grenade thrown at an enemy, an object by its name or a point: faced, a little over it, the grenade button) */
+		char what[96] = "";
+
+		kit.goal_object = NONE;
+		if (sscanf(rest, "%f %f %f", &x, &y, &z) == 3)
+			kit.goal.x = x, kit.goal.y = y, kit.goal.z = z;
+		else
+		{
+			sscanf(rest, "%95s", what);
+			kit.goal_object = !strcmp(what, "enemy") ? kit_nearest_enemy(unit, FALSE, 400.0f, NULL) : kit_nearest_object(unit, what, ~0UL, NULL);
+			if (kit.goal_object == NONE)
+			{
+				kit_done(FALSE, "grenade enemy | NAME | X Y Z: nothing so named");
+				return;
+			}
+		}
+		kit.grenades_before = kit_grenades(unit);
+		if (kit.grenades_before <= 0)
+		{
+			kit_done(FALSE, "he has no grenade");
+			return;
+		}
+		kit.press_tick = NONE;
+		kit.deadline_ms = kit.started_ms + 4000;
+		kit.active = _kit_grenade;
+		return;
+	}
+	if (!strcmp(word, "launcher") || !strcmp(word, "teleporter"))
+	{
+		/* (the level's N-th launching volume - a man cannon, a lift, a jump pad - or its N-th teleporter: walked into,
+		or stood in at once with "warp"; what it then does with him is the answer) */
+		char option[16] = "";
+		int n = 0;
+
+		sscanf(rest, "%d %15s", &n, option);
+		kit.launch_teleporter = !strcmp(word, "teleporter");
+		kit.launch_warp = !strcmp(option, "warp");
+		kit.launch_index = n;
+		kit.launch_found = FALSE;
+		kit.launch_air = kit.air_events;
+		kit.launch_teleports = kit.teleport_events;
+		kit.press_tick = NONE;
+		kit.goal_kind = _kit_goal_point;
+		kit.goal_object = NONE;
+		kit.driving = FALSE;
+		kit.text[0] = 0;
+		kit_walk_begin(unit, now);
+		kit.deadline_ms = kit.started_ms + 45000;
+		kit.active = _kit_launcher;
+		return;
+	}
+	if (!strcmp(word, "fall"))
+	{
+		/* (put HEIGHT over where he stands and let go: how fast he lands and what it costs him) */
+		real_point3d at;
+		real height = (real)atof(rest);
+
+		if (object_get(unit)->object.parent_object_index != NONE || height <= 0.0f)
+		{
+			kit_done(FALSE, height <= 0.0f ? "fall HEIGHT" : "he is in a seat: exit first");
+			return;
+		}
+		object_get_origin(unit, &at);
+		at.z += height;
+		kit.warped = TRUE;
+		kit.launch_air = kit.air_events;
+		kit.fall_height = height;
+		kit.fall_vitality = kit_vitality(unit);
+		object_set_position(unit, &at, NULL, NULL);
+		kit.deadline_ms = kit.started_ms + 15000;
+		kit.active = _kit_fall;
 		return;
 	}
 	if (!strcmp(word, "stop"))
@@ -1933,9 +2771,15 @@ static void kit_run(void)
 		else
 			kit_fight(unit, player, now, ticks);
 		if (late)
+		{
+			char kinds[400];
+
+			kit_fight_kinds_text(kinds, sizeof(kinds));
 			kit_done(TRUE, "shots %ld, damage dealt %.0f, taken %.0f, kills %ld (the game's count %+ld), deaths %ld, blows %ld, grenades %ld, "
-				"weapon changes %ld", kit.shots, kit.dealt, kit.taken, kit.kills,
-				player ? (long)player->statistics.kills[0] - kit.kills_before : 0L, kit.deaths, kit.melees, kit.grenades_thrown, kit.swaps);
+				"weapon changes %ld; killed of aimed at, by kind: %s", kit.shots, kit.dealt, kit.taken, kit.kills,
+				player ? (long)player->statistics.kills[0] - kit.kills_before : 0L, kit.deaths, kit.melees, kit.grenades_thrown, kit.swaps,
+				kinds[0] ? kinds : "none seen");
+		}
 		break;
 	case _kit_enter:
 	{
@@ -1949,8 +2793,19 @@ static void kit_run(void)
 		}
 		if (object_get(unit)->object.parent_object_index == kit.goal_object)
 		{
-			kit_done(TRUE, "in %s, seat %d (asked %d)%s", tag_get_name(vehicle->definition_index), (int)unit_get(unit)->unit.parent_seat_index,
-				(int)kit.seat, kit.press_tick == NONE ? " (forced)" : "");
+			struct unit_definition *seats = unit_definition_get(vehicle->definition_index);
+			short got = unit_get(unit)->unit.parent_seat_index;
+			char const *got_label = got >= 0 && got < seats->unit.seats.count ? TAG_BLOCK_GET_ELEMENT(&seats->unit.seats, got, struct unit_seat)->label : "";
+			char const *asked_label = TAG_BLOCK_GET_ELEMENT(&seats->unit.seats, kit.seat, struct unit_seat)->label;
+
+			if (kit.forced)
+				kit_done(TRUE, "in %s, seat %d \"%s\" (asked %d) (forced)", tag_get_name(vehicle->definition_index), (int)got, got_label, (int)kit.seat);
+			else
+				/* (the seat asked for, or another the game gave him from that seat's entrance: an answer, not a seat) */
+				kit_done(got == kit.seat, "in %s, seat %d \"%s\" (asked %d \"%s\"%s), by the action button %s, %ld ticks after reaching the seat",
+					tag_get_name(vehicle->definition_index), (int)got, got_label, (int)kit.seat, asked_label,
+					got == kit.seat ? "" : ": the game gave him ANOTHER seat from the asked seat's entrance",
+					kit.tapped ? "tapped (held two seconds first: nothing)" : "held", kit.press_tick != NONE ? now - kit.press_tick : 0L);
 			return;
 		}
 		object_get_origin(unit, &here);
@@ -1967,26 +2822,32 @@ static void kit_run(void)
 			real_vector3d to;
 			short found = NONE, state;
 
-			/* (at the seat's entrance: facing the seat, the action button pressed every third of a second) */
+			/* (at the seat's entrance, facing the seat: the action button held for two seconds, as Halo 3 asks, then
+			tapped every third of a second for two more, as Halo 2 does) */
 			if (kit.press_tick == NONE)
 				kit.press_tick = now;
 			to.i = seat_point.x - here.x, to.j = seat_point.y - here.y, to.k = seat_point.z - here.z - 0.6f;
 			kit_turn_toward(&to, ticks);
-			if ((now / 10) % 3 == 0)
+			if (now - kit.press_tick < 60)
 				kit.pad_buttons |= kit_action_button();
-			if (now - kit.press_tick >= 4 * 30)
+			else if (now - kit.press_tick >= 66 && ((now - kit.press_tick) / 5) % 2 == 0)
+			{
+				kit.tapped = TRUE;
+				kit.pad_buttons |= kit_action_button();
+			}
+			if (now - kit.press_tick >= 4 * 30 + 6)
 			{
 				state = unit_find_nearby_seat(unit, kit.goal_object, &found);
 				if (kit.force && object_get(unit)->object.parent_object_index == NONE && unit_enter_seat(unit, kit.goal_object, kit.seat))
 				{
-					kit.press_tick = NONE;
+					kit.forced = TRUE;
 					platform_log("play kit: enter: the button did not seat him in 4 s (the game offers seat %d, state %d): seated by force",
 						(int)found, (int)state);
 				}
 				else
-					kit_done(FALSE, "at seat %d's entrance of %s for 4 s, the action button pressed 4 times: not entered (the game offers "
-						"seat %d, state %d; the seat %s)", (int)kit.seat, tag_get_name(vehicle->definition_index), (int)found, (int)state,
-						unit_seat_filled(kit.goal_object, kit.seat) ? "is taken" : "is free");
+					kit_done(FALSE, "at seat %d's entrance of %s (%.1f units from it), the action button held 2 s then tapped 2 s: not entered (the "
+						"game offers seat %d, state %d; the seat %s)", (int)kit.seat, tag_get_name(vehicle->definition_index),
+						kit_distance2d(&here, &entrance), (int)found, (int)state, unit_seat_filled(kit.goal_object, kit.seat) ? "is taken" : "is free");
 			}
 		}
 		if (kit.active && late)
@@ -1995,11 +2856,41 @@ static void kit_run(void)
 	}
 	case _kit_exit:
 		if (unit == NONE || object_get(unit)->object.parent_object_index == NONE)
-			kit_done(unit != NONE, unit != NONE ? "out after %ld ticks" : "he died", now - kit.started_tick);
-		else if (late)
-			kit_done(FALSE, "the action button held 6 s: still in seat %d", (int)unit_get(unit)->unit.parent_seat_index);
+			kit_done(unit != NONE, unit != NONE ? "out %ld ticks after the first press of the action button (%ld after the command)" : "he died",
+				kit.press_tick != NONE ? now - kit.press_tick : 0L, now - kit.started_tick);
 		else
-			kit.pad_buttons |= kit_action_button();
+		{
+			long vehicle = object_get(unit)->object.parent_object_index;
+			real_point3d at;
+			real speed;
+
+			object_get_origin(vehicle, &at);
+			speed = (real)sqrt(distance_squared3d(&at, &kit.exit_here)) * 30.0f / (real)MAX(ticks, 1);
+			kit.exit_here = at;
+			/* (nothing pressed for up to three seconds while it still rolls; then the button a third of a second on, a
+			third off, for six seconds) */
+			if (kit.press_tick == NONE && (speed < 0.5f || now - kit.started_tick >= 90))
+			{
+				kit.press_tick = now;
+				kit.deadline_ms = ms + 6000;
+			}
+			if (late && kit.press_tick != NONE)
+			{
+				short seat = unit_get(unit)->unit.parent_seat_index;
+
+				if (kit.exit_force)
+				{
+					/* (the script goes on: out by the engine's own end of an exit, said so) */
+					unit_exit_seat_end(unit);
+					platform_log("play kit: exit: the action button pressed 9 times in 6 s left him in seat %d (the vehicle at %.1f units a second): "
+						"put out by force", (int)seat, speed);
+				}
+				kit_done(FALSE, "the action button pressed 9 times in 6 s: still in seat %d of %s (the vehicle at %.1f units a second)%s", (int)seat,
+					tag_get_name(object_get(vehicle)->definition_index), speed, kit.exit_force ? "; put out by force" : "");
+			}
+			else if (kit.press_tick != NONE && ((now - kit.press_tick) / 10) % 2 == 0)
+				kit.pad_buttons |= kit_action_button();
+		}
 		break;
 	case _kit_give:
 	{
@@ -2064,6 +2955,10 @@ static void kit_run(void)
 		real_point3d eye, at;
 		real_vector3d to;
 
+		boolean energy = weapon && weapon->weapon.magazines[0].rounds_loaded <= 0 && weapon->weapon.magazines[0].rounds_total <= 0;
+		boolean beam = weapon && (strstr(kit_short_name(weapon->definition_index), "laser") || strstr(kit_short_name(weapon->definition_index), "sentinel") ||
+			strstr(kit_short_name(weapon->definition_index), "flame"));
+
 		if (weapon)
 		{
 			if (kit.loaded_before >= 0 && weapon->weapon.magazines[0].rounds_loaded < kit.loaded_before)
@@ -2071,21 +2966,62 @@ static void kit_run(void)
 			if (weapon->weapon.magazines[0].rounds_loaded != kit.loaded_before)
 				kit.trigger_since = now;
 			kit.loaded_before = weapon->weapon.magazines[0].rounds_loaded;
+			/* (a weapon with a battery and no rounds: each step its charge goes down is a shot) */
+			if (energy && weapon->weapon.age > kit.shoot_age + 0.00001f)
+				kit.shots++;
+			kit.shoot_age = weapon->weapon.age;
+		}
+		if (target)
+		{
+			/* (what he took from it, summed as it fell: a shield that came back between two looks hides nothing) */
+			real vitality = kit_vitality(kit.target);
+
+			if (vitality < kit.shoot_last)
+				kit.shoot_dealt += kit.shoot_last - vitality;
+			kit.shoot_last = vitality;
+			kit.shoot_lowest = MIN(kit.shoot_lowest, vitality);
 		}
 		if (!target || TEST_FLAG(target->object.damage_flags, _object_dead_bit) || (kit.shoot_vitality > 0.0f && kit_vitality(kit.target) <= 0.0f))
 		{
-			kit_done(TRUE, "%s %s after %ld shots, %ld ticks: health and shield %.0f, %.1f a shot", kit.text, target ? "dead" : "gone", kit.shots,
-				now - kit.started_tick, kit.shoot_vitality, kit.shoot_vitality / (real)MAX(kit.shots, 1));
+			kit_done(TRUE, "%s %s after %ld shots, %ld ticks: health and shield %.0f, %.1f a shot, %.0f taken from it", kit.text, target ? "dead" : "gone",
+				kit.shots, now - kit.started_tick, kit.shoot_vitality, kit.shoot_vitality / (real)MAX(kit.shots, 1), kit.shoot_dealt);
 			return;
 		}
 		object_get_origin(kit.target, &at);
-		if (unit == NONE || late)
+		if (unit != NONE)
 		{
-			kit_done(FALSE, "%s still there after %ld shots: health %.0f -> %.0f, moved %.2f units%s", kit.text, kit.shots,
-				kit.shoot_vitality, kit_vitality(kit.target), (real)sqrt(distance_squared3d(&at, &kit.shoot_from)), unit == NONE ? " (he died)" : "");
+			unit_get_head_position(unit, &eye);
+			if (!(FLAG(target->object.type) & _object_mask_biped) || kit_sees(unit, &eye, &target->object.bounding_sphere_center, kit.target))
+				kit.shoot_unseen = 0;
+			else
+				kit.shoot_unseen += ticks;
+		}
+		if (unit == NONE || late || kit.shoot_unseen >= 90)
+		{
+			char met[160] = "";
+
+			if (unit != NONE)
+			{
+				/* (what the line from his eye to its middle meets first: the thing itself, or what stands between) */
+				struct collision_result collision;
+				real_point3d middle = target->object.bounding_sphere_center;
+				real_vector3d line;
+
+				line.i = (middle.x - eye.x) * 1.5f, line.j = (middle.y - eye.y) * 1.5f, line.k = (middle.z - eye.z) * 1.5f;
+				if (!collision_test_vector(KIT_GROUND_FLAGS | FLAG(_collision_test_objects_bipeds_bit), &eye, &line, unit, &collision))
+					snprintf(met, sizeof(met), "; his aim's line meets nothing, the thing %.1f units off", (real)sqrt(distance_squared3d(&eye, &middle)));
+				else
+					snprintf(met, sizeof(met), "; his aim's line meets %s at %.1f units, the thing's middle %.1f off",
+						collision.type == _collision_result_object && object_try_and_get(collision.object_index) ?
+						(collision.object_index == kit.target ? "the thing itself" : kit_object_label(collision.object_index)) : "the level",
+						(real)sqrt(distance_squared3d(&eye, &collision.point)), (real)sqrt(distance_squared3d(&eye, &middle)));
+			}
+			kit_done(FALSE, "%s still there after %ld shots, %ld ticks: health %.0f -> %.0f (lowest %.0f, %.0f taken from it), moved %.2f units%s%s%s", kit.text,
+				kit.shots, now - kit.started_tick, kit.shoot_vitality, kit_vitality(kit.target), kit.shoot_lowest, kit.shoot_dealt,
+				(real)sqrt(distance_squared3d(&at, &kit.shoot_from)), unit == NONE ? " (he died)" : "",
+				kit.shoot_unseen >= 90 ? " (out of his sight 3 s: given up)" : "", met);
 			return;
 		}
-		unit_get_head_position(unit, &eye);
 		at = target->object.bounding_sphere_center;
 		to.i = at.x - eye.x, to.j = at.y - eye.y, to.k = at.z - eye.z;
 		/* (a weapon that fires once a pull wants the trigger let go: two ticks off when the magazine has not moved
@@ -2094,7 +3030,8 @@ static void kit_run(void)
 		{
 			long held = kit.shots > 0 ? 12 : 0;
 
-			if (weapon && strstr(kit_short_name(weapon->definition_index), "plasma_pistol"))
+			/* (a battery weapon that is no beam fires once a pull, or runs: six on, two off does for both - the beam rifle) */
+			if (weapon && (strstr(kit_short_name(weapon->definition_index), "plasma_pistol") || (energy && !beam)))
 				held = 6;
 			if (now - kit.trigger_since >= held + 2 || now < kit.trigger_since)
 				kit.trigger_since = now;
@@ -2103,6 +3040,390 @@ static void kit_run(void)
 		}
 		break;
 	}
+	case _kit_observe:
+	{
+		struct object_datum *own = unit != NONE ? object_get(unit) : NULL;
+		short count = 0;
+		real enemies;
+
+		if (!own)
+		{
+			kit_done(FALSE, "he died after %ld ticks", now - kit.started_tick);
+			return;
+		}
+		kit.observe_shield_low = MIN(kit.observe_shield_low, own->object.shield_vitality);
+		kit.observe_shield_high = MAX(kit.observe_shield_high, own->object.shield_vitality);
+		kit.observe_body_low = MIN(kit.observe_body_low, own->object.body_vitality);
+		if (own->object.shield_vitality > kit.observe_last_shield + 0.0001f && kit.observe_rise_tick == NONE)
+			kit.observe_rise_tick = now;
+		if (own->object.shield_vitality >= 0.999f && kit.observe_full_tick == NONE && kit.observe_shield_first < 0.999f)
+			kit.observe_full_tick = now;
+		kit.observe_last_shield = own->object.shield_vitality;
+		enemies = kit_enemies_vitality(unit, 10.0f, &count);
+		if (count >= kit.observe_enemy_count)
+			kit.observe_enemies_low = MIN(kit.observe_enemies_low, enemies);
+		if ((now % 8) == 0)
+			kit_observe_new(unit, FALSE);
+		if (late)
+		{
+			char rise[64] = "never rose", full[64] = "", made[96] = "";
+
+			if (kit.observe_rise_tick != NONE)
+				snprintf(rise, sizeof(rise), "began to rise after %ld ticks", kit.observe_rise_tick - kit.started_tick);
+			if (kit.observe_full_tick != NONE)
+				snprintf(full, sizeof(full), ", full after %ld", kit.observe_full_tick - kit.started_tick);
+			if (kit.observe_first != NONE)
+				snprintf(made, sizeof(made), " (the first %s)", object_try_and_get(kit.observe_first) ? "still there" : "gone again");
+			kit_done(TRUE, "%ld ticks: shield %.2f -> %.2f (lowest %.2f, highest %.2f; %s%s), body %.2f -> %.2f (lowest %.2f); new objects near: %s%s; "
+				"%d enemies within 10 units, their health and shield %.0f, lowest %.0f; flights %ld, teleports %ld%s", now - kit.started_tick,
+				kit.observe_shield_first, own->object.shield_vitality, kit.observe_shield_low, kit.observe_shield_high, rise, full,
+				kit.observe_body_first, own->object.body_vitality, kit.observe_body_low, kit.observe_new[0] ? kit.observe_new : "none", made,
+				(int)kit.observe_enemy_count, kit.observe_enemies, kit.observe_enemies_low, kit.air_events - kit.observe_air,
+				kit.teleport_events - kit.observe_teleports, kit.sturdy ? " (kept sturdy)" : "");
+		}
+		break;
+	}
+	case _kit_track_report:
+	{
+		long moved = 0, moving = 0, gone = 0, under = 0;
+		real furthest = 0.0f, fastest = 0.0f;
+		short k;
+
+		if (!late)
+			return;
+		for (k = 0; k < kit.tracked_count; k++)
+		{
+			struct kit_tracked *tracked = &kit.tracked[k];
+			real went = (real)sqrt(distance_squared3d(&tracked->first, &tracked->last));
+			real ground = tracked->gone ? 0.0f : kit_ground_under(tracked->object, &tracked->last, 30.0f);
+			boolean still_moving = !tracked->gone && tracked->moved_tick != NONE && now - tracked->moved_tick < 15;
+			char rest_text[64];
+
+			if (tracked->gone)
+				snprintf(rest_text, sizeof(rest_text), "gone at tick %ld", tracked->gone_tick), gone++;
+			else if (tracked->moved_tick == NONE)
+				snprintf(rest_text, sizeof(rest_text), "never moved");
+			else if (still_moving)
+				snprintf(rest_text, sizeof(rest_text), "still moving"), moving++;
+			else
+				snprintf(rest_text, sizeof(rest_text), "at rest for %ld ticks", now - tracked->moved_tick);
+			if (tracked->path > 0.1f)
+				moved++;
+			if (ground < 0.0f)
+				under++;
+			furthest = MAX(furthest, went), fastest = MAX(fastest, tracked->peak);
+			if (tracked->path > 0.02f || tracked->gone || ground < 0.0f || tracked->corpse)
+			kit_event("track", "%s%s %08lx: %.1f %.1f %.1f -> %.1f %.1f %.1f, %.2f units from its start, %.2f along its way, at most %.1f units a second, "
+				"%s, %s, watched %ld ticks", tracked->corpse ? "the body of " : "", tracked->name, (unsigned long)tracked->object, tracked->first.x,
+				tracked->first.y, tracked->first.z, tracked->last.x, tracked->last.y, tracked->last.z, went, tracked->path, tracked->peak, rest_text,
+				tracked->gone ? "no place" : ground < 0.0f ? "NOTHING under it within 30 units" : ground < 0.5f ? "on the ground" : "off the ground",
+				(tracked->gone ? tracked->gone_tick : now) - tracked->born_tick);
+		}
+		kit_done(kit.tracked_count > 0, "%d objects: %ld moved, %ld still moving, %ld gone, %ld with nothing under them; furthest %.2f units, fastest %.1f a second",
+			(int)kit.tracked_count, moved, moving, gone, under, furthest, fastest);
+		kit.tracked_count = 0;
+		kit.track_dead = FALSE;
+		return;
+	}
+	case _kit_hijack:
+	{
+		struct object_datum *vehicle = object_try_and_get(kit.goal_object);
+		struct object_datum *occupant = object_try_and_get(kit.hijack_occupant);
+		boolean occupant_in = occupant && occupant->object.parent_object_index == kit.goal_object && !TEST_FLAG(occupant->object.damage_flags, _object_dead_bit);
+		real_point3d here, at;
+		real distance;
+		long parent;
+
+		if (unit == NONE || kit_dead(unit) || !vehicle)
+		{
+			kit_done(FALSE, !vehicle ? "the vehicle is gone" : "he died %.1f units from it", kit.hijack_closest);
+			return;
+		}
+		parent = object_get(unit)->object.parent_object_index;
+		object_get_origin(unit, &here);
+		object_get_origin(kit.goal_object, &at);
+		distance = kit_distance2d(&here, &at);
+		kit.hijack_closest = MIN(kit.hijack_closest, distance);
+		if (parent == kit.goal_object && kit.board_tick == NONE)
+			kit.board_tick = now;
+		/* (on it: blows for three seconds, as a boarder strikes; then what became of the enemy) */
+		if ((kit.board_tick != NONE && (now - kit.board_tick >= 90 || !occupant_in)) || (!occupant_in && parent == NONE && kit.press_tick != NONE))
+		{
+			kit_done(TRUE, "%s: %s; the enemy that sat in seat %d %s, health and shield %.0f -> %.0f; %ld ticks", tag_get_name(vehicle->definition_index),
+				parent == kit.goal_object ? "boarded" : "not boarded", (int)kit.hijack_seat,
+				!occupant || TEST_FLAG(occupant->object.damage_flags, _object_dead_bit) ? "is dead" : occupant_in ? "is still in it" : "is out of it",
+				kit.hijack_vitality, occupant ? kit_vitality(kit.hijack_occupant) : 0.0f, now - kit.started_tick);
+			if (parent == kit.goal_object)
+				platform_log("play kit: hijack: he is in seat %d", (int)unit_get(unit)->unit.parent_seat_index);
+			return;
+		}
+		if (parent == kit.goal_object)
+		{
+			if ((now / 10) % 2 == 0)
+				kit.pad_buttons |= KIT_PAD_B;
+		}
+		else if (distance > 2.5f)
+		{
+			if (kit_walk(unit, now, ticks, TRUE, 1.5f, why, sizeof(why)) < 0)
+			{
+				kit_done(FALSE, "%s", why);
+				return;
+			}
+		}
+		else
+		{
+			real_vector3d to = { at.x - here.x, at.y - here.y, 0.0f };
+
+			if (kit.press_tick == NONE)
+				kit.press_tick = now;
+			kit_turn_toward(&to, ticks);
+			kit_stick_toward(at.x - here.x, at.y - here.y, distance > 1.2f ? 0.7f : 0.0f);
+			if ((now - kit.press_tick) % 24 < 20)
+				kit.pad_buttons |= kit_action_button();
+		}
+		if (late)
+		{
+			short found = NONE, state = unit_find_nearby_seat(unit, kit.goal_object, &found);
+
+			kit_done(FALSE, "%s not boarded: closest %.1f units, the button held %ld ticks beside it (the game offers seat %d, state %d; boarding %s)",
+				tag_get_name(vehicle->definition_index), kit.hijack_closest, kit.press_tick != NONE ? now - kit.press_tick : 0L, (int)found, (int)state,
+				unit_boarding_allowed(unit, kit.hijack_occupant) ? "allowed" : "not allowed");
+		}
+		break;
+	}
+	case _kit_ram:
+	{
+		struct object_datum *target = object_try_and_get(kit.goal_object);
+		long vehicle = unit != NONE ? object_get(unit)->object.parent_object_index : NONE;
+		boolean dead = !target || TEST_FLAG(target->object.damage_flags, _object_dead_bit);
+		real_point3d here, at;
+		real distance, vitality = target ? kit_vitality(kit.goal_object) : 0.0f, moved = 0.0f;
+
+		if (unit == NONE || vehicle == NONE)
+		{
+			kit_done(FALSE, unit == NONE ? "he died" : "out of the vehicle on the way");
+			return;
+		}
+		object_get_origin(vehicle, &here);
+		kit.ram_speed = (real)sqrt(distance_squared3d(&here, &kit.ram_here)) * 30.0f / (real)MAX(ticks, 1);
+		kit.ram_here = here;
+		kit.ram_peak = MAX(kit.ram_peak, kit.ram_speed);
+		if (target)
+		{
+			at = target->object.bounding_sphere_center;
+			distance = kit_distance2d(&here, &at);
+			kit.ram_closest = MIN(kit.ram_closest, distance);
+			object_get_origin(kit.goal_object, &at);
+			moved = (real)sqrt(distance_squared3d(&at, &kit.shoot_from));
+			/* (a meeting: within three units, counted once until he is six away again; its speed the fastest of the approach) */
+			if (distance < 4.5f && !kit.ram_near)
+			{
+				kit.ram_near = TRUE;
+				kit.ram_contacts++;
+				kit.ram_contact_speed = MAX(kit.ram_contact_speed, kit.ram_speed);
+				if (kit.ram_contact_tick == NONE)
+					kit.ram_contact_tick = now;
+			}
+			else if (distance > 8.0f)
+				kit.ram_near = FALSE;
+		}
+		if (dead && kit.ram_enemy)
+		{
+			kit_done(TRUE, "%s run over and killed: %ld meetings, at %.1f units a second (his fastest %.1f), health and shield %.0f, %ld ticks", kit.text,
+				kit.ram_contacts, kit.ram_contact_speed, kit.ram_peak, kit.ram_vitality, now - kit.started_tick);
+			return;
+		}
+		/* (an object: two seconds after the first meeting, how far it went) */
+		if (!kit.ram_enemy && (!target || (kit.ram_contact_tick != NONE && now - kit.ram_contact_tick >= 60)))
+		{
+			kit_done(!target || moved > 0.25f || vitality < kit.ram_vitality, "%s struck at %.1f units a second: %s, moved %.2f units, health %.0f -> %.0f", kit.text,
+				kit.ram_contact_speed, target ? "still there" : "gone", moved, kit.ram_vitality, vitality);
+			return;
+		}
+		if (late)
+		{
+			kit_done(FALSE, "%s not %s: %ld meetings at up to %.1f units a second (his fastest %.1f), closest %.1f units, health and shield %.0f -> %.0f, moved %.2f",
+				kit.text, kit.ram_enemy ? "killed" : "struck", kit.ram_contacts, kit.ram_contact_speed, kit.ram_peak, kit.ram_closest, kit.ram_vitality, vitality, moved);
+			return;
+		}
+		if (kit_walk(unit, now, ticks, TRUE, -1.0f, why, sizeof(why)) < 0)
+			kit_done(FALSE, "%s (%ld meetings, closest %.1f units)", why, kit.ram_contacts, kit.ram_closest);
+		else
+			kit.pad_sticks[1] = kit.pad_sticks[1] > 0.0f ? 1.0f : kit.pad_sticks[1];
+		break;
+	}
+	case _kit_grenade:
+	{
+		real_point3d eye, at = kit.goal;
+		real_vector3d to;
+		real flat;
+
+		if (unit == NONE)
+		{
+			kit_done(FALSE, "he died");
+			return;
+		}
+		if (kit_grenades(unit) < kit.grenades_before)
+		{
+			kit_done(TRUE, "thrown after %ld ticks at %.1f %.1f %.1f", now - kit.started_tick, kit.goal.x, kit.goal.y, kit.goal.z);
+			return;
+		}
+		if (kit.goal_object != NONE && object_try_and_get(kit.goal_object))
+		{
+			at = object_get(kit.goal_object)->object.bounding_sphere_center;
+			kit.goal = at;
+		}
+		unit_get_head_position(unit, &eye);
+		to.i = at.x - eye.x, to.j = at.y - eye.y, to.k = at.z - eye.z;
+		flat = (real)sqrt(to.i * to.i + to.j * to.j);
+		/* (over it by a part of the distance: a throw falls) */
+		to.k += flat * 0.12f;
+		if (kit_turn_toward(&to, ticks) < 0.05f && kit.press_tick == NONE)
+			kit.press_tick = now;
+		if (kit.press_tick != NONE && (now - kit.press_tick) % 30 < 5)
+			kit.pad_buttons |= KIT_PAD_LT;
+		if (late)
+			kit_done(FALSE, "the grenade button pressed, no grenade left his count (%ld)", kit.grenades_before);
+		break;
+	}
+	case _kit_launcher:
+	{
+		real_point3d here;
+
+		if (unit == NONE || kit_dead(unit))
+		{
+			kit_done(FALSE, "he died %s", kit.text[0] ? kit.text : "before it was found");
+			return;
+		}
+		object_get_origin(unit, &here);
+		ai_nav_map_update(object_get(unit)->definition_index);
+		if (!kit.launch_found)
+		{
+			if (kit.launch_teleporter)
+			{
+				long count = ai_nav_hop_count(), k, n = 0;
+
+				/* (the level's ways are made a step a tick: waited for) */
+				if (!ai_nav_map_ready() && !late)
+					return;
+				for (k = 0; k < count; k++)
+				{
+					struct ai_nav_hop const *hop = ai_nav_hop_get(k);
+
+					if (hop->kind != _ai_nav_hop_teleporter || n++ != kit.launch_index)
+						continue;
+					kit.goal = hop->entrance;
+					kit.launch_exit = hop->exit;
+					snprintf(kit.text, sizeof(kit.text), "teleporter %ld", hop->teleporter_index);
+					kit.launch_found = TRUE;
+					break;
+				}
+				if (!kit.launch_found)
+				{
+					kit_done(FALSE, "the level's ways have %ld teleporters (%s)", n, ai_nav_map_ready() ? "all made" : "not all made in time");
+					return;
+				}
+			}
+			else
+			{
+				char const *name = "";
+				long slots = h2_phantoms_lift_slots(), k, n = 0;
+
+				kit.pad_count = 0;
+				for (k = 0; k < slots; k++)
+				{
+					real_point3d middle;
+
+					short p;
+
+					if (!h2_phantoms_test_volume(k, &name, &middle))
+						continue;
+					/* (a pad's volumes - its units', its vehicles' - are one launcher: the first of each place) */
+					for (p = 0; p < kit.pad_count && distance_squared3d(&kit.pads[p], &middle) > 3.0f * 3.0f; p++)
+						;
+					if (p < kit.pad_count)
+						continue;
+					if (kit.pad_count < KIT_PADS)
+						kit.pads[kit.pad_count++] = middle;
+					if (n++ != kit.launch_index)
+						continue;
+					kit.goal = middle;
+					snprintf(kit.text, sizeof(kit.text), "%s", strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name);
+					kit.launch_found = TRUE;
+					break;
+				}
+				if (!kit.launch_found)
+				{
+					kit_done(FALSE, "the level has %ld launching volumes", n);
+					return;
+				}
+			}
+			kit.launch_middle = kit.goal;
+			{
+				/* (walked to, or stood at once, on the ground under its middle: a launcher's pad, a lift's foot) */
+				real ground = kit.launch_teleporter ? 0.0f : kit_ground_under(NONE, &kit.goal, 12.0f);
+
+				if (ground > 0.0f)
+					kit.goal.z -= ground - 0.02f;
+			}
+			if (kit.launch_warp)
+			{
+				kit.warped = TRUE;
+				object_set_position(unit, &kit.goal, NULL, NULL);
+				kit.press_tick = now;
+			}
+			kit.launch_air = kit.air_events;
+			kit.launch_teleports = kit.teleport_events;
+			kit.deadline_ms = ms + 45000;
+			return;
+		}
+		if (kit.launch_teleporter ? kit.teleport_events > kit.launch_teleports : kit.air_events > kit.launch_air)
+		{
+			if (kit.launch_teleporter)
+				kit_done(TRUE, "%s at %.1f %.1f %.1f sent him %s, %.1f units from where the level's ways say it comes out%s", kit.text, kit.launch_middle.x,
+					kit.launch_middle.y, kit.launch_middle.z, kit.teleport_text, (real)sqrt(distance_squared3d(&kit.teleport_to, &kit.launch_exit)),
+					kit.launch_warp ? " (put in it)" : " (walked in)");
+			else
+				kit_done(kit.air_up > 1.5f || kit.air_along > 5.0f, "%s at %.1f %.1f %.1f: %s%s", kit.text, kit.launch_middle.x, kit.launch_middle.y,
+					kit.launch_middle.z, kit.air_text, kit.launch_warp ? " (put in it)" : " (walked in)");
+			return;
+		}
+		/* (in the air or just sent: waited out) */
+		if (kit.air && !late)
+			return;
+		if (kit.press_tick == NONE)
+		{
+			int result = kit_walk(unit, now, ticks, TRUE, 0.5f, why, sizeof(why));
+
+			if (result < 0)
+			{
+				kit_done(FALSE, "%s at %.1f %.1f %.1f not reached: %s", kit.text, kit.launch_middle.x, kit.launch_middle.y, kit.launch_middle.z, why);
+				return;
+			}
+			if (result > 0)
+				kit.press_tick = now;
+		}
+		else if (now - kit.press_tick >= 4 * 30)
+		{
+			kit_done(FALSE, "%s at %.1f %.1f %.1f: he stood %s for 4 s at %.1f %.1f %.1f and was not %s", kit.text, kit.launch_middle.x, kit.launch_middle.y,
+				kit.launch_middle.z, kit.launch_warp ? "in it" : "under its middle", here.x, here.y, here.z, kit.launch_teleporter ? "sent" : "thrown");
+			return;
+		}
+		else if (!kit.launch_warp)
+			kit_stick_toward(kit.goal.x - here.x, kit.goal.y - here.y, 0.5f);   /* (a step on into it) */
+		if (late)
+			kit_done(FALSE, "%s at %.1f %.1f %.1f: timed out %.1f units from it", kit.text, kit.launch_middle.x, kit.launch_middle.y, kit.launch_middle.z,
+				kit_distance2d(&here, &kit.goal));
+		break;
+	}
+	case _kit_fall:
+		if (kit.air_events > kit.launch_air)
+			kit_done(TRUE, "let go %.1f units up: %s", kit.fall_height, kit.air_text);
+		else if (unit == NONE || kit_dead(unit))
+			kit_done(TRUE, "let go %.1f units up: he died (health and shield %.0f before)", kit.fall_height, kit.fall_vitality);
+		else if (late)
+			kit_done(FALSE, "let go %.1f units up: no landing seen in 15 s (in the air: %s)", kit.fall_height, kit.air ? "yes" : "no");
+		break;
 	}
 	if (unit != NONE)
 		kit.alive_before = !kit_dead(unit);
@@ -2560,7 +3881,9 @@ void play_kit_update(void)
 		struct object_datum *own = object_get(unit);
 
 		own->object.body_vitality = 1.0f;
-		own->object.shield_vitality = 1.0f;
+		/* (after "hurt" the shield is the game's to refill - still nothing taken - until "sturdy" is said again) */
+		if (!kit.hurt)
+			own->object.shield_vitality = 1.0f;
 		/* (and nothing taken between two passes: a burst and a head shot inside one slow frame killed him all the same) */
 		SET_FLAG(own->object.damage_flags, _object_cannot_take_damage_bit, TRUE);
 		kit.sturdy_unit = unit;
@@ -2582,6 +3905,22 @@ void play_kit_update(void)
 		kit.queue_count--;
 		kit_begin(command);
 	}
+	if (kit_in_level())
+	{
+		long tick = (long)game_time_get(), passed = tick - kit.self_tick;
+
+		/* (once a game tick: a frame between two ticks has nothing new) */
+		if (passed != 0)
+		{
+			kit.self_tick = tick;
+			if (passed < 0 || passed > 30)
+				passed = 1, kit.self_valid = FALSE;
+			kit_self_watch(kit_unit(NULL), tick, passed);
+			kit_track_update(kit_unit(NULL), tick, passed);
+		}
+	}
+	else
+		kit.self_valid = FALSE, kit.air = FALSE, kit.in_water = FALSE, kit.tracked_count = 0;
 	if (kit.active)
 		kit_run();
 	/* (the pad, held for the next reads: nothing held, nothing touched - a person's own pad plays) */

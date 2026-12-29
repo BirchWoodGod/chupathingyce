@@ -56,6 +56,7 @@ HALO_H2_PHANTOM_LOG=1 logs the phantoms found and each object entering one;
 #include "h2_cache.h"
 #include "h2_level.h"
 #include "h2_phantoms.h"
+#include "play_kit.h"
 #include "h3_cache.h"
 #include "h3_level.h"
 #include "native_switch.h"
@@ -1697,6 +1698,55 @@ long h2_phantoms_lift_slots(
 {
 	return h2_phantoms.kind_count ? (long)(h2_phantoms.object_count + h2_phantoms.placement_count) * PHANTOM_SHAPES_MAXIMUM : 0;
 }
+
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit, test builds) a slot's volume, whatever it does: its kind's name and its middle in the world;
+FALSE: no such slot, or one that acts on nothing now */
+boolean h2_phantoms_test_volume(
+	long slot,
+	char const **name,
+	real_point3d *middle)
+{
+	struct phantom_frame frame;
+	struct phantom_kind const *kind;
+	short o = (short)(slot / PHANTOM_SHAPES_MAXIMUM), s = (short)(slot % PHANTOM_SHAPES_MAXIMUM);
+
+	if (slot < 0 || slot >= h2_phantoms_lift_slots())
+		return FALSE;
+	if (o < h2_phantoms.object_count)
+	{
+		struct object_datum const *owner_object = object_try_and_get(h2_phantoms.objects[o]);
+
+		if (!owner_object || !h2_phantoms_owner_acts(owner_object, h2_phantoms.objects[o]))
+			return FALSE;
+		h2_phantoms_object_frame(owner_object, &frame);
+		kind = &h2_phantoms.kinds[h2_phantoms.object_kinds[o]];
+	}
+	else
+	{
+		short p = (short)(o - h2_phantoms.object_count);
+
+		if (!h2_phantoms.placement_static[p])
+			return FALSE;
+		frame = h2_phantoms.placements[p];
+		kind = &h2_phantoms.kinds[h2_phantoms.placement_kinds[p]];
+	}
+	if (s >= kind->shape_count)
+		return FALSE;
+	{
+		struct phantom_shape const *shape = &kind->shapes[s];
+		real_point3d local = shape->middle;
+
+		/* (a column has no middle of its own: half way up it) */
+		if (!shape->box && !shape->polyhedron)
+			local.x = (shape->bottom.x + shape->top.x) * 0.5f, local.y = (shape->bottom.y + shape->top.y) * 0.5f, local.z = (shape->bottom.z + shape->top.z) * 0.5f;
+		h2_phantoms_to_world(&frame, &local, middle);
+	}
+	*name = kind->name;
+	return TRUE;
+}
+
+#endif
 
 boolean h2_phantoms_lift_get(
 	long slot,
