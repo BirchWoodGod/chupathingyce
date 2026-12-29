@@ -2055,7 +2055,7 @@ static void roster_draw(float x, float y)
 	text_draw(FALSE, 10.0f, x + 200.0f, y, UI_ALIGN_RIGHT, BASIC_TEXT, line);
 	for (k = 0; k < count; k++)
 	{
-		char name[64], rank[BASIC_RANK_TEXT];
+		char name[64], rank[BASIC_RANK_TEXT], fitted[BASIC_RANK_TEXT];
 		float top = y + 16.0f + 20.0f * (float)k;
 
 		float emblem = 0.0f;
@@ -2070,10 +2070,11 @@ static void roster_draw(float x, float y)
 		/* (the player's rank, in words, where they have one) */
 		if (basic_ranks_of_player(&players[k], rank, sizeof(rank)))
 		{
-			float most = 192.0f - (players[k].host ? 30.0f : 0.0f) - 16.0f - emblem - text_width(11.0f, name[0] ? name : "Player");
+			/* (to the left of HOST, in what the name leaves of the row) */
+			float right = 192.0f - (players[k].host ? 30.0f : 0.0f);
 
-			text_fit(9.0f, most, rank, name, sizeof(name));
-			text_draw(FALSE, 9.0f, x + 192.0f - (players[k].host ? 30.0f : 0.0f), top + 4.0f, UI_ALIGN_RIGHT, BASIC_TEXT, name);
+			text_fit(9.0f, right - 16.0f - emblem - text_width(11.0f, name[0] ? name : "Player"), rank, fitted, sizeof(fitted));
+			text_draw(FALSE, 9.0f, x + right, top + 4.0f, UI_ALIGN_RIGHT, BASIC_TEXT, fitted);
 		}
 	}
 }

@@ -6508,8 +6508,9 @@ static void screen_draw(short which, short focus)
 		static char const *const plain[] = { "base_color", "player_emblem", "rank_tray", "skill_level", "experience", "name", "ring_of_light" };
 		static char const *const lit[] = { "base_color", "base_color_hilite", "player_emblem_hilite", "rank_tray_hilite", "skill_level_hilite",
 			"experience_hilite", "name_hilite", "service_tag", "ring_of_light" };
-		char const *const *names = hilite ? lit : plain;
-		long n = hilite ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain), q, b2;
+		/* (each row's widgets: the focused set for the row in focus) */
+		char const *const *names;
+		long n, q, b2;
 		/* (the row the roster's focus is on, drawn focused: ../halo3/h3_menu_ranks.inc) */
 		short lit_row = H3M_IS_LOBBY(which) && h3m_phase.top ? h3r_shown.roster_focus : NONE;
 		short top = (short)(roster->point[0] + (roster->rows > 0 ? roster->row_top[0] : 0)), left = roster->point[1];
@@ -6539,8 +6540,10 @@ static void screen_draw(short which, short focus)
 		}
 		for (r = 0; r < player_count; r++)
 		{
-		names = hilite || r == lit_row ? lit : plain;
-		n = hilite || r == lit_row ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
+		boolean row_lit = hilite || r == lit_row;
+
+		names = row_lit ? lit : plain;
+		n = row_lit ? (long)NUMBEROF(lit) : (long)NUMBEROF(plain);
 		drawn_count = 0;
 		top = (short)(roster->point[0] + (roster->rows > r ? roster->row_top[r] : 34 * r));
 		for (b2 = 0; b2 < h3m_roster.bitmap_count; b2++)
