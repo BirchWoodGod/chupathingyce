@@ -1400,7 +1400,8 @@ static void kit_track_update(long unit, long now, long ticks)
 
 		if (tracked->gone)
 			continue;
-		if (!object_try_and_get(tracked->object))
+		/* (gone, or taken up: a weapon in someone's hands moves with him, not by itself) */
+		if (!object_try_and_get(tracked->object) || (!tracked->corpse && object_get(tracked->object)->object.parent_object_index != NONE))
 		{
 			tracked->gone = TRUE;
 			tracked->gone_tick = now;
