@@ -29,16 +29,20 @@ install in a Steam library.
 
 Each bank is an FSB5 file (`fsb5.c` reads the container; its header
 comment gives the layout). Every stream in these banks is FMOD's Vorbis
-at 48 kHz, nearly all mono or stereo. A few streams of the campaign's
-cinematics (foley, some lines) are 5.1. The engine doesn't read those
-yet. Two of a stream's extra data blocks matter here:
+at 48 kHz, nearly all mono or stereo. A few are more: 155 streams are
+5.1 (cinematics' foley and lines, some levels' ambience beds) and 270 are
+quad, four mono layers (ambience beds and details, some cinematic music,
+the magnum's and SMG's tails). Two of a stream's extra data blocks matter
+here:
 
 - type 11: its first 32-bit word is the CRC-32 (the zlib one) of the
   Vorbis setup header the stream was encoded with. The header itself is
   not in the bank. The rest of the block is a seek table, not needed for
   decoding a stream whole;
-- type 14: a layer count. A few streams of the campaign's cinematic music
-  are four mono layers. The engine doesn't read those yet.
+- type 14: a layer count. A layered stream is still one Vorbis stream:
+  its packets carry all its layers' channels together (four mono layers
+  decode as one four-channel stream: front left, front right, back left,
+  back right).
 
 A stream's bytes are its Vorbis audio packets, one after another, each a
 16-bit little-endian size and then the packet. A size of 0 (or the end of
@@ -131,6 +135,15 @@ in `content_vorbis.c`) as an ordinary Ogg Vorbis stream built in memory:
 The result is 16-bit PCM at the stream's rate and channels, with exactly
 the bank's sample count.
 
+Every multichannel stream (quad and 5.1) names the mono setup header,
+whose mapping couples no channels and whose residue is type 1, so its
+channels decode one by one. They come in Vorbis's order: quad's front
+left, front right, back left, back right; 5.1's front left, centre, front
+right, back left, back right, LFE. The voices that play Halo 3's sounds
+take mono or stereo, so these are mixed to stereo: each back channel at
+-3 dB into its side, the centre at -3 dB into both, the LFE left out (the
+usual downmix; how MCC's own mixer folds them for stereo isn't measured).
+
 ## How it was checked
 
 - All 84 table entries of the DLL make headers with matching CRCs.
@@ -142,6 +155,11 @@ the bank's sample count.
   separate Python tool that makes its own setup header and Ogg file,
   decoded by FFmpeg's Vorbis decoder. Both give the bank's sample count,
   and the samples agree to within a few least-significant bits.
+- 60 randomly chosen quad and 5.1 streams were decoded the same two ways
+  and mixed to stereo alike: same sample counts, the samples within 4
+  least-significant bits. In FFmpeg's decode the channels show what they
+  are: the quad pairs front and back are each correlated, 5.1's centre
+  carries the dialogue and its LFE only low frequencies.
 - The `.info` second word, the PCM size, equals the bank's sample count
   times 2 times the channels (times the layers, for layered streams) for
   every stream of both banks.

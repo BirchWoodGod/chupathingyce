@@ -35,8 +35,9 @@ boolean h3_sound_banks_open(
 boolean h3_sound_banks_ready(void);
 
 /* a stream by its number (a permutation's 0x10): TRUE when a bank has it
-and its samples can be decoded here, with its samples a channel, channels,
-rate and bytes in the bank */
+and its samples can be decoded here, with its samples a channel, channels
+(as decoded: quad and 5.1 streams come mixed to stereo), rate and bytes in
+the bank */
 boolean h3_sound_banks_find(
 	unsigned long number,
 	unsigned long *frames,

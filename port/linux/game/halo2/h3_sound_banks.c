@@ -27,10 +27,11 @@ Nothing of the DLL or the banks is kept on disk or anywhere else: the
 banks' tables and the setup headers made from the DLL are held in memory
 for the run.
 
-Not read yet: streams of more than one Vorbis layer (a few of the
-campaign's cinematic music streams: four mono layers) and of 5.1 (a few of
-its cinematics' foley and lines) - those are not found, and their sounds
-keep the engine's stand-in.
+A few streams are more than stereo: four mono layers (the quad ambiences
+and some cinematic music, weapon tails) or 5.1 (cinematics' foley and
+lines, some levels' beds). Each is one Vorbis stream of all its channels,
+named by the mono setup header; they are decoded whole and given out mixed
+to stereo (stream_downmix), as the voices here play mono or stereo.
 */
 
 #include "cseries.h"
@@ -461,11 +462,64 @@ static struct setup const *setup_of(uint32_t crc)
 	return NULL;
 }
 
-/* whether a stream can be decoded here: one layer of mono or stereo, its setup header made */
+/* a stream's channels as one Vorbis stream: its layers' (a layered stream
+is one Vorbis stream of its layers' channels together - the quad
+ambiences' four mono layers decode as four channels, front left, front
+right, back left, back right) */
+static int stream_vorbis_channels(struct fsb5_stream const *s)
+{
+	return (int)s->channels * (s->vorbis_layers > 1 ? (int)s->vorbis_layers : 1);
+}
+
+/* the channels a stream is given out with: its own when mono or stereo,
+else stereo (stream_downmix) */
+static int stream_out_channels(struct fsb5_stream const *s)
+{
+	return stream_vorbis_channels(s) <= 2 ? stream_vorbis_channels(s) : 2;
+}
+
+/* whether a stream can be decoded here: mono, stereo, quad (four layers)
+or 5.1, its setup header made */
 static boolean stream_decodable(struct fsb5_stream const *s)
 {
-	return s->vorbis_layers <= 1 && setup_of(s->vorbis_setup_crc) && s->channels >= 1 && s->channels <= 2 && s->samples &&
-		s->samples <= MAXIMUM_FRAMES;
+	int channels = stream_vorbis_channels(s);
+
+	return (channels == 1 || channels == 2 || channels == 4 || channels == 6) && setup_of(s->vorbis_setup_crc) && s->samples &&
+		s->samples <= MAXIMUM_FRAMES && s->vorbis_layers <= 4;
+}
+
+/* a quad or 5.1 stream's samples (frames of `channels`, in Vorbis's order:
+quad's front left, front right, back left, back right; 5.1's front left,
+centre, front right, back left, back right, LFE) mixed to stereo in place: each back channel at
+-3 dB to its side, 5.1's centre at -3 dB to both, its LFE left out - the
+usual downmix (ITU-R BS.775), a stand-in: how MCC's own mixer folds these
+for stereo is not measured. The voices here play mono or stereo; the 360's
+maps' multichannel sounds play their first channel or pair */
+static void stream_downmix(short *pcm, unsigned long frames, int channels)
+{
+	unsigned long n;
+
+	for (n = 0; n < frames; n++)
+	{
+		short const *in = pcm + n * (unsigned long)channels;
+		float left, right;
+		long l, r;
+
+		if (channels == 6)
+		{
+			left = in[0] + 0.7071f * (in[1] + in[3]);
+			right = in[2] + 0.7071f * (in[1] + in[4]);
+		}
+		else
+		{
+			left = in[0] + 0.7071f * in[2];
+			right = in[1] + 0.7071f * in[3];
+		}
+		l = (long)(left < 0.0f ? left - 0.5f : left + 0.5f);
+		r = (long)(right < 0.0f ? right - 0.5f : right + 0.5f);
+		pcm[2 * n] = (short)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+		pcm[2 * n + 1] = (short)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+	}
 }
 
 static void banks_free(void)
@@ -579,7 +633,7 @@ static boolean ogg_make(struct fsb5_stream const *stream, unsigned char const *d
 	/* the identification header: version 0, channels, rate, no bitrates, blocks of 2^8 and 2^11, framing */
 	memset(ident, 0, sizeof(ident));
 	memcpy(ident, "\x01vorbis", 7);
-	ident[11] = stream->channels;
+	ident[11] = (unsigned char)stream_vorbis_channels(stream);
 	for (k = 0; k < 4; k++)
 		ident[12 + k] = (unsigned char)(stream->rate >> (8 * k));
 	ident[28] = (11 << 4) | 8;
@@ -722,7 +776,7 @@ boolean h3_sound_banks_find(unsigned long number, unsigned long *frames, int *ch
 	if (frames)
 		*frames = s->samples;
 	if (channels)
-		*channels = s->channels;
+		*channels = stream_out_channels(s);
 	if (rate)
 		*rate = (long)s->rate;
 	if (bytes)
@@ -741,7 +795,7 @@ boolean h3_sound_banks_decode(unsigned long number, short **pcm, unsigned long *
 	stb_vorbis_info info;
 	short *out = NULL;
 	unsigned long made = 0;
-	int error = 0;
+	int error = 0, channels;
 	boolean ok;
 
 	*pcm = NULL;
@@ -766,17 +820,18 @@ boolean h3_sound_banks_decode(unsigned long number, short **pcm, unsigned long *
 		free(o.bytes);
 		return FALSE;
 	}
+	channels = stream_vorbis_channels(&stream);
 	vorbis = stb_vorbis_open_memory(o.bytes, (int)o.used, &error, NULL);
 	if (vorbis)
 	{
 		info = stb_vorbis_get_info(vorbis);
-		if (info.channels == stream.channels &&
-			(out = malloc(((size_t)stream.samples + 4096) * (size_t)stream.channels * sizeof(short))) != NULL)
+		if (info.channels == channels &&
+			(out = malloc(((size_t)stream.samples + 4096) * (size_t)channels * sizeof(short))) != NULL)
 		{
 			for (;;)
 			{
-				int got = stb_vorbis_get_frame_short_interleaved(vorbis, stream.channels, out + made * stream.channels,
-					(int)((stream.samples + 4096 - made) * stream.channels));
+				int got = stb_vorbis_get_frame_short_interleaved(vorbis, channels, out + made * (unsigned long)channels,
+					(int)((stream.samples + 4096 - made) * (unsigned long)channels));
 
 				if (got <= 0)
 					break;
@@ -795,6 +850,8 @@ boolean h3_sound_banks_decode(unsigned long number, short **pcm, unsigned long *
 		free(out);
 		return FALSE;
 	}
+	if (channels > 2)
+		stream_downmix(out, made, channels);
 	*pcm = out;
 	*frames = made;
 	return TRUE;

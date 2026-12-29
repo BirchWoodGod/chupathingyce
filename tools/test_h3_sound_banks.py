@@ -12,6 +12,12 @@ one FFmpeg decodes from the Ogg file (its samples, and its sample count).
 
 Refused: a DLL whose table has no header with the bank's CRC (the banks
 don't open, with a reason), and a stream whose CRC no header has (not found).
+
+Also: a stream of four mono layers (MCC's quad sounds) is one Vorbis stream
+of four channels, given out mixed to stereo (MCC's 5.1 streams are read the
+same way; libvorbis's own 5.1 streams are not made here: their residue type
+2 over five channels is one stb_vorbis decodes otherwise than FFmpeg, and
+MCC's banks have none).
 Skipped without a C compiler or without FFmpeg's libvorbis encoder."""
 import shutil
 import struct
@@ -139,12 +145,18 @@ def stream(tmp_path_factory):
 
 
 def fsb5(streams):
-    """an FSB5 bank (version 1) of Vorbis streams: (packets, samples, setup CRC) each"""
+    """an FSB5 bank (version 1) of Vorbis streams: (packets, samples, setup CRC[, channels code, layers]) each -
+    the channels code 0 mono, 1 stereo, 2 six channels"""
     table, data = b"", b""
-    for packets, samples, crc in streams:
+    for packets, samples, crc, *more in streams:
+        code, layers = (more + [0, 0])[:2]
         offset = len(data)
-        word = 1 | (9 << 1) | (0 << 5) | ((offset >> 5) << 7) | (samples << 34)
-        table += struct.pack("<Q", word) + struct.pack("<I", (4 << 1) | (11 << 25)) + struct.pack("<I", crc)
+        word = 1 | (9 << 1) | (code << 5) | ((offset >> 5) << 7) | (samples << 34)
+        if layers:
+            table += struct.pack("<Q", word) + struct.pack("<I", 1 | (4 << 1) | (11 << 25)) + struct.pack("<I", crc)
+            table += struct.pack("<I", (4 << 1) | (14 << 25)) + struct.pack("<I", layers)
+        else:
+            table += struct.pack("<Q", word) + struct.pack("<I", (4 << 1) | (11 << 25)) + struct.pack("<I", crc)
         body = b"".join(struct.pack("<H", len(p)) + p for p in packets)
         data += body + b"\0" * (-len(body) % 32)
     header = b"FSB5" + struct.pack("<IIIIII", 1, len(streams), len(table), 0, len(data), 15) + b"\0" * (0x3C - 28)
@@ -226,3 +238,51 @@ def test_a_stream_naming_another_header_is_not_found(harness, stream, tmp_path):
     lines = result.stdout.splitlines()
     assert lines[0].startswith("%08x %d" % (NUMBER, stream["samples"]))
     assert lines[1] == "%08x none" % OTHER
+
+
+def encoded(ffmpeg, work, name, sources, channels):
+    """a stream libvorbis encodes from sines (one a channel), FMOD's block sizes; its setup, packets, samples, and
+    FFmpeg's decode of it (16-bit, in FFmpeg's channel order: FFmpeg ends it 128 frames early)"""
+    ogg, raw = work / (name + ".ogg"), work / (name + ".raw")
+    inputs = []
+    for frequency in sources:
+        inputs += ["-f", "lavfi", "-i", "sine=frequency=%d:duration=0.9:sample_rate=48000" % frequency]
+    layout = {4: "quad"}[channels]
+    graph = "".join("[%d:a]" % k for k in range(channels)) + "join=inputs=%d:channel_layout=%s[a]" % (channels, layout)
+    made = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error"] + inputs + ["-filter_complex", graph, "-map", "[a]",
+                           "-c:a", "libvorbis", "-q:a", "3", str(ogg)])
+    if made.returncode:
+        pytest.skip("no libvorbis encoder in FFmpeg")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(ogg), "-f", "s16le", str(raw)], check=True)
+    packets, samples = ogg_packets(ogg.read_bytes())
+    if packets[0][28] != (11 << 4 | 8):
+        pytest.skip("libvorbis chose other block sizes than FMOD's 256 and 2048")
+    pcm = raw.read_bytes()
+    return packets[2], packets[3:], samples, struct.unpack("<%dh" % (len(pcm) // 2), pcm)
+
+
+def stereo_of(theirs, channels):
+    """FFmpeg's quad (FL FR BL BR) mixed to stereo as the reader mixes it"""
+    out = []
+    for at in range(0, len(theirs), channels):
+        f = theirs[at:at + channels]
+        left, right = f[0] + 0.7071 * f[2], f[1] + 0.7071 * f[3]
+        out += [max(-32768, min(32767, int(round(v)))) for v in (left, right)]
+    return out
+
+
+def test_a_quad_stream_decodes_mixed_to_stereo(harness, tmp_path):
+    ffmpeg, channels = tool("ffmpeg"), 4
+    setup, audio, samples, theirs = encoded(ffmpeg, tmp_path, "quad", [220, 330, 440, 550], channels)
+    crc = zlib.crc32(setup)
+    # (one mono channel in four layers, as MCC's banks have it)
+    maps = install(tmp_path, setup, crc, [(audio, samples, crc, 0, 4)], [NUMBER])
+    result = run(harness, maps, tmp_path / "out", NUMBER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    number, got, frames, out_channels, rate = result.stdout.split()
+    assert (int(got), int(frames), int(out_channels)) == (samples, samples, 2)
+    ours = struct.unpack("<%dh" % (2 * samples), (tmp_path / "out" / ("%08x.raw" % NUMBER)).read_bytes())
+    expected = stereo_of(theirs[:samples * channels], channels)
+    assert len(ours) >= len(expected) > len(ours) - 2 * 256
+    assert max(abs(a - b) for a, b in zip(ours, expected)) <= 6
+
