@@ -712,9 +712,8 @@ static long kit_nearest_enemy(long unit, boolean seen_only, real range, real_poi
 	return best;
 }
 
-/* the nearest object whose tag's name has the text in it (vehicles first when a seat is wanted): NONE */
-/* (an object by a part of its tag's name; a Halo 3 level's crates - fusion coils, pallets - by their own tags' names,
-which the scenery standing in for them does not carry) */
+/* an object by a part of its tag's name; a Halo 3 level's crates - fusion coils, pallets - by their own tags' names,
+which the scenery standing in for them does not carry */
 static boolean kit_object_named(long object_index, struct object_datum *object, char const *name)
 {
 	char const *crate = halo3_mode_active() ? h3_objphys_object_name(object_index) : NULL;
@@ -722,6 +721,7 @@ static boolean kit_object_named(long object_index, struct object_datum *object, 
 	return strstr(tag_get_name(object->definition_index), name) != NULL || (crate && strstr(crate, name) != NULL);
 }
 
+/* the nearest object so named ("last": the one the last spawn made): NONE if there is none */
 static long kit_nearest_object(long unit, char const *name, unsigned long mask, real_point3d *at)
 {
 	struct object_iterator iterator;
