@@ -102,6 +102,7 @@ PC only (HALO_H3_HUD=0: this engine's HUD as before).
 #include "h3_hud_scoreboard.h"
 #include "h3_hud_tracker.h"
 #include "h3_font.h"
+#include "play_kit.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -3226,6 +3227,16 @@ static void definition_draw(short local_player_index, long definition, struct ch
 			else if (h3_pv1_enabled() && item->rest_alpha > 0.0f && !h3_hud1_scope_item(widget, item) &&
 				(item->render.shader == CHUD_SHADER_SIMPLE || item->render.shader == 24))
 				alpha *= item->rest_alpha;
+#ifdef HALO_PLAY_KIT
+			/* (the play-test kit's state line: the widgets with a part drawn this frame, by name) */
+			if (alpha > 0.0f && play_kit_on())
+			{
+				char element[96];
+
+				snprintf(element, sizeof(element), "%s/%s", d->name, widget->name);
+				play_kit_hud_element(element);
+			}
+#endif
 			/* (the objective line's words: the font's own steps at the text's scale, the line's box - the font's ascent and
 			descent - placed by the text's origin about its point, centred across as measured; white as its shader's colour.
 			Without Halo 3's fonts - MCC's files - this port's small-text face, sized to stand as tall: STAND-IN) */
@@ -3719,6 +3730,10 @@ int h3_hud_draw(
 	boolean weapon_drawn;
 	boolean campaign = !game_engine_running();
 
+#ifdef HALO_PLAY_KIT
+	if (local_player_index == 0)
+		play_kit_hud_frame();
+#endif
 	h3_hud_load();
 	/* (ODST: VISR follows the player's flashlight - the PC's flashlight key,
 	as MCC binds VISR to it - h3_frame.c draws it) */

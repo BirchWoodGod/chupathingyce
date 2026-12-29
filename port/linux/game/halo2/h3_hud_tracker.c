@@ -41,6 +41,7 @@ again while it fades, it is back the next update, small and growing in again.
 #include "items/weapons.h"
 #include "objects/objects.h"
 #include "units/units.h"
+#include "play_kit.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -376,6 +377,11 @@ boolean h3_hud_tracker_draw(short local_player_index, float alpha)
 		corners[1][0] = x + size, corners[1][1] = y - size;
 		corners[2][0] = x + size, corners[2][1] = y + size;
 		corners[3][0] = x - size, corners[3][1] = y + size;
+#ifdef HALO_PLAY_KIT
+		/* (the play-test kit's state line: the blips drawn, by kind - the player's own among them) */
+		if (play_kit_on())
+			play_kit_hud_element(u->kind == 0 ? "tracker/blip enemy" : u->kind == 1 ? "tracker/blip friend" : u->kind == 3 ? "tracker/blip self" : "tracker/blip neutral");
+#endif
 		h3_hud_parts_quad(h3t.blip, (float const (*)[2])corners, h3t.blip_window[0], h3t.blip_window[2], h3t.blip_window[1],
 			h3t.blip_window[3], color, FALSE);
 	}

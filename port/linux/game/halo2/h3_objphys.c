@@ -428,6 +428,15 @@ static short op_object_kind(long object_index, struct object_datum **out)
 	return op_kind_of(object->definition_index);
 }
 
+/* (test builds: a Halo 3 crate's own tag name - the name the play-test kit's commands find it by, play_kit.c -, NULL
+if the object is not one) */
+char const *h3_objphys_object_name(long object_index)
+{
+	short kind = op_object_kind(object_index, NULL);
+
+	return kind == NONE ? NULL : op_kinds[kind].source;
+}
+
 static struct op_body *op_body_find(long object_index)
 {
 	short k;

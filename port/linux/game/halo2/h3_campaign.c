@@ -2583,6 +2583,18 @@ char const *h3_cinematic_subtitle(void)
 	return h3cin.playing != NONE && h3cin.subtitle[0] && h3s.clock < h3cin.subtitle_until ? h3cin.subtitle : NULL;
 }
 
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* (the play-test kit's state line) the cinematic playing: its name, the frame shown and how many it has; NULL none */
+char const *h3_cinematic_playing(long *frame, long *frames)
+{
+	if (h3cin.playing == NONE)
+		return NULL;
+	*frame = h3cin.frame;
+	*frames = h3cin.list[h3cin.playing].frames;
+	return h3cin.list[h3cin.playing].name;
+}
+#endif
+
 /* ---------- Halo 3: ODST's campaign progress
 
 ODST's scripts keep the campaign's progress in named values across its
@@ -11924,6 +11936,15 @@ char const *h3_cinematic_subtitle(void)
 {
 	return NULL;
 }
+
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+char const *h3_cinematic_playing(long *frame, long *frames)
+{
+	(void)frame;
+	(void)frames;
+	return NULL;
+}
+#endif
 
 void h3_kill_volumes_gather(struct h3_cache *cache, unsigned long scenario)
 {

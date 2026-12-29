@@ -3029,6 +3029,28 @@ static const struct config_setting config_settings[] =
 		"debug.test_input's \"menu:\" script presses their buttons and sticks as\n"
 		"pad<n>:<button>. pad<n>:unplug and pad<n>:plug take one out and put\n"
 		"it back." },
+#if defined(HALO_HALO2) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{ "debug.play_kit", _config_boolean, "false", "HALO_PLAY_KIT", _environment_value, _platform_desktop | _platform_unlisted,
+		"Test builds only, Halo 2 and Halo 3 modes: the play-test kit\n"
+		"(port/linux/game/halo2/play_kit.c). A test script walks, fights and\n"
+		"drives the player with the pad, picks menu rows by their words, and\n"
+		"reads the game's state from a file. Nothing in a release build." },
+	{ "debug.play_kit_state", _config_string, "\"\"", "HALO_PLAY_KIT_STATE", _environment_value,
+		_platform_desktop | _platform_unlisted,
+		"The play-test kit's state file: a line of JSON a second with the\n"
+		"player, the enemies near, the HUD widgets drawn, the menu up and the\n"
+		"game. \"log\" writes the lines to the log. Leave it empty for none." },
+	{ "debug.play_kit_commands", _config_string, "\"\"", "HALO_PLAY_KIT_COMMANDS", _environment_value,
+		_platform_desktop | _platform_unlisted,
+		"The play-test kit's command file, a command a line (goto, fight, menu\n"
+		"select, give, enter, drive, spawn, shoot and the rest: play_kit.c).\n"
+		"Lines added while the game runs are read as they come. Leave it empty\n"
+		"for none." },
+	{ "debug.play_kit_sound", _config_string, "\"\"", "HALO_PLAY_KIT_SOUND", _environment_value,
+		_platform_desktop | _platform_unlisted,
+		"A WAV file the play-test kit writes with everything the game gives the\n"
+		"sound device, from the start. Leave it empty for none." },
+#endif
 	{ "debug.prompt_device", _config_string, "\"\"", "HALO_PROMPT_DEVICE", _environment_value, _platform_all,
 		"Draw the button prompts for one device, whatever is used, for\n"
 		"screenshots and tests: \"keyboard\", \"xbox\", \"playstation\",\n"

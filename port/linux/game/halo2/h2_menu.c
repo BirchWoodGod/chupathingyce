@@ -52,6 +52,7 @@ skin's words' height below the one before.
 #include "cseries.h"
 #include "h2_map_source.h"
 #include "h2_menu.h"
+#include "play_kit.h"
 #include "h2_emblem.h"
 #include "h2_nameplate.h"
 #include "player_models.h"
@@ -10408,6 +10409,39 @@ boolean h2_menu_pause_test(char const *id)
 	h2_menu_choose(screen, k);
 	return TRUE;
 }
+
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit, play_kit.c) the screen on top - the main menu level's, the pause's and what they open -: its
+items' labels with their values; a pick chosen as A chooses it, or one screen back */
+boolean h2_menu_play_kit(struct play_kit_menu *menu, short pick)
+{
+	short screen;
+	long k;
+
+	if (!h2_menu.loaded || h2_menu.depth < 1 || !(h2_menu_scene() || h2_menu.pause))
+		return FALSE;
+	screen = h2_menu.stack[h2_menu.depth - 1];
+	snprintf(menu->screen, sizeof(menu->screen), "%s", h2_menu.file->screens[screen].name);
+	menu->row_count = 0;
+	for (k = 0; k < h2_menu.file->screens[screen].item_count; k++)
+	{
+		char const *value = h2_menu_item_value(screen, h2_menu.file->screens[screen].item_ids[k]);
+		char line[PLAY_KIT_MENU_TEXT];
+
+		snprintf(line, sizeof(line), value && value[0] ? "%s = %s" : "%s", h2_menu.file->screens[screen].items[k], value);
+		play_kit_menu_row(menu, line, FALSE);
+	}
+	menu->focus = (short)h2_menu.focus[screen];
+	if (pick == PLAY_KIT_MENU_BACK)
+		h2_menu_back();
+	else if (pick >= 0 && pick < h2_menu.file->screens[screen].item_count)
+	{
+		h2_menu.focus[screen] = pick;
+		h2_menu_choose(screen, pick);
+	}
+	return TRUE;
+}
+#endif
 
 boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, real bottom, short justification, real red,
 	real green, real blue, real alpha, real scale)
