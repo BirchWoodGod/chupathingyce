@@ -64,7 +64,9 @@ with scripts. Off unless debug.play_kit is set. It gives a test:
                                   scenery, crate, biped, by a part of its
                                   tag's name)
     shoot NAME|enemy [SECONDS]    faces the nearest object so named and holds
-                                  the trigger until it is gone or dead
+                                  the trigger until it is gone or dead (let go
+                                  for two ticks when a weapon that has fired
+                                  a round fires none in twelve)
     sound start|stop              the sound device's frames to the WAV file
                                   debug.play_kit_sound names
     shot NAME                     a named screenshot
@@ -252,6 +254,7 @@ static struct
 	real target_vitality, own_vitality;
 	long target_seen, grenade_tick, swap_tick, melee_tick;
 	short loaded_before;
+	long trigger_since; /* shoot: the tick the magazine last moved or the trigger was last let go */
 	long kills_before;
 	boolean was_dead;
 
@@ -2065,6 +2068,8 @@ static void kit_run(void)
 		{
 			if (kit.loaded_before >= 0 && weapon->weapon.magazines[0].rounds_loaded < kit.loaded_before)
 				kit.shots += kit.loaded_before - weapon->weapon.magazines[0].rounds_loaded;
+			if (weapon->weapon.magazines[0].rounds_loaded != kit.loaded_before)
+				kit.trigger_since = now;
 			kit.loaded_before = weapon->weapon.magazines[0].rounds_loaded;
 		}
 		if (!target || TEST_FLAG(target->object.damage_flags, _object_dead_bit) || (kit.shoot_vitality > 0.0f && kit_vitality(kit.target) <= 0.0f))
@@ -2083,8 +2088,19 @@ static void kit_run(void)
 		unit_get_head_position(unit, &eye);
 		at = target->object.bounding_sphere_center;
 		to.i = at.x - eye.x, to.j = at.y - eye.y, to.k = at.z - eye.z;
-		if (kit_turn_toward(&to, ticks) < 0.05f)
-			kit.pad_buttons |= KIT_PAD_RT;
+		/* (a weapon that fires once a pull wants the trigger let go: two ticks off when the magazine has not moved
+		   in twelve. Only once a round has been seen to leave it: the laser charges while held and its count never
+		   moves, so it is never let go. The plasma pistol would hold its charge: six ticks on, two off) */
+		{
+			long held = kit.shots > 0 ? 12 : 0;
+
+			if (weapon && strstr(kit_short_name(weapon->definition_index), "plasma_pistol"))
+				held = 6;
+			if (now - kit.trigger_since >= held + 2 || now < kit.trigger_since)
+				kit.trigger_since = now;
+			if (kit_turn_toward(&to, ticks) < 0.05f && (!held || now - kit.trigger_since < held))
+				kit.pad_buttons |= KIT_PAD_RT;
+		}
 		break;
 	}
 	}
