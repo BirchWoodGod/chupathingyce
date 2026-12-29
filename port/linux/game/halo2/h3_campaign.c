@@ -2724,23 +2724,6 @@ static void h3cin_update(void)
 		return;
 	}
 	h3cin_events(h3cin.playing, &h3cin.events_frame, h3cin.frame);
-	/* (a test's: HALO_H3_CINEMATIC_BURST=frame:count - a frame burst, main.c's
-	@shots, from that frame of the first cinematic played) */
-	{
-		char const *burst = HALO_ENV_TICK("HALO_H3_CINEMATIC_BURST");
-		static boolean burst_done;
-
-		if (burst && !burst_done && h3cin.played == 1 && h3cin.frame >= atol(burst) && strchr(burst, ':'))
-		{
-			extern char halo_screenshot_burst_prefix[48];
-			extern volatile long halo_screenshot_burst_left, halo_screenshot_burst_index;
-
-			burst_done = TRUE;
-			snprintf(halo_screenshot_burst_prefix, sizeof(halo_screenshot_burst_prefix), "burst");
-			halo_screenshot_burst_index = 0;
-			halo_screenshot_burst_left = atol(strchr(burst, ':') + 1);
-		}
-	}
 	/* (a test's: HALO_H3_CINEMATIC_SHOT_EVERY=n - a picture every n frames of each cinematic played, named by
 	the cinematic's number in the level's list and its frame) */
 	{
