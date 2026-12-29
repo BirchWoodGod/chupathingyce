@@ -682,7 +682,7 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 	struct player_datum *viewer;
 	short marker = _marker_target;
 	float const *rgb;
-	float x, y, distance, scale, t;
+	float x, y, distance, scale;
 	long tint;
 	char const *engine_name;
 
@@ -779,7 +779,6 @@ int h3_hud_waypoints_goal(short local_player_index, long player_index, long goal
 	}
 	distance = h3w_distance(local_player_index, position);
 	scale = h3w_distance_scale(distance);
-	(void)t;
 	{
 		float wide = (float)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
 		float high = (float)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);

@@ -2172,8 +2172,12 @@ static boolean h2a_initialize_for_new_map(void)
 		if (TEST_FLAG(settings.flags, _assault_own_arming_bit))
 			h2a.arming_ticks = MAX(PIN(settings.arming_seconds, 0, H3A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND, 1);
 		/* (a test's arming time: the levels' own variants arm at once) */
-		if (getenv("HALO_ASSAULT_TEST_ARMING") && atoi(getenv("HALO_ASSAULT_TEST_ARMING")) > 0)
-			h2a.arming_ticks = PIN(atoi(getenv("HALO_ASSAULT_TEST_ARMING")), 1, H3A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND;
+		{
+			char const *test = getenv("HALO_ASSAULT_TEST_ARMING");
+
+			if (test && atoi(test) > 0)
+				h2a.arming_ticks = PIN(atoi(test), 1, H3A_MAXIMUM_ARMING_SECONDS) * TICKS_PER_SECOND;
+		}
 		if (h2a.h3_sudden_death_ticks != 0)
 			h2a.flags |= FLAG(_assault_sudden_death_bit);
 		/* (each bomb's spawn point: the first the level places for the game played, symmetric or not) */
