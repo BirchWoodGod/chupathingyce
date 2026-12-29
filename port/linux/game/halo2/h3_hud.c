@@ -411,6 +411,15 @@ struct chud_values
 	unsigned short warnings[2];
 };
 
+/* the bomb's texts (h3_hud.bomb_texts) */
+enum
+{
+	H3_HUD_TEXT_ARMING = 0,
+	H3_HUD_TEXT_DISARMING,
+	H3_HUD_TEXT_SUDDEN_DEATH,
+	H3_HUD_BOMB_TEXTS
+};
+
 static struct
 {
 	long scenario_index;
@@ -434,9 +443,10 @@ static struct
 	H3_HUD_INTRO_* */
 	long intro_definitions[6];
 	unsigned long scoreboard_variant_string, scoreboard_time_string;
-	/* (the arming meter's name's string, and its two texts: arming_bomb and disarming_bomb, arming_texts_read's) */
+	/* (the arming meter's name's string; the bomb's texts, bomb_texts_read's: the meter's two names, arming_bomb and
+	disarming_bomb, and sudden_death, the time line's in a sudden death) */
 	unsigned long scoreboard_arming_string;
-	wchar_t arming_texts[3][48];
+	wchar_t bomb_texts[H3_HUD_BOMB_TEXTS][48];
 	/* the weapons' definitions: a Halo 3 weapon's name (its tag's last part) and its HUD */
 	long weapon_count;
 	struct { char name[48]; long definition; } weapons[CHUD_MAXIMUM_DEFINITIONS];
@@ -1151,7 +1161,7 @@ static void globals_read(struct h3_cache *cache)
 char const *h3_maps_directory_of(char const *name);
 
 /* (a string list's entry: its string id's name is name) */
-static boolean arming_text_named(struct h3_cache *cache, unsigned long id, char const *name)
+static boolean bomb_text_named(struct h3_cache *cache, unsigned long id, char const *name)
 {
 	char const *text = id ? h3_cache_string(cache, id) : NULL;
 
@@ -1160,12 +1170,12 @@ static boolean arming_text_named(struct h3_cache *cache, unsigned long id, char 
 
 /* the arming meter's two texts: the strings arming_bomb and disarming_bomb of the map's string list that has them
 (the original's get_hud_interface_state's flag return text); and its sudden_death, the time's line in a sudden death */
-static void arming_texts_read(struct h3_cache *cache)
+static void bomb_texts_read(struct h3_cache *cache)
 {
-	static char const *const names[3] = { "arming_bomb", "disarming_bomb", "sudden_death" };
+	static char const *const names[H3_HUD_BOMB_TEXTS] = { "arming_bomb", "disarming_bomb", "sudden_death" };
 	long first = 0, count = 0, k, n, list;
 
-	memset(h3_hud.arming_texts, 0, sizeof(h3_hud.arming_texts));
+	memset(h3_hud.bomb_texts, 0, sizeof(h3_hud.bomb_texts));
 	/* (the original's list is the universal block's at 0x38; the files' universal block is laid out otherwise, so
 	the map's string list holding the arming text is looked for among them all) */
 	count = 0;
@@ -1177,7 +1187,7 @@ static void arming_texts_read(struct h3_cache *cache)
 		if (!h3_cache_tag_get(cache, list, &lt) || lt.group_tag != 'unic' || !h3_cache_unic_range(cache, list, &first, &count))
 			continue;
 		for (k = 0; k < count; k++)
-			if (h3_cache_locale_text_at(cache, first + k, &id) && arming_text_named(cache, id, names[0]))
+			if (h3_cache_locale_text_at(cache, first + k, &id) && bomb_text_named(cache, id, names[0]))
 				break;
 		if (k < count)
 			break;
@@ -1188,7 +1198,7 @@ static void arming_texts_read(struct h3_cache *cache)
 		platform_log("h3 hud: no string list with %s: the arming meter has no name", names[0]);
 		return;
 	}
-	for (n = 0; n < 3; n++)
+	for (n = 0; n < H3_HUD_BOMB_TEXTS; n++)
 	{
 		for (k = 0; k < count; k++)
 		{
@@ -1197,10 +1207,10 @@ static void arming_texts_read(struct h3_cache *cache)
 			unsigned char const *p = (unsigned char const *)text;
 			long m = 0;
 
-			if (!text || !arming_text_named(cache, id, names[n]))
+			if (!text || !bomb_text_named(cache, id, names[n]))
 				continue;
 			/* (UTF-8 to wide characters: past the first plane left out) */
-			while (*p && m < (long)NUMBEROF(h3_hud.arming_texts[n]) - 1)
+			while (*p && m < (long)NUMBEROF(h3_hud.bomb_texts[n]) - 1)
 			{
 				unsigned long c = *p++;
 
@@ -1210,13 +1220,14 @@ static void arming_texts_read(struct h3_cache *cache)
 					c = ((c & 0x1F) << 6) | (p[0] & 0x3F), p += 1;
 				else if (c >= 0x80)
 					continue;
-				h3_hud.arming_texts[n][m++] = (wchar_t)c;
+				h3_hud.bomb_texts[n][m++] = (wchar_t)c;
 			}
 			break;
 		}
 	}
 	platform_log("h3 hud: the arming meter's names (%s): %d and %d letters, sudden death %d", h3_cache_tag_name(cache, list),
-		(int)wcslen(h3_hud.arming_texts[0]), (int)wcslen(h3_hud.arming_texts[1]), (int)wcslen(h3_hud.arming_texts[2]));
+		(int)wcslen(h3_hud.bomb_texts[H3_HUD_TEXT_ARMING]), (int)wcslen(h3_hud.bomb_texts[H3_HUD_TEXT_DISARMING]),
+		(int)wcslen(h3_hud.bomb_texts[H3_HUD_TEXT_SUDDEN_DEATH]));
 }
 
 /* (each load: what is worked out of the globals once - the curve - is worked out again) */
@@ -1369,7 +1380,7 @@ static void h3_hud_load(void)
 				else if (name && !strcmp(name, "chud_arming_meter_name"))
 					h3_hud.scoreboard_arming_string = h3_hud.items[k].string_id;
 			}
-			arming_texts_read(cache);
+			bomb_texts_read(cache);
 		}
 	}
 	/* the game-start cards (hud-game-start GS-1: multiplayer_globals' Intro UI of each game type, the summary_* chud
@@ -2931,9 +2942,9 @@ static boolean score_display_draw(short local_player_index)
 	time_left = h3_hud_scoreboard_text("chud_time_left", lines[1], (long)NUMBEROF(lines[1]));
 	h3_hud_scoreboard_text("chud_variant_name", lines[0], (long)NUMBEROF(lines[0]));
 	/* (Assault's sudden death: the time's line says so - the original's sudden death text, in the time's place) */
-	if (h2_assault_sudden_death() && h3_hud.arming_texts[2][0])
+	if (h2_assault_sudden_death() && h3_hud.bomb_texts[H3_HUD_TEXT_SUDDEN_DEATH][0])
 	{
-		memcpy(lines[1], h3_hud.arming_texts[2], sizeof(lines[1]));
+		memcpy(lines[1], h3_hud.bomb_texts[H3_HUD_TEXT_SUDDEN_DEATH], sizeof(lines[1]));
 		time_left = sudden = TRUE;
 	}
 	/* (its widgets ask the biped - a Spartan here -, the screen's view - unzoomed - and the game's words) */
@@ -3014,7 +3025,7 @@ static boolean score_display_draw(short local_player_index)
 			else if (item->string_id && item->string_id == h3_hud.scoreboard_time_string)
 				memcpy(text, lines[1], sizeof(text));
 			else if (item->string_id && item->string_id == h3_hud.scoreboard_arming_string)
-				memcpy(text, h3_hud.arming_texts[h3_hud_arming_disarms], sizeof(text));
+				memcpy(text, h3_hud.bomb_texts[h3_hud_arming_disarms ? H3_HUD_TEXT_DISARMING : H3_HUD_TEXT_ARMING], sizeof(text));
 			else if (item->render.input == CHUD_INPUT_SCORE_FRIENDLY || item->render.input == CHUD_INPUT_SCORE_ENEMY)
 			{
 				snprintf(ascii, sizeof(ascii), "%ld", (long)floorf(input_value(item->render.input, &values) + 0.5f));
