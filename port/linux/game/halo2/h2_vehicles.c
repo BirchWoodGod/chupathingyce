@@ -773,7 +773,7 @@ struct h2v_vehicle
 		float maximum_relative_velocity;
 		float entry_radius;         /* (0x98) how near a unit is to enter it (Halo 2's 1.25..2; this engine's 1) */
 		float facing_angle;         /* (radians; 0 none) how far from the unit's facing its entrance may be: Halo 2's 0xA0, Halo 3's */
-		char entry_marker[32];      /* (h3-camp10, Halo 3's: its entry marker's name, 0xC - spec DV-13) */
+		char entry_marker[32];      /* (Halo 3's: its entry marker's name, 0xC) */
 		float cone_angle;           /* (Halo 3's: the entry marker's cone, radians: how far off its forward the unit may stand) */
 		/* (every marker of that name - the Warthog gunner's has two -: its place and forward in the made model's
 		frame, h3_vehicles.c; up to 4, as Halo 3 tests) */
@@ -4845,7 +4845,7 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			memcpy(&seats[i].unused[3], &v->seats[k].entry_radius, sizeof(float));
 			h2v_seat_facing_write(&seats[i], v->seats[k].facing_angle, h2v_kinds[v->kind].h3);
 			h3v_seat_speed_write(&seats[i], v->seats[k].maximum_relative_velocity, h2v_kinds[v->kind].h3);
-			/* (h3-camp10, spec DV-13: a Halo 3 seat's entry marker and cone, for units.c's unit_find_nearby_seat) */
+			/* (a Halo 3 seat's entry markers, for units.c's unit_find_nearby_seat) */
 			if (h2v_kinds[v->kind].h3 && v->seats[k].entry_marker[0] && v->seats[k].entry_count > 0)
 			{
 				long e = h3_seat_entry_register(&v->seats[k]);
