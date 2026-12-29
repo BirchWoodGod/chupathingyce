@@ -91,10 +91,6 @@ enum
 	_front_forge_map = 0,
 	_front_forge_start,
 	NUMBER_OF_FRONT_FORGE_ROWS,
-	/* (the Theater lobby's) */
-	_front_theater_film = 0,
-	_front_theater_play,
-	NUMBER_OF_FRONT_THEATER_ROWS,
 	/* (CONTROLS' and DISPLAY's) */
 	_front_controls_page = 0,
 	_front_controls_more,
@@ -297,7 +293,6 @@ static short front_row_count(void)
 	case _basic_screen_difficulty: return 4;
 	case _basic_screen_join: return NUMBER_OF_FRONT_JOIN_ROWS;
 	case _basic_screen_forge: return NUMBER_OF_FRONT_FORGE_ROWS;
-	case _basic_screen_theater: return NUMBER_OF_FRONT_THEATER_ROWS;
 	case _basic_screen_controls: return NUMBER_OF_FRONT_CONTROLS_ROWS;
 	case _basic_screen_display: return NUMBER_OF_FRONT_DISPLAY_ROWS;
 	case _basic_screen_games: return BASIC_GAMES;
@@ -569,7 +564,6 @@ static boolean front_accept(void)
 			return TRUE;
 		case _basic_main_theater:
 			screen_open(_basic_screen_theater);
-			basic.focus[_basic_screen_theater] = _front_theater_film;
 			platform_log("h3 front: THEATER");
 			return TRUE;
 		case _basic_main_friends:
@@ -694,9 +688,6 @@ static boolean front_accept(void)
 		}
 		else
 			front_forge_start();
-		return TRUE;
-	case _basic_screen_theater:
-		note("Saved films aren't supported in this build yet.");
 		return TRUE;
 	case _basic_screen_friends:
 		front.clan_from_main = FALSE;
@@ -1423,7 +1414,7 @@ static void front_main_row_text(short row, char const **name, char const **line)
 	case _basic_main_custom: *name = "CUSTOM GAMES"; *line = "Host your own match: your map, your rules, your guests."; return;
 	case _basic_main_join: *name = "JOIN GAME"; *line = "Join a friend on your network, online, or by address."; return;
 	case _basic_main_forge: *name = "FORGE"; *line = "Edit a map: place, move and remove objects."; return;
-	case _basic_main_theater: *name = "THEATER"; *line = "Watch your saved films. Not supported in this build yet."; return;
+	case _basic_main_theater: *name = "THEATER"; *line = "Watch the films of your games, and save the ones to keep."; return;
 	case _basic_main_friends: *name = "FRIENDS"; *line = "Your Delta friends: where they are, invites and requests."; return;
 	case _basic_main_clan: *name = "CLAN"; *line = "Your Delta clan: its members, ranks and recruits."; return;
 	case _basic_main_settings: *name = "SETTINGS"; *line = "Controls, appearance and display."; return;
@@ -1484,7 +1475,7 @@ static int front_draw(boolean scene)
 	if (basic.screen != _basic_screen_main)
 	{
 		boolean wide = basic.screen == _basic_screen_browser || basic.screen == _basic_screen_online || basic.screen == _basic_screen_direct ||
-			basic.screen == _basic_screen_playlists;
+			basic.screen == _basic_screen_playlists || basic.screen == _basic_screen_films;
 		boolean settings = basic.screen == _basic_screen_controls || basic.screen == _basic_screen_display || basic.screen == _basic_screen_profile;
 		short shown = row_count() + (basic.screen == _basic_screen_lobby || basic.screen == _basic_screen_campaign3 ? 2 : 0);
 		float height;
@@ -1513,7 +1504,7 @@ static int front_draw(boolean scene)
 			front_main_row_text(rows[k], &name, &what);
 			if (rows[k] == _basic_main_settings)
 				online_rule(x + 4.0f, column_top + 8.0f + (float)FRONT_ROW_STEP * (float)k - 2.0f, column_width - 16.0f);
-			front_row(x, column_top + 8.0f + (float)FRONT_ROW_STEP * (float)k, column_width - 8.0f, k == focus, rows[k] != _basic_main_theater,
+			front_row(x, column_top + 8.0f + (float)FRONT_ROW_STEP * (float)k, column_width - 8.0f, k == focus, TRUE,
 				name, NULL);
 			if (k == focus)
 				line = what;
@@ -1799,14 +1790,54 @@ static int front_draw(boolean scene)
 		line = focus == _front_forge_map ? "Choose a map to edit." : "Open the map in the editor.";
 		break;
 	}
+	/* (the Theater lobby and SELECT FILM: the films this engine records - h3_film.h -, the basic front end's flow) */
 	case _basic_screen_theater:
+	{
+		struct h3_film_entry const *film = film_chosen();
+		static char const *const lines[NUMBER_OF_BASIC_THEATER_ROWS] =
+		{
+			"Choose a film to watch.", "Watch the film.", "Keep a recent film with your saved films.",
+		};
+
 		front_head(left, "THEATER");
 		front_card(right);
-		front_row(x, y, width, focus == _front_theater_film, FALSE, "FILM", "None");
-		front_row(x, y + FRONT_ROW_STEP + 10.0f, width, focus == _front_theater_play, FALSE, "PLAY FILM", NULL);
-		front_pane(pane_x, y, pane_width, 90.0f, "SAVED FILMS", "Saved films aren't supported in this build yet.");
-		line = focus == _front_theater_film ? "Choose a film to watch." : "Start the film.";
-		a_word = NULL;
+		if (film)
+			film_name(film, text, sizeof(text));
+		front_row(x, y, width, focus == _basic_theater_film, TRUE, "FILM", film ? text : "None");
+		front_row(x, y + FRONT_ROW_STEP + 10.0f, width, focus == _basic_theater_start, film && film->playable, "START FILM", NULL);
+		front_row(x, y + 2 * FRONT_ROW_STEP + 10.0f, width, focus == _basic_theater_save, film && !film_saved(film), "SAVE FILM", NULL);
+		if (film)
+		{
+			char when[64], detail[256];
+
+			film_when(film, when, sizeof(when));
+			snprintf(detail, sizeof(detail), "%s on %s. %s.%s%s", front_title_case(film_game(film)), film_map(film), when,
+				film_unplayable(film) ? " " : "", film_unplayable(film) ? film_unplayable(film) : "");
+			front_pane(pane_x, y, pane_width, 120.0f, text, detail);
+		}
+		else
+			front_pane(pane_x, y, pane_width, 90.0f, "THEATER", basic.film_count ? "Choose a film." :
+				"No films yet. Your games are recorded as films as you play them.");
+		line = focus >= 0 && focus < NUMBER_OF_BASIC_THEATER_ROWS ? lines[focus] : NULL;
+		break;
+	}
+	case _basic_screen_films:
+		front_head(left, "SELECT FILM");
+		front_card(right);
+		if (!basic.film_count)
+			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No films yet.");
+		front_list(x, y, right - left - 96.0f, basic.film_count, focus, film_row);
+		if (focus >= 0 && focus < basic.film_count)
+		{
+			char when[64];
+
+			film_when(&basic.films[focus], when, sizeof(when));
+			snprintf(text, sizeof(text), "%s on %s. %s.%s%s", front_title_case(film_game(&basic.films[focus])),
+				film_map(&basic.films[focus]), when, film_unplayable(&basic.films[focus]) ? " " : "",
+				film_unplayable(&basic.films[focus]) ? film_unplayable(&basic.films[focus]) : "");
+			line = text;
+		}
+		b_word = "Cancel";
 		break;
 	/* (FRIENDS, CLAN and a player's card: the friends service's lists - h3_social.h -, in this front end's look) */
 	case _basic_screen_friends:
