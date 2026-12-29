@@ -3347,6 +3347,14 @@ void h2_spec_play_tick_end(void)
 	long tick = (long)game_time_get();
 
 	h2_spec_probe_tick_end();
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		/* (test builds: the play-test kit's record, play_kit.c) */
+		void play_kit_tick(void);
+
+		play_kit_tick();
+	}
+#endif
 	if (!spec_level())
 		return;
 	data_iterator_new(&iterator, player_data);

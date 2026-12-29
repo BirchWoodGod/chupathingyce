@@ -360,6 +360,14 @@ void h2_projectile_owner_speed(long projectile_index, real initial_velocity)
 	long owner = projectile->object.owner_object_index;
 	real scale;
 
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	{
+		/* (test builds: the play-test kit's record notes each round as it is made, play_kit.c) */
+		void play_kit_projectile_new(long projectile_index);
+
+		play_kit_projectile_new(projectile_index);
+	}
+#endif
 	if (!port || !TEST_FLAG(port->flags, _h2_projectile_difficulty_scaled_bit) || HALO_ENV_ONCE("HALO_H2_PROJECTILE_OWNER_SPEED_OLD"))
 		return;
 	if (owner != NONE && TEST_FLAG(_object_mask_unit, object_header_get(owner)->type) && unit_get(owner)->unit.player_index != NONE)
