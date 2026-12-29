@@ -31,6 +31,7 @@ a starting location of the squad in bits 16..28), the index below.
 #include "h3_campaign.h"
 #include "h3_survival.h"
 #include "h3_coop.h"
+#include "h3_film.h"
 #include "h3_auto_turret.h"
 #include "h3_vehicle_stall.h"
 #include "h2_make_state.h"
@@ -7380,8 +7381,9 @@ void h3_menu_campaign_saved(char const *mission, short difficulty);
 
 static void resume_point_note(void)
 {
+	/* (a mission's film played in the Theater, h3_film.c: its level begun is the film's, not the player's) */
 	if (h3s_odst || h3_survival_state()->on || game_connection() == _game_connection_film_playback ||
-		game_connection() == _game_connection_network_client)
+		game_connection() == _game_connection_network_client || h3_film_playing())
 	{
 		return;
 	}
