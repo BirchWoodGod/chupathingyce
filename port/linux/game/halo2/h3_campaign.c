@@ -3725,12 +3725,11 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 		weapon named's - this engine's made weapons keep Halo 3's names) */
 		unsigned char const *unit = expression_at(argument);
 		unsigned char const *weapon = unit ? expression_at(expression_next(unit)) : NULL;
-		long player = local_player_get_player_index(0), u;
+		long u;
 		char const *want, *slash;
 		struct unit_datum *datum;
 		short k;
 
-		(void)player;
 		if (!unit || !weapon || !expression_is_player(unit, 0) || (u = expression_player_unit(unit)) == NONE || !object_try_and_get(u))
 			return FALSE;
 		want = expression_text(weapon);
@@ -3756,12 +3755,11 @@ static boolean evaluate(unsigned long datum, float *value, int depth)
 		unsigned char const *target = viewer ? expression_at(expression_next(viewer)) : NULL;
 		unsigned char const *angle = target ? expression_at(expression_next(target)) : NULL;
 		unsigned char const *name = expression_at(get32(e + 0x10));
-		long player = local_player_get_player_index(0), u;
+		long u;
 		real_point3d eye, there;
 		real_vector3d facing;
 		float degrees = 30.0f, d[3], length;
 
-		(void)player;
 		if (!viewer || !target || !expression_is_player(viewer, 0) || (u = expression_player_unit(viewer)) == NONE || !object_try_and_get(u))
 			return FALSE;
 		/* (player1..3 in co-op: from where that one stands) */
