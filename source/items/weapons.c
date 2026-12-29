@@ -2769,7 +2769,7 @@ static void trigger_create_projectiles(
 						/* port: keep MCC spawns off their owner (chester's, without
 						his shoulder camera's muzzle shots, which we don't have) */
 						object_force_inside_bsp_ignoring(projectile_object_index, &camera_position,
-							mcc_ray ? owner_object_index : NONE);
+							mcc_ray ? owner_object_index : HALO2_ELSE(__extension__ ({ boolean h3_level_direct_loaded(void); /* port: on a Halo 3 level the line from the camera to a round's start passes whoever fires it, as Halo 3's does: his own head met there put the round back at his eye, flying beside its aim */ h3_level_direct_loaded() ? object_get_ultimate_parent(owner_object_index) : NONE; }), NONE));
 					}
 					if (target_object_index!=NONE)
 					{
