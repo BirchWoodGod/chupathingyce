@@ -1930,6 +1930,23 @@ static void test_input_hold_keystrokes(const char *token, size_t length)
 	}
 }
 
+#if defined(HALO_HALO2) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* (port, Halo 2 and Halo 3 modes, test builds: the play-test kit's "key
+NAME MS", play_kit.c) keys held with the keyboard's own, from the kit's
+press until it lets go: what the menus, the pause screen and the game's
+keyboard controls read as a person's keys */
+static unsigned char halo2_test_keys_held[SDL_SCANCODE_COUNT];
+static int halo2_test_keys_held_count;
+
+void test_input_hold_key(int scancode, int down)
+{
+	if (scancode <= 0 || scancode >= SDL_SCANCODE_COUNT || (halo2_test_keys_held[scancode] != 0) == (down != 0))
+		return;
+	halo2_test_keys_held[scancode] = down != 0;
+	halo2_test_keys_held_count += down ? 1 : -1;
+}
+#endif
+
 /* (a key goes in with the keyboard's, as if typed, before the keys drive
 the controller; key:W+C holds both) */
 static void test_input_menu_keys(struct platform_input_state *input)
@@ -3786,6 +3803,15 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		menu_letters_held = 0;
 		keys_held_over_switch(&input);
 		test_input_menu_keys(&input);
+#if defined(HALO_HALO2) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+		if (halo2_test_keys_held_count > 0)
+		{
+			int held_scancode;
+
+			for (held_scancode = 0; held_scancode < SDL_SCANCODE_COUNT; held_scancode++)
+				input.keys[held_scancode] |= halo2_test_keys_held[held_scancode];
+		}
+#endif
 		test_input_debug_camera(&input);
 		test_input_aim();
 		debug_camera_poll(&input);

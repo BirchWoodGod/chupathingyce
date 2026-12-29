@@ -83,6 +83,7 @@ this front end alone, never to this engine's menus or its Guide).
 #include "h3_net.h"
 #include "h3_match.h"
 #include "h3_coop.h"
+#include "play_kit.h"
 #include "halo_join_reasons.h"
 #include "h2_nameplate.h"
 
@@ -8695,6 +8696,36 @@ boolean h3_menu_wanted(void)
 	return !(setting && !atoi(setting));
 }
 
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit, play_kit.c) the screen up and its rows; a pick is taken by the next update, where a pad's press is */
+static short h3m_kit_pick = PLAY_KIT_MENU_READ;
+
+boolean h3_menu_play_kit(struct play_kit_menu *menu, short pick)
+{
+	short screen, rows, row;
+
+	if (!h3m.loaded || !h3_menu_scene() || h3m.depth <= 0)
+		return FALSE;
+	screen = h3m.stack[h3m.depth - 1];
+	rows = screen_row_count(screen);
+	snprintf(menu->screen, sizeof(menu->screen), "%d %s", (int)screen,
+		strrchr(h3m_screen_tags[screen], '\\') ? strrchr(h3m_screen_tags[screen], '\\') + 1 : h3m_screen_tags[screen]);
+	menu->row_count = 0;
+	menu->focus = h3m.focus[h3m.depth - 1];
+	for (row = 0; row < rows && row < PLAY_KIT_MENU_ROWS; row++)
+	{
+		wchar_t text[H3M_TEXT];
+
+		row_text(screen, row, text, H3M_TEXT);
+		play_kit_text(text, menu->rows[row], PLAY_KIT_MENU_TEXT);
+		menu->row_count = (short)(row + 1);
+	}
+	if (pick == PLAY_KIT_MENU_BACK || (pick >= 0 && pick < rows))
+		h3m_kit_pick = pick;
+	return TRUE;
+}
+#endif
+
 void h3_menu_update(void)
 {
 	unsigned long now = system_milliseconds();
@@ -8853,6 +8884,23 @@ void h3_menu_update(void)
 		return;
 	rows = screen_row_count(screen);
 	scripted = test_press();
+#ifdef HALO_PLAY_KIT
+	if (h3m_kit_pick != PLAY_KIT_MENU_READ)
+	{
+		short pick = h3m_kit_pick;
+
+		h3m_kit_pick = PLAY_KIT_MENU_READ;
+		if (pick == PLAY_KIT_MENU_BACK)
+			scripted = _h3m_back;
+		else if (pick >= 0 && pick < rows)
+		{
+			h3m.focus_before = h3m.focus[h3m.depth - 1];
+			h3m.focus_at = ui_now();
+			h3m.focus[h3m.depth - 1] = pick;
+			scripted = _h3m_accept;
+		}
+	}
+#endif
 	/* (XBOX LIVE GAMES' password line: the keyboard types it; left with the list) */
 	if (h3o.password.on && (screen != _h3m_screen_browser || !h3o.live_list))
 		h3_net_password_close(&h3o.password);

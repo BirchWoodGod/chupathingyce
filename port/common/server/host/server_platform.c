@@ -863,6 +863,20 @@ tools/server_build.py), and no Opus (Halo 2's sound banks, which no one
 hears here: a stream that can't be decoded is skipped, h2_sound_codec.c) */
 #include <time.h>
 
+/* (the play-test kit's keys, play_kit.c: no keyboard here) */
+void test_input_hold_key(int scancode, int down)
+{
+	(void)scancode;
+	(void)down;
+}
+
+void platform_test_key(int scancode, int modifiers, int down)
+{
+	(void)scancode;
+	(void)modifiers;
+	(void)down;
+}
+
 void test_input_hold_pad(float lx, float ly, float rx, float ry, int trigger, int reads)
 {
 	(void)lx;

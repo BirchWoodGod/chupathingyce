@@ -84,6 +84,7 @@ the screen in four mirrored quarters, dim, red).
 #include "h2_heap.h"
 #include "../host_rules.h"
 #include "../late_join.h"
+#include "play_kit.h"
 
 #include <math.h>
 #include <wchar.h>
@@ -4426,6 +4427,11 @@ hud_list:
 			gone already) */
 			if (h2_hud1_tracker_hidden && (!strncmp(widget->file.name, "motion_tracker", 14) || !strncmp(widget->file.name, "shield", 6)))
 				continue;
+#ifdef HALO_PLAY_KIT
+			/* (the play-test kit's state line: the widgets drawn this frame, by name) */
+			if (play_kit_on())
+				play_kit_hud_element(widget->file.name);
+#endif
 			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
 				platform_log("h2 hud: %s drawn (unit %04x weapon %04x; type %d shader %d inputs %02x %02x %02x %02x special %ld)", widget->file.name,
 					state->unit, state->weapon, widget->file.type, widget->file.shader, widget->file.inputs[0], widget->file.inputs[1],
@@ -4747,6 +4753,10 @@ int h2_hud_draw(
 	struct h2_hud_state state;
 	long weapon_index = NONE, left_weapon_index;
 
+#ifdef HALO_PLAY_KIT
+	if (local_player_index == 0)
+		play_kit_hud_frame();
+#endif
 	h2_hud_load();
 	if (!h2_hud.loaded || unit_index == NONE || !(unit = unit_try_and_get(unit_index)))
 		return FALSE;

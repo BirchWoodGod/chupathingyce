@@ -90,6 +90,7 @@ interface font.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "play_kit.h"
 
 boolean h3_menu_basic_active(void);
 boolean h3_menu_basic_shown(void);
@@ -2045,11 +2046,32 @@ static void text_fit(float size, float width, char const *text, char *out, long 
 	out[0] = 0;
 }
 
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit, play_kit.c) the rows as they were drawn last: this menu's rows are words only while they are
+drawn. A list's rows are all kept, the ones scrolled out too (list_draw) */
+static struct play_kit_menu basic_kit_menu;
+static boolean basic_kit_listing;
+static short basic_kit_pick = PLAY_KIT_MENU_READ;
+
+static void basic_kit_row(boolean focused, char const *text, char const *value)
+{
+	char line[PLAY_KIT_MENU_TEXT];
+
+	if (basic_kit_listing || !play_kit_on())
+		return;
+	snprintf(line, sizeof(line), value && value[0] ? "%s = %s" : "%s", text, value);
+	play_kit_menu_row(&basic_kit_menu, line, focused);
+}
+#endif
+
 /* a list's row: its bar when focused; its text ends before its value */
 static void row_draw(float x, float y, float width, boolean focused, boolean enabled, char const *text, char const *value)
 {
 	char fitted[160];
 
+#ifdef HALO_PLAY_KIT
+	basic_kit_row(focused, text, value);
+#endif
 	if (focused && !(basic_look && h3_menu_basic_look_band(x, y, width, 20.0f)))
 		rect_draw(x, y, width, 20.0f, BASIC_BAR);
 	text_fit(12.0f, width - 16.0f - (value ? text_width(12.0f, value) + 12.0f : 0.0f), text, fitted, sizeof(fitted));
@@ -2207,6 +2229,17 @@ static void list_draw(float x, float y, float width, short count, short focus, v
 
 	if (focus >= BASIC_ROWS_SHOWN)
 		first = (short)(focus - BASIC_ROWS_SHOWN + 1);
+#ifdef HALO_PLAY_KIT
+	for (k = 0; play_kit_on() && k < count; k++)
+	{
+		char text[128], value[64];
+
+		text[0] = value[0] = 0;
+		row(k, text, sizeof(text), value, sizeof(value));
+		basic_kit_row(k == focus, text, value[0] ? value : NULL);
+	}
+	basic_kit_listing = TRUE;
+#endif
 	for (k = first; k < count && k < first + BASIC_ROWS_SHOWN; k++)
 	{
 		char text[128], value[64];
@@ -2215,6 +2248,9 @@ static void list_draw(float x, float y, float width, short count, short focus, v
 		row(k, text, sizeof(text), value, sizeof(value));
 		row_draw(x, y + 22.0f * (float)(k - first), width, k == focus, TRUE, text, value[0] ? value : NULL);
 	}
+#ifdef HALO_PLAY_KIT
+	basic_kit_listing = FALSE;
+#endif
 	if (first > 0)
 		text_draw(FALSE, 9.0f, x + width + 6.0f, y + 4.0f, UI_ALIGN_LEFT, BASIC_DIM, "^");
 	if (count > first + BASIC_ROWS_SHOWN)
@@ -2381,6 +2417,20 @@ boolean h3_menu_basic_shown(void)
 {
 	return basic.on && main_menu_is_active();
 }
+
+#ifdef HALO_PLAY_KIT
+boolean h3_menu_basic_play_kit(struct play_kit_menu *menu, short pick)
+{
+	if (!h3_menu_basic_shown())
+		return FALSE;
+	*menu = basic_kit_menu;
+	if (menu->focus == NONE)
+		menu->focus = basic.focus[basic.screen];
+	if (pick == PLAY_KIT_MENU_BACK || pick >= 0)
+		basic_kit_pick = pick;
+	return TRUE;
+}
+#endif
 
 /* (halo2_mode.c, each frame, after h3_menu_update - which runs the lobby's network game, h3_net_update) */
 void h3_menu_basic_update(void)
@@ -2562,6 +2612,22 @@ void h3_menu_basic_update(void)
 	}
 #endif
 	scripted = test_press();
+#ifdef HALO_PLAY_KIT
+	if (basic_kit_pick != PLAY_KIT_MENU_READ)
+	{
+		short pick = basic_kit_pick;
+
+		basic_kit_pick = PLAY_KIT_MENU_READ;
+		if (pick == PLAY_KIT_MENU_BACK)
+			scripted = _basic_back;
+		else if (pick >= 0 && (pick < row_count() || basic.dialog_on))
+		{
+			if (!basic.dialog_on)
+				basic.focus[basic.screen] = pick;
+			scripted = _basic_accept;
+		}
+	}
+#endif
 	if (basic.screen == _basic_screen_profile && basic.naming)
 		name_keys();
 	if (basic.password.on && !basic.dialog_on)
@@ -2664,6 +2730,12 @@ int h3_menu_basic_draw(void const *bounds)
 	(void)bounds;
 	if (!h3_menu_basic_shown())
 		return FALSE;
+#ifdef HALO_PLAY_KIT
+	basic_kit_menu.row_count = 0;
+	basic_kit_menu.focus = NONE;
+	snprintf(basic_kit_menu.screen, sizeof(basic_kit_menu.screen), "%d %s%s", (int)basic.screen, titles[basic.screen],
+		basic.dialog_on ? " (dialog)" : "");
+#endif
 #if defined(HALO_GAME_BROWSER)
 	basic_overlay = ui_overlay_available() != 0;
 #else
