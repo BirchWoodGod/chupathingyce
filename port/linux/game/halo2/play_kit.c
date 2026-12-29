@@ -150,6 +150,7 @@ exit, hijack, ram, grenade, deploy and shoot press the pad as a person does.
 #include "ai_nav.h"
 #include "halo_port_features.h"
 #include "../mcc_grenades.h"
+#include "h3_campaign.h"
 #include "h3_equipment.h"
 #include "ragdolls_props.h"
 #include "h2_phantoms.h"
@@ -2348,6 +2349,38 @@ static void kit_begin(char const *command)
 		kit.hurt = TRUE;
 		kit_done(TRUE, "shield at %.2f of %.0f, body %.2f, the refill's wait %d ticks", own->object.shield_vitality, own->object.maximum_shield_vitality,
 			own->object.body_vitality, (int)own->object.shield_stun_ticks);
+		return;
+	}
+	if (!strcmp(word, "encounter"))
+	{
+		/* (a Halo 3 mission: its next enemy squad not in play yet placed as its script would place it, and the player stood
+		beside it - a fight set up by force, said so in the answer: what is tested is the fight, not the way to it) */
+		char const *name = "";
+		long count = 0;
+		real_point3d here, at;
+
+		object_get_origin(unit, &here);
+		if (halo2_mode_game() != 3)
+			kit_done(FALSE, "a Halo 3 mission's command");
+		else if (object_get(unit)->object.parent_object_index != NONE)
+			kit_done(FALSE, "he is in a seat: exit first");
+		else if (!h3_campaign_test_place_enemy(&here.x, &name, &count, &at.x))
+			kit_done(FALSE, "no enemy squad left that the scripts place and whose ground is loaded");
+		else
+		{
+			real distance = (real)sqrt((at.x - here.x) * (at.x - here.x) + (at.y - here.y) * (at.y - here.y) + (at.z - here.z) * (at.z - here.z));
+			real_point3d stand = at;
+
+			/* (within 40 units he walks and fights from where he is; further, stood 2 units from the squad's nearest member) */
+			if (distance > 40.0f)
+			{
+				stand.x += 2.0f * (here.x - at.x) / distance, stand.y += 2.0f * (here.y - at.y) / distance, stand.z += 0.4f;
+				kit.warped = TRUE;
+				object_set_position(unit, &stand, NULL, NULL);
+			}
+			kit_done(TRUE, "squad %s placed by force, %ld of them, nearest at %.1f %.1f %.1f, %.1f units away%s", name, count, at.x, at.y, at.z,
+				distance, distance > 40.0f ? ": he was stood beside it" : "");
+		}
 		return;
 	}
 	if (!strcmp(word, "probe"))
