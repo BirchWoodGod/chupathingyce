@@ -38,6 +38,7 @@ HALO_H3_CAMPAIGN_TEXT_LOG=1: what was read, and each call, in the log.
 #include "game/game.h"
 #include "render/render.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -558,6 +559,121 @@ static void h3ct_title_draw(struct h3ct_title const *title, float alpha)
 	}
 }
 
+/* ---------- private code: a cinematic's subtitle
+
+Halo 3's subtitle (decomp f0728e3, cinematics.cpp: subtitle_render): the
+line's words from the scenario's cinematic subtitle strings, in the subtitle
+font, centred in the bottom letterbox bar from 4 pixels under its top edge,
+wrapped across the title-safe width, in (0.761, 0.929, 1.0) over a black
+shadow. Up for the line's sound and 1.5 s more; over the last 1.5 s its
+alpha is (left / 1.5)^1.9. A line of several parts ("|n") shows one part at
+a time, each an equal share of the time before the fade. The bar is the one
+this engine draws (an eighth of the height; Halo 3's own is (1 - aspect *
+0.4255) / 2, 12.2% at 16:9). STAND-INs, stated: the title-safe width (90%
+of the screen's, not measured), the subtitle font at its own size on a
+720-line screen, and this port's small-text face at the title's size
+without Halo 3's fonts (MCC's files have none). HALO_H3_SUBTITLES=0: none */
+
+#define H3CT_SUBTITLE_RED 0.7607843f
+#define H3CT_SUBTITLE_GREEN 0.92941177f
+#define H3CT_SUBTITLE_BLUE 1.0f
+#define H3CT_SUBTITLE_FADE 1.5f
+#define H3CT_SUBTITLE_SAFE 0.9f
+#define H3CT_SUBTITLE_FONT 9
+
+static void h3ct_subtitle_draw(void)
+{
+	float duration = 0.0f, left = 0.0f, alpha = 1.0f, part_at;
+	char const *words = h3_cinematic_subtitle(&duration, &left);
+	float height = (float)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+	float width = (float)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+	float unit = height / 720.0f, size = unit, line_height, top, room, y;
+	wchar_t text[H3CT_TEXT * 2], *part, *end;
+	long parts = 1, wanted, k, c, start;
+	short font = H3CT_SUBTITLE_FONT;
+	pixel32 color, shadow;
+
+	if (!words || !words[0] || height < 16.0f || (getenv("HALO_H3_SUBTITLES") && !atoi(getenv("HALO_H3_SUBTITLES"))))
+		return;
+	h3ct_wide(text, (long)(sizeof(text) / sizeof(text[0])), words);
+	for (c = 0; text[c]; c++)
+		parts += text[c] == '\n';
+	/* (the part now: each an equal share of the time before the fade) */
+	part_at = duration < 1.5001f ? (float)(parts - 1) : (duration - left) * (float)parts / (duration - H3CT_SUBTITLE_FADE);
+	wanted = (long)part_at;
+	if (wanted > parts - 1)
+		wanted = parts - 1;
+	if (wanted < 0)
+		wanted = 0;
+	for (part = text, k = 0; k < wanted && (end = wcschr(part, L'\n')); k++)
+		part = end + 1;
+	if ((end = wcschr(part, L'\n')))
+		*end = 0;
+	if (left <= H3CT_SUBTITLE_FADE)
+		alpha = powf(left / H3CT_SUBTITLE_FADE, 1.9f);
+	if (alpha <= 0.0f || !part[0])
+		return;
+	for (c = 0; h3_font_ready() && part[c]; c++)
+	{
+		if (part[c] != ' ' && !h3_font_has(font, part[c]))
+			break;
+	}
+	if (!h3_font_ready() || part[c])
+	{
+		if (!h3_font_has(H3_FONT_OURS, L'A'))
+			return;
+		size *= 20.0f / 11.0f * H3CT_TITLE_SIZE;
+		font = H3_FONT_OURS;
+	}
+	color = ((pixel32)(255.0f * alpha + 0.5f) << 24) | ((pixel32)(255.0f * H3CT_SUBTITLE_RED + 0.5f) << 16) |
+		((pixel32)(255.0f * H3CT_SUBTITLE_GREEN + 0.5f) << 8) | (pixel32)(255.0f * H3CT_SUBTITLE_BLUE + 0.5f);
+	shadow = (pixel32)(255.0f * alpha + 0.5f) << 24;
+	line_height = (float)(h3_font_ascent(font) + h3_font_descent(font)) * size;
+	top = height * (1.0f - 0.125f) + 4.0f * unit;
+	room = width * H3CT_SUBTITLE_SAFE;
+	y = top + (float)h3_font_ascent(font) * size;
+	/* (wrapped at spaces across the title-safe width, each row centred) */
+	for (start = 0; part[start] && y < height; )
+	{
+		long fits = 0, last_space = -1;
+		float measure = 0.0f, row = 0.0f, x;
+
+		for (c = start; part[c]; c++)
+		{
+			float advance = h3ct_advance(font, part[c], NULL) * size;
+
+			if (measure + advance > room && c > start)
+				break;
+			if (part[c] == ' ')
+				last_space = c, row = measure;
+			measure += advance;
+		}
+		fits = part[c] && last_space > start ? last_space : c;
+		if (!part[c] || last_space <= start)
+			row = measure;
+		x = 0.5f * (width - row);
+		for (c = start; c < fits; c++)
+		{
+			float narrow = 1.0f, advance = h3ct_advance(font, part[c], &narrow);
+			float matrix[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+
+			matrix[0] = narrow;
+			matrix[2] = (x + unit) * (1.0f - narrow);
+			h3_font_transform(matrix);
+			h3_font_draw(font, part + c, 1, x + unit, y + unit, size, shadow, 0);
+			matrix[2] = x * (1.0f - narrow);
+			h3_font_transform(matrix);
+			h3_font_draw(font, part + c, 1, x, y, size, color, 0);
+			x += advance * size;
+		}
+		h3_font_transform(NULL);
+		start = fits;
+		while (part[start] == ' ')
+			start++;
+		y += line_height;
+	}
+}
+
 /* ---------- public code: what the HUD draws */
 
 /* (h3_hud.c, the HUD's "campaign_objectives" collection) whether the
@@ -607,6 +723,9 @@ void h3_campaign_text_draw(short local_player_index)
 			}
 		}
 	}
+	/* (a playing cinematic's subtitle, whatever the HUD shows) */
+	if (local_player_index <= 0)
+		h3ct_subtitle_draw();
 	if (!h3ct.loaded || h3ct.title == NONE)
 		return;
 	now = game_time_get();

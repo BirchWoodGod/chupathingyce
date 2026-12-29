@@ -3843,6 +3843,20 @@ static long h3_sound1_script_call_locked(char const *name, struct h3_sound1_argu
 		voice = play(&p);
 		return ticks_of(sound, voice);
 	}
+	/* (a sound's impulses stopped at once: every voice of it still playing) */
+	if (!strcmp(name, "sound_impulse_stop"))
+	{
+		long tag = count > 0 ? argument_tag(&a[0], 'snd!') : NONE, sound = tag != NONE ? sound_get(tag) : NONE, k;
+
+		if (sound == NONE)
+			return -1;
+		for (k = 0; k < S1_VOICES; k++)
+		{
+			if (s1.voices[k].used && s1.voices[k].sound == sound && s1.voices[k].role == _role_impulse)
+				voice_stop(k, 0.0f);
+		}
+		return 0;
+	}
 	if (!strcmp(name, "sound_looping_start"))
 	{
 		long tag = count > 0 ? argument_tag(&a[0], 'lsnd') : NONE, k;
