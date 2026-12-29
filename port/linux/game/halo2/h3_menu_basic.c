@@ -68,6 +68,7 @@ interface font.
 #include "saved games/saved_game_files.h"
 #include "h3_menu_basic_look.h"
 #include "h3_match.h"
+#include "../halo3/h3_ratings.h"
 #include "game/game.h"
 #include "input/input.h"
 #include "interface/interface.h"
@@ -135,6 +136,8 @@ enum
 	/* (MATCHMAKING: Delta's Halo 3 playlists, the 360's flow - h3_match.c) */
 	_basic_screen_matchmaking,
 	_basic_screen_playlists,
+	/* (SERVICE RECORD: the player's skill, experience and rank - h3_menu_basic_ranks.inc) */
+	_basic_screen_service_record,
 	NUMBER_OF_BASIC_SCREENS,
 
 	_basic_up = 0,
@@ -155,6 +158,7 @@ enum
 	_basic_main_host_online,
 	_basic_main_direct,
 	_basic_main_matchmaking,
+	_basic_main_service_record,
 	NUMBER_OF_BASIC_MAIN_ROWS,
 
 	/* (MATCHMAKING's rows, the 360 matchmaking lobby's: NETWORK, PLAYLIST, START MATCHMAKING - STOP SEARCHING while it
@@ -1279,7 +1283,8 @@ boolean menu_controls_up(void);
 #define BASIC_CONTROLS_PAGE 0
 #endif
 
-/* the main screen's rows: ONLINE GAMES only where it is offered, CONTROLS where the build has it, PROFILE last */
+/* the main screen's rows: ONLINE GAMES only where it is offered, CONTROLS where the build has it, SERVICE RECORD and
+PROFILE last */
 static short main_rows(short *rows)
 {
 	short count = 0;
@@ -1308,6 +1313,9 @@ static short main_rows(short *rows)
 #if BASIC_CONTROLS_PAGE
 	rows[count++] = _basic_main_controls;
 #endif
+	/* (Halo 3's ranks are its multiplayer's: ODST has none) */
+	if (!halo3odst_mode_active())
+		rows[count++] = _basic_main_service_record;
 	rows[count++] = _basic_main_profile;
 	return count;
 }
@@ -1364,6 +1372,13 @@ static void basic_accept(void)
 			platform_log("h3 menu: basic: MATCHMAKING");
 			h3_match_open();
 			screen_open(_basic_screen_matchmaking);
+			break;
+		}
+		if (focus == _basic_main_service_record)
+		{
+			platform_log("h3 menu: basic: SERVICE RECORD");
+			h3_ratings_refresh();
+			screen_open(_basic_screen_service_record);
 			break;
 		}
 		if (focus == _basic_main_profile)
@@ -1643,6 +1658,7 @@ static void back(void)
 		break;
 	case _basic_screen_campaign:
 	case _basic_screen_firefight:
+	case _basic_screen_service_record:
 		screen_open(_basic_screen_main);
 		break;
 	/* (MATCHMAKING's B: the leader's search stopped, as the 360's searching screen's B; else the main screen - a party
@@ -2027,6 +2043,8 @@ static char const *host_game_label(struct h3_net_game const *game)
 	return "CUSTOM GAME";
 }
 
+#include "../halo3/h3_menu_basic_ranks.inc"
+
 static void roster_draw(float x, float y)
 {
 	struct h3_net_player players[16];
@@ -2037,7 +2055,7 @@ static void roster_draw(float x, float y)
 	text_draw(FALSE, 10.0f, x + 200.0f, y, UI_ALIGN_RIGHT, BASIC_TEXT, line);
 	for (k = 0; k < count; k++)
 	{
-		char name[64];
+		char name[64], rank[BASIC_RANK_TEXT];
 		float top = y + 16.0f + 20.0f * (float)k;
 
 		float emblem = 0.0f;
@@ -2049,6 +2067,14 @@ static void roster_draw(float x, float y)
 		text_draw(FALSE, 11.0f, x + 8.0f + emblem, top + 3.0f, UI_ALIGN_LEFT, players[k].local ? BASIC_WHITE : BASIC_TEXT, name[0] ? name : "Player");
 		if (players[k].host)
 			text_draw(FALSE, 9.0f, x + 192.0f, top + 4.0f, UI_ALIGN_RIGHT, BASIC_DIM, "HOST");
+		/* (the player's rank, in words, where they have one) */
+		if (basic_ranks_of_player(&players[k], rank, sizeof(rank)))
+		{
+			float most = 192.0f - (players[k].host ? 30.0f : 0.0f) - 16.0f - emblem - text_width(11.0f, name[0] ? name : "Player");
+
+			text_fit(9.0f, most, rank, name, sizeof(name));
+			text_draw(FALSE, 9.0f, x + 192.0f - (players[k].host ? 30.0f : 0.0f), top + 4.0f, UI_ALIGN_RIGHT, BASIC_TEXT, name);
+		}
 	}
 }
 
@@ -2302,6 +2328,8 @@ void h3_menu_basic_update(void)
 		}
 		else if (basic.screen != _basic_screen_browser || h3_net_mode() != H3_NET_SEARCHING)
 			screen_open(_basic_screen_main);
+		/* (the ratings asked for again each time the front end is shown: at the start, after a game) */
+		h3_ratings_refresh();
 		platform_log("h3 menu: basic: shown (%s)", basic.screen == _basic_screen_lobby ? "the lobby" :
 			basic.screen == _basic_screen_matchmaking ? "MATCHMAKING" : "the main screen");
 	}
@@ -2313,6 +2341,9 @@ void h3_menu_basic_update(void)
 		if (h3_net_game_get(&joined) && joined.map[0])
 			basic.online_reached = TRUE;
 	}
+	/* (this machine's player's rank: a promotion said) */
+	if (!halo3odst_mode_active())
+		basic_ranks_update();
 	if (basic.screen != _basic_screen_lobby && basic.screen != _basic_screen_maps)
 		basic.online_lobby = basic.direct_lobby = basic.matched = FALSE;
 	/* (DIRECT IP: its host no longer looked for and no game joined - not found, refused before the join -: why, in
@@ -2478,7 +2509,7 @@ void h3_menu_basic_update(void)
 int h3_menu_basic_draw(void const *bounds)
 {
 	static char const *const titles[NUMBER_OF_BASIC_SCREENS] = { "CUSTOM GAMES", "CUSTOM GAMES LOBBY", "SELECT MAP", "FIND GAME", "ONLINE GAMES",
-		"PROFILE", "CAMPAIGN", "FIREFIGHT", "DIRECT IP", "MATCHMAKING", "SELECT PLAYLIST" };
+		"PROFILE", "CAMPAIGN", "FIREFIGHT", "DIRECT IP", "MATCHMAKING", "SELECT PLAYLIST", "SERVICE RECORD" };
 	boolean odst = halo3odst_mode_active();
 	char const *game_title = odst ? "HALO 3: ODST" : "HALO 3";
 	short focus = basic.focus[basic.screen];
@@ -2518,7 +2549,7 @@ int h3_menu_basic_draw(void const *bounds)
 	case _basic_screen_main:
 	{
 		static char const *const labels[NUMBER_OF_BASIC_MAIN_ROWS] = { "HOST GAME", "FIND GAME", "ONLINE GAMES", "CONTROLS", "PROFILE",
-			"CAMPAIGN", "FIREFIGHT", "HOST ONLINE GAME", "DIRECT IP", "MATCHMAKING" };
+			"CAMPAIGN", "FIREFIGHT", "HOST ONLINE GAME", "DIRECT IP", "MATCHMAKING", "SERVICE RECORD" };
 		short rows[NUMBER_OF_BASIC_MAIN_ROWS], count = main_rows(rows), k;
 		char name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
 
@@ -2664,6 +2695,9 @@ int h3_menu_basic_draw(void const *bounds)
 		roster_draw(384.0f, y);
 		break;
 	}
+	case _basic_screen_service_record:
+		basic_ranks_page_draw(x, y);
+		break;
 	case _basic_screen_maps:
 		list_draw(x, y, 260.0f, basic.map_count, focus, map_row);
 		if (focus >= 0 && focus < basic.map_count)
@@ -2794,7 +2828,7 @@ int h3_menu_basic_draw(void const *bounds)
 	{
 		float px = x;
 
-		if (!(basic.screen == _basic_screen_lobby && h3_net_mode() == H3_NET_JOINED))
+		if (!(basic.screen == _basic_screen_lobby && h3_net_mode() == H3_NET_JOINED) && basic.screen != _basic_screen_service_record)
 			px = prompt_draw(px, 420.0f, UI_BUTTON_A, "ENTER", basic.screen == _basic_screen_browser || basic.screen == _basic_screen_online ||
 				(basic.screen == _basic_screen_direct && (basic.address.on || focus > 0)) ? "Join Game" : basic.naming ? "Done" : "Select");
 		/* (the main screen is the main menu: no B there) */
