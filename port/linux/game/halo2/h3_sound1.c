@@ -5118,7 +5118,7 @@ static void h3_sound1_particle_collision_locked(long definition_index, long part
 The HUD's sounds (Halo 3's interface/chud/chud.cpp chud_play_sound and
 c_chud_update_user_data::get_sound_flags; summers-aaron/halo-3 fd0106503):
 the HUD globals (chgd) hold a row a biped's HUD (0x1C8 each, the Spartan's
-first, the Elite's second), each with up to 8 sounds (0x80), a sound or a
+first, the Elite's second), each with up to 32 sounds (0x80), a sound or a
 looping sound latched to states (see s1h_read for what of them arrives here).
 The states of the player's shield: 1 recharging, 2 hit, 4 low (under a
 quarter, not empty), 8 empty - this engine's unit HUD works out the same four
@@ -5126,6 +5126,18 @@ quarter, not empty), 8 empty - this engine's unit HUD works out the same four
 on; a looping sound plays while one is on. Halo 3 sets no state for the
 body's health: nothing plays for it. Its other states (16 up: a weapon's
 lock, ready and overheat, the game types' roles) are not told here.
+
+MCC's maps' HUD globals hold their own sounds: an entry is its states, a
+word, and a block of bipeds' sounds (0x14 each: the biped's type, the sound
+at 4), laid out as ODST's (summers-aaron/halo-3-odst ee05873,
+interface/chud: chud_sound_reference, chud_play_sound, which plays the
+first biped's sound unless another is the player's). Their states are MCC's
+own bits, which neither the 360's nor ODST's are: inferred from the sound
+each entry names in the player's files (every MCC map read so far has the
+same list), 0x80 the shield recharging (shield_charge), 0x4000 hit
+(shield_hit), 0x8000 low (shield_low), 0x10000 empty (shield_depleted);
+0x80000 up the rocket and missile launchers' locking and locked, not told
+here. Those entries' own sounds play, at the whole scale.
 
 Under water (sound/game_sound.cpp's listener update, the same source): when
 the listener's camera goes under, the globals' default acoustics (sgp!)
@@ -5135,7 +5147,7 @@ local player only. Their reverb (0) is not played here */
 
 enum
 {
-	S1H_SOUNDS = 8,
+	S1H_SOUNDS = 32,
 	S1H_SKINS = 2,
 };
 
@@ -5151,9 +5163,11 @@ static struct
 		unsigned long mask;
 		float scale;
 	} sounds[S1H_SKINS][S1H_SOUNDS];
+	/* (MCC's maps: the entries' own sounds, their states MCC's bits) */
+	boolean own;
 	int skin;
 	long loops[S1H_SOUNDS];
-	unsigned short on;
+	unsigned long on;
 	float told;                 /* (s1.seconds of the HUD's last word) */
 	boolean water;              /* (the files have default acoustics) */
 	long water_background, water_enter, water_exit;
@@ -5204,6 +5218,7 @@ static void s1h_read(void)
 			{ 8, 'lsnd', { "sound\\game_sfx\\ui\\shield_depleted\\shield_depleted", "sound\\game_sfx\\ui\\shield_depleted_dervish\\shield_depleted_dervish" } },
 		};
 
+		s1h.own = !h3_cache_is_x360(s1.cache);
 		for (k = 0; k < count && k < S1H_SKINS; k++)
 		{
 			long sounds = 0;
@@ -5214,17 +5229,28 @@ static void s1h_read(void)
 				continue;
 			for (i = 0; i < sounds && i < S1H_SOUNDS; i++)
 			{
-				unsigned long mask = field32(sound_at + 0x14 * (unsigned long)i);
+				unsigned long entry = sound_at + 0x14 * (unsigned long)i, mask = field32(entry);
 				long n, sound = NONE;
 
-				for (n = 0; n < (long)NUMBEROF(stand_ins) && sound == NONE; n++)
+				s1h.sounds[k][i].scale = 1.0f;
+				if (s1h.own)
+				{
+					long bipeds = 0;
+					unsigned long biped_at = 0;
+					struct h3_cache_tag st;
+
+					if (h3_cache_block(s1.cache, entry + 8, 0x14, &bipeds, &biped_at) && bipeds > 0)
+						sound = h3_cache_reference(s1.cache, biped_at + 4);
+					if (sound != NONE && !(h3_cache_tag_get(s1.cache, sound, &st) && (st.group_tag == 'snd!' || st.group_tag == 'lsnd')))
+						sound = NONE;
+				}
+				for (n = 0; n < (long)NUMBEROF(stand_ins) && sound == NONE && !s1h.own; n++)
 				{
 					if (stand_ins[n].state == mask)
 						sound = h3_cache_find_tag(s1.cache, stand_ins[n].group, stand_ins[n].names[k]);
 				}
 				s1h.sounds[k][i].tag = sound;
 				s1h.sounds[k][i].mask = mask;
-				s1h.sounds[k][i].scale = 1.0f;
 				if (sound != NONE)
 				{
 					struct h3_cache_tag st;
@@ -5282,6 +5308,22 @@ static boolean s1h_loop_playing(long loop, short owner, long owner_index)
 		!s1.loops[loop].stopping;
 }
 
+/* (MCC's HUD globals) this engine's shield states (1 recharging, 2 hit, 4
+low, 8 empty) as MCC's bits (see above) */
+static unsigned long s1h_own_states(unsigned long states)
+{
+	static unsigned long const bits[4] = { 0x80, 0x4000, 0x8000, 0x10000 };
+	unsigned long flags = 0;
+	int k;
+
+	for (k = 0; k < 4; k++)
+	{
+		if (states & (1UL << k))
+			flags |= bits[k];
+	}
+	return flags;
+}
+
 /* the HUD's sounds for the states on now; FALSE when the files tell none
 (the engine's own HUD sounds then) */
 static boolean h3_sound1_hud_sounds_locked(long unit_index, unsigned long states)
@@ -5307,6 +5349,9 @@ static boolean h3_sound1_hud_sounds_locked(long unit_index, unsigned long states
 		skin = s1h.skin;
 	s1h.told = s1.seconds;
 	states &= 0xF;
+	/* (MCC's HUD globals: the states as its bits) */
+	if (s1h.own)
+		states = s1h_own_states(states);
 	for (i = 0; i < s1h.counts[skin]; i++)
 	{
 		long tag = s1h.sounds[skin][i].tag;
@@ -5325,7 +5370,7 @@ static boolean h3_sound1_hud_sounds_locked(long unit_index, unsigned long states
 					}
 				}
 			}
-			else if (!(s1h.on & (1U << i)))
+			else if (!(s1h.on & (1UL << i)))
 			{
 				struct s1_play p;
 
@@ -5336,14 +5381,14 @@ static boolean h3_sound1_hud_sounds_locked(long unit_index, unsigned long states
 				if (s1_log(1))
 					platform_log("h3 sound1: HUD sound %s (states %lx) tick %ld", h3_cache_tag_name(s1.cache, tag), states, s1.ticks);
 			}
-			s1h.on |= (unsigned short)(1U << i);
+			s1h.on |= 1UL << i;
 		}
 		else
 		{
 			if (s1h_loop_playing(s1h.loops[i], 8, i))
 				loop_stop(s1h.loops[i], FALSE);
 			s1h.loops[i] = NONE;
-			s1h.on &= (unsigned short)~(1U << i);
+			s1h.on &= ~(1UL << i);
 		}
 	}
 	return TRUE;
