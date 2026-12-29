@@ -5759,8 +5759,7 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 		if (!group_shown(which, focus, t->group))
 			continue;
 		/* (the friends list's and the card's own: h3_menu_social.inc) */
-		if (which == _h3m_screen_friends || which == _h3m_screen_player || which == _h3m_screen_clan ||
-			which == _h3m_screen_messages)
+		if (H3S_SCREEN(which))
 		{
 			if (h3s_text_skipped(which, t) ||
 				(!h3s_text(which, t, focus, text, H3M_TEXT) && (which != _h3m_screen_player || !string_text(screen, t->value, text, H3M_TEXT))))

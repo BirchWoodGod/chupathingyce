@@ -19,8 +19,7 @@ of them (an accepted game invite, user_interface_messages.cpp's
 XN_LIVE_INVITE_ACCEPTED, joined through the invite join). Here they are
 Delta's inbox (delta_inbox.h) in Halo 3's selection screen, answered with
 the inbox's acts as Halo 2's MESSAGES answers them. Reference:
-summers-aaron/halo-3-xbox-360 at f0728e3 (user_interface_messages.cpp,
-user_interface_messages's invite handling).
+summers-aaron/halo-3-xbox-360 at f0728e3 (user_interface_messages.cpp).
 
 SPDX-FileCopyrightText: 2026 The Chupathingy contributors
 SPDX-FileCopyrightText: 2026 Milenko x Horrible Dev

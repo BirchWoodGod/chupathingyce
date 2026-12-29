@@ -33,6 +33,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "h3_social.h"
 
+/* (a screen of these: FRIENDS, the card, the clan's, the messages') */
+#define H3S_SCREEN(s) ((s) == _h3m_screen_friends || (s) == _h3m_screen_player || (s) == _h3m_screen_clan || \
+	(s) == _h3m_screen_messages)
+
 static struct
 {
 	struct h3_social_row rows[H3_SOCIAL_ROWS];
@@ -291,8 +295,7 @@ static void h3s_update(short screen)
 
 	if (h3s.said_leaving && h3m.leaving != _h3m_screen_dialog)
 		h3s.said_leaving = FALSE;
-	if (screen == _h3m_screen_friends || screen == _h3m_screen_player || screen == _h3m_screen_clan ||
-		screen == _h3m_screen_messages)
+	if (H3S_SCREEN(screen))
 	{
 		short rows;
 
@@ -311,8 +314,7 @@ static void h3s_update(short screen)
 		screen_close();
 		screen = h3m.stack[h3m.depth - 1];
 	}
-	if (!h3s.said_on && (screen == _h3m_screen_friends || screen == _h3m_screen_player || screen == _h3m_screen_clan ||
-		screen == _h3m_screen_messages) &&
+	if (!h3s.said_on && H3S_SCREEN(screen) &&
 		h3m.depth < (short)NUMBEROF(h3m.stack) && h3_social_said(title, (int)sizeof(title), text, (int)sizeof(text)))
 	{
 		snprintf(h3s.said_title, sizeof(h3s.said_title), "%s", title);

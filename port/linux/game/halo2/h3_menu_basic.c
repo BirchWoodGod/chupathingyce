@@ -137,7 +137,8 @@ enum
 	/* (MATCHMAKING: Delta's Halo 3 playlists, the 360's flow - h3_match.c) */
 	_basic_screen_matchmaking,
 	_basic_screen_playlists,
-	/* (FRIENDS: Delta's friends, a player's card - h3_social.c) */
+	/* (FRIENDS: Delta's friends, a player's card - h3_social.c. FRIENDS to MESSAGES stay together: their screens are read
+	as one range) */
 	_basic_screen_friends,
 	_basic_screen_player,
 	/* (FRIENDS' clan row: the clan's roster) */
@@ -1304,6 +1305,15 @@ static struct
 	short card_from;
 } basic_social;
 
+/* a list screen's rows (FRIENDS, the clan's, the messages') and their count */
+static struct h3_social_row const *basic_social_list(short screen, int *count)
+{
+	*count = screen == _basic_screen_clan ? basic_social.clan_count : screen == _basic_screen_messages ?
+		basic_social.message_count : basic_social.count;
+	return screen == _basic_screen_clan ? basic_social.clan_rows : screen == _basic_screen_messages ?
+		basic_social.message_rows : basic_social.rows;
+}
+
 static void basic_social_read(void)
 {
 	basic_social.count = h3_social_rows(basic_social.rows, H3_SOCIAL_ROWS);
@@ -1601,10 +1611,8 @@ static void basic_accept(void)
 	case _basic_screen_clan:
 	case _basic_screen_messages:
 	{
-		struct h3_social_row const *rows = basic.screen == _basic_screen_clan ? basic_social.clan_rows :
-			basic.screen == _basic_screen_messages ? basic_social.message_rows : basic_social.rows;
-		int count = basic.screen == _basic_screen_clan ? basic_social.clan_count :
-			basic.screen == _basic_screen_messages ? basic_social.message_count : basic_social.count;
+		int count;
+		struct h3_social_row const *rows = basic_social_list(basic.screen, &count);
 
 		if (focus < 0 || focus >= count)
 			break;
@@ -2461,8 +2469,7 @@ void h3_menu_basic_update(void)
 	{
 		char title[32], text[H3_SOCIAL_LINE];
 
-		if (basic.screen == _basic_screen_friends || basic.screen == _basic_screen_player || basic.screen == _basic_screen_clan ||
-			basic.screen == _basic_screen_messages)
+		if (basic.screen >= _basic_screen_friends && basic.screen <= _basic_screen_messages)
 			basic_social_read();
 		h3_social_update();
 		if (h3_social_done() && basic.screen == _basic_screen_player)
