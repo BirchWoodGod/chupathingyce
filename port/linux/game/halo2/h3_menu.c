@@ -6263,7 +6263,8 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 		else if (!strcmp(t->name, "players_in_game"))
 		{
 			/* (Halo 3's own: "<lobby-current-players/> Player (<lobby-max-players/>
-			max)" - its players and the most its game takes) */
+			max)" - the lobby's players and its most: the campaign's co-op 4, else its network game's own, at most 16
+			(h3_net_lobby_most)) */
 			char made[96];
 			long j, at = 0;
 			char const *source = NULL;
@@ -6273,14 +6274,8 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge || which == _h3m_screen_lobby_matchmaking ?
 				roster_players(which, players) : 1;
 			long bots = 0;
-			/* (the most: the lobby's network game's - a joined machine's its host's, a server's as it is set -; with
-			none, a custom game's the most one hosted here takes, the campaign and Theater lobbies' Halo 3's own 16, as
-			the original shows them) */
-			long most = h3_net_maximum_players();
 			boolean bots_said = FALSE;
 
-			if (most == NONE)
-				most = which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge ? H3_NET_PLAYERS : 16;
 			/* (the bots counted apart, as the game list's rows count them: "1 Player + 3 Bots (24 max)" - Halo 3
 			has no bots, so its string has no place for them: put before its "(") */
 			if (which == _h3m_screen_lobby || which == _h3m_screen_lobby_forge)
@@ -6300,7 +6295,7 @@ static void screen_texts_draw(short which, struct h3m_screen const *screen, shor
 				if (!strncmp(source, "<lobby-current-players/>", 24))
 					at += snprintf(made + at, sizeof(made) - (size_t)at, "%ld", present), source += 23;
 				else if (!strncmp(source, "<lobby-max-players/>", 20))
-					at += snprintf(made + at, sizeof(made) - (size_t)at, "%ld", most), source += 19;
+					at += snprintf(made + at, sizeof(made) - (size_t)at, "%d", (int)h3_net_lobby_most(which == _h3m_screen_lobby_campaign)), source += 19;
 				else
 				{
 					if (bots > 0 && !bots_said && *source == ' ' && source[1] == '(')

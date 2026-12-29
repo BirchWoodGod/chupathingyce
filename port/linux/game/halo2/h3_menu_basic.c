@@ -2346,7 +2346,7 @@ static short test_press(void)
 	if (*p == 'h')
 	{
 		struct h3_net_player players[H3_NET_PLAYERS];
-		long count = h3_net_players(players, H3_NET_PLAYERS), j, others = 0;
+		long count = h3_net_players(players, NUMBEROF(players)), j, others = 0;
 
 		for (j = 0; j < count; j++)
 			others += !players[j].local && !players[j].bot;
@@ -2639,9 +2639,10 @@ enum
 static void roster_draw(float x, float y)
 {
 	struct h3_net_player players[H3_NET_PLAYERS];
-	long count = h3_net_players(players, H3_NET_PLAYERS), k, bots = 0, columns, first = 0, pages, page_rows, per_column;
-	/* (the most: the game's own - a joined machine's its host's -, else the most a game hosted here takes) */
-	long most = h3_net_maximum_players() != NONE ? h3_net_maximum_players() : H3_NET_PLAYERS;
+	long count = h3_net_players(players, NUMBEROF(players)), k, bots = 0, columns, first = 0, pages, page_rows, per_column;
+	/* (the most: the campaign's co-op 4, else the lobby's network game's own, at most 16 (h3_net_lobby_most); the
+	roster itself still shows every player past 16) */
+	long most = h3_net_lobby_most(FALSE);
 	float width;
 	char line[64];
 

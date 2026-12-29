@@ -50,7 +50,8 @@ The presses play Halo 3's own front end sounds (h3_front_scene.inc).
 
 void platform_request_quit(void);
 long halo_screen_width(void);
-char const *updater_version(void);
+/* (the build's version and commit, as the other titles' menus show it: build_identity.c) */
+char const *build_identity_watermark(void);
 short forge_map_count(void);
 boolean forge_map_available(short map_index);
 char const *forge_map_path(short map_index);
@@ -60,6 +61,18 @@ int config_set(const char *name, const char *value);
 void h3_bitmap_image_read_rgba(struct h3_cache *cache, long tag, long image, unsigned char **pixels, unsigned long *width,
 	unsigned long *height);
 void h3_bitmap_free(unsigned char *pixels);
+
+/* the type's sizes. The layout's 480 lines fill the window's height (ui_overlay.c), so the words grow with the window.
+A row's words are set as large as Halo 3's own main menu's rows: their capitals are 15 px high at 720 lines on the
+Xbox 360 files' front end (16 at 2:3 of 1080), about 0.44 of the size given (FRONT_CAP). The other words are a third
+larger than before (FRONT_TYPE), the titles as they were */
+#define FRONT_TYPE 1.3f
+#define FT(size) ((size) * FRONT_TYPE)
+#define FRONT_ROW_TYPE 22.0f
+#define FRONT_CAP 0.444f
+#define FRONT_CAP_TOP 0.278f
+/* (a row's words with their capitals in the middle of its bar) */
+#define FRONT_ROW_TEXT_Y (0.5f * ((float)FRONT_ROW_HEIGHT - FRONT_CAP * FRONT_ROW_TYPE) - FRONT_CAP_TOP * FRONT_ROW_TYPE)
 
 enum
 {
@@ -363,6 +376,12 @@ static boolean front_lobby_host(short on)
 			"Couldn't host the game.");
 		return FALSE;
 	}
+	/* (no network on this machine: h3_net_host made the lobby this PC's alone, and PLAY ON says so) */
+	if (on != _front_on_this_pc && h3_net_mode() == H3_NET_LOCAL)
+	{
+		on = _front_on_this_pc;
+		note("No network was found, so the game is on this PC.");
+	}
 	front.play_on = on;
 	platform_log("h3 front: CUSTOM GAMES: hosted on %s: %s on %s", on == _front_on_this_pc ? "this PC" :
 		on == _front_on_online ? "online" : "the local network", game.variant, game.map);
@@ -395,6 +414,14 @@ static void front_campaign_play_on(short on)
 		if (!h3_net_host(H3_NET_SYSTEM_LINK, &game))
 		{
 			note("Couldn't open the game to your network.");
+			return;
+		}
+		/* (no network on this machine: the mission stays this PC's) */
+		if (h3_net_mode() == H3_NET_LOCAL)
+		{
+			h3_net_leave("no network for the campaign lobby");
+			note("No network was found, so the mission is played on this PC.");
+			platform_log("h3 front: CAMPAIGN: PLAY ON this PC (no network)");
 			return;
 		}
 		front.campaign_on = _front_on_network;
@@ -921,8 +948,8 @@ static void front_press_sound(struct front_press const *before)
 
 	if (basic.screen == _basic_screen_lobby || basic.screen == _basic_screen_campaign3)
 	{
-		struct h3_net_player players[16];
-		long count = h3_net_mode() != H3_NET_NONE ? h3_net_players(players, 16) : 0;
+		struct h3_net_player players[H3_NET_PLAYERS];
+		long count = h3_net_mode() != H3_NET_NONE ? h3_net_players(players, NUMBEROF(players)) : 0;
 
 		if (lobby_players >= 1 && count > lobby_players)
 			h3fs_sound(_h3fs_sound_party_up);
@@ -1160,18 +1187,18 @@ static void front_tabs(float x, char const *const *names, int count, int chosen)
 		}
 		for (s = 0; s < 6; s++)
 			ui_overlay_rect(at + 108.0f + (float)s * 26.0f / 6.0f, 52.0f + (float)s * 4.0f, 1.0f, 4.0f, 0.0f, online_rgba(ONLINE_LINE, 0.6f));
-		ui_overlay_text(UI_FONT_ONLINE, 14.0f, at + 10.0f, 56.0f, UI_ALIGN_LEFT, k == chosen ? FRONT_TEXT : FRONT_SOFT, names[k]);
+		ui_overlay_text(UI_FONT_ONLINE, FT(14.0f), at + 10.0f, 56.0f, UI_ALIGN_LEFT, k == chosen ? FRONT_TEXT : FRONT_SOFT, names[k]);
 	}
 	/* (the bumpers that change them: LB / RB, or Q / E) */
 	if (ui_overlay_keyboard())
 	{
-		ui_overlay_key("Q", 12.0f, x - 22.0f, 58.0f, FRONT_TEXT);
-		ui_overlay_key("E", 12.0f, x + 118.0f * (float)count + 30.0f, 58.0f, FRONT_TEXT);
+		ui_overlay_key("Q", FT(12.0f), x - 22.0f, 58.0f, FRONT_TEXT);
+		ui_overlay_key("E", FT(12.0f), x + 118.0f * (float)count + 30.0f, 58.0f, FRONT_TEXT);
 	}
 	else
 	{
-		ui_overlay_button(UI_BUTTON_LEFT_SHOULDER, 14.0f, x - 26.0f, 57.0f, FRONT_TEXT);
-		ui_overlay_button(UI_BUTTON_RIGHT_SHOULDER, 14.0f, x + 118.0f * (float)count + 30.0f, 57.0f, FRONT_TEXT);
+		ui_overlay_button(UI_BUTTON_LEFT_SHOULDER, FT(14.0f), x - 26.0f, 57.0f, FRONT_TEXT);
+		ui_overlay_button(UI_BUTTON_RIGHT_SHOULDER, FT(14.0f), x + 118.0f * (float)count + 30.0f, 57.0f, FRONT_TEXT);
 	}
 }
 
@@ -1187,26 +1214,26 @@ static void front_card(float right)
 	h3_appearance_profile_get(index, &a);
 	rgb = ((unsigned int)a.colors[0][0] << 16) | ((unsigned int)a.colors[0][1] << 8) | a.colors[0][2];
 	online_across(right - 290.0f, 14.0f, 290.0f, 20.0f, 0x040916u, 0.0f, 0.55f, 0.65f);
-	ui_overlay_text(UI_FONT_ONLINE, 13.0f, right - 278.0f, 16.0f, UI_ALIGN_LEFT, FRONT_TEXT, "1 PLAYER");
+	ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), right - 278.0f, 16.0f, UI_ALIGN_LEFT, FRONT_TEXT, "1 PLAYER");
 	online_plate(right - 260.0f, 38.0f, 220.0f, 18.0f, rgb);
-	ui_overlay_text(UI_FONT_ONLINE, 13.0f, right - 250.0f, 39.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "No profile yet");
+	ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), right - 250.0f, 39.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "No profile yet");
 	if (!halo3odst_mode_active())
-		ui_overlay_text(UI_FONT_ONLINE, 11.0f, right - 48.0f, 41.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u, a.model ? "ELITE" : "SPARTAN");
+		ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), right - 48.0f, 41.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u, a.model ? "ELITE" : "SPARTAN");
 }
 
 /* a row: the orange bar when chosen, its text (and value at its right in ice blue), dimmed when it can't be chosen */
 static void front_row(float x, float y, float width, boolean focused, boolean enabled, char const *text, char const *value)
 {
 	char shown[160], fitted[160];
-	float value_width = value && value[0] ? ui_overlay_text_width(UI_FONT_ONLINE, 15.0f, value) + 14.0f : 0.0f;
+	float value_width = value && value[0] ? ui_overlay_text_width(UI_FONT_ONLINE, FRONT_ROW_TYPE, value) + 14.0f : 0.0f;
 
 	if (focused)
 		online_bar(x, y, width, (float)FRONT_ROW_HEIGHT, enabled ? 1.0f : 0.45f);
 	ui_overlay_text_shown(UI_FONT_ONLINE, text, shown, sizeof(shown));
-	text_fit(15.0f, width - 18.0f - value_width, shown, fitted, sizeof(fitted));
-	ui_overlay_text(UI_FONT_ONLINE, 15.0f, x + 8.0f, y + 2.0f, UI_ALIGN_LEFT, focused ? 0xFFFFFFFFu : enabled ? FRONT_TEXT : FRONT_DIM, fitted);
+	text_fit(FRONT_ROW_TYPE, width - 18.0f - value_width, shown, fitted, sizeof(fitted));
+	ui_overlay_text(UI_FONT_ONLINE, FRONT_ROW_TYPE, x + 8.0f, y + FRONT_ROW_TEXT_Y, UI_ALIGN_LEFT, focused ? 0xFFFFFFFFu : enabled ? FRONT_TEXT : FRONT_DIM, fitted);
 	if (value && value[0])
-		ui_overlay_text(UI_FONT_ONLINE, 15.0f, x + width - 8.0f, y + 2.0f, UI_ALIGN_RIGHT, focused ? 0xFFFFFFFFu : enabled ? FRONT_ICE : FRONT_DIM,
+		ui_overlay_text(UI_FONT_ONLINE, FRONT_ROW_TYPE, x + width - 8.0f, y + FRONT_ROW_TEXT_Y, UI_ALIGN_RIGHT, focused ? 0xFFFFFFFFu : enabled ? FRONT_ICE : FRONT_DIM,
 			value);
 }
 
@@ -1217,9 +1244,9 @@ static void front_setting(float x, float y, float width, boolean focused, char c
 
 	if (focused)
 		online_bar(x, y, width, (float)FRONT_ROW_HEIGHT, 1.0f);
-	ui_overlay_text(UI_FONT_ONLINE, 15.0f, x + 8.0f, y + 2.0f, UI_ALIGN_LEFT, focused ? 0xFFFFFFFFu : FRONT_TEXT, label);
+	ui_overlay_text(UI_FONT_ONLINE, FRONT_ROW_TYPE, x + 8.0f, y + FRONT_ROW_TEXT_Y, UI_ALIGN_LEFT, focused ? 0xFFFFFFFFu : FRONT_TEXT, label);
 	snprintf(shown, sizeof(shown), "\xE2\x80\xB9  %s  \xE2\x80\xBA", value ? value : "");
-	ui_overlay_text(UI_FONT_ONLINE, 15.0f, x + width - 8.0f, y + 2.0f, UI_ALIGN_RIGHT, focused ? 0xFFFFFFFFu : FRONT_ICE, shown);
+	ui_overlay_text(UI_FONT_ONLINE, FRONT_ROW_TYPE, x + width - 8.0f, y + FRONT_ROW_TEXT_Y, UI_ALIGN_RIGHT, focused ? 0xFFFFFFFFu : FRONT_ICE, shown);
 }
 
 /* the line over the footer: what the row in focus does, or a note */
@@ -1227,7 +1254,7 @@ static void front_line(float left, float right, char const *text, boolean warnin
 {
 	if (!text || !text[0])
 		return;
-	ui_overlay_text(UI_FONT_ONLINE, 12.0f, left + 44.0f, 426.0f, UI_ALIGN_LEFT, warning ? FRONT_WARN : 0xF0F4F8D0u, text);
+	ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), left + 44.0f, 426.0f, UI_ALIGN_LEFT, warning ? FRONT_WARN : 0xF0F4F8D0u, text);
 	(void)right;
 }
 
@@ -1242,14 +1269,14 @@ static void front_wrapped(float x, float y, float width, long lines, char const 
 		long take = length - at, k, fits = 0;
 
 		snprintf(line, sizeof(line), "%s", text + at);
-		if (ui_overlay_text_width(UI_FONT_ONLINE, 12.0f, line) > width)
+		if (ui_overlay_text_width(UI_FONT_ONLINE, FT(12.0f), line) > width)
 		{
 			for (k = 1; k <= take; k++)
 			{
 				if (text[at + k] != ' ' && text[at + k])
 					continue;
 				snprintf(line, sizeof(line), "%.*s", (int)k, text + at);
-				if (ui_overlay_text_width(UI_FONT_ONLINE, 12.0f, line) > width)
+				if (ui_overlay_text_width(UI_FONT_ONLINE, FT(12.0f), line) > width)
 					break;
 				fits = k;
 			}
@@ -1257,7 +1284,7 @@ static void front_wrapped(float x, float y, float width, long lines, char const 
 				take = fits;
 			snprintf(line, sizeof(line), "%.*s", (int)take, text + at);
 		}
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, x, y + 15.0f * (float)n, UI_ALIGN_LEFT, rgba, line);
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x, y + FT(15.0f) * (float)n, UI_ALIGN_LEFT, rgba, line);
 		at += take;
 		while (text[at] == ' ')
 			at++;
@@ -1272,7 +1299,7 @@ static void front_pane(float x, float y, float width, float height, char const *
 	ui_overlay_gradient(x, y + 0.8f * height, width, 0.2f * height, 0.0f, online_rgba(0x1C3054u, 0.58f), online_rgba(0x1C3054u, 0.0f));
 	if (heading && heading[0])
 		ui_overlay_text(UI_FONT_ONLINE_TITLE, 22.0f, x + 12.0f, y + 8.0f, UI_ALIGN_LEFT, 0xF2F6FAFFu, heading);
-	front_wrapped(x + 12.0f, y + 38.0f, width - 24.0f, (long)((height - 48.0f) / 15.0f), text, FRONT_SOFT);
+	front_wrapped(x + 12.0f, y + 38.0f, width - 24.0f, (long)((height - 48.0f) / FT(15.0f)), text, FRONT_SOFT);
 }
 
 /* the footer strip across the window, its rule over it, and the buttons from the left: the tabs' when tabs, A's word,
@@ -1297,9 +1324,9 @@ static void front_legend(float right, char const *a_word, char const *b_word, bo
 	x = left + 44.0f;
 	for (k = 0; k < count; k++)
 	{
-		x += (ui_overlay_keyboard() ? ui_overlay_key(prompts[k].key, 12.0f, x, 452.0f, FRONT_TEXT) :
-			ui_overlay_button(prompts[k].button, 16.0f, x, 451.0f, FRONT_TEXT)) + 5.0f;
-		x += ui_overlay_text(UI_FONT_ONLINE, 15.0f, x, 451.0f, UI_ALIGN_LEFT, FRONT_TEXT, prompts[k].word) + 20.0f;
+		x += (ui_overlay_keyboard() ? ui_overlay_key(prompts[k].key, FT(12.0f), x, 452.0f, FRONT_TEXT) :
+			ui_overlay_button(prompts[k].button, FT(16.0f), x, 451.0f, FRONT_TEXT)) + 5.0f;
+		x += ui_overlay_text(UI_FONT_ONLINE, FT(15.0f), x, 451.0f, UI_ALIGN_LEFT, FRONT_TEXT, prompts[k].word) + 20.0f;
 	}
 }
 
@@ -1319,9 +1346,9 @@ static void front_list(float x, float y, float width, short count, short focus, 
 		front_row(x, y + (float)FRONT_ROW_STEP * (float)(k - first), width, k == focus, TRUE, text, value[0] ? value : NULL);
 	}
 	if (first > 0)
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + width + 6.0f, y + 2.0f, UI_ALIGN_LEFT, FRONT_ICE, "\xE2\x96\xB2");
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + width + 6.0f, y + 2.0f, UI_ALIGN_LEFT, FRONT_ICE, "\xE2\x96\xB2");
 	if (count > first + FRONT_LIST_SHOWN)
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + width + 6.0f, y + (float)FRONT_ROW_STEP * (FRONT_LIST_SHOWN - 1) + 2.0f,
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + width + 6.0f, y + (float)FRONT_ROW_STEP * (FRONT_LIST_SHOWN - 1) + 2.0f,
 			UI_ALIGN_LEFT, FRONT_ICE, "\xE2\x96\xBC");
 }
 
@@ -1339,16 +1366,17 @@ static void front_game_row(short k, char *text, long size, char *value, long val
 	snprintf(text, (size_t)size, "%s", basic_games[k].label);
 }
 
-/* the roster at the right of a lobby: its count over the party's nameplates (the team's colour, else the host's own) */
-static void front_roster(float x, float y, float width)
+/* the roster at the right of a lobby: its count and its most (co-op's: the campaign lobby's) over the party's
+nameplates (the team's colour, else the host's own) */
+static void front_roster(float x, float y, float width, boolean coop)
 {
-	struct h3_net_player players[16];
-	long count = h3_net_players(players, 16), k;
+	struct h3_net_player players[H3_NET_LOBBY_MOST];
+	long count = h3_net_players(players, NUMBEROF(players)), k;
 	char line[64];
 
 	online_across(x - 24.0f, y - 2.0f, width + 24.0f, 20.0f, 0x040916u, 0.0f, 0.55f, 0.65f);
-	snprintf(line, sizeof(line), "%ld %s (16 MAX)", count, count == 1 ? "PLAYER" : "PLAYERS");
-	ui_overlay_text(UI_FONT_ONLINE, 13.0f, x - 12.0f, y, UI_ALIGN_LEFT, FRONT_TEXT, line);
+	snprintf(line, sizeof(line), "%ld %s (%d MAX)", count, count == 1 ? "PLAYER" : "PLAYERS", (int)h3_net_lobby_most(coop));
+	ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), x - 12.0f, y, UI_ALIGN_LEFT, FRONT_TEXT, line);
 	for (k = 0; k < count; k++)
 	{
 		char name[64];
@@ -1356,12 +1384,12 @@ static void front_roster(float x, float y, float width)
 
 		utf8_of_wide(players[k].name, 12, name, sizeof(name));
 		online_plate(x, top, width, 17.0f, players[k].team == 0 ? 0xB0302Cu : players[k].team == 1 ? 0x2C54B0u : 0x68743Au);
-		ui_overlay_text(UI_FONT_ONLINE, 13.0f, x + 10.0f, top + 1.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "Player");
+		ui_overlay_text(UI_FONT_ONLINE, FT(13.0f), x + 10.0f, top + 1.0f, UI_ALIGN_LEFT, 0xF4F6F8FFu, name[0] ? name : "Player");
 		if (players[k].host || players[k].bot)
-			ui_overlay_text(UI_FONT_ONLINE, 11.0f, x + width - 8.0f, top + 2.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u, players[k].host ? "HOST" : "BOT");
+			ui_overlay_text(UI_FONT_ONLINE, FT(11.0f), x + width - 8.0f, top + 2.0f, UI_ALIGN_RIGHT, 0xF4F6F8C0u, players[k].host ? "HOST" : "BOT");
 	}
 	if (!count)
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, x, y + 26.0f, UI_ALIGN_LEFT, FRONT_ICE, "Just you, for now.");
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x, y + 26.0f, UI_ALIGN_LEFT, FRONT_ICE, "Just you, for now.");
 }
 
 /* a difficulty's mark: the files' own icon (its sprite, kept at its shape in a square of size), else ours (one to four
@@ -1399,7 +1427,7 @@ static void front_quit_draw(void)
 	online_panel(150.0f, 170.0f, 340.0f, 130.0f, 0.92f);
 	online_rule(150.0f, 170.0f, 340.0f);
 	ui_overlay_text(UI_FONT_ONLINE_TITLE, 18.0f, 320.0f, 192.0f, UI_ALIGN_CENTER, FRONT_TEXT, "QUIT HALO 3?");
-	ui_overlay_text(UI_FONT_ONLINE, 12.0f, 320.0f, 226.0f, UI_ALIGN_CENTER, FRONT_SOFT, "The game will close.");
+	ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), 320.0f, 226.0f, UI_ALIGN_CENTER, FRONT_SOFT, "The game will close.");
 	{
 		struct ui_style_prompt prompts[2] = { { UI_BUTTON_A, "ENTER", "Quit" }, { UI_BUTTON_B, "ESC", "Cancel" } };
 
@@ -1428,7 +1456,7 @@ static void front_dialog_draw(void)
 		if (part[0])
 		{
 			front_wrapped(130.0f, top + 15.0f * (float)lines, 380.0f, 7 - lines, part, FRONT_SOFT);
-			lines += 1 + (long)(ui_overlay_text_width(UI_FONT_ONLINE, 11.0f, part) / 380.0f);
+			lines += 1 + (long)(ui_overlay_text_width(UI_FONT_ONLINE, FT(11.0f), part) / 380.0f);
 		}
 		at += length;
 		if (*at == '\n')
@@ -1545,11 +1573,21 @@ static int front_draw(boolean scene)
 	case _basic_screen_main:
 	{
 		short rows[NUMBER_OF_BASIC_MAIN_ROWS], count = front_main_rows(rows);
-		float column_top = 440.0f - 12.0f - (float)FRONT_ROW_STEP * (float)count - 12.0f, column_width = 236.0f;
+		float column_top = 440.0f - 12.0f - (float)FRONT_ROW_STEP * (float)count - 12.0f, column_width = 236.0f, panel_width = column_width;
 
-		/* (Halo 3's main menu column, lower left, on its navy panel; the title at the right; the nameplate at the top
-		right) */
-		online_panel(x - 4.0f, column_top, column_width, 446.0f - column_top, 0.80f);
+		/* (Halo 3's main menu column, lower left, on its navy panel - as wide as the rows' longest help line under them
+		(front_line's, at left + 44) needs -; the title at the right; the nameplate at the top right) */
+		for (k = 0; k < count; k++)
+		{
+			char const *name, *what;
+			float needed;
+
+			front_main_row_text(rows[k], &name, &what);
+			needed = left + 44.0f + ui_overlay_text_width(UI_FONT_ONLINE, FT(12.0f), what) + 10.0f - (x - 4.0f);
+			if (needed > panel_width)
+				panel_width = needed;
+		}
+		online_panel(x - 4.0f, column_top, panel_width, 446.0f - column_top, 0.80f);
 		for (k = 0; k < count; k++)
 		{
 			char const *name, *what;
@@ -1566,9 +1604,9 @@ static int front_draw(boolean scene)
 			halo3odst_mode_active() ? "ODST" : "HALO 3");
 		if (halo3odst_mode_active())
 			ui_overlay_text(UI_FONT_ONLINE_TITLE, 26.0f, right - 60.0f, 258.0f, UI_ALIGN_RIGHT, FRONT_SOFT, "HALO 3");
-		ui_overlay_text(UI_FONT_ONLINE, 16.0f, right - 60.0f, 384.0f, UI_ALIGN_RIGHT, FRONT_TEXT, "C H U P A T H I N G Y");
-		snprintf(text, sizeof(text), "%s", updater_version() ? updater_version() : "");
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, right - 60.0f, 404.0f, UI_ALIGN_RIGHT, FRONT_SOFT, text);
+		ui_overlay_text(UI_FONT_ONLINE, FT(16.0f), right - 60.0f, 384.0f, UI_ALIGN_RIGHT, FRONT_TEXT, "C H U P A T H I N G Y");
+		snprintf(text, sizeof(text), "%s", build_identity_watermark());
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), right - 60.0f, 404.0f, UI_ALIGN_RIGHT, FRONT_SOFT, text);
 		front_card(right);
 		b_word = NULL;
 		break;
@@ -1594,14 +1632,14 @@ static int front_draw(boolean scene)
 		front_row(x, y + 3 * FRONT_ROW_STEP, width, focus == _front_campaign_play_on, TRUE, "PLAY ON", front_play_on_name(front.campaign_on));
 		front_row(x, y + 4 * FRONT_ROW_STEP + 10.0f, width, focus == _front_campaign_start, h3_net_mode() != H3_NET_JOINED, "START GAME", NULL);
 		if (front.campaign_on == _front_on_network)
-			front_roster(pane_x, y, pane_width);
+			front_roster(pane_x, y, pane_width, TRUE);
 		else if (mission)
 		{
 			front_pane(pane_x, y, pane_width, 110.0f, mission->title, mission->description);
 			/* (the difficulty under it, on glass of its own) */
 			online_panel(pane_x, y + 116.0f, pane_width, 60.0f, 0.82f);
 			front_difficulty_mark(front.difficulty, pane_x + 8.0f, y + 122.0f, 48.0f);
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, pane_x + 66.0f, y + 138.0f, UI_ALIGN_LEFT, FRONT_TEXT, front_difficulties[front.difficulty]);
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), pane_x + 66.0f, y + 138.0f, UI_ALIGN_LEFT, FRONT_TEXT, front_difficulties[front.difficulty]);
 		}
 		line = focus >= 0 && focus < NUMBER_OF_FRONT_CAMPAIGN_ROWS ? lines[focus] : NULL;
 		break;
@@ -1609,7 +1647,7 @@ static int front_draw(boolean scene)
 	case _basic_screen_missions:
 		front_head(left, "SELECT MISSION");
 		if (!front.mission_count)
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No campaign missions are in your Halo 3 files.");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No campaign missions are in your Halo 3 files.");
 		front_list(x, y, width, front.mission_count, focus, front_mission_row);
 		if (focus >= 0 && focus < front.mission_count)
 			front_pane(pane_x, y, pane_width, 130.0f, front.missions[focus].title, front.missions[focus].description);
@@ -1688,7 +1726,7 @@ static int front_draw(boolean scene)
 		}
 		front_row(x, y + FRONT_ROW_STEP * row + 10.0f, width, !joined && !front.lobby_top && focus == _basic_lobby_start, !joined, "START GAME", NULL);
 		/* (the party's nameplates at the top right, in the player's own one's place) */
-		front_roster(right - 260.0f, 16.0f, 220.0f);
+		front_roster(right - 260.0f, 16.0f, 220.0f, FALSE);
 		if (seconds > 0)
 			snprintf(text, sizeof(text), "Game starting in %d", (int)seconds), line = text;
 		else if (joined)
@@ -1735,14 +1773,14 @@ static int front_draw(boolean scene)
 	case _basic_screen_browser:
 		front_head(left, "LAN GAMES");
 		if (!basic.listed_count)
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "Looking for games on your local network...");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "Looking for games on your local network...");
 		front_list(x, y, right - left - 80.0f, (short)basic.listed_count, focus, game_row);
 		a_word = basic.listed_count ? "Join Game" : NULL;
 		break;
 	case _basic_screen_online:
 		front_head(left, "ONLINE GAMES");
 		if (!basic.online_count)
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Halo 3 games are on the game list right now.");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Halo 3 games are on the game list right now.");
 		front_list(x, y, right - left - 80.0f, (short)basic.online_count, focus, online_row);
 		if (basic.password.on)
 		{
@@ -1797,7 +1835,7 @@ static int front_draw(boolean scene)
 			on && view.time[0] ? view.time : NULL);
 		/* (the party, as a lobby's roster) */
 		online_panel(pane_x, y, pane_width, 40.0f + 22.0f * 4.0f, 0.82f);
-		ui_overlay_text(UI_FONT_ONLINE, 10.0f, pane_x + 12.0f, y + 10.0f, UI_ALIGN_LEFT, FRONT_DIM, "PARTY");
+		ui_overlay_text(UI_FONT_ONLINE, FT(10.0f), pane_x + 12.0f, y + 10.0f, UI_ALIGN_LEFT, FRONT_DIM, "PARTY");
 		members = h3_match_party(names, 8, &leader);
 		if (members <= 0)
 		{
@@ -1810,7 +1848,7 @@ static int front_draw(boolean scene)
 		for (m = 0; m < members && m < 8; m++)
 		{
 			snprintf(text, sizeof(text), "%s%s", names[m], m == leader && members > 1 ? "  (Leader)" : "");
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, pane_x + 16.0f, y + 30.0f + 20.0f * (float)m, UI_ALIGN_LEFT, FRONT_TEXT, text);
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), pane_x + 16.0f, y + 30.0f + 20.0f * (float)m, UI_ALIGN_LEFT, FRONT_TEXT, text);
 		}
 		if (no_playlists)
 			line = "No playlists are available for these game files. Browse online games instead.";
@@ -1823,7 +1861,7 @@ static int front_draw(boolean scene)
 	case _basic_screen_playlists:
 		front_head(left, "SELECT PLAYLIST");
 		if (!h3_match_playlist_count())
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Halo 3 playlists are on now.");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Halo 3 playlists are on now.");
 		front_list(x, y, right - left - 80.0f, h3_match_playlist_count(), focus, playlist_row);
 		{
 			char name[H3_MATCH_NAME];
@@ -1909,7 +1947,7 @@ static int front_draw(boolean scene)
 		front_head(left, "CAMPAIGN");
 		front_card(right);
 		if (!basic.odst_level_count)
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No campaign levels are in your ODST files.");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No campaign levels are in your ODST files.");
 		front_list(x, y, width, basic.odst_level_count, focus, odst_level_row);
 		if (focus >= 0 && focus < basic.odst_level_count)
 		{
@@ -1930,7 +1968,7 @@ static int front_draw(boolean scene)
 		front_head(left, "FIREFIGHT");
 		front_card(right);
 		if (!basic.odst_arena_count)
-			ui_overlay_text(UI_FONT_ONLINE, 12.0f, x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Firefight maps are in your ODST files.");
+			ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), x + 10.0f, y + 6.0f, UI_ALIGN_LEFT, FRONT_DIM, "No Firefight maps are in your ODST files.");
 		front_list(x, y, width, basic.odst_arena_count, focus, odst_arena_row);
 		if (focus >= 0 && focus < basic.odst_arena_count)
 			front_pane(pane_x, y, pane_width, 90.0f, basic_odst_arenas[basic.odst_arenas[focus]].title, "Solo, on Normal.");
@@ -1973,7 +2011,7 @@ static int front_draw(boolean scene)
 		front_pane(pane_x, y, pane_width, 140.0f, name, focus >= 0 && focus < basic_social.action_count ?
 			h3_social_action_line(basic_social.actions[focus]) : "");
 		/* (where they are, inside the card, under what the action does) */
-		ui_overlay_text(UI_FONT_ONLINE, 12.0f, pane_x + 12.0f, y + 92.0f, UI_ALIGN_LEFT, FRONT_ICE, status);
+		ui_overlay_text(UI_FONT_ONLINE, FT(12.0f), pane_x + 12.0f, y + 92.0f, UI_ALIGN_LEFT, FRONT_ICE, status);
 		line = focus >= 0 && focus < basic_social.action_count ? h3_social_action_name(basic_social.actions[focus]) : NULL;
 		break;
 	}
@@ -2075,8 +2113,8 @@ static int front_draw(boolean scene)
 			online_panel(pane_x, y + 14.0f, pane_width, 120.0f, 0.82f);
 			if (h3_menu_basic_look_on())
 				h3_menu_basic_look_card(pane_x + 14.0f, y + 26.0f, 64.0f);
-			ui_overlay_text(UI_FONT_ONLINE, 15.0f, pane_x + 92.0f, y + 30.0f, UI_ALIGN_LEFT, FRONT_TEXT, name[0] ? name : "No profile");
-			ui_overlay_text(UI_FONT_ONLINE, 10.0f, pane_x + 92.0f, y + 52.0f, UI_ALIGN_LEFT, FRONT_DIM, a.model ? "Elite" : "Spartan");
+			ui_overlay_text(UI_FONT_ONLINE, FT(15.0f), pane_x + 92.0f, y + 30.0f, UI_ALIGN_LEFT, FRONT_TEXT, name[0] ? name : "No profile");
+			ui_overlay_text(UI_FONT_ONLINE, FT(10.0f), pane_x + 92.0f, y + 52.0f, UI_ALIGN_LEFT, FRONT_DIM, a.model ? "Elite" : "Spartan");
 		}
 		line = basic.naming ? "Type the name, or change each letter with up and down." :
 			focus >= _basic_profile_helmet && focus <= _basic_profile_chest ? "Armor from your files. Locked pieces show as Locked." :

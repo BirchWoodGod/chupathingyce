@@ -167,6 +167,11 @@ short h3_net_maximum_players(void);
 verified Delta profile's, whose name the lists, lobbies, scoreboard and carnage report mark with the Delta as Halo 1's
 do (profile_names.c's profile_names_verified); never a bot's */
 boolean h3_net_player_verified(long player_index);
+/* the most players a lobby's header says it takes ("1 Player (16 max)"): co-op's 4 (H3_COOP_MAXIMUM_PLAYERS), else the
+lobby's network game's own most - its game type's, as its host made it -, never more than H3_NET_LOBBY_MOST; with no
+network game, H3_NET_LOBBY_MOST */
+#define H3_NET_LOBBY_MOST 16
+short h3_net_lobby_most(boolean coop);
 /* LB / RB: this machine's player on the other team */
 boolean h3_net_change_team(void);
 /* whether this machine leads the lobby (hosts it), whether the joined game's start is counting down (seconds, NONE) */
