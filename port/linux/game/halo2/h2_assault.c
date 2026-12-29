@@ -145,6 +145,8 @@ long h2_hud_mp_event_count(void);
 level's built-in variant the game plays by */
 boolean h3_hud_messages_event(int list, int event, long cause_player_index, long cause_team, long effect_team);
 struct h3_variant_settings const *h3_gametypes_assault_settings(long mode);
+/* h3_medals.c's: the general event list's sudden death told */
+void h3_medals_sudden_death(void);
 /* network_damage.c's, damage.c's */
 void network_damage_host_kill_for_player(long object_index, long player_index);
 void damage_kill_object_no_statistics(long object_index);
@@ -165,6 +167,10 @@ enum
 	/* (a Halo 3 level's bomb spawn points: each slot's for each kind of game) */
 	H3A_MAXIMUM_SPAWNS = 12,
 	H2A_NONE = 0xFF,
+	/* (Halo 3's sudden death: h2a.h3_sudden_state) */
+	H2A_SUDDEN_NONE = 0,
+	H2A_SUDDEN_ON,
+	H2A_SUDDEN_ENDING,
 	/* Halo 2's multiplayer events of Assault (the multiplayer globals'
 	assault block: its events' display strings) */
 	H2A_EVENTS_KIND = 8,
@@ -351,12 +357,13 @@ struct assault_network_state
 };
 
 /* (a Halo 3 level's game: past Halo 2's state) each bomb's disarming left (0 to 255 of the disarming time) and fuse
-seconds burnt, each player's bombs disarmed */
+seconds burnt, the sudden death's state (h2a.h3_sudden_state), each player's bombs disarmed */
 struct assault_network_state_h3
 {
 	byte disarm[H2A_SLOTS];
 	byte fuse_seconds[H2A_SLOTS];
-	byte pad[2];
+	byte sudden_death;
+	byte pad;
 	byte disarmed[H2A_PLAYERS];
 };
 
@@ -450,6 +457,11 @@ static struct
 	/* ... the rounds each team has won, the sudden death's ticks run, each player's bombs disarmed */
 	long h3_rounds_won[H2A_TEAMS];
 	long h3_sudden_death;
+	/* ... the round's sudden death: none, on (a bomb carried or armed at the time's end), or its last seconds once no
+	bomb is (the original's ending timer: 6 s); its ticks left then; whether it was told this round */
+	long h3_sudden_state;
+	long h3_sudden_grace;
+	boolean h3_sudden_told;
 	byte disarmed[H2A_PLAYERS];
 } h2a;
 
@@ -1341,6 +1353,9 @@ static void h2a_start_round(boolean first)
 {
 	h2a.round_score[0] = h2a.round_score[1] = 0;
 	h2a.h3_sudden_death = 0;
+	h2a.h3_sudden_state = H2A_SUDDEN_NONE;
+	h2a.h3_sudden_grace = 0;
+	h2a.h3_sudden_told = FALSE;
 	h2a.round_ticks_left = h2a.round_ticks > 0 ? h2a.round_ticks : NONE;
 	if (!first && h2a.mode == _assault_single_bomb)
 		h2a.defender = (h2a.defender + 1) % H2A_TEAMS;
@@ -2135,6 +2150,9 @@ static boolean h2a_initialize_for_new_map(void)
 	h2a.h3 = h3_level_direct_loaded();
 	h2a.h3_rides_bound = FALSE;
 	h2a.h3_sudden_death = 0;
+	h2a.h3_sudden_state = H2A_SUDDEN_NONE;
+	h2a.h3_sudden_grace = 0;
+	h2a.h3_sudden_told = FALSE;
 	h2a.h3_rounds_won[0] = h2a.h3_rounds_won[1] = 0;
 	csmemset(h2a.disarmed, 0, sizeof(h2a.disarmed));
 	if (h2a.h3)
@@ -2567,6 +2585,36 @@ static void h2a_h3_rides(void)
 	}
 }
 
+/* Halo 3's sudden death at the round's time end (the original's CTF time left, Assault's too): on while a bomb is
+carried or armed - the variant's sudden death time at most, unlimited when it has none -, then its last 6 s once none is
+(a bomb taken again in them: on again); told by the general event list's sudden death when it starts. TRUE: the round
+goes on */
+static boolean h2a_h3_sudden_death(boolean held)
+{
+	if (!TEST_FLAG(h2a.flags, _assault_sudden_death_bit))
+		return FALSE;
+	if (held)
+	{
+		if (h2a.h3_sudden_death_ticks != NONE && ++h2a.h3_sudden_death > h2a.h3_sudden_death_ticks)
+			return FALSE;
+		if (!h2a.h3_sudden_told)
+		{
+			h2a.h3_sudden_told = TRUE;
+			platform_log("assault: round %ld: sudden death", h2a.round + 1);
+			h3_medals_sudden_death();
+		}
+		h2a.h3_sudden_state = H2A_SUDDEN_ON;
+		h2a.h3_sudden_grace = 6 * TICKS_PER_SECOND - 1;
+		return TRUE;
+	}
+	if (h2a.h3_sudden_state == H2A_SUDDEN_NONE)
+		return FALSE;
+	if (h2a.h3_sudden_state != H2A_SUDDEN_ENDING)
+		platform_log("assault: round %ld: sudden death ends in 6 s (no bomb carried or armed)", h2a.round + 1);
+	h2a.h3_sudden_state = H2A_SUDDEN_ENDING;
+	return h2a.h3_sudden_grace-- > 0;
+}
+
 static void h2a_update(void)
 {
 	long slot;
@@ -2591,9 +2639,7 @@ static void h2a_update(void)
 		/* the round's time (sudden death: not while a bomb is carried or armed) */
 		if ((h2a.rounds > 1 || h2a.h3) && h2a.round_ticks_left != NONE && h2a.round_ticks_left > 0 && --h2a.round_ticks_left == 0)
 		{
-			/* (Halo 3's sudden death lasts the variant's time at most) */
-			if (TEST_FLAG(h2a.flags, _assault_sudden_death_bit) && held &&
-				!(h2a.h3 && h2a.h3_sudden_death_ticks != NONE && ++h2a.h3_sudden_death > h2a.h3_sudden_death_ticks))
+			if (h2a.h3 ? h2a_h3_sudden_death(held) : TEST_FLAG(h2a.flags, _assault_sudden_death_bit) && held)
 			{
 				h2a.round_ticks_left = 1;
 			}
@@ -2859,6 +2905,11 @@ boolean h2_assault_player_arming(
 	return FALSE;
 }
 
+boolean h2_assault_sudden_death(void)
+{
+	return assault_active() && h2a.h3 && h2a.h3_sudden_state == H2A_SUDDEN_ON;
+}
+
 boolean h2_assault_carrying(
 	long player_index)
 {
@@ -3000,6 +3051,7 @@ long assault_write_network_state(
 		h3.disarm[slot] = (byte)(h2a.h3_disarm_ticks > 0 ? PIN(h2a.h3_disarm[slot] * 255 / h2a.h3_disarm_ticks, 0, 255) : 0);
 		h3.fuse_seconds[slot] = (byte)PIN(h2a.h3_seconds[slot] + 1, 0, 255);
 	}
+	h3.sudden_death = (byte)h2a.h3_sudden_state;
 	csmemcpy(h3.disarmed, h2a.disarmed, sizeof(h3.disarmed));
 	csmemcpy(buffer + sizeof(state), &h3, sizeof(h3));
 	return sizeof(state) + sizeof(h3);
@@ -3092,6 +3144,10 @@ boolean assault_read_network_state(
 			h2a.h3_seconds[slot] = (long)h3.fuse_seconds[slot] - 1;
 		}
 		csmemcpy(h2a.disarmed, h3.disarmed, sizeof(h2a.disarmed));
+		/* (the sudden death told here when it starts, as on the host) */
+		if (h3.sudden_death == H2A_SUDDEN_ON && h2a.h3_sudden_state == H2A_SUDDEN_NONE && !first)
+			h3_medals_sudden_death();
+		h2a.h3_sudden_state = h3.sudden_death <= H2A_SUDDEN_ENDING ? h3.sudden_death : H2A_SUDDEN_NONE;
 	}
 	/* the events past the last seen, told in their order (the first state's
 	are the past: not told) */

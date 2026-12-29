@@ -129,6 +129,7 @@ enum
 	H3M_GENERAL_KILL_FALLING = 35,
 	H3M_GENERAL_KILL_COLLISION = 36,
 	H3M_GENERAL_KILL_MELEE = 37,
+	H3M_GENERAL_SUDDEN_DEATH = 38,
 	H3M_GENERAL_KILL_FLAG_CARRIER = 40,
 	H3M_GENERAL_KILL_BOMB_CARRIER = 41,
 	H3M_GENERAL_KILL_STICKY = 42,
@@ -906,6 +907,14 @@ void h3_medals_bomb_planted(long player_index)
 {
 	if (h3_medals_level() && player_index != NONE)
 		h3m_event_tell(H3M_KIND_FLAVOR, H3M_FLAVOR_BOMB_PLANTED, player_index, NONE);
+}
+
+/* the round's sudden death begun (h2_assault.c, on the host and on each client; the original's general event 38, sent
+for all when the game type first holds the round's time) */
+void h3_medals_sudden_death(void)
+{
+	if (h3_medals_level())
+		h3m_event_tell(H3M_KIND_GENERAL, H3M_GENERAL_SUDDEN_DEATH, NONE, NONE);
 }
 
 long h3_medals_count(void)

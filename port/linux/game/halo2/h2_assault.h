@@ -148,6 +148,8 @@ part of and not yet planted - its arming left over, running down -, as the origi
 host's; a client's from its state) */
 boolean h2_assault_player_arming(
 	long player_index);
+/* (a Halo 3 level's game) whether the round is in sudden death (the host's; a client's from its state) */
+boolean h2_assault_sudden_death(void);
 /* whether a player carries a bomb now (the host's; a client's from its state) */
 boolean h2_assault_carrying(
 	long player_index);

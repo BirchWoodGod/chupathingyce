@@ -42,6 +42,7 @@ boolean h3_medals_kill_told(long killing_player_index, long killing_object_index
 /* the objectives' (game_engine_ctf.c; h2_assault.c) */
 void h3_medals_flag_captured(long player_index);
 void h3_medals_bomb_planted(long player_index);
+void h3_medals_sudden_death(void);
 
 /* the map's medals: how many, a medal's name (its string id's, "medal_..."),
 a player's count of one and of all */

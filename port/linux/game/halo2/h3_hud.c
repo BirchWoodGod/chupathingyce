@@ -436,7 +436,7 @@ static struct
 	unsigned long scoreboard_variant_string, scoreboard_time_string;
 	/* (the arming meter's name's string, and its two texts: arming_bomb and disarming_bomb, arming_texts_read's) */
 	unsigned long scoreboard_arming_string;
-	wchar_t arming_texts[2][48];
+	wchar_t arming_texts[3][48];
 	/* the weapons' definitions: a Halo 3 weapon's name (its tag's last part) and its HUD */
 	long weapon_count;
 	struct { char name[48]; long definition; } weapons[CHUD_MAXIMUM_DEFINITIONS];
@@ -1159,10 +1159,10 @@ static boolean arming_text_named(struct h3_cache *cache, unsigned long id, char 
 }
 
 /* the arming meter's two texts: the strings arming_bomb and disarming_bomb of the map's string list that has them
-(the original's get_hud_interface_state's flag return text) */
+(the original's get_hud_interface_state's flag return text); and its sudden_death, the time's line in a sudden death */
 static void arming_texts_read(struct h3_cache *cache)
 {
-	static char const *const names[2] = { "arming_bomb", "disarming_bomb" };
+	static char const *const names[3] = { "arming_bomb", "disarming_bomb", "sudden_death" };
 	long first = 0, count = 0, k, n, list;
 
 	memset(h3_hud.arming_texts, 0, sizeof(h3_hud.arming_texts));
@@ -1188,7 +1188,7 @@ static void arming_texts_read(struct h3_cache *cache)
 		platform_log("h3 hud: no string list with %s: the arming meter has no name", names[0]);
 		return;
 	}
-	for (n = 0; n < 2; n++)
+	for (n = 0; n < 3; n++)
 	{
 		for (k = 0; k < count; k++)
 		{
@@ -1215,8 +1215,8 @@ static void arming_texts_read(struct h3_cache *cache)
 			break;
 		}
 	}
-	platform_log("h3 hud: the arming meter's names (%s): %d and %d letters", h3_cache_tag_name(cache, list), (int)wcslen(h3_hud.arming_texts[0]),
-		(int)wcslen(h3_hud.arming_texts[1]));
+	platform_log("h3 hud: the arming meter's names (%s): %d and %d letters, sudden death %d", h3_cache_tag_name(cache, list),
+		(int)wcslen(h3_hud.arming_texts[0]), (int)wcslen(h3_hud.arming_texts[1]), (int)wcslen(h3_hud.arming_texts[2]));
 }
 
 /* (each load: what is worked out of the globals once - the curve - is worked out again) */
@@ -2919,7 +2919,7 @@ static boolean score_display_draw(short local_player_index)
 	struct chud_definition const *d;
 	struct chud_values values;
 	wchar_t lines[2][48];
-	boolean time_left;
+	boolean time_left, sudden = FALSE;
 	long w, i;
 
 	char const *off = h3_hud_setting("HALO_H3_HUD_SCORE");
@@ -2930,6 +2930,12 @@ static boolean score_display_draw(short local_player_index)
 		return FALSE;
 	time_left = h3_hud_scoreboard_text("chud_time_left", lines[1], (long)NUMBEROF(lines[1]));
 	h3_hud_scoreboard_text("chud_variant_name", lines[0], (long)NUMBEROF(lines[0]));
+	/* (Assault's sudden death: the time's line says so - the original's sudden death text, in the time's place) */
+	if (h2_assault_sudden_death() && h3_hud.arming_texts[2][0])
+	{
+		memcpy(lines[1], h3_hud.arming_texts[2], sizeof(lines[1]));
+		time_left = sudden = TRUE;
+	}
 	/* (its widgets ask the biped - a Spartan here -, the screen's view - unzoomed - and the game's words) */
 	memset(&values, 0, sizeof(values));
 	values.grenade = NONE;
@@ -3036,8 +3042,9 @@ static boolean score_display_draw(short local_player_index)
 				origin = -1.0f;
 				y -= 13.0f;
 			}
-			/* (the time left: Halo 3's HUD-numbers font, ending at its point, its baseline 8 units over it) */
-			if (item->string_id && item->string_id == h3_hud.scoreboard_time_string)
+			/* (the time left: Halo 3's HUD-numbers font, ending at its point, its baseline 8 units over it; the sudden
+			death's words in the lines' font) */
+			if (item->string_id && item->string_id == h3_hud.scoreboard_time_string && !sudden)
 			{
 				for (k = 0; text[k] && k < (int)sizeof(ascii) - 1; k++)
 					ascii[k] = text[k] < 0x80 ? (char)text[k] : '?';
