@@ -1819,6 +1819,11 @@ static int front_draw(boolean scene)
 			front_pane(pane_x, y, pane_width, 90.0f, "THEATER", basic.film_count ? "Choose a film." :
 				"No films yet. Your games are recorded as films as you play them.");
 		line = focus >= 0 && focus < NUMBER_OF_BASIC_THEATER_ROWS ? lines[focus] : NULL;
+		/* (START FILM with no film, or one that can't play here: why) */
+		if (focus == _basic_theater_start && (!film || film_unplayable(film)))
+			line = film ? film_unplayable(film) : "Choose a film first.";
+		else if (focus == _basic_theater_save && film && film_saved(film))
+			line = "This film is with your saved films.";
 		break;
 	}
 	case _basic_screen_films:
