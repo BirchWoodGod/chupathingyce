@@ -119,15 +119,29 @@ static struct
 	is entered); whether its host was being looked for last frame; the lobby's game joined by its address */
 	boolean direct_list, direct_looking, direct;
 	struct h3_net_password address;
-	/* a refused join's reason, in the dialog's screen until it is read */
+	/* a refused join's reason, in the dialog's screen until it is read (its title: "" Halo 3's join failed, else the
+	party's) */
 	boolean refusal_on;
 	char refusal[400];
+	char refusal_title[32];
+	/* a question in the dialog's screen (the party's, h3_party.c): its title, message, two answers and their deeds */
+	boolean question_on;
+	char question_title[48], question_message[256], question_answers[2][40];
+	void (*question_deeds[2])(void);
 	boolean live_reached;   /* (the joined game's lobby heard: its map) */
 	unsigned long live_join_asked;
 	/* LOCAL's START GAME: the game hosted, its start asked for once this machine's player and the bots are in */
 	boolean start_pending;
 	unsigned long start_asked;
 } h3o;
+
+/* the dialog's refused join (or party line) read: gone, its title with it */
+static void h3o_refusal_read(void)
+{
+	h3o.refusal_on = FALSE;
+	h3o.refusal_title[0] = 0;
+	platform_log("h3 menu: dialog read");
+}
 
 static void h3o_defaults(void)
 {
@@ -529,8 +543,8 @@ static void h3o_online_fill(void)
 		row->players = (short)(games[k].players - online->bots);
 		if (!online->bots && games[k].roster_count > games[k].players)
 			online->bots = (short)(games[k].roster_count - games[k].players);
-		/* (Halo 3's games hold 16 players: this engine advertises its own most) */
-		row->maximum = (short)(games[k].maximum_players > 16 ? 16 : games[k].maximum_players);
+		/* (the game's own most, as its host advertises it: a server may take more than Halo 3's 16) */
+		row->maximum = (short)games[k].maximum_players;
 		online->closed = games[k].joins_locked;
 		online->locked = games[k].locked;
 		row->open = !online->closed;
