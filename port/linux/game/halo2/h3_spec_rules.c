@@ -945,11 +945,8 @@ boolean h3_spec_weapon_may_fire(long weapon_index)
 			if (sr_weapon_semi > 0.0f && sr_weapons.due[i] > 0.0f && now >= sr_weapons.last_start[i])
 			{
 				boolean may = (real)now + 1.0f > sr_weapons.due[i];
-				long window = sr_semi_keep_window(weapon_index);
-
-				/* (measured: a press that comes early is kept and fires in the
-				due update when it came at most WINDOW updates before it - magnum 2, carbine 4 -, else lost) */
-				(void)window;
+				/* (an early press is kept for the due update by
+				h3_spec_semi_press, within sr_semi_keep_window) */
 				return may;
 			}
 			return sr_weapons.pending[i] > 0 || now - sr_weapons.last_start[i] >= interval || now < sr_weapons.last_start[i];
