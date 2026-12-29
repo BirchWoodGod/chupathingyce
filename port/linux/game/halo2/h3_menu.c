@@ -133,7 +133,6 @@ boolean halo3_mode_active(void);
 void h3_menu_scene_update(void);
 void h3_menu_scene_draw(void);
 void h3_menu_scene_read(struct h3_cache *cache);
-short h3_menu_camera_track(float *frame);
 const char *platform_folder(enum port_folder folder);
 
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL)
