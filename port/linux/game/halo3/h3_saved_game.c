@@ -139,7 +139,9 @@ static boolean file_path(char *path, unsigned long size, char const *name)
 
 static void pending_free(void)
 {
-	free(h3sg.data);
+	/* (cseries.h's free, debug_free: never given NULL) */
+	if (h3sg.data)
+		free(h3sg.data);
 	h3sg.data = NULL;
 	h3sg.data_size = h3sg.part_count = 0;
 	h3sg.accepted = h3sg.taken = FALSE;
@@ -271,7 +273,8 @@ void h3_saved_game_write(void)
 		platform_log("h3 saved game: the checkpoint of tick %ld of %s on difficulty %d written to %s (%lu bytes in %ld parts, level %08lx, "
 			"layout %08lx)", tick, header.map, (int)header.difficulty, path, at, count, (unsigned long)header.level_print,
 			(unsigned long)header.layout_print);
-	free(data);
+	if (data)
+		free(data);
 }
 
 /* (game_state.c, the level's start, before the engine takes its saved game: halo2_hooks.h) TRUE to let the engine take
@@ -344,7 +347,8 @@ int halo2_saved_game_acceptable(char const *map_name, short difficulty, unsigned
 	}
 	if (why[0])
 	{
-		free(data);
+		if (data)
+			free(data);
 		refuse(map_name, why);
 		return FALSE;
 	}
