@@ -96,6 +96,7 @@ this front end alone, never to this engine's menus or its Guide).
 #include "halo2_mode.h"
 #include "mpbots.h"
 #include "../../src/port_folders.h"
+#include "../halo3/h3_saved_game.h"
 #include "sound/game_sound.h"
 #include "sound/sound_definitions.h"
 #include "camera/director.h"
@@ -3093,6 +3094,28 @@ void h3_menu_campaign_saved(char const *mission, short difficulty)
 	h3p.solo_difficulty = (short)(difficulty < 0 ? 0 : difficulty > 3 ? 3 : difficulty);
 	h3p.solo_saved = TRUE;
 	profile_save();
+}
+
+/* (h3_menu_basic.c, MCC's files: no mainmenu.map) whether the profile has a mission of the campaign to resume - the
+last one started -; start TRUE: begun as the main menu's RESUME SOLO GAME begins it */
+boolean h3_menu_resume_solo_game(boolean start)
+{
+	char level[128];
+
+	if (!h3p.read)
+		profile_read();
+	if (!h3p.solo_saved || !h3p.solo_mission[0])
+		return FALSE;
+	if (!start)
+		return TRUE;
+	snprintf(level, sizeof(level), "levels\\solo\\%s\\%s", h3p.solo_mission, h3p.solo_mission);
+	platform_log("h3 menu: resume solo game: %s on %s", level, h3m_difficulties[h3p.solo_difficulty]);
+	h3_saved_game_resume_asked(TRUE);
+	h3_menu_campaign_saved(h3p.solo_mission, h3p.solo_difficulty);
+	main_set_difficulty(h3p.solo_difficulty);
+	h3_coop_solo_start();
+	main_set_map_name(level);
+	return TRUE;
 }
 
 /* the emblem's three colours: the profile's once a look is chosen */
@@ -7821,13 +7844,14 @@ static boolean accept(void)
 			char const *mission = h3m_missions[h3m.mission];
 			short difficulty = h3m.difficulty;
 
-			/* (RESUME SOLO GAME: the mission last started, at its difficulty - from its start: the
-			campaign's checkpoints are kept in memory alone, none is on disk to go back to) */
+			/* (RESUME SOLO GAME: the mission last started, at its difficulty - at the checkpoint SAVE AND QUIT
+			kept, if it kept one, else from its start: h3_saved_game.c) */
 			if (h3p.solo_saved)
 			{
 				mission = h3p.solo_mission;
 				difficulty = h3p.solo_difficulty;
 			}
+			h3_saved_game_resume_asked(h3p.solo_saved);
 			snprintf(level, sizeof(level), "levels\\solo\\%s\\%s", mission, mission);
 			platform_log("h3 menu: %s solo game: %s on %s", h3p.solo_saved ? "resume" : "start", level, h3m_difficulties[difficulty]);
 			h3_menu_campaign_saved(mission, difficulty);
@@ -7892,6 +7916,7 @@ static boolean accept(void)
 				break;
 			}
 			main_set_difficulty(h3m.difficulty);
+			h3_saved_game_resume_asked(FALSE);
 			/* (the first controller's player and one for each controller joined: split screen co-op, h3_coop.c) */
 			h3_coop_lobby_start();
 			main_set_map_name(level);

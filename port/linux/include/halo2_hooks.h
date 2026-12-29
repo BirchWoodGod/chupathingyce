@@ -314,6 +314,11 @@ int halo2_profile_directory(char *path);
 written as the profile's saved game: TRUE (asked with TRUE) when it is one,
 savegame_h2.bin chosen until it is called again with FALSE */
 int halo2_checkpoint_to_profile(int begin);
+/* (game_state.c, a level's start) whether the saved game whose header says this may be taken: a Halo 3 mission's only
+after RESUME SOLO GAME, with the campaign's side of it whole and of this level (port/linux/game/halo3/h3_saved_game.c);
+then that it was */
+int halo2_saved_game_acceptable(char const *map_name, short difficulty, unsigned long checksum);
+void halo2_saved_game_taken(void);
 /* (rasterizer_xbox_models.c, an opaque model part drawn) a Halo 2
 material's per-pixel pass over it (bump, specular; the end of that file) */
 /* (not over a part the per-pixel material program drew - h3_obj8.inc) */

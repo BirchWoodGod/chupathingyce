@@ -870,6 +870,19 @@ H2_ALIGN void h3_ai1_checkpoint(boolean restore)
 		platform_log("h3 ai1: checkpoint: the tasks' run state restored (%ld saves, %ld restores)", t1c.saved, t1c.restored);
 }
 
+/* (h3_campaign.h) the tasks' run state kept with the checkpoint, for the checkpoint written to the profile */
+H2_ALIGN unsigned long h3_ai1_checkpoint_kept(void *buffer, unsigned long size, boolean put)
+{
+	if (buffer && size == sizeof(t1c))
+	{
+		if (put)
+			memcpy(&t1c, buffer, size);
+		else
+			memcpy(buffer, &t1c, size);
+	}
+	return sizeof(t1c);
+}
+
 /* (h3_campaign.c, the level's make) step 1 */
 boolean h3_level_odst(void);
 boolean h3_survival_asked(void);
@@ -2724,6 +2737,7 @@ boolean h3_ai1_step(int step) { (void)step; return FALSE; }
 boolean h3_ai1_keeps_awake(void) { return FALSE; }
 struct h3_cache;
 void h3_ai1_checkpoint(boolean restore) { (void)restore; }
+unsigned long h3_ai1_checkpoint_kept(void *buffer, unsigned long size, boolean put) { (void)buffer; (void)size; (void)put; return 0; }
 void h3_ai1_objectives_load(struct h3_cache *cache, unsigned long scenario) { (void)cache; (void)scenario; }
 void h3_ai1_objective_reset(long objective, long task) { (void)objective; (void)task; }
 boolean h3_ai1_writes_positions(void) { return FALSE; }

@@ -1677,6 +1677,27 @@ H2_ALIGN void h3_ai2_checkpoint(boolean restore)
 	a2s.last_tick = (long)game_time_get();
 }
 
+/* (h3_campaign.h) the actors' state kept with the checkpoint and its tick, for the checkpoint written to the profile */
+H2_ALIGN unsigned long h3_ai2_checkpoint_kept(void *buffer, unsigned long size, boolean put)
+{
+	unsigned char *bytes = buffer;
+
+	if (bytes && size == sizeof(a2_keep) + sizeof(a2_keep_tick))
+	{
+		if (put)
+		{
+			memcpy(a2_keep, bytes, sizeof(a2_keep));
+			memcpy(&a2_keep_tick, bytes + sizeof(a2_keep), sizeof(a2_keep_tick));
+		}
+		else
+		{
+			memcpy(bytes, a2_keep, sizeof(a2_keep));
+			memcpy(bytes + sizeof(a2_keep), &a2_keep_tick, sizeof(a2_keep_tick));
+		}
+	}
+	return sizeof(a2_keep) + sizeof(a2_keep_tick);
+}
+
 /* ---------- third layer: patrol points
 
 An actor placed with patrol points walks them in order (again from the first after the last - inferred), waits each
@@ -2052,6 +2073,7 @@ void h3_ai2_target_weight(long actor_index, long prop_index, long *weight, real 
 boolean h3_ai2_make_odsts(void) { return FALSE; }
 boolean h3_ai2_task_status_numbering(void) { return FALSE; }
 void h3_ai2_checkpoint(boolean restore) { (void)restore; }
+unsigned long h3_ai2_checkpoint_kept(void *buffer, unsigned long size, boolean put) { (void)buffer; (void)size; (void)put; return 0; }
 void h3_ai2_update(void) {}
 boolean h3_ai3_round_unguided(long actor_index) { (void)actor_index; return FALSE; }
 void h3_ai3_mark_unloaded(long actor_index) { (void)actor_index; }

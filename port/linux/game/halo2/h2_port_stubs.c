@@ -141,6 +141,8 @@ Campaign, Select Level, the next level after a win) lets it go
 #include "halo2_mode.h"
 void platform_log(char const *format, ...);
 
+#include "../halo3/h3_saved_game.h"
+
 static int h2_save_chosen;
 
 /* the folder of the save (the profile's) */
@@ -161,7 +163,10 @@ static boolean h2_save_campaign_level(void)
 
 char const *halo2_save_file_name(void)
 {
-	return h2_save_chosen == 2 || h2_save_campaign_level() ? "savegame_h2.bin" : "savegame.bin";
+	if (h2_save_chosen == 2 || h2_save_campaign_level())
+		return "savegame_h2.bin";
+	/* (a Halo 3 mission's: its own file too, port/linux/game/halo3/h3_saved_game.c) */
+	return h3_saved_game_level() ? "savegame_h3.bin" : "savegame.bin";
 }
 
 int halo2_checkpoint_to_profile(int begin)

@@ -391,6 +391,20 @@ void h3_campaign_text_checkpoint(boolean restore)
 		h3ct.checkpoint = h3ct.now;
 }
 
+/* the objectives kept with the checkpoint, copied out (put FALSE) or in (put TRUE) for the checkpoint written to the
+profile (port/linux/game/halo3/h3_saved_game.c); its size, the copy only when the buffer's is the same */
+unsigned long h3_campaign_text_checkpoint_kept(void *buffer, unsigned long size, boolean put)
+{
+	if (buffer && size == sizeof(h3ct.checkpoint))
+	{
+		if (put)
+			memcpy(&h3ct.checkpoint, buffer, size);
+		else
+			memcpy(buffer, &h3ct.checkpoint, size);
+	}
+	return sizeof(h3ct.checkpoint);
+}
+
 /* ---------- private code: a chapter title drawn
 
 As measured on a 720-line screen: one line, ending 96 pixels in from the

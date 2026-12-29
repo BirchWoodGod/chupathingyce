@@ -1331,6 +1331,7 @@ void game_state_try_and_load_from_persistent_storage(
 		&& (main_get_difficulty() == header.difficulty ||
 			(error(_error_silent, "the saved game is not taken: it is of difficulty %d, this game of %d",
 				header.difficulty, main_get_difficulty()), FALSE))
+		HALO2(&& (!HALO2_MODE() || halo2_saved_game_acceptable(header.map_name, header.difficulty, header.checksum)))
 		&& (image = game_state_read_persistent_storage_image(
 			(long)((char *)&header.checksum - (char *)&header), GAME_STATE_SIZE)) != NULL)
 	{
@@ -1339,6 +1340,7 @@ void game_state_try_and_load_from_persistent_storage(
 		game_state_take_persistent_storage_image(image, GAME_STATE_SIZE);
 		game_difficulty_level_set(main_get_difficulty());
 		game_state_call_after_load_procs();
+		HALO2(if (HALO2_MODE()) halo2_saved_game_taken();)
 		game_state_save();
 	}
 #else

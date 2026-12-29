@@ -105,7 +105,9 @@ progress: a profile's (the u: drive) Halo 2 campaign progress and saved
 game (h2_progress.c's campaign_h2.txt, h2_port_stubs.c's savegame_h2.bin and
 titles.txt, the player's profile for each game (title_profile.c), and
 Halo 3's own settings (h3_menu.c's halo3_profile.txt: brightness, controls,
-subtitles, armour) - the game's state, not a made level) */
+subtitles, armour) and saved game (h2_port_stubs.c's savegame_h3.bin and
+h3_saved_game.c's savegame_h3_campaign.bin, written by way of a .new file) -
+the game's state, not a made level) */
 static int player_file(char const *path)
 {
 	char const *last = strrchr(path, '\\'), *slash = strrchr(path, '/');
@@ -114,7 +116,9 @@ static int player_file(char const *path)
 		last = slash;
 	last = last ? last + 1 : path;
 	return (path[0] == 'u' || path[0] == 'U') && (!strcasecmp(last, "campaign_h2.txt") || !strcasecmp(last, "savegame_h2.bin") ||
-		!strcasecmp(last, "titles.txt") || !strcasecmp(last, "halo3_profile.txt"));
+		!strcasecmp(last, "titles.txt") || !strcasecmp(last, "halo3_profile.txt") ||
+		!strcasecmp(last, "savegame_h3.bin") || !strcasecmp(last, "savegame_h3_campaign.bin") ||
+		!strcasecmp(last, "savegame_h3_campaign.bin.new"));
 }
 
 static char *fold(char const *path)
@@ -393,6 +397,12 @@ int h2_files_rename(char const *old_path, char const *new_path)
 
 	if (!old_path || !new_path || !xbox_path(old_path) || !xbox_path(new_path))
 		return rename(old_path, new_path);
+	if (player_file(old_path) && player_file(new_path))
+	{
+		int halo_linux_rename(const char *old_path, const char *new_path);
+
+		return halo_linux_rename(old_path, new_path);
+	}
 	old_name = fold(old_path);
 	new_name = fold(new_path);
 	if (!old_name || !new_name)

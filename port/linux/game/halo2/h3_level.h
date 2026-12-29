@@ -320,6 +320,7 @@ the difficulty 0..3): kept with Halo 3's profile, the main menu then shows RESUM
 starts that mission at that difficulty. The menus call it when they start a mission, h3_campaign.c as each
 mission begins. */
 void h3_menu_campaign_saved(char const *mission, short difficulty);
+boolean h3_menu_resume_solo_game(boolean start);
 /* the front end's settings as the game takes them (h3_menu.c; the profile's file is read when first
 asked): whether subtitles are shown (SUBTITLES: automatic and enabled yes - this mode showed them
 always -, disabled no), and whether the crouch button toggles (CROUCH BEHAVIOR: toggle) */

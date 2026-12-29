@@ -34,6 +34,7 @@ a starting location of the squad in bits 16..28), the index below.
 #include "h3_auto_turret.h"
 #include "h3_vehicle_stall.h"
 #include "h2_make_state.h"
+#include "../halo3/h3_saved_game.h"
 boolean h3_spec_rules(void);
 boolean network_coop_active(void);
 
@@ -108,6 +109,7 @@ long h3_level_made_bsp(void);
 void h3_level_segment_request(char const *name, long bsp, float const *position, float facing);
 void h3_level_segment_arrived(void);
 void main_set_map_name(char const *map_name);
+void main_reset_map(void);
 void main_save_map_safe(void);
 void main_goto_main_menu(void);
 void h3_memory_report(char const *when);
@@ -7194,6 +7196,18 @@ static unsigned long encounters_keep(unsigned char *out, boolean restore, unsign
 	return at;
 }
 
+/* the campaign's vehicles and the actors made braindead for them, as they were at the checkpoint. A revert keeps the
+lists it has (the objects they name come back with the saved game); a fresh load of the level has none, so the
+checkpoint written to the profile carries these (h3_campaign_checkpoint_parts_put) */
+static struct
+{
+	struct h3sv_vehicle vehicles[H3SV_MAXIMUM_VEHICLES];
+	long vehicle_count;
+	unsigned char braindead[sizeof(h3sv_braindead)];
+} h3s_vehicles_kept;
+
+static void checkpoint_from_profile(void);
+
 /* (the engine has saved the game) the scripts' state kept with it */
 static void checkpoint_take(void)
 {
@@ -7245,6 +7259,9 @@ static void checkpoint_take(void)
 			h3s.checkpoint.zone_volume_disabled[k] = (unsigned char)h3s.zone_set_volumes[k].disabled;
 	}
 	giants_checkpoint(FALSE);
+	memcpy(h3s_vehicles_kept.vehicles, h3sv.vehicles, sizeof(h3s_vehicles_kept.vehicles));
+	h3s_vehicles_kept.vehicle_count = h3sv.vehicle_count;
+	memcpy(h3s_vehicles_kept.braindead, &h3sv_braindead, sizeof(h3s_vehicles_kept.braindead));
 	/* (the scripts' music, cues and class gains kept with it) */
 	h3_sound1_checkpoint(H3_SOUND1_CHECKPOINT_TAKE);
 	{
@@ -7370,7 +7387,12 @@ static void resume_point_note(void)
 	}
 	/* (a mission of Halo 3's list: one with a next, or the last) */
 	if (mission_next(h3s.map) || !strcmp(h3s.map, "130_epilogue"))
+	{
 		h3_menu_campaign_saved(h3s.map, (short)game_difficulty_level_get());
+		/* (begun from its start - not the saved game taken back -: the profile's saved game is of an earlier game) */
+		if (!h3_saved_game_taken())
+			h3_saved_game_discard(h3s.map);
+	}
 }
 
 static void campaign_start(void)
@@ -10454,6 +10476,10 @@ void h3_campaign_update(void)
 		h3s.remake_deaths = 0;
 		h3s.remake_no_ground_valid = FALSE;
 	}
+	/* (the saved game taken at the level's start - RESUME SOLO GAME -: the mission begun, then put back as a revert to
+	the checkpoint it was written from puts it back) */
+	else if (!h3s.started && h3_saved_game_taken())
+		checkpoint_from_profile();
 	/* (the engine reverted to its last save - a death -: the scripts as they
 	were when it saved, if it saved in this level made; else from their
 	start, or as the player came into this structure BSP) */
@@ -11904,6 +11930,253 @@ boolean h3_campaign_volume_middle(char const *name, real_point3d *middle)
 	return FALSE;
 }
 
+/* ---------- the checkpoint written to the profile (port/linux/game/halo3/h3_saved_game.c)
+
+SAVE AND QUIT reverts the game to its last checkpoint and writes that game state; what this file and the parts it
+calls keep with the checkpoint goes beside it, part by part. RESUME SOLO GAME loads the level, the engine takes the
+game state back (game_state_try_and_load_from_persistent_storage), and the first update here begins the mission and
+puts the parts back as a revert to that checkpoint does (checkpoint_from_profile) */
+
+enum
+{
+	H3S_KEPT_CHECKPOINT = 1,    /* (h3s.checkpoint, its arrays' places left out) */
+	H3S_KEPT_SCRIPTS,
+	H3S_KEPT_GLOBALS,
+	H3S_KEPT_SQUADS,
+	H3S_KEPT_ENCOUNTERS,
+	H3S_KEPT_MACHINES,
+	H3S_KEPT_GIANTS,
+	H3S_KEPT_VEHICLES,
+	H3S_KEPT_OBJECTIVES,
+	H3S_KEPT_SOUND,
+	H3S_KEPT_TASKS,
+	H3S_KEPT_ACTORS,
+};
+
+static unsigned long const h3s_kept_parts[] =
+{
+	H3S_KEPT_CHECKPOINT, H3S_KEPT_SCRIPTS, H3S_KEPT_GLOBALS, H3S_KEPT_SQUADS, H3S_KEPT_ENCOUNTERS, H3S_KEPT_MACHINES,
+	H3S_KEPT_GIANTS, H3S_KEPT_VEHICLES, H3S_KEPT_OBJECTIVES, H3S_KEPT_SOUND, H3S_KEPT_TASKS, H3S_KEPT_ACTORS,
+};
+
+long h3_campaign_checkpoint_part_count(void)
+{
+	return NUMBEROF(h3s_kept_parts);
+}
+
+/* a kept block copied out or in, when the buffer's size is the block's */
+static unsigned long kept_copy(void *kept, unsigned long kept_size, void *buffer, unsigned long size, boolean put)
+{
+	if (kept && buffer && size == kept_size)
+	{
+		if (put)
+			memcpy(kept, buffer, size);
+		else
+			memcpy(buffer, kept, size);
+	}
+	return kept_size;
+}
+
+/* (put) the checkpoint's own fields; its arrays made for this level's counts, as checkpoint_take makes them */
+static boolean kept_checkpoint_put(void const *buffer)
+{
+	checkpoint_free();
+	memcpy(&h3s.checkpoint, buffer, sizeof(h3s.checkpoint));
+	h3s.checkpoint.scripts = malloc(sizeof(*h3s.scripts) * (size_t)(h3s.script_count + 1));
+	h3s.checkpoint.globals = malloc(sizeof(*h3s.globals) * (size_t)(h3s.global_count + 1));
+	h3s.checkpoint.squads = malloc(sizeof(*h3s.squads) * (size_t)(h3s.squad_count + 1));
+	h3s.checkpoint.encounters = NULL;
+	h3s.checkpoint.encounters_size = 0;
+	h3s.checkpoint.taken = FALSE;
+	if (!h3s.checkpoint.scripts || !h3s.checkpoint.globals || !h3s.checkpoint.squads)
+	{
+		checkpoint_free();
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* (h3_saved_game.h) put with no buffer: the size a put takes (~0: any - the encounters' tag data, whose places only
+ever go down in play) */
+unsigned long h3_campaign_checkpoint_part(long index, unsigned long *id, void *buffer, unsigned long size, boolean put)
+{
+	unsigned long kind = index >= 0 && index < (long)NUMBEROF(h3s_kept_parts) ? h3s_kept_parts[index] : 0;
+
+	if (id)
+		*id = kind;
+	switch (kind)
+	{
+	case H3S_KEPT_CHECKPOINT:
+		if (buffer && size == sizeof(h3s.checkpoint))
+		{
+			if (put)
+				kept_checkpoint_put(buffer);
+			else
+			{
+				__typeof__(h3s.checkpoint) *out = buffer;
+
+				memcpy(out, &h3s.checkpoint, sizeof(h3s.checkpoint));
+				out->scripts = NULL;
+				out->globals = NULL;
+				out->squads = NULL;
+				out->encounters = NULL;
+			}
+		}
+		return sizeof(h3s.checkpoint);
+	case H3S_KEPT_SCRIPTS:
+		return kept_copy(h3s.checkpoint.scripts, sizeof(*h3s.scripts) * (unsigned long)h3s.script_count, buffer, size, put);
+	case H3S_KEPT_GLOBALS:
+		return kept_copy(h3s.checkpoint.globals, sizeof(*h3s.globals) * (unsigned long)h3s.global_count, buffer, size, put);
+	case H3S_KEPT_SQUADS:
+		return kept_copy(h3s.checkpoint.squads, sizeof(*h3s.squads) * (unsigned long)h3s.squad_count, buffer, size, put);
+	case H3S_KEPT_ENCOUNTERS:
+		if (!put)
+			return kept_copy(h3s.checkpoint.encounters, h3s.checkpoint.encounters_size, buffer, size, FALSE);
+		if (!buffer)
+			return ~0UL;
+		free(h3s.checkpoint.encounters);
+		h3s.checkpoint.encounters = size ? malloc(size) : NULL;
+		h3s.checkpoint.encounters_size = h3s.checkpoint.encounters ? size : 0;
+		if (h3s.checkpoint.encounters)
+			memcpy(h3s.checkpoint.encounters, buffer, size);
+		return size;
+	case H3S_KEPT_MACHINES:
+		return kept_copy(&h3dc, sizeof(h3dc), buffer, size, put);
+	case H3S_KEPT_GIANTS:
+		return kept_copy(&h3sv_giants_saved, sizeof(h3sv_giants_saved), buffer, size, put);
+	case H3S_KEPT_VEHICLES:
+		return kept_copy(&h3s_vehicles_kept, sizeof(h3s_vehicles_kept), buffer, size, put);
+	case H3S_KEPT_OBJECTIVES:
+		return h3_campaign_text_checkpoint_kept(buffer, size, put);
+	case H3S_KEPT_SOUND:
+		return h3_sound1_checkpoint_kept(buffer, size, put);
+	case H3S_KEPT_TASKS:
+		return h3_ai1_checkpoint_kept(buffer, size, put);
+	case H3S_KEPT_ACTORS:
+		return h3_ai2_checkpoint_kept(buffer, size, put);
+	default:
+		return 0;
+	}
+}
+
+boolean h3_campaign_mission_loaded(void)
+{
+	return h3_level_direct_loaded() && h3s.gathered && !h3s.devices_alone && !h3s_odst && h3s.map[0] && !campaign_other_map() &&
+		(mission_next(h3s.map) || !strcmp(h3s.map, "130_epilogue"));
+}
+
+/* (the saved game's file name, chosen as the level loads - before the campaign is gathered -: the scenario's name one
+of Halo 3's missions) */
+boolean h3_campaign_mission_named(void)
+{
+	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	char const *base = name;
+
+	if (!name || !h3_level_direct_loaded())
+		return FALSE;
+	for (; *name; name++)
+	{
+		if (*name == '\\' || *name == '/')
+			base = name + 1;
+	}
+	return mission_next(base) != NULL || !strcmp(base, "130_epilogue");
+}
+
+boolean h3_campaign_checkpoint_writable(char *why, unsigned long why_size, long *tick)
+{
+	if (tick)
+		*tick = h3s.checkpoint.tick;
+	if (!h3_level_direct_loaded() || !h3s.gathered || !h3s.started || campaign_other_map())
+		snprintf(why, why_size, "no Halo 3 mission is being played");
+	else if (h3s_odst || h3_survival_state()->on)
+		snprintf(why, why_size, "%s is not one of Halo 3's missions", h3s.map);
+	else if (game_connection() != _game_connection_local)
+		snprintf(why, why_size, "a network game or a film keeps no saved game");
+	else if (!h3s.checkpoint.taken || !h3s.checkpoint.scripts)
+		snprintf(why, why_size, "no checkpoint was reached in %s", h3s.map);
+	/* (a part of the mission that could not be made as a part - the level made again on that structure BSP alone -:
+	a fresh load makes the mission's own level, not that one) */
+	else if (h3s.checkpoint.remakes != 0)
+		snprintf(why, why_size, "the checkpoint was reached in a part of %s made again on its own (structure BSP %ld)", h3s.map,
+			h3s.checkpoint.bsp);
+	else
+		return TRUE;
+	return FALSE;
+}
+
+void h3_campaign_checkpoint_parts_put(void)
+{
+	long i;
+
+	if (!h3s.checkpoint.scripts)
+		return;
+	/* (a spare squad's places are the level's own, made with it: this load's) */
+	for (i = 0; i < h3s.squad_count; i++)
+		h3s.checkpoint.squads[i].spare = h3s.squads[i].spare;
+	h3s.checkpoint.taken = TRUE;
+	h3s.checkpoint.saves_seen = game_state_port_checkpoints_saved();
+	h3s.checkpoint.reverts_seen = game_state_port_revert_count();
+	/* (the vehicles the scripts made, which the game state taken back holds and a fresh load does not know) */
+	memcpy(h3sv.vehicles, h3s_vehicles_kept.vehicles, sizeof(h3sv.vehicles));
+	h3sv.vehicle_count = h3s_vehicles_kept.vehicle_count;
+	memcpy(&h3sv_braindead, h3s_vehicles_kept.braindead, sizeof(h3s_vehicles_kept.braindead));
+}
+
+/* (h3_saved_game.h) the checkpoint in a line: the game's tick and the mission's clock, the zone set and the
+structure BSP, the player (where, his body and shield, his weapons), the living characters, the scripts running and the
+squads placed */
+void h3_campaign_checkpoint_line(char *line, unsigned long size)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long player = local_player_get_player_index(0), unit = player != NONE ? player_get(player)->unit_index : NONE;
+	long living = 0, running = 0, placed = 0, i, k;
+	char weapons[2][48];
+
+	object_iterator_new(&iterator, _object_mask_biped, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+		if (iterator.index != unit && object->object.body_vitality > 0.0f)
+			living++;
+	for (i = 0; h3s.checkpoint.scripts && i < h3s.script_count; i++)
+		running += h3s.checkpoint.scripts[i].running != 0;
+	for (i = 0; h3s.checkpoint.squads && i < h3s.squad_count; i++)
+		placed += h3s.checkpoint.squads[i].placed != 0;
+	for (k = 0; k < 2; k++)
+	{
+		long weapon = unit != NONE && object_try_and_get(unit) ? unit_inventory_get_weapon(unit, (short)k) : NONE;
+		struct object_datum *datum = weapon != NONE ? object_try_and_get(weapon) : NULL;
+		char const *name = datum ? tag_get_name(datum->definition_index) : NULL, *slash = name ? strrchr(name, '\\') : NULL;
+
+		snprintf(weapons[k], sizeof(weapons[k]), "%s", slash ? slash + 1 : name ? name : "-");
+	}
+	object = unit != NONE ? object_try_and_get(unit) : NULL;
+	snprintf(line, size, "tick %ld, clock %ld, zone set %ld, structure BSP %ld; the player %s%.2f %.2f %.2f, body %.3f shield %.3f, "
+		"weapons %s %s; %ld living characters; %ld of %ld scripts running, %ld of %ld squads placed", (long)game_time_get(),
+		h3s.checkpoint.clock, h3s.checkpoint.zone_set, global_structure_bsp_index, object ? "at " : "not there ",
+		object ? object->object.position.x : 0.0f, object ? object->object.position.y : 0.0f, object ? object->object.position.z : 0.0f,
+		object ? object->object.body_vitality : 0.0f, object ? object->object.shield_vitality : 0.0f, weapons[0], weapons[1], living,
+		running, h3s.script_count, placed, h3s.squad_count);
+}
+
+/* (the level's first update, the saved game taken back) the mission begun, then put back as it was at the checkpoint
+the saved game was written from; one that cannot be: the mission from its start */
+static void checkpoint_from_profile(void)
+{
+	campaign_start();
+	if (!h3_saved_game_apply() || !checkpoint_restore())
+	{
+		platform_log("h3 campaign: the saved game of %s could not be put back: the mission begins again", h3s.map);
+		main_reset_map();
+		return;
+	}
+	{
+		char line[400];
+
+		h3_campaign_checkpoint_line(line, sizeof(line));
+		platform_log("h3 campaign: the saved game taken back: %s", line);
+	}
+}
+
 #else
 
 void h3_campaign_gather(struct h3_cache *cache, unsigned long scenario)
@@ -11922,6 +12195,51 @@ boolean h3_campaign_net_group_entry(int which, unsigned char *entry)
 	(void)which;
 	(void)entry;
 	return FALSE;
+}
+
+long h3_campaign_checkpoint_part_count(void)
+{
+	return 0;
+}
+
+unsigned long h3_campaign_checkpoint_part(long index, unsigned long *id, void *buffer, unsigned long size, boolean put)
+{
+	(void)index;
+	(void)buffer;
+	(void)size;
+	(void)put;
+	if (id)
+		*id = 0;
+	return 0;
+}
+
+boolean h3_campaign_mission_loaded(void)
+{
+	return FALSE;
+}
+
+boolean h3_campaign_mission_named(void)
+{
+	return FALSE;
+}
+
+boolean h3_campaign_checkpoint_writable(char *why, unsigned long why_size, long *tick)
+{
+	if (why && why_size)
+		why[0] = 0;
+	if (tick)
+		*tick = 0;
+	return FALSE;
+}
+
+void h3_campaign_checkpoint_parts_put(void)
+{
+}
+
+void h3_campaign_checkpoint_line(char *line, unsigned long size)
+{
+	if (line && size)
+		line[0] = 0;
 }
 
 void h3_campaign_net_group_told(unsigned char const *entry)

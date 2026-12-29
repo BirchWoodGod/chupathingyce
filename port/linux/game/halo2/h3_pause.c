@@ -20,6 +20,7 @@ l (LB), r (RB).
 #include "halo2_mode.h"
 #include "h3_level.h"
 #include "h3_pause.h"
+#include "../halo3/h3_saved_game.h"
 #include "h3_sound.h"
 #include "h3_appearance.h"
 #include "game/game.h"
@@ -171,7 +172,10 @@ static void row_do(char const *id)
 		main_reset_map();
 	else if (!strcmp(id, "save_and_quit"))
 	{
+		/* (the engine's game state as the last checkpoint left it, then the mission's own state kept with that
+		checkpoint beside it) */
 		game_state_save_to_persistent_storage();
+		h3_saved_game_write();
 		main_goto_main_menu();
 	}
 	/* (opened by the main loop, this menu gone) */

@@ -155,6 +155,7 @@ enum
 	_basic_main_host_online,
 	_basic_main_direct,
 	_basic_main_matchmaking,
+	_basic_main_resume,
 	NUMBER_OF_BASIC_MAIN_ROWS,
 
 	/* (MATCHMAKING's rows, the 360 matchmaking lobby's: NETWORK, PLAYLIST, START MATCHMAKING - STOP SEARCHING while it
@@ -1292,6 +1293,10 @@ static short main_rows(short *rows)
 	}
 	else
 	{
+		/* (a mission of the campaign started: RESUME SOLO GAME first, as on the 360's main menu - at the checkpoint
+		SAVE AND QUIT kept, h3_menu.c) */
+		if (h3_menu_resume_solo_game(FALSE))
+			rows[count++] = _basic_main_resume;
 #if defined(HALO_GUIDE)
 		/* (first, as the 360's main menu lists MATCHMAKING before CUSTOM GAMES) */
 		rows[count++] = _basic_main_matchmaking;
@@ -1353,6 +1358,11 @@ static void basic_accept(void)
 	{
 	case _basic_screen_main:
 		focus = main_row(focus);
+		if (focus == _basic_main_resume)
+		{
+			h3_menu_resume_solo_game(TRUE);
+			break;
+		}
 		if (focus == _basic_main_campaign || focus == _basic_main_firefight)
 		{
 			platform_log("h3 menu: basic: %s", focus == _basic_main_campaign ? "CAMPAIGN" : "FIREFIGHT");
@@ -2518,7 +2528,7 @@ int h3_menu_basic_draw(void const *bounds)
 	case _basic_screen_main:
 	{
 		static char const *const labels[NUMBER_OF_BASIC_MAIN_ROWS] = { "HOST GAME", "FIND GAME", "ONLINE GAMES", "CONTROLS", "PROFILE",
-			"CAMPAIGN", "FIREFIGHT", "HOST ONLINE GAME", "DIRECT IP", "MATCHMAKING" };
+			"CAMPAIGN", "FIREFIGHT", "HOST ONLINE GAME", "DIRECT IP", "MATCHMAKING", "RESUME SOLO GAME" };
 		short rows[NUMBER_OF_BASIC_MAIN_ROWS], count = main_rows(rows), k;
 		char name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
 

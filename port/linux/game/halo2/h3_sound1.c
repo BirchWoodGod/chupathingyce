@@ -4150,6 +4150,21 @@ long h3_sound1_play_named(char const *tag_name)
 }
 
 
+unsigned long h3_sound1_checkpoint_kept(void *buffer, unsigned long size, boolean put)
+{
+	if (buffer && size == sizeof(s1_checkpoint))
+	{
+		unsigned long long t0 = entry_lock();
+
+		if (put)
+			memcpy(&s1_checkpoint, buffer, size);
+		else
+			memcpy(buffer, &s1_checkpoint, size);
+		entry_unlock(t0, FALSE);
+	}
+	return sizeof(s1_checkpoint);
+}
+
 void h3_sound1_checkpoint(int what)
 {
 	unsigned long long t0;

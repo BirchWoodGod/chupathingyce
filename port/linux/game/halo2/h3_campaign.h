@@ -135,6 +135,12 @@ wchar_t const *h3_campaign_text_objective(long index, boolean *shown, boolean *f
 char const *h3_campaign_text_objective_words(long index);
 void h3_campaign_text_nav_point(boolean on, long flag, float const *position, float offset);
 void h3_campaign_text_checkpoint(boolean restore);
+/* the state each part keeps with a checkpoint, copied out (put FALSE) or in (put TRUE) for the checkpoint written to
+the profile (port/linux/game/halo3/h3_saved_game.c): its size; copied only when the buffer's size is that size */
+unsigned long h3_campaign_text_checkpoint_kept(void *buffer, unsigned long size, boolean put);
+unsigned long h3_sound1_checkpoint_kept(void *buffer, unsigned long size, boolean put);
+unsigned long h3_ai1_checkpoint_kept(void *buffer, unsigned long size, boolean put);
+unsigned long h3_ai2_checkpoint_kept(void *buffer, unsigned long size, boolean put);
 void h3_campaign_text_draw(short local_player_index);
 
 /* what a multiplayer level's scripts ask for, read without running them: a
