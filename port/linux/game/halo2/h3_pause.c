@@ -37,6 +37,7 @@ l (LB), r (RB).
 #include "tag_files/tag_groups.h"
 #include "../guide.h"
 #include "../team_change.h"
+#include "play_kit.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,6 +336,46 @@ static void test_update(unsigned long now)
 }
 
 /* ---------- public code */
+
+#ifdef HALO_PLAY_KIT
+/* (the play-test kit, play_kit.c) the pause menu's rows, or the two answers of the question over it */
+boolean h3_pause_play_kit(struct play_kit_menu *menu, short pick)
+{
+	struct h3_pause_ui_view *view = &h3_pause.view;
+	short k;
+
+	if (!h3_pause.open)
+		return FALSE;
+	menu->row_count = 0;
+	if (view->message[0])
+	{
+		snprintf(menu->screen, sizeof(menu->screen), "pause question: %.40s", view->title[0] ? view->title : view->message);
+		for (k = 0; k < 2; k++)
+			play_kit_menu_row(menu, view->answers[k], FALSE);
+		menu->focus = view->answer;
+		if (pick == 0 || pick == 1)
+		{
+			view->answer = pick;
+			press(_h3_pause_accept);
+		}
+	}
+	else
+	{
+		snprintf(menu->screen, sizeof(menu->screen), "pause tab %d", (int)view->tab);
+		for (k = 0; k < view->row_count; k++)
+			play_kit_menu_row(menu, view->rows[k], FALSE);
+		menu->focus = view->focus;
+		if (pick >= 0 && pick < view->row_count)
+		{
+			view->focus = pick;
+			press(_h3_pause_accept);
+		}
+	}
+	if (pick == PLAY_KIT_MENU_BACK)
+		press(_h3_pause_back);
+	return TRUE;
+}
+#endif
 
 boolean h3_pause_open(void)
 {

@@ -2520,6 +2520,14 @@ static void mix(float *output, unsigned long frames)
 	limit(output, frames);
 	if (capturing)
 		capture_push(output, frames);
+#if defined(HALO_HALO2) && !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	/* (test builds: the play-test kit's WAV of everything given to the device, halo2/play_kit.c) */
+	{
+		void play_kit_sound_frames(float const *frames, unsigned long count, int channels, int rate);
+
+		play_kit_sound_frames(output, frames, (int)output_channels, OUTPUT_RATE);
+	}
+#endif
 #ifdef HALO_CAPTURE
 	/* (the clips' sound, when they are on: capture_clips.c) */
 	capture_clip_audio(output, frames, output_channels);

@@ -2592,6 +2592,14 @@ void halo2_mode_menu_update(void)
 	}
 	halo2_mode_switch_update();
 	halo2_mode_view_hold();
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	/* (test builds: the play-test kit, halo2/play_kit.c - nothing unless debug.play_kit is set) */
+	{
+		void play_kit_update(void);
+
+		play_kit_update();
+	}
+#endif
 	/* (Halo 3's loading screen, a level in whose first frame drew no HUD: gone all the same, h2_loading.c) */
 	if (halo2_mode_game() == 3)
 	{

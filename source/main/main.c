@@ -8742,7 +8742,7 @@ static void halo2_test_commands_service(
 			extern boolean h3_equipment_test_command(char const *command);
 
 			h3_equipment_test_command(command);
-		} else if (!strncmp(command, "@props", 6)) { extern void ragdolls_props_test_command(char const *arguments); /* (port: the physics props' tests, ragdolls_props.c) */ ragdolls_props_test_command(command + 6); }
+		} else if (!strncmp(command, "@props", 6)) { extern void ragdolls_props_test_command(char const *arguments); /* (port: the physics props' tests, ragdolls_props.c) */ ragdolls_props_test_command(command + 6); } HALO2_RANGE(else if (halo2_mode_active() && !strncmp(command, "@kit ", 5)) { extern void play_kit_command(char const *text); /* (port, test builds: the play-test kit's commands, play_kit.c) */ play_kit_command(command + 5); })
 #endif
 		else
 			hs_compile_and_evaluate(command);
