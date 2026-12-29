@@ -4,7 +4,8 @@ map (Halo 3 mode, forge_maps' halo3 entries) the palette is the map's own -
 its Map Variant palettes' vehicles, weapons, equipment, scenery and
 teleporters, by Halo 3's display names (h3_forge.h, kept as the level was
 made) -, not every tag of the level (the made level carries the kit's
-Halo CE stand-ins and its own instanced geometry as objects), and the budget
+Halo CE stand-ins and its own instanced geometry as objects, which the
+crosshair passes: forge_halo3_level_geometry), and the budget
 is Halo 3's as well: each kind's most a variant holds ("No more Fusion Coils:
 the map allows 4") and the money of the map's Sandbox Budget, at each kind's
 price. The object count (game.forge_objects) still holds.
@@ -60,6 +61,18 @@ static boolean forge_halo3_active(
 		return FALSE;
 	map_index = forge_map_of_level(forge_globals.game_map);
 	return forge_map_is_halo3(map_index) && !_stricmp(h3_forge_map(), forge_map_short(map_index));
+}
+
+/* whether an object is the level's own geometry, not an object of Halo 3's: the made level places each of a Halo 3
+map's instanced geometry pieces as an object of its own ("h3\instances\object 45"), which Halo 3's Forge neither
+names nor picks up */
+static boolean forge_halo3_level_geometry(
+	long object_index)
+{
+	struct object_datum const *object = object_try_and_get(object_index);
+	char const *name = object && forge_globals.game_active && h3_forge_count() > 0 ? tag_get_name(object->definition_index) : NULL;
+
+	return name && !_strnicmp(name, "h3\\instances\\", 13);
 }
 
 static short forge_halo3_category(
@@ -993,6 +1006,7 @@ static boolean forge_halo3_hud_draw(short local_player_index) { (void)local_play
 static short forge_halo3_teleporter_flags(struct scenario_netgame_flag *flags, short room) { (void)flags; (void)room; return 0; }
 static boolean forge_halo3_placed_teleporter(struct forge_placed const *placed) { (void)placed; return FALSE; }
 static unsigned long forge_halo3_teleporter_hash(void) { return 0; }
+static boolean forge_halo3_level_geometry(long object_index) { (void)object_index; return FALSE; }
 static boolean forge_halo3_palette_build(void) { return FALSE; }
 static boolean forge_halo3_built(void) { return FALSE; }
 static boolean forge_halo3_room(long tag_index, boolean quiet) { (void)tag_index; (void)quiet; return TRUE; }
