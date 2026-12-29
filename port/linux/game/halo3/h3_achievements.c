@@ -457,6 +457,8 @@ static void h3a_toasts_update(void)
 		guide_toast("ACHIEVEMENT EARNED", line);
 	else
 		guide_toast(h3a.toasts[0].title == TITLE_HALO3ODST ? "ACHIEVEMENT" : "HALO 3", "Achievement earned");
+	if (h3a_log())
+		platform_log("h3 achievements: the toast for %s", h3a.toasts[0].name);
 	h3a.toast_at = now ? now : 1;
 	for (index = 1; index < h3a.toast_count; index++)
 		h3a.toasts[index - 1] = h3a.toasts[index];
