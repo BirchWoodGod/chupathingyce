@@ -660,6 +660,48 @@ void h3_phys_ram(long vehicle_index)
 	ph_ram_vehicle = vehicle_index;
 }
 
+/* (h3_phys_push_clip) what a push or a biped's own move meets in the level: its ground or a wall (a front-facing surface;
+objects left out). A seam sealer is not one: it is this engine's wall between two structure BSPs that Halo 3 has loaded
+together, its breakable surfaces 200..254 (h3_level.c), and the campaign's BSP switch decides who goes through it
+(h3_campaign.c). The clip met it while the biped's own move went on through, and pulled him back every few ticks: on
+Halo the player could not walk off the first corridor's drop into the next BSP and was stuck there. So the line is
+tested on past a sealer. HALO_H3_PUSH_SEAMS=1: a sealer met as a wall, as before */
+#define PH_SEAM_BREAKABLE_FIRST 200
+#define PH_SEAM_BREAKABLE_LAST 254
+#define PH_SURFACE_BREAKABLE_BIT 3      /* (a collision surface's flags: two-sided, invisible, climbable, breakable) */
+static boolean ph_push_met(real_point3d const *start, real_vector3d const *line, long ignore, struct collision_result *met)
+{
+	static int seams_walls = -1;
+	real_point3d from = *start;
+	real_vector3d rest = *line;
+	int k;
+
+	if (seams_walls < 0)
+		seams_walls = getenv("HALO_H3_PUSH_SEAMS") && atoi(getenv("HALO_H3_PUSH_SEAMS"));
+	for (k = 0; k < 4; k++)
+	{
+		real left;
+
+		if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&from, &rest, ignore, met))
+		{
+			return FALSE;
+		}
+		if (seams_walls || met->type != _collision_result_structure || !TEST_FLAG(met->flags, PH_SURFACE_BREAKABLE_BIT) ||
+			met->breakable_surface_index < PH_SEAM_BREAKABLE_FIRST || met->breakable_surface_index > PH_SEAM_BREAKABLE_LAST)
+		{
+			return TRUE;
+		}
+		/* (on from just past the sealer, for what is left of the line) */
+		left = 1.0f - met->t;
+		if (left <= 0.001f)
+			return FALSE;
+		from.x = met->point.x + rest.i * 0.001f, from.y = met->point.y + rest.j * 0.001f, from.z = met->point.z + rest.k * 0.001f;
+		rest.i *= left - 0.001f, rest.j *= left - 0.001f, rest.k *= left - 0.001f;
+	}
+	return FALSE;
+}
+
 /* (physics.c physics_compute_biped_collision, a vehicle's push on a biped, and bipeds.c biped_update, the biped's own
 move: the place he is put, his origin) Halo 3 has no such push in its game code: a vehicle and a biped meet as two
 bodies in the physics world, whose level is fixed, so nothing a vehicle does moves a biped through the ground. Here
@@ -690,8 +732,7 @@ void h3_phys_push_clip(long biped_index, real_point3d *origin)
 	vector_from_points3d(&from, &to, &line);
 	if (magnitude_squared3d(&line) < 1e-8f)
 		return;
-	if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
-			&from, &line, biped_index, &collision))
+	if (ph_push_met(&from, &line, biped_index, &collision))
 	{
 		real_point3d was = *origin;
 		real lift = width + 0.005f;
