@@ -824,6 +824,24 @@ void h3_phys_illegal_positions(void)
 			root = object->object.parent_object_index;
 			object = object_get(root);
 		}
+		/* only a root in the map is tested, as unit_calculate_is_in_illegal_position does: active, connected to the
+		map, and with a cluster. A structure BSP switch takes every object's cluster away and gives it back only where
+		the new BSP has one (objects_dispose_from_old_structure_bsp, objects_initialize_for_new_structure_bsp), so a
+		player left where a cinematic's BSP is solid is not judged against it until his own BSP is back */
+		{
+			struct object_header_datum const *header = object_header_get(root);
+
+			if (!TEST_FLAG(header->flags, _object_header_active_bit) ||
+				!TEST_FLAG(object->object.flags, _object_connected_to_map_bit) || header->cluster_index == NONE)
+			{
+				if (ph_log() && ((tick + index) % 16 == 0 || ticks[index] != 0))
+					platform_log("h3 phys %ld: player %d not tested: not in the map (active %d, connected %d, cluster %d)", tick,
+						(int)index, TEST_FLAG(header->flags, _object_header_active_bit) != 0,
+						TEST_FLAG(object->object.flags, _object_connected_to_map_bit) != 0, (int)header->cluster_index);
+				ticks[index] = 0;
+				continue;
+			}
+		}
 		if ((tick + index) % 16 == 0 || ticks[index] != 0)
 		{
 			real_point3d center = object->object.bounding_sphere_center;
