@@ -52,6 +52,7 @@ HALO_H3_FRAME_TONE=0       no tone curve (the light clamped at white)
 HALO_H3_FRAME_AUTO=0       the exposure stays the level's (the bake's)
 HALO_H3_EXPOSURE_STOPS=n   the exposure fixed at n stops (a test: the tag test's frozen exposure)
 HALO_H3_EXPOSURE_INSTANT=1 the exposure follows its meter at once (tests' still frames)
+HALO_H3_EXPOSURE_MOTION=0  the exposure follows the mean of its last updates at the blend speed (not Halo 3's motion)
 HALO_H3_FRAME_DEBUG=n      1 the atmosphere's share, 2 the bloom alone, 3 the frame's light before the pass, 4 depth, 5 the world position, 6 a strip of known toned values through the encode
 HALO_H3_FRAME_LOG=1        the exposure and the meter, every 20th pass (2: for the whole run)
 HALO_H3_SKY_WHITE=x        the sky's ceiling: its brightest broad layer shown at no more than x (0.65; 0 off)
@@ -131,6 +132,12 @@ static struct
 	double history_time[H3_FRAME_HISTORY];
 	int history_count, history_next;
 	float history_updates;
+	/* (Halo 3's own motion: its 60 last targets, a ring, the next slot, and the time not yet stepped - its exposure moves
+	once a frame of its 30) */
+	boolean motion_360;
+	float targets[60];
+	int target_next;
+	double motion_time;
 	/* the running exposure */
 	unsigned long generation;
 	boolean started;
@@ -138,6 +145,60 @@ static struct
 	double last_time;
 	double log_time;
 } frame_state;
+
+/* the exposure moved toward the stops wanted as Halo 3 moves it, once for each of its frames (30 a second) since the
+last pass: the stops wanted kept in a ring of its 60 last; it moves only while every one of the last delay x 30 of them
+(1 to 60) lies past it on the same side, and then by the share min(blend speed, 0.05 x the stops between) of the way -
+so it waits out a brief change, goes at the blend speed while far, and slows as it nears. No maximum change (Halo 3's
+exposure takes none). From summers-aaron/halo-3-xbox-360 f0728e3, camera_fx_settings.cpp:
+c_camera_fx_settings::s_real_exposure_parameter::calculate_new_value and c_exposure::get_min_historic_exposure /
+get_max_historic_exposure. The 360 runs that once a frame at 30 frames a second; here a pass's elapsed time is
+stepped in 30ths (at most a second's worth). HALO_H3_EXPOSURE_MOTION=0: the mean of the last updates followed at the
+blend speed, as before */
+static void exposure_motion_360(struct h3_frame_level const *f, float wanted, float elapsed)
+{
+	int count, steps, k, n;
+	float blend_speed = f->exposure_blend_speed > 0.0f && f->exposure_blend_speed <= 1.0f ? f->exposure_blend_speed : 0.05f;
+
+	if (frame_state.history_count == 0)
+	{
+		/* (a level's start or a snap: the ring holds the exposure, as Halo 3's c_exposure::set_exposure fills it) */
+		for (k = 0; k < 60; k++)
+			frame_state.targets[k] = frame_state.stops;
+		frame_state.target_next = 0;
+		frame_state.motion_time = 0.0;
+		frame_state.history_count = 1;
+	}
+	frame_state.motion_time += elapsed > 0.0f ? elapsed : 0.0f;
+	if (frame_state.motion_time > 1.0)
+		frame_state.motion_time = 1.0;
+	steps = (int)(frame_state.motion_time * 30.0);
+	frame_state.motion_time -= steps / 30.0;
+	count = (int)(30.0f * f->exposure_delay);
+	count = count < 1 ? 1 : count > 60 ? 60 : count;
+	for (n = 0; n < steps; n++)
+	{
+		float least = 1e30f, most = -1e30f, current = frame_state.stops;
+
+		frame_state.targets[frame_state.target_next] = wanted;
+		frame_state.target_next = (frame_state.target_next + 1) % 60;
+		for (k = 1; k <= count; k++)
+		{
+			float v = frame_state.targets[(frame_state.target_next - k + 60) % 60];
+
+			least = v < least ? v : least;
+			most = v > most ? v : most;
+		}
+		if ((current < wanted && current < least) || (current > wanted && current > most))
+		{
+			float blend = fabsf(current - wanted) * 0.05f;
+
+			if (blend > blend_speed)
+				blend = blend_speed;
+			frame_state.stops = (1.0f - blend) * current + blend * wanted;
+		}
+	}
+}
 
 /* Halo 3's own meter, read from the retail maps' compiled shaders (rasterizer\\shaders\\*.pixl, their Xenos
 microcode) and the constants Xenia shows the game setting for them:
@@ -227,6 +288,7 @@ static void frame_settings_read(void)
 	frame_state.meter_360 = setting_on("HALO_H3_METER_360", TRUE);
 	frame_state.meter_units = setting_on("HALO_H3_METER_UNITS", TRUE);
 	frame_state.history_updates = setting_float("HALO_H3_EXPOSURE_HISTORY", 64.0f);
+	frame_state.motion_360 = setting_on("HALO_H3_EXPOSURE_MOTION", TRUE);
 	frame_state.bloom_scale = setting_float("HALO_H3_BLOOM_SCALE", 1.0f);
 	frame_state.sky_white = setting_float("HALO_H3_SKY_WHITE", 0.65f);
 	frame_state.debug = (int)setting_float("HALO_H3_FRAME_DEBUG", 0.0f);
@@ -1565,6 +1627,8 @@ void h3_frame_render(void)
 			}
 			if (frame_state.instant)
 				frame_state.stops = wanted;
+			else if (frame_state.motion_360)
+				exposure_motion_360(f, wanted, elapsed);
 			else
 			{
 				float interval = f->exposure_delay > 0.001f ? f->exposure_delay : 1.0f / 30.0f;
