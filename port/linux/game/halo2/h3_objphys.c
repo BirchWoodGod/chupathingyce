@@ -2013,14 +2013,35 @@ void h3_objphys_network_host_tick(void)
 	}
 }
 
+/* (h3_objphys_item_slide) what an item's move is tested against (items.c's ITEM_UPDATE_COLLISION_TEST_FLAGS: front-facing
+surfaces, invisible ones left out, the level, water and objects but weapons and equipment), and how far off a surface it
+is put (as where it meets the floor) */
+#define OP_ITEM_COLLISION_FLAGS 0x1FF3E9
+#define OP_ITEM_STANDOFF 0.002f
+
+static boolean op_slide_test(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = !(getenv("HALO_H3_ITEM_SLIDE_TEST") && !atoi(getenv("HALO_H3_ITEM_SLIDE_TEST")));
+	return on != 0;
+}
+
 /* (items.c, an item's move meeting something: velocity and position wu a tick) a Halo 3 weapon or equipment meeting
 a floor (the level, scenery, a machine; under 45 deg) loses its speed into it - no rebound - and slides along it, losing
 5.8 wu/s a second (fitted to the AR's 2.04 -> 0.37 wu and the SMG's 3.89 -> 1.27 wu: 5.6 and 6.0; inferred as one rate for
 every item). Slow enough, it is left to the engine's own rest (its speed into the floor
-taken away first: a drop lands dead). TRUE: it slides on (position and velocity set) */
+taken away first: a drop lands dead). The rest of the update's move, carried on along the floor, is tested against the level
+and objects as the item's own move is (items.c), and stops where it meets something, the speed into that taken away: an item
+slid into a wall or a steep slope ended inside it, where the next move met nothing, and fell out of the world for good.
+HALO_H3_ITEM_SLIDE_TEST=0: the carried move not tested, as before. TRUE: it slides on (position and velocity set) */
 boolean h3_objphys_item_slide(long item_index, struct collision_result const *collision, real_vector3d *velocity, real_point3d *position)
 {
 	struct object_datum *item = object_try_and_get(item_index);
+	struct collision_result met;
+	real_point3d from;
+	real_vector3d carried;
 	real into, tangent[3], speed, loss, rest;
 	int c, objective;
 
@@ -2057,9 +2078,31 @@ boolean h3_objphys_item_slide(long item_index, struct collision_result const *co
 	/* (the rest of the update's move carried on along the floor - put at the meeting point, an item went about
 	43 % of its speed an update) */
 	rest = 1.0f - PIN(collision->t, 0.0f, 1.0f);
-	position->x = collision->point.x + collision->plane.n.i * 0.002f + tangent[0] * rest;
-	position->y = collision->point.y + collision->plane.n.j * 0.002f + tangent[1] * rest;
-	position->z = collision->point.z + collision->plane.n.k * 0.002f + tangent[2] * rest;
+	from.x = collision->point.x + collision->plane.n.i * OP_ITEM_STANDOFF;
+	from.y = collision->point.y + collision->plane.n.j * OP_ITEM_STANDOFF;
+	from.z = collision->point.z + collision->plane.n.k * OP_ITEM_STANDOFF;
+	carried.i = tangent[0] * rest, carried.j = tangent[1] * rest, carried.k = tangent[2] * rest;
+	position->x = from.x + carried.i;
+	position->y = from.y + carried.j;
+	position->z = from.z + carried.k;
+	if (op_slide_test() &&
+		collision_test_vector(OP_ITEM_COLLISION_FLAGS, &from, &carried, item_get(item_index)->item.ignore_object_index, &met))
+	{
+		into = velocity->i * met.plane.n.i + velocity->j * met.plane.n.j + velocity->k * met.plane.n.k;
+		position->x = met.point.x + met.plane.n.i * OP_ITEM_STANDOFF;
+		position->y = met.point.y + met.plane.n.j * OP_ITEM_STANDOFF;
+		position->z = met.point.z + met.plane.n.k * OP_ITEM_STANDOFF;
+		if (into < 0.0f)
+		{
+			velocity->i -= met.plane.n.i * into;
+			velocity->j -= met.plane.n.j * into;
+			velocity->k -= met.plane.n.k * into;
+		}
+		if (op.trace == item_index || op.trace_all)
+			platform_log("op %ld item %08lx slides into %s at %.3f %.3f %.3f (normal %.2f %.2f %.2f): stopped there", (long)game_time_get(),
+				(unsigned long)item_index, met.type == _collision_result_structure ? "the level" : "an object", met.point.x, met.point.y,
+				met.point.z, met.plane.n.i, met.plane.n.j, met.plane.n.k);
+	}
 	if (op.trace == item_index || op.trace_all)
 		platform_log("op %ld item %08lx slides at %.3f %.3f %.3f: %.3f wu/s", (long)game_time_get(), (unsigned long)item_index,
 			position->x, position->y, position->z, (speed - loss) * TICKS_PER_SECOND);
