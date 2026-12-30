@@ -810,6 +810,7 @@ void h3_phys_illegal_positions(void)
 		short index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
 		long root = player->unit_index;
 		struct object_datum *object;
+		real_point3d const *at;
 		boolean inside = FALSE;
 
 		if (index < 0 || index >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
@@ -842,9 +843,10 @@ void h3_phys_illegal_positions(void)
 				continue;
 			}
 		}
+		at = &object->object.bounding_sphere_center;
 		if ((tick + index) % 16 == 0 || ticks[index] != 0)
 		{
-			real_point3d center = object->object.bounding_sphere_center;
+			real_point3d center = *at;
 
 			if (collision_test_point(FLAG(_collision_test_structure_bit), &center, NONE))
 			{
@@ -854,14 +856,11 @@ void h3_phys_illegal_positions(void)
 		}
 		ticks[index] = inside ? (unsigned char)MIN(ticks[index] + 1, 254) : 0;
 		if (inside && ph_log())
-			platform_log("h3 phys %ld: player %d inside the level at %.3f %.3f %.3f (%d ticks)", tick, (int)index,
-				object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y,
-				object->object.bounding_sphere_center.z, (int)ticks[index]);
+			platform_log("h3 phys %ld: player %d inside the level at %.3f %.3f %.3f (%d ticks)", tick, (int)index, at->x, at->y, at->z,
+				(int)ticks[index]);
 		if (ticks[index] > 15)
 		{
-			platform_log("h3 phys %ld: player %d killed inside the level at %.3f %.3f %.3f", tick, (int)index,
-				object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y,
-				object->object.bounding_sphere_center.z);
+			platform_log("h3 phys %ld: player %d killed inside the level at %.3f %.3f %.3f", tick, (int)index, at->x, at->y, at->z);
 			ticks[index] = 0;
 			unit_kill(player->unit_index);
 		}
