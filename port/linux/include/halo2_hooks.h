@@ -200,7 +200,8 @@ after the draw gives the translated programs back */
 	global_frame_parameters.game_time_sec); }
 #define HALO3_HOOK_TEX4_END() { extern void h3_tex4_pass_end(void); h3_tex4_pass_end(); }
 /* (an object's light is not capped) a Halo 3 level's model draws - not the sky's - with
-their lights, reflection and self-illumination at a quarter (the NV2A's vertex colours and combiners stop at 1) and the
+their lights, reflection and self-illumination at a quarter (the self-illumination also at its own exposure,
+h3_model_self_illum_light) (the NV2A's vertex colours and combiners stop at 1) and the
 draw's colour times 4 into the float frame (d3d8_gl.c, nv2a_psh.c's _xgpu_hdr_tag_h3_object): h3_object_light.c */
 #define HALO3_HOOK_MODEL_BEGIN(sky, parameters) \
 	{ extern void h3_model_scale_begin(int, int, int, long); h3_model_scale_begin((sky), (parameters)->effect.type, \
@@ -219,9 +220,11 @@ draw's colour times 4 into the float frame (d3d8_gl.c, nv2a_psh.c's _xgpu_hdr_ta
 			(c).distant_lights[h3_i_].color.blue *= h3_s_; } \
 		(c).ambient_color.red *= h3_s_; (c).ambient_color.green *= h3_s_; (c).ambient_color.blue *= h3_s_; } }
 #define HALO3_HOOK_MODEL_DRAW(self_illumination, perpendicular, parallel) \
-	{ extern float h3_model_scale_light(void); float h3_s_ = h3_model_scale_light(); \
-	if (h3_s_ != 1.0f) { (self_illumination).red *= h3_s_; (self_illumination).green *= h3_s_; \
-		(self_illumination).blue *= h3_s_; (perpendicular).alpha *= h3_s_; (parallel).alpha *= h3_s_; } } \
+	{ extern float h3_model_scale_light(void); extern float h3_model_self_illum_light(void); \
+	extern void h3_frame_self_illum_colour(float, float *); \
+	float h3_s_ = h3_model_scale_light(), h3_i_ = h3_model_self_illum_light(); \
+	if (h3_i_ != 1.0f) h3_frame_self_illum_colour(h3_i_, (self_illumination).n); \
+	if (h3_s_ != 1.0f) { (perpendicular).alpha *= h3_s_; (parallel).alpha *= h3_s_; } } \
 	HALO3_HOOK_MODEL_DRAW_FLAG(1)
 #define HALO3_HOOK_MODEL_DRAW_FLAG(on) { extern void h3_model_scale_draw(int); h3_model_scale_draw(on); }
 /* a model draw's fog constants (the final combiner's planar colour, its error, the

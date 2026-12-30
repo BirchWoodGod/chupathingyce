@@ -487,6 +487,43 @@ float h3_frame_shown_exposure(void)
 	return frame_last.valid ? frame_last.exposure : 1.0f;
 }
 
+/* a self-illuminated surface's light against the frame's exposure. Halo 3 exposes what a surface gives off
+by itself at the camera fx's self-illumination exposure, not the frame's: its preferred stops (0xC8) plus its
+share (0xD8) of the frame's distance from them, so a lamp in a dark room, where the exposure rises, rises less
+than the walls round it (render_player_view_compute_exposure_multiplier: 2 to the (exposure_result - exposure),
+with c_camera_fx_values::update's exposure_result = (exposure - offset) x scale + offset; the shaders take it
+as exposure x multiplier, pixel c12, render_player_view_set_exposure_constants). Every stock level holds 0 and
+0.3: at 2 stops a lamp shows 1.4 stops under the frame's exposure, at -0.5 stops 0.35 over. The sky already
+takes it (h3_frame_render). 1 off a Halo 3 level or the frame pass, on the main menu (its self-illumination is
+worked into its bake) and with HALO_H3_SELF_ILLUM_EXPOSURE=0 */
+float h3_frame_self_illum_scale(void)
+{
+	struct h3_frame_level const *f = &frame_level;
+
+	if (!setting_on("HALO_H3_SELF_ILLUM_EXPOSURE", TRUE) || !f->self_illum_read || !h3_level_direct_loaded() || !h3_frame_pass_drawing() || h3_menu_scene())
+		return 1.0f;
+	return exp2f((1.0f - f->self_illum_change) * (f->self_illum_preferred - frame_state.stops));
+}
+
+/* a self-illumination colour the draw holds in bytes (0..1) times a scale, held to 1 by its brightest channel so a
+light that cannot go brighter keeps its hue rather than turning white */
+void h3_frame_self_illum_colour(float scale, float rgb[3])
+{
+	float top;
+
+	rgb[0] *= scale;
+	rgb[1] *= scale;
+	rgb[2] *= scale;
+	top = rgb[0] > rgb[1] ? rgb[0] : rgb[1];
+	top = rgb[2] > top ? rgb[2] : top;
+	if (top > 1.0f)
+	{
+		rgb[0] /= top;
+		rgb[1] /= top;
+		rgb[2] /= top;
+	}
+}
+
 /* the frame kept as it stands, before the main menu's lightning and digging beams are added to
 it (h3_menu_scene.c): this frame's pass then takes what was added since out of its haze over the plain - the
 effects stand before that haze - and adds it after, still before the exposure, the bloom, the tone curve

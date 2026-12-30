@@ -740,6 +740,7 @@ source/rasterizer/xbox/rasterizer_xbox_decals.c 2eb9867b0bb161d5
 source/rasterizer/xbox/rasterizer_xbox_detail_objects.c 89d39b0dac897c53
 source/rasterizer/xbox/rasterizer_xbox_draw_primitives.c 3d59ddb2c52fb239
 source/rasterizer/xbox/rasterizer_xbox_draw_primitives.c ac1cd1172d9dbc4b
+source/rasterizer/xbox/rasterizer_xbox_environment.c 0b7d317181e21ce7
 source/rasterizer/xbox/rasterizer_xbox_environment.c 215f1c70d73185bc
 source/rasterizer/xbox/rasterizer_xbox_environment.c 2561f9b57bb5e343
 source/rasterizer/xbox/rasterizer_xbox_environment.c 4b913b70d455569f

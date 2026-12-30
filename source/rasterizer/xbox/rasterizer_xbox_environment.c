@@ -897,6 +897,7 @@ void _rasterizer_environment_lightmap_draw(
 				1.0f,
 				(real_vector3d *)&plasma_off_color);
 
+			HALO2({ /* port: a Halo 3 level's self-illumination at its own exposure (h3_frame.c h3_frame_self_illum_scale), held to 1 by its brightest channel as the pass's colour bytes are; 1 elsewhere */ extern float h3_frame_self_illum_scale(void); extern void h3_frame_self_illum_colour(float, float *); extern boolean halo3_mode_active(void); real h3_s_ = halo3_mode_active() ? (real)sqrtf(h3_frame_self_illum_scale()) : 1.0f; if (h3_s_ != 1.0f) { h3_frame_self_illum_colour(h3_s_, primary_color.n); h3_frame_self_illum_colour(h3_s_, secondary_color.n); h3_frame_self_illum_colour(h3_s_, plasma_on_color.n); h3_frame_self_illum_colour(h3_s_, plasma_off_color.n); } })
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.texture_modes =
 				rasterizer_environment_globals.lightmap_missing
@@ -3529,6 +3530,8 @@ passes as it needs (each draw's colour is held to 1), at most four. Added
 in square roots, a glow over a lit surface is a little brighter than the
 sum of their light. */
 boolean halo3_mode_material_glow(void const *shader);
+/* (h3_frame.c: a self-illuminated surface's light against the frame's exposure, 1 off a Halo 3 level) */
+float h3_frame_self_illum_scale(void);
 /* (a Halo 2 level's: its glow map times its colour, added once after the
 texture pass - h2_render_port.c) */
 boolean halo2_mode_glow_pass(void);
@@ -3620,7 +3623,13 @@ void rasterizer_environment_glow_draw(
 	}
 	else
 	{
+		/* (the self-illumination's own exposure against the frame's: a square root, as the colour is) */
+		real scale = (real)sqrtf(h3_frame_self_illum_scale());
+
 		csmemcpy(&glow, illumination->reserved04, sizeof(glow));
+		glow.red *= scale;
+		glow.green *= scale;
+		glow.blue *= scale;
 	}
 	most = glow.red;
 	if (glow.green > most)

@@ -854,6 +854,15 @@ float h3_model_scale_light(void)
 	return model_scale_active ? 0.25f : 1.0f;
 }
 
+/* a model draw's self-illumination: the quarter, and Halo 3's own exposure for what a surface gives off by itself
+(h3_frame_self_illum_scale; a square root, as the draw's light is) - instanced level glows, objects' lit panels */
+float h3_model_self_illum_light(void)
+{
+	float h3_frame_self_illum_scale(void);
+
+	return model_scale_active ? 0.25f * sqrtf(h3_frame_self_illum_scale()) : 1.0f;
+}
+
 void h3_model_scale_draw(int on)
 {
 	halo_h3_model_scale_draw = model_scale_active && on;
@@ -1362,6 +1371,7 @@ void h3_obj8_view(void const *camera, void const *frustum, float rays[3][3], flo
 void h3_obj8_lighting(void const *lighting, float out[5][3]) { (void)lighting; memset(out, 0, sizeof(float[5][3])); }
 int h3_model_scale_is_active(void) { return 0; }
 float h3_model_scale_light(void) { return 1.0f; }
+float h3_model_self_illum_light(void) { return 1.0f; }
 void h3_model_scale_draw(int on) { (void)on; }
 
 #endif

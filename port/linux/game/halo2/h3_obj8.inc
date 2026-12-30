@@ -1327,7 +1327,7 @@ void h3_obj8_begin(void const *shader, int environment, void const *lighting_dat
 	struct h3t4_record const *r;
 	struct h3o8_material const *m;
 	float (*u)[4] = h3o8_uniforms;
-	float rays[3][3], lights[5][3], origin[3], points[2][12], dominant_direction[3], dominant[3];
+	float illum_scale, rays[3][3], lights[5][3], origin[3], points[2][12], dominant_direction[3], dominant[3];
 	int i, unit;
 	static float gains[4] = { -1.0f, 0.0f, 0.0f, 0.0f }, debug, flip;
 	static float multiplier, env_bound, dominant_on, fog_on, env_reflect;
@@ -1427,6 +1427,8 @@ void h3_obj8_begin(void const *shader, int environment, void const *lighting_dat
 	u[0][0] = debug;
 	u[0][1] = flip;
 	u[0][2] = h3_obj8_light_scale();
+	/* (self-illumination at the camera fx's self-illumination exposure, not the frame's: h3_frame_self_illum_scale) */
+	illum_scale = h3_frame_self_illum_scale();
 	u[0][3] = alpha_tested ? 1.0f : 0.0f;
 	for (i = 0; i < 3; i++)
 	{
@@ -1451,7 +1453,7 @@ void h3_obj8_begin(void const *shader, int environment, void const *lighting_dat
 		u[14][i] = m->fresnel_colour[i];
 		u[16][i] = m->normal_tint[i];
 		u[17][i] = m->glancing_tint[i];
-		u[18][i] = m->illum_colour[i];
+		u[18][i] = m->illum_colour[i] * illum_scale;
 	}
 	u[5][3] = (float)m->model;
 	u[6][3] = (float)m->environment;

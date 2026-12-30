@@ -196,6 +196,11 @@ boolean h3_frame_sky_ground_on(void);
 after it out of that haze. FALSE: not kept - no renderer for it, or no haze) */
 boolean h3_frame_keep_before_effects(void);
 float h3_frame_shown_exposure(void);
+/* a self-illuminated surface's light against the frame's exposure: the camera fx's self-illumination exposure over the
+frame's (1 off a Halo 3 level or the frame pass) */
+float h3_frame_self_illum_scale(void);
+/* a self-illumination colour in bytes (0..1) times scale, held to 1 by its brightest channel */
+void h3_frame_self_illum_colour(float scale, float rgb[3]);
 /* a screen effect on the frame (h3_menu.c: the main menu's lobbies), NULL
 none: desaturation, gamma reduce, gamma enhance, then the filter's and the
 floor's red green blue */
