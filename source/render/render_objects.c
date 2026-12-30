@@ -1030,6 +1030,7 @@ static boolean render_object_shadow_begin(
 		}
 	}
 
+	HALO2({ /* port: on a Halo 3 level an object the sun's shadow map covers casts none of these, faded toward the map's far edge (port/linux/game/halo3/h3_sun_shadows.h) */ boolean h3_level_direct_loaded(void); float h2_sun_shadows_projected_share(long, struct render_lighting const *); if (h3_level_direct_loaded()) shadow_intensity *= h2_sun_shadows_projected_share(data->object_index, data->lighting); })
 	shadow_color.red = shadow_color.red * shadow_intensity + (1.f - shadow_intensity);
 	shadow_color.green = shadow_color.green * shadow_intensity + (1.f - shadow_intensity);
 	shadow_color.blue = shadow_color.blue * shadow_intensity + (1.f - shadow_intensity);
@@ -1480,7 +1481,7 @@ static void render_object(
 						definition->object.bounding_radius;
 
 				(void)sun_casting;
-				HALO2_HOOK_SUN_SHADOWS_OBJECT_BEGIN(sun_casting, data->lighting)
+				HALO2_HOOK_SUN_SHADOWS_OBJECT_BEGIN(sun_casting, data->object_index, data->lighting)
 				render_object_list(data, &model_effect, data->object_index);
 				HALO2_HOOK_SUN_SHADOWS_OBJECT_END(sun_casting)
 			}

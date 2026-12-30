@@ -19,7 +19,8 @@ does not light (its own lighting's shadow more than 60 degrees from the
 sun's: indoors, under a lamp) stays out of the map and keeps its
 projected shadow, in its own direction. In a network game
 no object is shaded below display.lighting_unit_floor. Not in split
-screen, on a Halo 3 level or with OpenGL. Drawing only: nothing the game
+screen or with OpenGL; on a Halo 3 level its own rules
+(port/linux/game/halo3/h3_sun_shadows.h). Drawing only: nothing the game
 keeps or sends changes.
 
 HALO_H2_MAX_SUN_SHADOWS=0: none at "max" (Halo 2's projected ones there);
@@ -55,7 +56,7 @@ enum
 	_h2_sun_shadows_level,
 
 	/* (the shade's values handed to the device) */
-	H2_SUN_SHADOWS_UNIFORMS = 9
+	H2_SUN_SHADOWS_UNIFORMS = 10
 };
 void h2_sun_shadows_cast(int kind);
 
@@ -64,8 +65,8 @@ lighting) an object the level's sun does not light (its own lighting's shadow fa
 another way: a room lit by a lamp) neither casts into the map nor takes
 its shade; begin hands back the pass's kind for end. Its projected shadow,
 in its own direction, is drawn instead */
-boolean h2_sun_shadows_in_sun(struct render_lighting const *lighting);
-int h2_sun_shadows_object_begin(struct render_lighting const *lighting);
+boolean h2_sun_shadows_in_sun(long object_index, struct render_lighting const *lighting);
+int h2_sun_shadows_object_begin(long object_index, struct render_lighting const *lighting);
 void h2_sun_shadows_object_end(int casting);
 
 /* (h2_shadows.c) an object's projected shadow's share, 0 where the map

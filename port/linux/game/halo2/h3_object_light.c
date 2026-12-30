@@ -932,6 +932,61 @@ static int visr_class_of(long object_index)
 	}
 }
 
+/* (the sun's shadow map, h3_sun_shadows.c) an object's dominant light as h3_object_light last found it: its direction
+(toward the light) and its intensity's luminance as the probe holds it, before the exposure. FALSE: none kept */
+int h3_object_light_dominant_of(long object_index, float direction[3], float *intensity)
+{
+	struct h3_dominant const *k = &dominants[object_index & (H3_DOMINANT_SLOTS - 1)];
+
+	if (object_index == NONE || k->object != object_index || k->scale <= 0.0f)
+		return 0;
+	memcpy(direction, k->direction, sizeof(k->direction));
+	*intensity = (0.299f * k->intensity[0] + 0.587f * k->intensity[1] + 0.114f * k->intensity[2]) / k->scale;
+	return 1;
+}
+
+/* the level's sun as its probes hold it: the dominant directions (toward the light) of its air and scenery probes that
+look up, each weighted by its dominant light's luminance squared - the sunlit probes' are the strongest and agree, the
+shade's and the bounce's are weak - and only those over a quarter of the brightest's. FALSE: no such probe */
+int h3_object_light_level_sun(float toward[3])
+{
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	float brightest = 0.0f, length;
+	long i;
+
+	if (!globals.ready)
+		return 0;
+	for (i = 0; i < globals.count; i++)
+	{
+		struct probe const *p = &globals.probes[i];
+		float y = 0.299f * p->intensity[0] + 0.587f * p->intensity[1] + 0.114f * p->intensity[2];
+
+		if ((p->kind == _h3_object_light_probe_air || p->kind == _h3_object_light_probe_scenery) && p->direction[2] > 0.0f && y > brightest)
+			brightest = y;
+	}
+	for (i = 0; i < globals.count && brightest > 0.0f; i++)
+	{
+		struct probe const *p = &globals.probes[i];
+		float y = 0.299f * p->intensity[0] + 0.587f * p->intensity[1] + 0.114f * p->intensity[2];
+
+		if ((p->kind != _h3_object_light_probe_air && p->kind != _h3_object_light_probe_scenery) || p->direction[2] <= 0.0f ||
+			y < 0.25f * brightest)
+		{
+			continue;
+		}
+		sum[0] += p->direction[0] * y * y;
+		sum[1] += p->direction[1] * y * y;
+		sum[2] += p->direction[2] * y * y;
+	}
+	length = (float)sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+	if (length <= 0.0f)
+		return 0;
+	toward[0] = (float)sum[0] / length;
+	toward[1] = (float)sum[1] / length;
+	toward[2] = (float)sum[2] / length;
+	return 1;
+}
+
 boolean h3_object_light(long object_index, struct render_lighting *lighting, boolean sampled, short lightmap_bitmap,
 	float u, float v, float const ground[3])
 {
@@ -1331,6 +1386,18 @@ void h3_object_light_end(float exposure, short lightprobe_atlas)
 
 void h3_object_light_structure_loaded(void)
 {
+}
+
+int h3_object_light_dominant_of(long object_index, float direction[3], float *intensity)
+{
+	(void)object_index; (void)direction; (void)intensity;
+	return 0;
+}
+
+int h3_object_light_level_sun(float toward[3])
+{
+	(void)toward;
+	return 0;
 }
 
 struct render_lighting *h3_first_person_lighting(long unit_index, struct render_lighting *cached) { (void)unit_index; return cached; }

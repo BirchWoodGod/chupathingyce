@@ -27,7 +27,7 @@ Included by d3d8_bgfx.inl, in a Halo 2 build.
 #define BG_SUN_VIEW 3990
 #define BG_SUN_CASCADES 2
 #define BG_SUN_KINDS 2
-#define BG_SUN_UNIFORMS 9
+#define BG_SUN_UNIFORMS 10
 
 extern int halo_sun_shadow_casting, halo_sun_shadow_drawn;
 
@@ -60,7 +60,8 @@ static const char bg_sun_fragment_source[] =
 /* the shade: h2u[0..5] the two cascades' rows (x, y, z), h2u[6] (strength,
 each cascade's texel in world units times the offsets' scale, the rows'
 direction on the texture), h2u[7] (toward the sun, an object's strength),
-h2u[8] (the camera, a test view); tex12 and tex13 the level's cascades, tex14 and tex15 the objects'.
+h2u[8] (the camera, a test view), h2u[9].x 1 where the frame holds the square root of its light (a Halo 3
+level's: the shade drawn as its root); tex12 and tex13 the level's cascades, tex14 and tex15 the objects'.
 The objects' shadow is filtered over 4 by 4 texels (a tent over 3), the
 level's tested only under it; a face turned from the sun takes none (its
 light is not the sun's) */
@@ -72,27 +73,32 @@ static const char bg_sun_shade_fragment_source[] =
 	"uniform sampler2D tex13;\n"
 	"uniform sampler2D tex14;\n"
 	"uniform sampler2D tex15;\n"
-	"uniform vec4 h2u[9];\n"
-	"float sun_visible(sampler2D map, vec3 at)\n"
-	"{\n"
-	"\tvec2 size = vec2(textureSize(map, 0));\n"
-	"\tvec2 t = at.xy * size - 0.5;\n"
-	"\tvec2 f = fract(t);\n"
-	"\tivec2 base = ivec2(floor(t)) - 1;\n"
-	"\tivec2 top = ivec2(size) - 1;\n"
-	"\tfloat sum = 0.0;\n"
-	"\tfor (int y = 0; y < 4; y++)\n"
-	"\t{\n"
-	"\t\tfloat wy = y == 0 ? 1.0 - f.y : y == 3 ? f.y : 1.0;\n"
-	"\t\tfor (int x = 0; x < 4; x++)\n"
-	"\t\t{\n"
-	"\t\t\tfloat wx = x == 0 ? 1.0 - f.x : x == 3 ? f.x : 1.0;\n"
-	"\t\t\tfloat d = texelFetch(map, clamp(base + ivec2(x, y), ivec2(0), top), 0).r;\n"
-	"\t\t\tsum += (at.z <= d ? 1.0 : 0.0) * wx * wy;\n"
-	"\t\t}\n"
-	"\t}\n"
-	"\treturn sum / 9.0;\n"
+	"uniform vec4 h2u[10];\n"
+	/* (one function a map: Vulkan's GLSL takes no sampler as a function's argument) */
+	"#define SUN_VISIBLE(NAME, MAP) float NAME(vec3 at) \\\n"
+	"{ \\\n"
+	"\tvec2 size = vec2(textureSize(MAP, 0)); \\\n"
+	"\tvec2 t = at.xy * size - 0.5; \\\n"
+	"\tvec2 f = fract(t); \\\n"
+	"\tivec2 base = ivec2(floor(t)) - 1; \\\n"
+	"\tivec2 top = ivec2(size) - 1; \\\n"
+	"\tfloat sum = 0.0; \\\n"
+	"\tfor (int y = 0; y < 4; y++) \\\n"
+	"\t{ \\\n"
+	"\t\tfloat wy = y == 0 ? 1.0 - f.y : y == 3 ? f.y : 1.0; \\\n"
+	"\t\tfor (int x = 0; x < 4; x++) \\\n"
+	"\t\t{ \\\n"
+	"\t\t\tfloat wx = x == 0 ? 1.0 - f.x : x == 3 ? f.x : 1.0; \\\n"
+	"\t\t\tfloat d = texelFetch(MAP, clamp(base + ivec2(x, y), ivec2(0), top), 0).r; \\\n"
+	"\t\t\tsum += (at.z <= d ? 1.0 : 0.0) * wx * wy; \\\n"
+	"\t\t} \\\n"
+	"\t} \\\n"
+	"\treturn sum / 9.0; \\\n"
 	"}\n"
+	"SUN_VISIBLE(sun_visible12, tex12)\n"
+	"SUN_VISIBLE(sun_visible13, tex13)\n"
+	"SUN_VISIBLE(sun_visible14, tex14)\n"
+	"SUN_VISIBLE(sun_visible15, tex15)\n"
 	"vec3 sun_at(int k, vec3 p)\n"
 	"{\n"
 	"\tvec4 w = vec4(p, 1.0);\n"
@@ -118,11 +124,11 @@ static const char bg_sun_shade_fragment_source[] =
 	"\tfloat lit = 1.0;\n"
 	"\tif (share > 0.0 && edge < 1.0 && at.z < 1.0)\n"
 	"\t{\n"
-	"\t\tlit = k == 0 ? sun_visible(tex14, at) : sun_visible(tex15, at);\n"
+	"\t\tlit = k == 0 ? sun_visible14(at) : sun_visible15(at);\n"
 	"\t\tif (k == 1) lit = mix(lit, 1.0, smoothstep(0.8, 1.0, edge));\n"
 	"\t\tif (lit < 1.0)\n"
 	"\t\t{\n"
-	"\t\t\tfloat level = k == 0 ? sun_visible(tex12, at) : sun_visible(tex13, at);\n"
+	"\t\t\tfloat level = k == 0 ? sun_visible12(at) : sun_visible13(at);\n"
 	"\t\t\tlit = mix(1.0, lit, level);\n"
 	"\t\t}\n"
 	"\t\tshade = 1.0 - h2u[6].x * share * (1.0 - lit);\n"
@@ -132,6 +138,7 @@ static const char bg_sun_shade_fragment_source[] =
 	"\t\tfragment_color = vec4(lit, share, float(k), 1.0);\n"
 	"\t\treturn;\n"
 	"\t}\n"
+	"\tif (h2u[9].x > 0.5) shade = sqrt(shade);\n"
 	"\tfragment_color = vec4(vec3(shade), 1.0);\n"
 	"}\n";
 

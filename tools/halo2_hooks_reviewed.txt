@@ -779,6 +779,7 @@ source/render/render.c d3acc263d53c904a
 source/render/render.c d3fdba5782b8781a
 source/render/render.c e4afb8b7ef324d29
 source/render/render_cameras.c d10b310a38e690df
+source/render/render_objects.c 1361613e1c7e72ac
 source/render/render_objects.c 4fe1250af3ca253f
 source/render/render_objects.c 59842f5d3e78df3a
 source/render/render_objects.c 71e299270478108e

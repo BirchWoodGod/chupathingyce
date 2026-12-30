@@ -2,7 +2,8 @@
 H2_SUN_SHADOWS.C
 
 display.lighting "max" on a Halo 2 level: the sun's shadow map, its
-cascades fitted each frame (h2_sun_shadows.h).
+cascades fitted each frame (h2_sun_shadows.h). On a Halo 3 level the same
+map from that level's sun (port/linux/game/halo3/h3_sun_shadows.h).
 */
 
 #include "cseries/cseries.h"
@@ -13,6 +14,7 @@ cascades fitted each frame (h2_sun_shadows.h).
 #include "networking/network_game_globals.h"
 #include "h2_shadows.h"
 #include "h2_sun_shadows.h"
+#include "../halo3/h3_sun_shadows.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -36,6 +38,7 @@ int halo_sun_shadow_drawn;
 static struct
 {
 	boolean on;                 /* this frame's map is drawn */
+	boolean h3;                 /* of a Halo 3 level's sun */
 	float rows[H2_SUN_SHADOWS_CASCADES][4][4];
 	float texel[H2_SUN_SHADOWS_CASCADES];
 	real_vector3d sun;          /* toward the sun */
@@ -158,8 +161,11 @@ void h2_sun_shadows_begin(
 	if (!primary)
 		return;
 	h2_sun_shadows_globals.on = FALSE;
-	if (!halo_sun_shadow_frame || !halo_custom_fragment_bgfx || !camera || camera->mirrored || main_get_window_count() > 1 || !h2_shadows_level() ||
-		halo3_mode_active() || h2_shadows_active() == _h2_shadows_off || !h2_sun_shadows_wanted() ||
+	if (!halo_sun_shadow_frame || !halo_custom_fragment_bgfx || !camera || camera->mirrored || main_get_window_count() > 1)
+		return;
+	h2_sun_shadows_globals.h3 = h3_sun_shadows_wanted();
+	if (h2_sun_shadows_globals.h3 ? !h3_sun_shadows_sun(&toward) || toward.k < 0.05f :
+		!h2_shadows_level() || halo3_mode_active() || h2_shadows_active() == _h2_shadows_off || !h2_sun_shadows_wanted() ||
 		!h2_shadows_level_sun(&toward) || toward.k < 0.05f)
 	{
 		return;
@@ -224,12 +230,22 @@ found from its lightmap (its sky has none), and an object in a room lit
 from the other side cast its shadow toward its lamp (#4350). Either
 nearly straight down: lit from above, it agrees */
 boolean h2_sun_shadows_in_sun(
+	long object_index,
 	struct render_lighting const *lighting)
 {
 	real shadow_length, sun_length;
 
 	if (!lighting)
 		return TRUE;
+	/* (a Halo 3 level: by the object's probe - h3_sun_shadows_object_share -, half a shadow's share or more; its probe
+	not known, by the lighting's shadow as on a Halo 2 level) */
+	if (h2_sun_shadows_globals.h3)
+	{
+		float share = h3_sun_shadows_object_share(object_index, &h2_sun_shadows_globals.sun);
+
+		if (share >= 0.0f)
+			return share >= 0.5f;
+	}
 	shadow_length = sqrtf(lighting->shadow_vector.i * lighting->shadow_vector.i +
 		lighting->shadow_vector.j * lighting->shadow_vector.j);
 	sun_length = sqrtf(h2_sun_shadows_globals.sun.i * h2_sun_shadows_globals.sun.i +
@@ -242,11 +258,12 @@ boolean h2_sun_shadows_in_sun(
 }
 
 int h2_sun_shadows_object_begin(
+	long object_index,
 	struct render_lighting const *lighting)
 {
 	int casting = halo_sun_shadow_casting;
 
-	if (casting == _h2_sun_shadows_objects && !h2_sun_shadows_in_sun(lighting))
+	if (casting == _h2_sun_shadows_objects && !h2_sun_shadows_in_sun(object_index, lighting))
 		halo_sun_shadow_casting = _h2_sun_shadows_none;
 	return casting;
 }
@@ -261,7 +278,7 @@ void h2_sun_shadows_object_end(
 static void h2_sun_shadows_uniforms(
 	float uniforms[H2_SUN_SHADOWS_UNIFORMS][4])
 {
-	float strength = h2_sun_shadows_tuning.strength, unit_strength = strength;
+	float strength = h2_sun_shadows_globals.h3 ? h3_sun_shadows_strength() : h2_sun_shadows_tuning.strength, unit_strength = strength;
 	int k, row;
 
 	/* (in a network game no object - a player, a vehicle, what they carry - is shaded below
@@ -294,6 +311,10 @@ static void h2_sun_shadows_uniforms(
 	uniforms[8][1] = h2_sun_shadows_globals.camera.y;
 	uniforms[8][2] = h2_sun_shadows_globals.camera.z;
 	uniforms[8][3] = h2_sun_shadows_number("HALO_H2_MAX_SUN_SHADOWS_DEBUG", 0.0f, 0.0f, 9.0f);
+	/* (a Halo 3 level's frame holds the square root of its light: the shade is taken as its root, so the light
+	itself is times the share left) */
+	uniforms[9][0] = h2_sun_shadows_globals.h3 ? 1.0f : 0.0f;
+	uniforms[9][1] = uniforms[9][2] = uniforms[9][3] = 0.0f;
 }
 
 float h2_sun_shadows_projected_share(
@@ -303,7 +324,7 @@ float h2_sun_shadows_projected_share(
 	struct object_datum *object;
 	real distance, start;
 
-	if (!h2_sun_shadows_globals.on || !halo_sun_shadow_drawn || !h2_sun_shadows_in_sun(lighting))
+	if (!h2_sun_shadows_globals.on || !halo_sun_shadow_drawn || !h2_sun_shadows_in_sun(object_index, lighting))
 		return 1.0f;
 	object = object_get(object_index);
 	distance = distance3d(&h2_sun_shadows_globals.camera, &object->object.bounding_sphere_center);
