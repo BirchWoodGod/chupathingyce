@@ -363,7 +363,8 @@ static void bg_check_halo3_frame(void)
 	static const char *const names[BG_H3F_PROGRAMS] =
 	{
 		"halo3_frame_light_pixel", "halo3_frame_source_pixel", "halo3_frame_down_pixel", "halo3_frame_blur_pixel",
-		"halo3_frame_meter_pixel", "halo3_frame_cells_pixel", "halo3_frame_composite_pixel"
+		"halo3_frame_meter_pixel", "halo3_frame_cells_pixel", "halo3_frame_composite_pixel", "halo3_frame_chain_down_pixel",
+		"halo3_frame_chain_add_pixel"
 	};
 	int index;
 
