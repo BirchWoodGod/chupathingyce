@@ -487,6 +487,12 @@ float h3_frame_shown_exposure(void)
 	return frame_last.valid ? frame_last.exposure : 1.0f;
 }
 
+/* the camera fx's self-illumination exposure in stops: its preferred stops plus its share of the frame's distance from them */
+static float self_illum_stops(struct h3_frame_level const *f)
+{
+	return f->self_illum_preferred + f->self_illum_change * (frame_state.stops - f->self_illum_preferred);
+}
+
 /* a self-illuminated surface's light against the frame's exposure. Halo 3 exposes what a surface gives off
 by itself at the camera fx's self-illumination exposure, not the frame's: its preferred stops (0xC8) plus its
 share (0xD8) of the frame's distance from them, so a lamp in a dark room, where the exposure rises, rises less
@@ -502,7 +508,7 @@ float h3_frame_self_illum_scale(void)
 
 	if (!setting_on("HALO_H3_SELF_ILLUM_EXPOSURE", TRUE) || !f->self_illum_read || !h3_level_direct_loaded() || !h3_frame_pass_drawing() || h3_menu_scene())
 		return 1.0f;
-	return exp2f((1.0f - f->self_illum_change) * (f->self_illum_preferred - frame_state.stops));
+	return exp2f(self_illum_stops(f) - frame_state.stops);
 }
 
 /* a self-illumination colour the draw holds in bytes (0..1) times a scale, held to 1 by its brightest channel so a
@@ -1331,11 +1337,7 @@ void h3_frame_render(void)
 	menu (its self-illumination scale is worked in its bake, menu_self_illum_of). HALO_H3_SKY_SELF_ILLUM=0:
 	the frame's exposure, as before */
 	if (f->self_illum_read && !h3_menu_scene() && setting_on("HALO_H3_SKY_SELF_ILLUM", TRUE))
-	{
-		float own = f->self_illum_preferred + f->self_illum_change * (frame_state.stops - f->self_illum_preferred);
-
-		parameters.sky_bake_exposure *= exp2f(frame_state.stops - own);
-	}
+		parameters.sky_bake_exposure *= exp2f(frame_state.stops - self_illum_stops(f));
 	if (frame_state.sky_white > 0.0f && f->sky_light > 0.0f && parameters.sky_inscatter != 1)
 	{
 		float ceiling = frame_state.sky_white / f->sky_light;
