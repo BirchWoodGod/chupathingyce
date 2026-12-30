@@ -708,9 +708,10 @@ bodies in the physics world, whose level is fixed, so nothing a vehicle does mov
 the push moves the biped's pill by twice its push and keeps any place where the pill tests clear, and the biped's
 own move, started with his pill in a vehicle's, slides along the vehicle's surfaces: a Mongoose or a Warthog coming
 down on a standing player put his feet under the ground a tick at a time and he fell through it to a surface 3 wu
-under Valhalla (#4464). So a move that takes the centre of the pill's bottom sphere through the level's ground or a
-wall (a front-facing surface; objects left out - the vehicle is one) stops there: the sphere rests on the surface it
-met. A move the engine's own sweep made never meets one (it stops the sphere a radius off any surface) */
+under Valhalla. So a move that takes the centre of the pill's bottom sphere through the level's ground or a
+wall (a front-facing surface other than a seam sealer, ph_push_met; objects left out - the vehicle is one) stops there:
+the sphere rests on the surface it met, its radius and a little more off it. A move the engine's own sweep made never
+meets one (it stops the sphere a radius off any surface) */
 void h3_phys_push_clip(long biped_index, real_point3d *origin)
 {
 	struct object_datum *biped = object_try_and_get(biped_index);
