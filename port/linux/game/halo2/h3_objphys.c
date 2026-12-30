@@ -34,8 +34,9 @@ What it does on a Halo 3 level (HALO_H3_OBJPHYS=0: nothing - crates stay fixed):
 - Corpses: a blast on a dead Halo 3 biped pushes it by the full rule
   (acceleration x the biped's acceleration scale, not a living unit's half);
   the killing blast throws it by the living rule plus a lift.
-- Ground items: weapons and equipment land dead (no rebound) and a
-  blast pushes them along the ground (no lift) by the full rule.
+- Ground items: weapons and equipment land dead (no rebound), slide to a
+  stop along the floor and along a wall they slide into, and a blast pushes
+  them along the ground (no lift) by the full rule.
 
 Determinism: the simulation runs in the game's tick (game.c, before the
 objects' update), in a fixed order (the order bodies woke), at a fixed step,
@@ -2075,8 +2076,8 @@ boolean h3_objphys_item_slide(long item_index, struct collision_result const *co
 	for (c = 0; c < 3; c++)
 		tangent[c] *= (speed - loss) / speed;
 	velocity->i = tangent[0], velocity->j = tangent[1], velocity->k = tangent[2];
-	/* (the rest of the update's move carried on along the floor - put at the meeting point, an item went about
-	43 % of its speed an update) */
+	/* (the rest of the update's move carried on along the floor: put at the meeting point alone, an item went only
+	about 43 % of its speed an update) */
 	rest = 1.0f - PIN(collision->t, 0.0f, 1.0f);
 	from.x = collision->point.x + collision->plane.n.i * OP_ITEM_STANDOFF;
 	from.y = collision->point.y + collision->plane.n.j * OP_ITEM_STANDOFF;
