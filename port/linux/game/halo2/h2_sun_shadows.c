@@ -79,8 +79,9 @@ static void h2_sun_shadows_tune(void)
 	h2_sun_shadows_tuning.bias = h2_sun_shadows_number("HALO_H2_MAX_SUN_SHADOWS_BIAS", 1.0f, 0.0f, 20.0f);
 }
 
-/* whether they are asked for: display.lighting "max", or
-HALO_H2_MAX_SUN_SHADOWS (0 none, 1 these whatever it is) */
+/* whether they are asked for on a Halo 2 level: display.lighting "max", or
+HALO_H2_MAX_SUN_SHADOWS (0 none, 1 these whatever it is). A Halo 3 level's:
+h3_sun_shadows_wanted */
 static boolean h2_sun_shadows_wanted(void)
 {
 	extern volatile unsigned long halo_settings_generation;
