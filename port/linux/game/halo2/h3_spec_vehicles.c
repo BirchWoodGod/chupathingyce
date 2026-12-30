@@ -78,6 +78,10 @@ HALO_H3_SPEC_VEHICLE_LOG=1: each governed tick logged.
 #include "game/players.h"
 #include "units/unit_definitions.h"
 #include "physics/collisions.h"
+#include "physics/collision_features.h"
+#include "physics/collision_models.h"
+#include "units/bipeds.h"
+#include "units/biped_definitions.h"
 #include "game/cheats.h"
 #include "objects/damage.h"
 #include "game/game_globals.h"
@@ -1304,6 +1308,62 @@ void h3_spec_vehicle_died(long vehicle_index)
 		object_set_visibility(vehicle_index, FALSE);
 		SET_FLAG(object_get(vehicle_index)->object.flags, _object_no_collisions_bit, TRUE);
 	}
+}
+
+/* (physics.c physics_compute_biped_collision, where the engine's own test missed) whether a vehicle's collision model
+meets a Halo 3 biped anywhere on its body. The engine's test is Halo 1's: the vehicle's surfaces near the pill's bottom
+sphere only, and a biped that is not a player has no pill at all, only that sphere at its feet. A hull riding above a
+standing man's feet - the Wraith's, the Chopper's and the Prowler's fronts - never met him, so their rams did no damage
+and only pushed him, while the Mongoose and the Scorpion, low at the front, did. In Halo 3 the vehicle meets the biped's
+whole capsule in the physics world, standing or crouched, player or not (Aaron Summers' Halo 3 decomp,
+summers-aaron/halo-3-xbox-360 f0728e3, tu/blamlibxbox/havok_collision_damage.cpp havok_collision_damage_apply_impact_damage:
+the damage comes from a contact of the two bodies, wherever on them). So the biped's capsule here is its standing one
+less its crouch (the player's pill in the engine's rule), and the vehicle's surfaces are tested at points up its axis no
+further apart than its radius. HALO_H3_RAM_CAPSULE=0: the engine's test alone, as before */
+boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *instance, long biped_index)
+{
+	static int off = -1;
+	struct biped_datum *biped = biped_try_and_get(biped_index);
+	struct biped_definition *definition;
+	struct collision_feature_list features;
+	struct collision_plane plane;
+	real_point3d base, center, point;
+	real height, width;
+	long k, steps;
+
+	if (off < 0)
+		off = getenv("HALO_H3_RAM_CAPSULE") && !atoi(getenv("HALO_H3_RAM_CAPSULE"));
+	if (off || !biped || !h3_spec_rules())
+		return FALSE;
+	definition = biped_definition_get(biped->definition_index);
+	if (TEST_FLAG(definition->biped.flags, _biped_spherical_bit))
+		return FALSE;
+	object_get_origin(biped_index, &base);
+	width = definition->biped.collision_radius;
+	if (!TEST_FLAG(definition->biped.flags, _biped_pill_centered_at_origin_bit))
+		base.z += width;
+	height = definition->biped.collision_height_standing +
+		(definition->biped.collision_height_crouching - definition->biped.collision_height_standing) * biped->biped.crouch - 2.0f * width;
+	if (!(height > 0.0f) || !(width > 0.0f))
+		return FALSE;
+	set_real_point3d(&center, base.x, base.y, base.z + height * 0.5f);
+	collision_features_new(&features);
+	collision_model_get_features_in_sphere(instance, &center, height * 0.5f + width, height, MAX(width - 0.015625f, 0.015625f),
+		&features);
+	steps = (long)ceilf(height / width);
+	for (k = 0; k <= steps; k++)
+	{
+		point = base;
+		point.z += height * (real)k / (real)steps;
+		if (collision_model_test_point(instance, &point) || collision_features_test_point(&features, &point, &plane))
+		{
+			if (sv.log)
+				platform_log("h3 spec vehicle %ld: %s meets %08lx %.2f up its body", (long)game_time_get(),
+					tag_get_name(object_get(instance->object_index)->definition_index), (unsigned long)biped_index, point.z - base.z);
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 /* (physics.c, a vehicle running a biped down) the first contact does k x (speed - v0)
