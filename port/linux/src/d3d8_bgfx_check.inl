@@ -372,6 +372,9 @@ static void bg_check_halo3_frame(void)
 	/* (and its decorators': h3_foliage_bgfx.inl) */
 	bg_check_shader(bg_h3fo_vertex_source, FALSE, 0, "halo3_decorators_vertex");
 	bg_check_shader(bg_h3fo_fragment_source, TRUE, 0, "halo3_decorators_pixel");
+	/* (the sun's shadow map, Halo 2's at "max" and a Halo 3 level's: h2_sun_shadows_bgfx.inl) */
+	bg_check_shader(bg_sun_fragment_source, TRUE, 0, "sun_shadow_cast_pixel");
+	bg_check_shader(bg_sun_shade_fragment_source, TRUE, 0, "sun_shadow_shade_pixel");
 }
 #endif
 
