@@ -2108,6 +2108,7 @@ struct h3cin_line
 struct h3cin_shot
 {
 	long frame_count;
+	long start;                     /* (the update its script sets the camera on it, from the cinematic's start; NONE not set) */
 	struct h3cin_frame *frames;
 	long line_count;
 	struct h3cin_line *lines;
@@ -2116,9 +2117,10 @@ struct h3cin_shot
 struct h3cin_scene
 {
 	char name[64];
-	float anchor[3], anchor_yaw;
+	float anchor[3], anchor_yaw, anchor_pitch;
 	boolean anchored;
 	long bsp;                       /* (the structure BSP its anchor is in: switched to as it plays; NONE not known yet, -2 none) */
+	long source_index;              /* (its place in the 'cine' tag's scenes) */
 	long shot_count;
 	struct h3cin_shot shots[H3CIN_SHOTS];
 };
@@ -2128,7 +2130,10 @@ struct h3cin_cinematic
 	char name[64];
 	long scene_count;
 	struct h3cin_scene *scenes[H3CIN_SCENES];
-	long frames;                    /* (every played shot's) */
+	long frames;                    /* (the updates it plays: its script's, else every shot's frames) */
+	long cameras;                   /* (its shots' frames: none, not played) */
+	long source_index;              /* (its place in the scenario's cinematics) */
+	boolean scheduled;              /* (its shots' starts from its script) */
 };
 
 static struct
@@ -2139,6 +2144,7 @@ static struct
 	long started, thread;
 	long return_bsp;                /* (the structure BSP in as it began: switched back to at its end; NONE) */
 	long frame;                     /* (the frame shown) */
+	long scene_now, shot_now;       /* (the scene and shot it is in, for the log) */
 	char subtitle[64];
 	long subtitle_until;
 	long played, skipped;
@@ -2210,11 +2216,43 @@ static void h3cin_clear(void)
 	h3cam.block_thread = NONE;
 }
 
+static boolean h3cin_log(void)
+{
+	return HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG") && atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG"));
+}
+
+/* a camera frame's horizontal field of view (radians; 0 when the lens or the aperture is not one): 2 atan(the
+aperture / 2 x the lens), the aperture the globals' cinematic camera's - calculate_field_of_view, camera_scripting.cpp,
+Aaron Summers' Halo 3 decomp at f0728e3. HALO_H3_CINEMATIC_LENS=0: none, the 70 degrees of before */
+static float h3cin_field_of_view(float aperture, float lens)
+{
+	float fov = aperture > 0.0f && lens > 0.0f ? 2.0f * atanf(aperture / (lens * 2.0f)) : 0.0f;
+
+	if (HALO_ENV_TICK("HALO_H3_CINEMATIC_LENS") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_LENS")))
+		fov = 0.0f;
+	return fov > 0.01f && fov < 3.0f ? fov : 0.0f;
+}
+
+/* the globals' cinematic camera's aperture (matg, MCC's layout: the block at 0x47C, 0x14 each, the aperture at 0x10), 0 none */
+static float h3cin_aperture(struct h3_cache *cache)
+{
+	long tag = h3_cache_find_tag(cache, 'matg', NULL), count = 0;
+	struct h3_cache_tag t;
+	unsigned long elements = 0;
+
+	if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || !t.address || !h3_cache_block(cache, t.address + 0x47C, 0x14, &count, &elements) || count < 1)
+		return 0.0f;
+	return h3_cache_readf(cache, elements + 0x10);
+}
+
+static void h3cin_schedule(void);
+
 /* (h3_campaign_gather) the scenario's cinematics read */
 static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 {
 	long count = 0, flag_count = 0, i;
 	unsigned long elements = 0, flags = 0;
+	float aperture;
 
 	h3cin_clear();
 	/* (the cutscene camera points: name 0x4, position 0x24, yaw and pitch 0x30) */
@@ -2244,6 +2282,8 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 	if (!h3_cache_block(cache, scenario + H3S_AT(H3CIN_SCNR_CINEMATICS), 0x10, &count, &elements) || count < 1)
 		return;
 	h3_cache_block(cache, scenario + H3S_AT(H3CIN_SCNR_CUTSCENE_FLAGS), 0x1C, &flag_count, &flags);
+	aperture = h3cin_aperture(cache);
+	platform_log("h3 cinematics: the cinematic camera's aperture %.3f", aperture);
 	for (i = 0; i < count && h3cin.count < H3CIN_MAXIMUM; i++)
 	{
 		long tag = h3_cache_reference(cache, elements + 0x10 * i), scene_count = 0, k;
@@ -2256,6 +2296,7 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 			continue;
 		c = &h3cin.list[h3cin.count];
 		memset(c, 0, sizeof(*c));
+		c->source_index = i;
 		/* (Halo 3: ODST's 'cine': 4 bytes more before its name - the name 0x28, the scenes 0x80) */
 		name = h3_cache_string(cache, h3_cache_read32(cache, t.address + (h3s_odst ? 0x28 : 0x24)));
 		snprintf(c->name, sizeof(c->name), "%s", name ? name : "");
@@ -2275,6 +2316,7 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 			if (!scene)
 				break;
 			scene->bsp = NONE;
+			scene->source_index = k;
 			snprintf(scene->name, sizeof(scene->name), "%s", h3_cache_tag_name(cache, scene_tag));
 			memset(anchor, 0, sizeof(anchor));
 			h3_cache_read(cache, st.address + 0x04, 32, anchor);
@@ -2286,6 +2328,7 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 				{
 					h3_cache_read(cache, flags + 0x1C * f + 4, 12, scene->anchor);
 					scene->anchor_yaw = h3_cache_readf(cache, flags + 0x1C * f + 0x10);
+					scene->anchor_pitch = h3_cache_readf(cache, flags + 0x1C * f + 0x14);
 					scene->anchored = TRUE;
 					break;
 				}
@@ -2299,27 +2342,37 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 				struct h3cin_shot *shot = &scene->shots[scene->shot_count];
 				long frame_count = 0, line_count = 0, j;
 				unsigned long frames = 0, lines = 0;
+				float first_lens = 0.0f;
 
+				shot->start = NONE;
 				if (!h3_cache_block(cache, shots + shot_size * n + (h3s_odst ? 0xB0 : 0x98), 0x44, &frame_count, &frames) || frame_count < 1 || frame_count > 20000)
+					frame_count = 0;
+				if (frame_count)
 				{
-					scene->shot_count++;
-					continue;
+					shot->frames = calloc((size_t)frame_count, sizeof(*shot->frames));
+					if (!shot->frames)
+						break;
 				}
-				shot->frames = calloc((size_t)frame_count, sizeof(*shot->frames));
-				if (!shot->frames)
-					break;
 				for (j = 0; j < frame_count; j++)
 				{
-					unsigned char e[0x28];
+					unsigned char e[0x30];
+					float lens;
 
 					if (!h3_cache_read(cache, frames + 0x44 * j, sizeof(e), e))
 						break;
 					memcpy(shot->frames[j].position, e, 12);
 					memcpy(shot->frames[j].forward, e + 0x0C, 12);
 					memcpy(shot->frames[j].up, e + 0x18, 12);
-					memcpy(&shot->frames[j].fov, e + 0x24, 4);
+					/* (its field of view from its lens, 0x2C: scripted_camera_update's calculate_field_of_view) */
+					memcpy(&lens, e + 0x2C, 4);
+					if (!j)
+						first_lens = lens;
+					shot->frames[j].fov = h3cin_field_of_view(aperture, lens);
 				}
 				shot->frame_count = j;
+				if (h3cin_log())
+					platform_log("h3 cinematics: %s shot %ld: %ld frames; lens %.3f, field of view %.1f deg", scene->name, n, shot->frame_count,
+						first_lens, shot->frame_count ? shot->frames[0].fov * 57.29578f : 0.0f);
 				if (!h3s_odst && h3_cache_block(cache, shots + shot_size * n + 0x38, 0x24, &line_count, &lines) && line_count > 0 && line_count < 512)
 				{
 					shot->lines = calloc((size_t)line_count, sizeof(*shot->lines));
@@ -2336,6 +2389,7 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 				"custom playback" - choose what an editor's preview plays, not the game: they are left as they were last
 				used there, empty for 030la_highway and 120la_halo_arrival, part of the shots for 050lb_hanger_scene) */
 				c->frames += shot->frame_count;
+				c->cameras += shot->frame_count;
 				scene->shot_count++;
 			}
 			c->scenes[c->scene_count++] = scene;
@@ -2343,6 +2397,140 @@ static void h3cin_gather(struct h3_cache *cache, unsigned long scenario)
 		platform_log("h3 cinematics: %s: %ld scenes, %ld frames (%.1f s)%s", c->name, c->scene_count, c->frames, c->frames / 30.0f,
 			c->scene_count && !c->scenes[0]->anchored ? ", its first scene's anchor not found" : "");
 		h3cin.count++;
+	}
+	h3cin_schedule();
+}
+
+/* (h3cin_schedule) a cinematic script's statement walked: its sleeps added to the time, each camera_set_cinematic_scene
+of this cinematic - (camera_set_cinematic_scene (cinematic_tag_reference_get_scene C S) SHOT FLAG) - its shot's start, the
+static scripts it calls walked in turn. FALSE: a sleep of no fixed length, the schedule not known */
+static boolean h3cin_walk(struct h3cin_cinematic *c, unsigned long datum, long *t, long *set, int depth)
+{
+	unsigned char const *e = expression_at(datum);
+	unsigned char const *name;
+	unsigned long argument;
+	char const *text;
+	long script;
+
+	if (!e || depth > 12)
+		return e != NULL;
+	script = expression_script(e);
+	if (script != NONE)
+	{
+		unsigned char const *root = expression_at(h3s.scripts[script].root);
+
+		if (h3s.scripts[script].type != 3 || !root)
+			return TRUE;
+		if (expression_is_group(root) && group_function(root, &argument) == _h3s_begin)
+		{
+			for (; argument != 0xFFFFFFFFUL && expression_at(argument); argument = expression_next(expression_at(argument)))
+				if (!h3cin_walk(c, argument, t, set, depth + 1))
+					return FALSE;
+			return TRUE;
+		}
+		return h3cin_walk(c, h3s.scripts[script].root, t, set, depth + 1);
+	}
+	if (!expression_is_group(e) || !(name = expression_at(get32(e + 0x10))))
+		return TRUE;
+	text = expression_text(name);
+	argument = expression_next(name);
+	if (!strcmp(text, "begin"))
+	{
+		for (; argument != 0xFFFFFFFFUL && expression_at(argument); argument = expression_next(expression_at(argument)))
+			if (!h3cin_walk(c, argument, t, set, depth + 1))
+				return FALSE;
+		return TRUE;
+	}
+	if (!strcmp(text, "sleep"))
+	{
+		float ticks;
+
+		if (argument == 0xFFFFFFFFUL || !expression_at(argument) || !literal_number(expression_at(argument), &ticks) || ticks < 0.0f)
+			return FALSE;
+		*t += (long)ticks;
+		return TRUE;
+	}
+	if (!strcmp(text, "camera_set_cinematic_scene") && argument != 0xFFFFFFFFUL)
+	{
+		unsigned char const *reference = expression_at(argument), *inner, *shot_e;
+		unsigned long at;
+		float cinematic = -1.0f, scene = -1.0f, shot = -1.0f;
+		long k;
+
+		if (!reference || !expression_is_group(reference) || !(inner = expression_at(get32(reference + 0x10))) ||
+			strcmp(expression_text(inner), "cinematic_tag_reference_get_scene"))
+			return TRUE;
+		at = expression_next(inner);
+		if (at == 0xFFFFFFFFUL || !expression_at(at) || !literal_number(expression_at(at), &cinematic))
+			return TRUE;
+		at = expression_next(expression_at(at));
+		if (at == 0xFFFFFFFFUL || !expression_at(at) || !literal_number(expression_at(at), &scene))
+			return TRUE;
+		shot_e = expression_next(reference) != 0xFFFFFFFFUL ? expression_at(expression_next(reference)) : NULL;
+		if (!shot_e || !literal_number(shot_e, &shot) || (long)cinematic != c->source_index)
+			return TRUE;
+		for (k = 0; k < c->scene_count; k++)
+		{
+			struct h3cin_scene *s = c->scenes[k];
+
+			if (s->source_index == (long)scene && shot >= 0.0f && (long)shot < s->shot_count && s->shots[(long)shot].start == NONE)
+			{
+				s->shots[(long)shot].start = *t;
+				(*set)++;
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* (h3cin_gather) each cinematic's shots placed in time by its own script - the scenario's static script of its name, the
+scene and shot scripts it calls: a shot starts where the script sets the camera on it and lasts until the next is set,
+however long its frames (Arrival's first scene holds its last frame 129 updates; Halo 3 plays the shot scripts' sleeps).
+HALO_H3_CINEMATIC_SCRIPT=0: its shots' frames one after another, as before */
+static void h3cin_schedule(void)
+{
+	long c, i;
+
+	if (HALO_ENV_TICK("HALO_H3_CINEMATIC_SCRIPT") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_SCRIPT")))
+		return;
+	for (c = 0; c < h3cin.count; c++)
+	{
+		struct h3cin_cinematic *cin = &h3cin.list[c];
+		long script = NONE, t = 0, set = 0, frames = cin->frames;
+
+		for (i = 0; i < h3s.script_count && script == NONE; i++)
+			if (h3s.scripts[i].type == 3 && cin->name[0] && !strncmp(h3s.scripts[i].name, cin->name, sizeof(h3s.scripts[i].name) - 1))
+				script = i;
+		if (script == NONE)
+			continue;
+		{
+			unsigned char const *root = expression_at(h3s.scripts[script].root);
+			unsigned long argument = 0xFFFFFFFFUL;
+			boolean known = TRUE;
+
+			if (root && expression_is_group(root) && group_function(root, &argument) == _h3s_begin)
+			{
+				for (; known && argument != 0xFFFFFFFFUL && expression_at(argument); argument = expression_next(expression_at(argument)))
+					known = h3cin_walk(cin, argument, &t, &set, 0);
+			}
+			else
+				known = h3cin_walk(cin, h3s.scripts[script].root, &t, &set, 0);
+			if (!known || !set || t <= 0)
+			{
+				long k, n;
+
+				for (k = 0; k < cin->scene_count; k++)
+					for (n = 0; n < cin->scenes[k]->shot_count; n++)
+						cin->scenes[k]->shots[n].start = NONE;
+				platform_log("h3 cinematics: %s: its script's timing not known (%s): its shots' frames one after another", cin->name,
+					!known ? "a sleep of no fixed length" : "no shot set");
+				continue;
+			}
+		}
+		cin->scheduled = TRUE;
+		cin->frames = t;
+		platform_log("h3 cinematics: %s: %ld shots set by its script over %ld updates (%.1f s; its frames %ld)", cin->name, set, t, t / 30.0f,
+			frames);
 	}
 }
 
@@ -2412,7 +2600,7 @@ static char h3cin_kind(char const *name)
 Cutscenes alone: a perspective or a moment has frames as well, and is not played as a cutscene */
 static boolean h3cin_start(long c, long thread)
 {
-	if (!h3cin_enabled() || c < 0 || c >= h3cin.count || !h3cin.list[c].frames || h3cin.playing != NONE)
+	if (!h3cin_enabled() || c < 0 || c >= h3cin.count || !h3cin.list[c].cameras || h3cin.playing != NONE)
 		return FALSE;
 	if (h3cin_kind(h3cin.list[c].name) != 'l' && h3cin_kind(h3cin.list[c].name) != 0)
 		return FALSE;
@@ -2431,7 +2619,26 @@ static boolean h3cin_start(long c, long thread)
 	return TRUE;
 }
 
-/* the frame now: its shot's frame (NULL: none), its scene */
+/* a shot's subtitle as its line's frame comes (frame: the shot's own) */
+static void h3cin_shot_lines(struct h3cin_shot const *shot, long frame)
+{
+	long j;
+
+	for (j = 0; j < shot->line_count; j++)
+	{
+		if (shot->lines[j].frame == frame && shot->lines[j].subtitle[0])
+		{
+			snprintf(h3cin.subtitle, sizeof(h3cin.subtitle), "%s", shot->lines[j].subtitle);
+			h3cin.subtitle_until = h3s.clock + 90;
+		}
+	}
+}
+
+/* the frame now: its shot's frame (NULL: none), its scene.
+Scheduled - its script read (h3cin_schedule) -: the shot the script set the camera on last, its frame the updates since,
+its last frame held while the script sleeps on (scripted_camera_set_cinematic_scene, scripted_camera_game_tick,
+scripted_camera_update: Aaron Summers' Halo 3 decomp at f0728e3); a shot with no frames leaves the camera where it was
+(scripted_camera_set_cinematic_scene takes none). Else every shot's frames one after another, as before */
 static struct h3cin_frame const *h3cin_frame_now(struct h3cin_scene const **scene_out)
 {
 	struct h3cin_cinematic const *c;
@@ -2442,6 +2649,43 @@ static struct h3cin_frame const *h3cin_frame_now(struct h3cin_scene const **scen
 	c = &h3cin.list[h3cin.playing];
 	/* (held before its first frame while the first scene's structure BSP is made - h3cin_update -: the first frame) */
 	left = h3cin.frame > 0 ? h3cin.frame : 0;
+	if (c->scheduled)
+	{
+		struct h3cin_shot const *best = NULL, *first = NULL;
+		struct h3cin_scene const *best_scene = NULL, *first_scene = NULL;
+
+		for (k = 0; k < c->scene_count; k++)
+		{
+			for (n = 0; n < c->scenes[k]->shot_count; n++)
+			{
+				struct h3cin_shot const *shot = &c->scenes[k]->shots[n];
+
+				if (shot->start == NONE || !shot->frame_count)
+					continue;
+				if (!first || shot->start < first->start)
+					first = shot, first_scene = c->scenes[k];
+				if (shot->start <= left && (!best || shot->start >= best->start))
+				{
+					best = shot, best_scene = c->scenes[k];
+					h3cin.scene_now = k;
+					h3cin.shot_now = n;
+				}
+			}
+		}
+		if (!best)
+		{
+			/* (before its first shot - the script's first updates -: that shot's first frame) */
+			if (!first || left >= c->frames)
+				return NULL;
+			*scene_out = first_scene;
+			return &first->frames[0];
+		}
+		if (left >= c->frames)
+			return NULL;
+		h3cin_shot_lines(best, left - best->start);
+		*scene_out = best_scene;
+		return &best->frames[left - best->start < best->frame_count ? left - best->start : best->frame_count - 1];
+	}
 	for (k = 0; k < c->scene_count; k++)
 	{
 		struct h3cin_scene const *scene = c->scenes[k];
@@ -2454,18 +2698,10 @@ static struct h3cin_frame const *h3cin_frame_now(struct h3cin_scene const **scen
 				continue;
 			if (left < shot->frame_count)
 			{
-				long j;
-
+				h3cin.scene_now = k;
+				h3cin.shot_now = n;
+				h3cin_shot_lines(shot, left);
 				*scene_out = scene;
-				/* (its subtitle as its line's frame comes) */
-				for (j = 0; j < shot->line_count; j++)
-				{
-					if (shot->lines[j].frame == left && shot->lines[j].subtitle[0])
-					{
-						snprintf(h3cin.subtitle, sizeof(h3cin.subtitle), "%s", shot->lines[j].subtitle);
-						h3cin.subtitle_until = h3s.clock + 90;
-					}
-				}
 				return &shot->frames[left];
 			}
 			left -= shot->frame_count;
@@ -2481,6 +2717,7 @@ cinematic's clock held while that BSP's part is made */
 /* a perspective waited here (its frames not read: no camera, a timed
 wait): the skip button - A, the jump button - ends it at the next update, as the mission's skip test does */
 static long perspective_thread = NONE, perspective_end;
+boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view);
 
 static void perspective_skip_update(void)
 {
@@ -2515,6 +2752,24 @@ static void h3cin_update(void)
 	{
 		h3cin_end(FALSE);
 		return;
+	}
+	/* (HALO_H3_CINEMATIC_CAMERA_LOG=N: the camera every N game ticks, at ticks 5 past, for a frame-by-frame compare) */
+	{
+		char const *every = HALO_ENV_TICK("HALO_H3_CINEMATIC_CAMERA_LOG");
+		long n = every ? atol(every) : 0, tick = (long)game_time_get();
+
+		if (n > 0 && tick % n == 5 % n)
+		{
+			real_point3d p;
+			real_vector3d fw, up;
+			real fov = 0.0f;
+
+			if (h3_cinematics_camera_frame(&p, &fw, &up, &fov))
+				platform_log("h3 cinematics: camera tick %ld frame %ld scene %ld shot %ld: %.4f %.4f %.4f yaw %.3f pitch %.3f fov %.2f across 16:9, bsp %ld", tick,
+					h3cin.frame, h3cin.scene_now, h3cin.shot_now, p.x, p.y, p.z, atan2f(fw.j, fw.i) * 57.29578f,
+					asinf(fw.k < -1.0f ? -1.0f : fw.k > 1.0f ? 1.0f : fw.k) * 57.29578f,
+					2.0f * atanf(tanf(0.5f * fov) * (0.75f * 0.85f) * (16.0f / 9.0f)) * 57.29578f, h3_level_parts_installed());
+		}
 	}
 	/* (a test's: HALO_H3_CINEMATIC_BURST=frame:count - a frame burst, main.c's
 	@shots, from that frame of the first cinematic played) */
@@ -2651,27 +2906,39 @@ boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 {
 	struct h3cin_scene const *scene = NULL;
 	struct h3cin_frame const *f = h3cin_frame_now(&scene);
-	float c, s, ox = 0.0f, oy = 0.0f, oz = 0.0f;
+	/* (the anchor's space: its place, and its facing's yaw and pitch made forward and up, no roll - transform_into_flag_space,
+	camera_scripting.cpp, Aaron Summers' Halo 3 decomp at f0728e3. HALO_H3_CINEMATIC_PITCH=0: the yaw alone, as before) */
+	real_vector3d af = { 1.0f, 0.0f, 0.0f }, al = { 0.0f, 1.0f, 0.0f }, au = { 0.0f, 0.0f, 1.0f };
+	real_point3d origin = { 0.0f, 0.0f, 0.0f };
 
 	if (!f || !scene)
 		return FALSE;
-	c = scene->anchored ? cosf(scene->anchor_yaw) : 1.0f;
-	s = scene->anchored ? sinf(scene->anchor_yaw) : 0.0f;
 	if (scene->anchored)
 	{
-		ox = scene->anchor[0];
-		oy = scene->anchor[1];
-		oz = scene->anchor[2];
+		float yaw = scene->anchor_yaw, pitch = scene->anchor_pitch;
+
+		if (!(pitch > -1.6f && pitch < 1.6f) || (HALO_ENV_TICK("HALO_H3_CINEMATIC_PITCH") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_PITCH"))))
+			pitch = 0.0f;
+		af.i = cosf(yaw) * cosf(pitch);
+		af.j = sinf(yaw) * cosf(pitch);
+		af.k = sinf(pitch);
+		au.i = -cosf(yaw) * sinf(pitch);
+		au.j = -sinf(yaw) * sinf(pitch);
+		au.k = cosf(pitch);
+		cross_product3d(&au, &af, &al);
+		origin.x = scene->anchor[0];
+		origin.y = scene->anchor[1];
+		origin.z = scene->anchor[2];
 	}
-	position->x = ox + c * f->position[0] - s * f->position[1];
-	position->y = oy + s * f->position[0] + c * f->position[1];
-	position->z = oz + f->position[2];
-	forward->i = c * f->forward[0] - s * f->forward[1];
-	forward->j = s * f->forward[0] + c * f->forward[1];
-	forward->k = f->forward[2];
-	up->i = c * f->up[0] - s * f->up[1];
-	up->j = s * f->up[0] + c * f->up[1];
-	up->k = f->up[2];
+	position->x = origin.x + af.i * f->position[0] + al.i * f->position[1] + au.i * f->position[2];
+	position->y = origin.y + af.j * f->position[0] + al.j * f->position[1] + au.j * f->position[2];
+	position->z = origin.z + af.k * f->position[0] + al.k * f->position[1] + au.k * f->position[2];
+	forward->i = af.i * f->forward[0] + al.i * f->forward[1] + au.i * f->forward[2];
+	forward->j = af.j * f->forward[0] + al.j * f->forward[1] + au.j * f->forward[2];
+	forward->k = af.k * f->forward[0] + al.k * f->forward[1] + au.k * f->forward[2];
+	up->i = af.i * f->up[0] + al.i * f->up[1] + au.i * f->up[2];
+	up->j = af.j * f->up[0] + al.j * f->up[1] + au.j * f->up[2];
+	up->k = af.k * f->up[0] + al.k * f->up[1] + au.k * f->up[2];
 	/* (the camera takes unit axes at right angles - an invalid camera command halts the game -: the shot's as
 	stored, made exact; a frame without two such axes is not used) */
 	{
@@ -2689,7 +2956,19 @@ boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 			return FALSE;
 		scale_vector3d(up, 1.0f / length, up);
 	}
-	*field_of_view = f->fov > 0.05f && f->fov < 3.0f ? f->fov : 70.0f * 3.14159265f / 180.0f;
+	/* (the frame's view spans its field of view across a 16:9 picture's width, as Halo 3 draws it
+	(observer_result_compute_parameters: the vertical from the horizontal by the aspect); this engine's picture is
+	0.75 x 0.85 x the tangent high (set_window_camera_values, render_camera_get_adjusted_field_of_view_tangent): the
+	same height asked of it, up to the engine camera's 90 degrees (camera_scripting.c halts past it): Halo 3's 97.2
+	across 16:9, the 103 of Arrival's opening drawn as 97.2. A frame without a lens: 70 degrees, as before) */
+	if (f->fov > 0.0f)
+	{
+		*field_of_view = 2.0f * atanf(tanf(0.5f * f->fov) * (9.0f / 16.0f) / (0.75f * 0.85f));
+		if (*field_of_view > 0.5f * 3.14159265f - 0.001f)
+			*field_of_view = 0.5f * 3.14159265f - 0.001f;
+	}
+	else
+		*field_of_view = 70.0f * 3.14159265f / 180.0f;
 	return fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }
 
@@ -7246,7 +7525,7 @@ static void script_run_steps(long script, long tick)
 			player0_start at 72.8 s (the "climb" blocker after it). cinematic_skip_start answered yes, so the
 			skip is here. HALO_H3_CINEMATIC_EMPTY_SKIP=0: its body run, as before) */
 			if (step->a >= 0 && step->a < h3s.script_count && h3cin_named(h3s.scripts[step->a].name) != NONE && h3cin_enabled() &&
-				(!h3cin.list[h3cin_named(h3s.scripts[step->a].name)].frames ||
+				(!h3cin.list[h3cin_named(h3s.scripts[step->a].name)].cameras ||
 					(h3cin_kind(h3s.scripts[step->a].name) != 'l' && h3cin_kind(h3s.scripts[step->a].name) != 0)) &&
 				!(HALO_ENV_TICK("HALO_H3_CINEMATIC_EMPTY_SKIP") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_EMPTY_SKIP"))))
 			{
@@ -7268,7 +7547,7 @@ static void script_run_steps(long script, long tick)
 						(HALO_ENV_TICK("HALO_H3_PERSPECTIVE_LENGTH") && !atoi(HALO_ENV_TICK("HALO_H3_PERSPECTIVE_LENGTH"))))
 						continue;
 					{
-						/* (its length: its shots' frames as read; the table's where none were) */
+						/* (its length: its script's (h3cin_schedule), else its shots' frames as read; the table's where none were) */
 						long frames = h3cin.list[c].frames > 0 ? h3cin.list[c].frames : perspectives[k].frames;
 
 						run_event("cinematic", "%s calls the perspective %s: its camera not shown here; the mission waits its length, %ld updates "
