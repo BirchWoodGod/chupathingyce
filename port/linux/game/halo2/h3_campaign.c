@@ -2216,6 +2216,9 @@ static void h3cin_clear(void)
 	h3cam.block_thread = NONE;
 }
 
+/* a cinematic setting turned off in the environment (NAME=0), read once a settings change */
+#define H3CIN_OFF(name) (__extension__ ({ char const *h3cin_value_ = HALO_ENV_TICK(name); h3cin_value_ && !atoi(h3cin_value_); }))
+
 static boolean h3cin_log(void)
 {
 	return HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG") && atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_LOG"));
@@ -2228,7 +2231,7 @@ static float h3cin_field_of_view(float aperture, float lens)
 {
 	float fov = aperture > 0.0f && lens > 0.0f ? 2.0f * atanf(aperture / (lens * 2.0f)) : 0.0f;
 
-	if (HALO_ENV_TICK("HALO_H3_CINEMATIC_LENS") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_LENS")))
+	if (H3CIN_OFF("HALO_H3_CINEMATIC_LENS"))
 		fov = 0.0f;
 	return fov > 0.01f && fov < 3.0f ? fov : 0.0f;
 }
@@ -2491,7 +2494,7 @@ static void h3cin_schedule(void)
 {
 	long c, i;
 
-	if (HALO_ENV_TICK("HALO_H3_CINEMATIC_SCRIPT") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_SCRIPT")))
+	if (H3CIN_OFF("HALO_H3_CINEMATIC_SCRIPT"))
 		return;
 	for (c = 0; c < h3cin.count; c++)
 	{
@@ -2788,7 +2791,7 @@ static void h3cin_update(void)
 			halo_screenshot_burst_left = atol(strchr(burst, ':') + 1);
 		}
 	}
-	if (scene && h3_level_parts_on() && !(HALO_ENV_TICK("HALO_H3_CINEMATIC_BSP") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_BSP"))))
+	if (scene && h3_level_parts_on() && !H3CIN_OFF("HALO_H3_CINEMATIC_BSP"))
 	{
 		struct h3cin_scene *s = (struct h3cin_scene *)scene;
 
@@ -2843,8 +2846,7 @@ static void h3cin_update(void)
 			structure BSP the cinematic began in, the level's own ground under its sky) */
 			if (s->anchored && camera_bsp == NONE && h3cin.return_bsp >= 0)
 				camera_bsp = h3cin.return_bsp;
-			if (camera_bsp != NONE && camera_bsp != s->bsp && !(HALO_ENV_TICK("HALO_H3_CINEMATIC_CAMERA_BSP") &&
-				!atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_CAMERA_BSP"))))
+			if (camera_bsp != NONE && camera_bsp != s->bsp && !H3CIN_OFF("HALO_H3_CINEMATIC_CAMERA_BSP"))
 			{
 				platform_log("h3 cinematics: scene %s: structure BSP %ld put in for its camera", s->name, camera_bsp);
 				s->bsp = camera_bsp;
@@ -2917,7 +2919,7 @@ boolean h3_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	{
 		float yaw = scene->anchor_yaw, pitch = scene->anchor_pitch;
 
-		if (!(pitch > -1.6f && pitch < 1.6f) || (HALO_ENV_TICK("HALO_H3_CINEMATIC_PITCH") && !atoi(HALO_ENV_TICK("HALO_H3_CINEMATIC_PITCH"))))
+		if (!(pitch > -1.6f && pitch < 1.6f) || H3CIN_OFF("HALO_H3_CINEMATIC_PITCH"))
 			pitch = 0.0f;
 		af.i = cosf(yaw) * cosf(pitch);
 		af.j = sinf(yaw) * cosf(pitch);
