@@ -39,7 +39,7 @@ struct halo_h3_frame_parameters
 	float sky_bake_exposure;        /* the exposure the sky's pixels were made at */
 	float exposure;                 /* the exposure this frame is shown at */
 	float bloom_point, bloom_inherent, bloom_intensity;
-	float bloom_colors[3][3];       /* small, medium, large */
+	float bloom_colors[3][3];       /* small, medium, large (the camera fx's 0x80, 0x70, 0x60) */
 	/* (1: the bloom's levels as Halo 3 makes them - a quarter, a sixteenth and a sixty-fourth of the frame, each coarser
 	level blurred, times its color, and added into the next finer before that one is blurred; the composite then takes the
 	finest alone. 0: three levels a quarter, an eighth and a sixteenth, each blurred once and summed in the composite) */

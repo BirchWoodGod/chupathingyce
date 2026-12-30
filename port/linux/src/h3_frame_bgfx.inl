@@ -20,7 +20,10 @@ program, finding its texels from gl_FragCoord as display.glow's do:
 - the bloom's source at a quarter of the frame, through the bloom curve, its
   alpha the intensity the exposure is metered by;
 - the meter (64 x 64) and Halo 3's meter grid (18 x 10), read back;
-- the blurs at a quarter, an eighth and a sixteenth;
+- the bloom's levels: Halo 3's chain (a sixteenth and a sixty-fourth made
+  from the quarter, each coarser level blurred and added into the next finer
+  one, bg_h3f_bloom_chain), or a quarter, an eighth and a sixteenth each
+  blurred once;
 - the composite, into the back buffer: light + bloom, a screen effect, the
   tone curve, the display's encode, a dither.
 
@@ -290,8 +293,8 @@ static const char bg_h3f_source_source[] =
 	"	fragment_color = vec4(more * (bloom / bloomed), intensity);\n"
 	"}\n";
 
-/* (a level of the bloom from the one above it, twice its size: each pixel
-the mean of its four) */
+/* (the older levels: a level of the bloom from the one above it, twice its
+size, each pixel the mean of its four) */
 static const char bg_h3f_down_source[] =
 	"in vec4 xT0;\n"
 	"uniform sampler2D tex0;\n"
