@@ -1568,8 +1568,9 @@ void h3_frame_render(void)
 	the log of the mean instead of the mean log) as the scene's own - less
 	this frame's stops -, the stops that bring it to the target, followed
 	as far as exposure_follow says, within the camera fx's range; moved
-	there by the camera fx's blend speed an update (its delay apart), no
-	more than its maximum change */
+	there as Halo 3 moves it (exposure_motion_360), or with
+	HALO_H3_EXPOSURE_MOTION=0 by the camera fx's blend speed an update (its
+	delay apart), no more than its maximum change */
 	{
 		double now = frame_seconds();
 		float reading = cells_valid ? measured_360[2] :
