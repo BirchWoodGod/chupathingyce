@@ -10583,6 +10583,8 @@ enum
 	H3_FRAME_METER_PROGRAM,
 	H3_FRAME_COMPOSITE_PROGRAM,
 	H3_FRAME_CELLS_PROGRAM,
+	H3_FRAME_DOWN_PROGRAM,
+	H3_FRAME_ADD_PROGRAM,
 	H3_FRAME_PROGRAMS,
 	H3_FRAME_METER_SIDE = 64,
 	H3_FRAME_METER_LEVEL = 6
@@ -10592,6 +10594,8 @@ static struct
 {
 	GLuint programs[H3_FRAME_PROGRAMS], vertex_array, linear, nearest;
 	GLuint light, depth_copy, blooms[3][2], meter;
+	/* (Halo 3's chain: its sixteenth and sixty-fourth levels, each with a second texture for its blur) */
+	GLuint chain[2][2];
 	GLsizei width, height;
 	GLuint float_texture;
 	GLsizei float_width, float_height;
@@ -11159,8 +11163,31 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 		"	}\n"
 		"	color = vec4(c, 1.0);\n"
 		"}\n";
+	/* (Halo 3's chain, h3_frame.h's bloom_chain: a level a quarter the size of the one above, each pixel the
+	mean of its 4 x 4 texels - four bilinear reads between texels, as the 360's downsample_4x4_block) */
+	static const char *down =
+		"in vec2 texcoord;\n"
+		"uniform sampler2D picture;\n"
+		"uniform vec2 step_size;\n"       /* a texel of the level read */
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	color = 0.25 * (texture(picture, texcoord + step_size * vec2(-1.0, -1.0)) + texture(picture, texcoord + step_size * vec2(1.0, -1.0)) +\n"
+		"		texture(picture, texcoord + step_size * vec2(-1.0, 1.0)) + texture(picture, texcoord + step_size * vec2(1.0, 1.0)));\n"
+		"}\n";
+	/* (and a level's own light times its color and the bloom intensity, plus the coarser level's blurred light
+	stretched over it - the 360's add pass between the levels) */
+	static const char *add =
+		"in vec2 texcoord;\n"
+		"uniform sampler2D own, coarse;\n"
+		"uniform vec4 own_scale, coarse_scale;\n"
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	color = vec4(texture(own, texcoord).rgb * own_scale.rgb + texture(coarse, texcoord).rgb * coarse_scale.rgb, 1.0);\n"
+		"}\n";
 	static const char *names[H3_FRAME_PROGRAMS] = { "h3 frame light", "h3 frame bloom source", "h3 frame blur", "h3 frame meter", "h3 frame composite",
-		"h3 frame meter cells" };
+		"h3 frame meter cells", "h3 frame bloom level", "h3 frame bloom add" };
 	const char *texts[H3_FRAME_PROGRAMS];
 	int i, j;
 
@@ -11170,6 +11197,8 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 	texts[H3_FRAME_METER_PROGRAM] = meter;
 	texts[H3_FRAME_COMPOSITE_PROGRAM] = composite;
 	texts[H3_FRAME_CELLS_PROGRAM] = cells;
+	texts[H3_FRAME_DOWN_PROGRAM] = down;
+	texts[H3_FRAME_ADD_PROGRAM] = add;
 	if (h3_frame_state.failed)
 		return FALSE;
 	if (!h3_frame_state.programs[0])
@@ -11198,6 +11227,9 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 		glUniform1i(glGetUniformLocation(h3_frame_state.programs[H3_FRAME_COMPOSITE_PROGRAM], "small"), 1);
 		glUniform1i(glGetUniformLocation(h3_frame_state.programs[H3_FRAME_COMPOSITE_PROGRAM], "medium"), 2);
 		glUniform1i(glGetUniformLocation(h3_frame_state.programs[H3_FRAME_COMPOSITE_PROGRAM], "large"), 3);
+		glUseProgram(h3_frame_state.programs[H3_FRAME_ADD_PROGRAM]);
+		glUniform1i(glGetUniformLocation(h3_frame_state.programs[H3_FRAME_ADD_PROGRAM], "own"), 0);
+		glUniform1i(glGetUniformLocation(h3_frame_state.programs[H3_FRAME_ADD_PROGRAM], "coarse"), 1);
 		glGenVertexArrays(1, &h3_frame_state.vertex_array);
 		glGenSamplers(1, &h3_frame_state.linear);
 		glSamplerParameteri(h3_frame_state.linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -11214,6 +11246,8 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 		glGenTextures(1, &h3_frame_state.particles);
 		for (i = 0; i < 3; i++)
 			glGenTextures(2, h3_frame_state.blooms[i]);
+		for (i = 0; i < 2; i++)
+			glGenTextures(2, h3_frame_state.chain[i]);
 		glBindTexture(GL_TEXTURE_2D, h3_frame_state.meter);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, H3_FRAME_METER_LEVEL);
 		for (i = 0; i <= H3_FRAME_METER_LEVEL; i++)
@@ -11237,6 +11271,17 @@ static BOOL h3_frame_ready(GLsizei width, GLsizei height)
 				GLsizei w = width >> (2 + i), h = height >> (2 + i);
 
 				glBindTexture(GL_TEXTURE_2D, h3_frame_state.blooms[i][j]);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w > 0 ? w : 1, h > 0 ? h : 1, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+			}
+		}
+		for (i = 0; i < 2; i++)
+		{
+			for (j = 0; j < 2; j++)
+			{
+				GLsizei w = (width >> 2) >> (2 + 2 * i), h = (height >> 2) >> (2 + 2 * i);
+
+				glBindTexture(GL_TEXTURE_2D, h3_frame_state.chain[i][j]);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w > 0 ? w : 1, h > 0 ? h : 1, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
 			}
@@ -11411,6 +11456,94 @@ static int h3_frame_reads_slot(void)
 	else
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, h3_frame_reads.buffers[slot]);
 	return slot;
+}
+
+/* a bloom level blurred along then across (the 360's two passes, each five reads half a texel to the side): from a
+into b and back into a */
+static void h3_frame_blur_level(GLuint a, GLuint b, GLsizei w, GLsizei h)
+{
+	GLuint program = h3_frame_state.programs[H3_FRAME_BLUR_PROGRAM];
+
+	glUseProgram(program);
+	glViewport(0, 0, w, h);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(b, 0));
+	glBindTexture(GL_TEXTURE_2D, a);
+	glUniform2f(glGetUniformLocation(program, "step_size"), 1.0f / (float)w, 0.0f);
+	glUniform2f(glGetUniformLocation(program, "side_step"), 0.0f, 0.5f / (float)h);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(a, 0));
+	glBindTexture(GL_TEXTURE_2D, b);
+	glUniform2f(glGetUniformLocation(program, "step_size"), 0.0f, -1.0f / (float)h);
+	glUniform2f(glGetUniformLocation(program, "side_step"), -0.5f / (float)w, 0.0f);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+/* Halo 3's bloom chain (h3_frame.h's bloom_chain): the quarter-size source taken down to a sixteenth and a
+sixty-fourth of the frame; the sixty-fourth blurred and times the large color, added into the sixteenth (times the
+medium color) and blurred there, that added into the quarter (times the small color) and blurred - the whole bloom,
+in blooms[0][0] */
+static void h3_frame_bloom_chain(struct halo_h3_frame_parameters const *parameters, GLsizei width, GLsizei height)
+{
+	GLsizei w[3], h[3];
+	GLuint program;
+	float own[4], coarse[4];
+	int i;
+
+	own[3] = coarse[3] = 0.0f;
+	w[0] = (width >> 2) > 0 ? width >> 2 : 1;
+	h[0] = (height >> 2) > 0 ? height >> 2 : 1;
+	for (i = 1; i < 3; i++)
+	{
+		w[i] = (w[0] >> (2 * i)) > 0 ? w[0] >> (2 * i) : 1;
+		h[i] = (h[0] >> (2 * i)) > 0 ? h[0] >> (2 * i) : 1;
+	}
+	program = h3_frame_state.programs[H3_FRAME_DOWN_PROGRAM];
+	glUseProgram(program);
+	for (i = 1; i < 3; i++)
+	{
+		glViewport(0, 0, w[i], h[i]);
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(h3_frame_state.chain[i - 1][0], 0));
+		glBindTexture(GL_TEXTURE_2D, i == 1 ? h3_frame_state.blooms[0][0] : h3_frame_state.chain[0][0]);
+		glUniform2f(glGetUniformLocation(program, "step_size"), 1.0f / (float)w[i - 1], 1.0f / (float)h[i - 1]);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+	}
+	h3_frame_blur_level(h3_frame_state.chain[1][0], h3_frame_state.chain[1][1], w[2], h[2]);
+	/* (the sixteenth: its own times the medium color, the sixty-fourth's times the large; the quarter: its own times
+	the small color, the sixteenth's as it is) */
+	for (i = 1; i >= 0; i--)
+	{
+		GLuint own_texture = i == 1 ? h3_frame_state.chain[0][0] : h3_frame_state.blooms[0][0];
+		GLuint coarse_texture = i == 1 ? h3_frame_state.chain[1][0] : h3_frame_state.chain[0][0];
+		GLuint target = i == 1 ? h3_frame_state.chain[0][1] : h3_frame_state.blooms[0][1];
+		int k;
+
+		for (k = 0; k < 3; k++)
+		{
+			own[k] = parameters->bloom_colors[i][k] * parameters->bloom_intensity;
+			coarse[k] = i == 1 ? parameters->bloom_colors[2][k] * parameters->bloom_intensity : 1.0f;
+		}
+		program = h3_frame_state.programs[H3_FRAME_ADD_PROGRAM];
+		glUseProgram(program);
+		glViewport(0, 0, w[i], h[i]);
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(target, 0));
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, coarse_texture);
+		glBindSampler(1, h3_frame_state.linear);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, own_texture);
+		glUniform4fv(glGetUniformLocation(program, "own_scale"), 1, own);
+		glUniform4fv(glGetUniformLocation(program, "coarse_scale"), 1, coarse);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glBindSampler(1, 0);
+		glActiveTexture(GL_TEXTURE0);
+		/* (the sum into the level's first texture, blurred there) */
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(target, 0));
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(own_texture, 0));
+		glBlitFramebuffer(0, 0, w[i], h[i], 0, 0, w[i], h[i], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		h3_frame_blur_level(own_texture, target, w[i], h[i]);
+	}
 }
 
 static void h3_frame_pass(struct halo_h3_frame_parameters const *parameters, float measured[2])
@@ -11632,9 +11765,11 @@ static void h3_frame_pass(struct halo_h3_frame_parameters const *parameters, flo
 	}
 	glBindSampler(0, h3_frame_state.linear);
 
-	/* the blurs: a quarter, an eighth, a sixteenth */
+	/* the blurs: Halo 3's chain, or a quarter, an eighth, a sixteenth */
 	program = h3_frame_state.programs[H3_FRAME_BLUR_PROGRAM];
-	for (i = 0; i < 3; i++)
+	if (parameters->bloom_chain)
+		h3_frame_bloom_chain(parameters, width, height);
+	for (i = 0; i < 3 && !parameters->bloom_chain; i++)
 	{
 		GLsizei w = (width >> (2 + i)) > 0 ? width >> (2 + i) : 1, h = (height >> (2 + i)) > 0 ? height >> (2 + i) : 1;
 
@@ -11684,15 +11819,20 @@ static void h3_frame_pass(struct halo_h3_frame_parameters const *parameters, flo
 	{
 		float colors[3][4];
 
+		/* (Halo 3's chain: its whole bloom in the first level, its colors and intensity in it already) */
+		memset(colors, 0, sizeof(colors));
 		for (i = 0; i < 3; i++)
 		{
-			memcpy(colors[i], parameters->bloom_colors[i], 3 * sizeof(float));
-			colors[i][3] = 0.0f;
+			if (!parameters->bloom_chain)
+				memcpy(colors[i], parameters->bloom_colors[i], 3 * sizeof(float));
+			else if (i == 0)
+				colors[i][0] = colors[i][1] = colors[i][2] = 1.0f;
 		}
 		glUniform4fv(glGetUniformLocation(program, "colors"), 3, &colors[0][0]);
 	}
 	glUniform4fv(glGetUniformLocation(program, "tone"), 1, parameters->tone);
-	glUniform2f(glGetUniformLocation(program, "display"), parameters->display_power, parameters->bloom_intensity);
+	glUniform2f(glGetUniformLocation(program, "display"), parameters->display_power,
+		parameters->bloom_chain ? 1.0f : parameters->bloom_intensity);
 	glUniform2f(glGetUniformLocation(program, "ramp"), parameters->ramp[0], parameters->ramp[1]);
 	glUniform4fv(glGetUniformLocation(program, "screen_effect"), 1, parameters->screen_effect);
 	glUniform4fv(glGetUniformLocation(program, "screen_filter"), 1, parameters->screen_filter);

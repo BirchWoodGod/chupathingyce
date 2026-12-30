@@ -14,9 +14,11 @@ vertical, add_downsampled, exposure_downsample, final_composite):
 - the bloom: the frame a quarter its size, each texel's color times
   max(intensity x inherent bloom, intensity - bloom point) / intensity - so
   a share of everything glows and what is past the bloom point glows whole
-  -, blurred (the 11-tap kernel 1 10 45 120 210 252 ... / 1024) at three
-  sizes, each times its camera fx color (small, medium, large), times the
-  bloom intensity, added to the frame;
+  -, taken down by 4 x 4 blocks to a sixteenth and a sixty-fourth of the
+  frame; the sixty-fourth blurred (the 11-tap kernel 1 10 45 120 210 252
+  ... / 1024, along and across) times the large color, added into the
+  sixteenth times the medium and blurred, that into the quarter times the
+  small and blurred, each times the bloom intensity - added to the frame;
 - the tone curve: min(color, 1.4938) -> 1.0041 c - 0.15 c^3 (white at
   1.4938 of the exposed light, the shoulder under it). (Checked on
   the 360 itself through Xenia: its shaders' exposure constant g_exposure.x
@@ -48,6 +50,8 @@ display's encode is the game's own ramp, h3_frame_display_ramp.
 HALO_H3_FRAME=0            the frame as before (this engine's fog, one exposure, no bloom, no tone curve)
 HALO_H3_FRAME_ATMOSPHERE=0 this engine's fog instead of the pass's atmosphere
 HALO_H3_FRAME_BLOOM=0      no bloom
+HALO_H3_BLOOM_CHAIN=0      the bloom's three levels a quarter, an eighth and a sixteenth, each blurred once and summed
+HALO_H3_BLOOM_ANTI=0       the bloom point not raised by the camera fx's anti-bloom
 HALO_H3_FRAME_TONE=0       no tone curve (the light clamped at white)
 HALO_H3_FRAME_AUTO=0       the exposure stays the level's (the bake's)
 HALO_H3_EXPOSURE_STOPS=n   the exposure fixed at n stops (a test: the tag test's frozen exposure)
@@ -113,7 +117,7 @@ range's top - measured against Xenia's frames of the menu: h3_frame_render */
 static struct
 {
 	boolean read;
-	boolean on, atmosphere, bloom, tone, automatic, instant, log, at_least, round5, snapped, meter_units;
+	boolean on, atmosphere, bloom, tone, automatic, instant, log, at_least, round5, snapped, meter_units, bloom_chain, bloom_anti;
 	float snap_values[5];
 	int snap_count;
 	boolean stops_set;
@@ -228,6 +232,8 @@ static void frame_settings_read(void)
 	frame_state.meter_units = setting_on("HALO_H3_METER_UNITS", TRUE);
 	frame_state.history_updates = setting_float("HALO_H3_EXPOSURE_HISTORY", 64.0f);
 	frame_state.bloom_scale = setting_float("HALO_H3_BLOOM_SCALE", 1.0f);
+	frame_state.bloom_chain = setting_on("HALO_H3_BLOOM_CHAIN", TRUE);
+	frame_state.bloom_anti = setting_on("HALO_H3_BLOOM_ANTI", TRUE);
 	frame_state.sky_white = setting_float("HALO_H3_SKY_WHITE", 0.65f);
 	frame_state.debug = (int)setting_float("HALO_H3_FRAME_DEBUG", 0.0f);
 }
@@ -1330,8 +1336,23 @@ void h3_frame_render(void)
 		parameters.sky_card_floor = parameters.sky_most > 0.0f && f->sky_cards && !setting_on("HALO_H3_SKY_CARDS_BOUND", FALSE) ?
 			parameters.exposure / parameters.sky_bake_exposure : 0.0f;
 	}
+	/* the bloom point raised by the camera fx's anti-bloom where the frame is exposed up: times
+	max(1, 2^(stops x anti-bloom)) - Halo 3's c_screen_postprocess::render_view (summers-aaron/halo-3-xbox-360
+	f0728e3, screen_postprocess_xenon.cpp) sends the bloom pass that point times its display exposure, the
+	frame's stops times the anti-bloom ("white point"), held to 1 at least. Every stock camera fx read so far holds 0:
+	the point as before there. HALO_H3_BLOOM_ANTI=0: the point alone */
 	parameters.bloom_point = f->bloom_point;
+	if (frame_state.bloom_anti && f->anti_bloom > 0.0f && frame_state.stops > 0.0f)
+		parameters.bloom_point *= exp2f(frame_state.stops * f->anti_bloom);
 	parameters.bloom_inherent = f->bloom_inherent;
+	/* the bloom's levels as Halo 3 makes them (render_view's postprocess_bloom_buffer and
+	screen_postprocess_prepare_bloom_surfaces): the quarter-size source taken down twice by 4 x 4 blocks, to a
+	sixteenth and a sixty-fourth of the frame; the sixty-fourth blurred times the large color and the bloom
+	intensity, added into the sixteenth times the medium color and blurred again, that into the quarter times the
+	small color and blurred again. Each coarser level is so blurred at every finer one: its halo is about 4 times
+	wider than when the three were a quarter, an eighth and a sixteenth, each blurred once and summed. Not on the
+	main menu's one-blur reading (bloom_alpha). HALO_H3_BLOOM_CHAIN=0: the three levels summed, as before */
+	parameters.bloom_chain = frame_state.bloom_chain;
 	/* (Halo 3: ODST's files: their bloom at 0.3 - HALO_ODST_BLOOM_SCALE, a STAND-IN fitted by eye. At the camera fx's
 	own, Uplift Reserve's daylight went to a milky haze and NMPD's white walls glowed, its bloom point 0 and inherent
 	bloom 1 blooming the whole frame. Halo 3's own levels as before) */
@@ -1406,6 +1427,8 @@ void h3_frame_render(void)
 	ring fragment where a frame's chain was cut short. With frame x I the picture was the blurred bloom alone where the
 	frame is dark (the menu 0.4..2 stops under Xenia, soft where Xenia's is sharp). HALO_H3_MENU_BLOOM_ALPHA=1: the first reading's) */
 	parameters.bloom_alpha = h3_menu_scene() && frame_state.bloom && setting_on("HALO_H3_MENU_BLOOM_ALPHA", FALSE) ? 1.0f : 0.0f;
+	if (parameters.bloom_alpha > 0.0f)
+		parameters.bloom_chain = FALSE;
 	/* (HALO_H3_MENU_BT709=1, a test: the front end's picture by BT.709's encode of the light itself, an earlier reading of
 	the captures) */
 	if (h3_menu_scene() && parameters.screen_effect[0] > 0.0f && parameters.screen_effect[2] <= 0.0f && frame_state.display_power == 0.0f &&

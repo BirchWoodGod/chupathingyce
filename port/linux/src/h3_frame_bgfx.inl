@@ -48,13 +48,15 @@ enum
 	_bg_h3f_meter,
 	_bg_h3f_cells,
 	_bg_h3f_composite,
+	_bg_h3f_chain_down,
+	_bg_h3f_chain_add,
 	BG_H3F_PROGRAMS,
 	BG_H3F_UNIFORMS = 36,
 	BG_H3F_METER_SIDE = 64,
 	/* (the views a pass takes: the light, the source, the meter and its
-	grid, three levels of a copy and two blurs, the composite, and one to
-	spare) */
-	BG_H3F_VIEWS = 16
+	grid, three levels of a copy and two blurs - or Halo 3's chain: two
+	levels made, three blurred, two adds -, the composite, and some to spare) */
+	BG_H3F_VIEWS = 18
 };
 
 /* each program's values are in h3f, a pass's own meaning for each (the
@@ -320,6 +322,41 @@ static const char bg_h3f_blur_source[] =
 	"	fragment_color = sum / 512.0;\n"
 	"}\n";
 
+/* (Halo 3's chain, h3_frame.h's bloom_chain: a level a quarter the size of
+the one above, each pixel the mean of its 4 x 4 texels - four bilinear reads
+between texels, as the 360's downsample_4x4_block) */
+static const char bg_h3f_chain_down_source[] =
+	"in vec4 xT0;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform vec4 h3f[36];\n"
+	"#define step_size h3f[0].xy\n"      /* a texel of the level read */
+	"#define target_size h3f[1].xy\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"void main()\n"
+	"{\n"
+	"	vec2 uv = gl_FragCoord.xy / target_size;\n"
+	"	fragment_color = 0.25 * (textureLod(tex0, uv + step_size * vec2(-1.0, -1.0), 0.0) + textureLod(tex0, uv + step_size * vec2(1.0, -1.0), 0.0) +\n"
+	"		textureLod(tex0, uv + step_size * vec2(-1.0, 1.0), 0.0) + textureLod(tex0, uv + step_size * vec2(1.0, 1.0), 0.0));\n"
+	"}\n";
+
+/* (and a level's own light times its color and the bloom intensity, plus
+the coarser level's blurred light stretched over it - the 360's add pass
+between the levels) */
+static const char bg_h3f_chain_add_source[] =
+	"in vec4 xT0;\n"
+	"uniform sampler2D tex0;\n"          /* the level's own */
+	"uniform sampler2D tex1;\n"          /* the coarser, blurred */
+	"uniform vec4 h3f[36];\n"
+	"#define target_size h3f[1].xy\n"
+	"#define own_scale h3f[2].rgb\n"
+	"#define coarse_scale h3f[3].rgb\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"void main()\n"
+	"{\n"
+	"	vec2 uv = gl_FragCoord.xy / target_size;\n"
+	"	fragment_color = vec4(textureLod(tex0, uv, 0.0).rgb * own_scale + textureLod(tex1, uv, 0.0).rgb * coarse_scale, 1.0);\n"
+	"}\n";
+
 static const char bg_h3f_meter_source[] =
 	"in vec4 xT0;\n"
 	"uniform sampler2D tex0;\n"
@@ -466,13 +503,13 @@ static const char bg_h3f_composite_source[] =
 static const char *const bg_h3f_sources[BG_H3F_PROGRAMS] =
 {
 	bg_h3f_light_source, bg_h3f_source_source, bg_h3f_down_source, bg_h3f_blur_source, bg_h3f_meter_source,
-	bg_h3f_cells_source, bg_h3f_composite_source
+	bg_h3f_cells_source, bg_h3f_composite_source, bg_h3f_chain_down_source, bg_h3f_chain_add_source
 };
 static const char *const bg_h3f_names[BG_H3F_PROGRAMS] =
 {
 	"Halo 3 frame light pixel", "Halo 3 frame bloom source pixel", "Halo 3 frame bloom level pixel",
 	"Halo 3 frame blur pixel", "Halo 3 frame meter pixel", "Halo 3 frame meter grid pixel",
-	"Halo 3 frame composite pixel"
+	"Halo 3 frame composite pixel", "Halo 3 frame bloom chain level pixel", "Halo 3 frame bloom chain add pixel"
 };
 
 static struct
@@ -484,6 +521,9 @@ static struct
 	unsigned long width, height;
 	bgfx_texture_handle_t light, blooms[3][2], meter, cells, before, kept, meter_read, cells_read;
 	bgfx_frame_buffer_handle_t light_framebuffer, bloom_framebuffers[3][2], meter_framebuffer, cells_framebuffer;
+	/* (Halo 3's chain: its sixteenth and sixty-fourth levels, each with a second target for its blur) */
+	bgfx_texture_handle_t chain[2][2];
+	bgfx_frame_buffer_handle_t chain_framebuffers[2][2];
 	/* (the frames the copies were made in) */
 	unsigned long before_frame, kept_frame;
 	BOOL before_valid, kept_valid;
@@ -516,6 +556,11 @@ static void bg_h3f_programs_make(void)
 	{
 		bg_h3f.blooms[index / 2][index % 2] = (bgfx_texture_handle_t)BGFX_INVALID_HANDLE;
 		bg_h3f.bloom_framebuffers[index / 2][index % 2] = (bgfx_frame_buffer_handle_t)BGFX_INVALID_HANDLE;
+	}
+	for (index = 0; index < 4; index++)
+	{
+		bg_h3f.chain[index / 2][index % 2] = (bgfx_texture_handle_t)BGFX_INVALID_HANDLE;
+		bg_h3f.chain_framebuffers[index / 2][index % 2] = (bgfx_frame_buffer_handle_t)BGFX_INVALID_HANDLE;
 	}
 	for (index = 0; index < BG_H3F_PROGRAMS; index++)
 		bg_h3f.programs[index] = (bgfx_program_handle_t)BGFX_INVALID_HANDLE;
@@ -567,6 +612,18 @@ static void bg_h3f_targets_free(void)
 				bgfx_destroy_texture(bg_h3f.blooms[level][side]);
 			bg_h3f.bloom_framebuffers[level][side] = (bgfx_frame_buffer_handle_t)BGFX_INVALID_HANDLE;
 			bg_h3f.blooms[level][side] = (bgfx_texture_handle_t)BGFX_INVALID_HANDLE;
+		}
+	}
+	for (level = 0; level < 2; level++)
+	{
+		for (side = 0; side < 2; side++)
+		{
+			if (BGFX_HANDLE_IS_VALID(bg_h3f.chain_framebuffers[level][side]))
+				bgfx_destroy_frame_buffer(bg_h3f.chain_framebuffers[level][side]);
+			if (BGFX_HANDLE_IS_VALID(bg_h3f.chain[level][side]))
+				bgfx_destroy_texture(bg_h3f.chain[level][side]);
+			bg_h3f.chain_framebuffers[level][side] = (bgfx_frame_buffer_handle_t)BGFX_INVALID_HANDLE;
+			bg_h3f.chain[level][side] = (bgfx_texture_handle_t)BGFX_INVALID_HANDLE;
 		}
 	}
 	bg_h3f.before_valid = bg_h3f.kept_valid = FALSE;
@@ -629,6 +686,15 @@ static BOOL bg_h3f_ready(unsigned long width, unsigned long height)
 			bg_h3f.blooms[level][side] = bg_h3f_target_new(width >> (2 + level), height >> (2 + level),
 				&bg_h3f.bloom_framebuffers[level][side]);
 			made = BGFX_HANDLE_IS_VALID(bg_h3f.bloom_framebuffers[level][side]);
+		}
+	}
+	for (level = 0; made && level < 2; level++)
+	{
+		for (side = 0; made && side < 2; side++)
+		{
+			bg_h3f.chain[level][side] = bg_h3f_target_new((width >> 2) >> (2 + 2 * level), (height >> 2) >> (2 + 2 * level),
+				&bg_h3f.chain_framebuffers[level][side]);
+			made = BGFX_HANDLE_IS_VALID(bg_h3f.chain_framebuffers[level][side]);
 		}
 	}
 	if (!made)
@@ -782,6 +848,111 @@ static void bg_h3_frame_number(uint32_t frame_number)
 	bg_h3f.frame_number = frame_number;
 }
 
+/* (the meter's read-backs asked for in the view begun, if none is waiting:
+after the meter's own views) */
+static void bg_h3f_read_ask(const struct halo_h3_frame_parameters *parameters)
+{
+	uint32_t ready;
+
+	if (bg_h3f.read_pending)
+		return;
+	bg_blit_2d(bg.view, bg_h3f.meter_read, 0, bg_h3f.meter, BG_H3F_METER_SIDE, BG_H3F_METER_SIDE);
+	bg_h3f.read_ready = bg_read_texture(bg_h3f.meter_read, bg_h3f.meter_pixels);
+	bg_h3f.read_cells = parameters->meter_cells != NULL;
+	if (bg_h3f.read_cells)
+	{
+		bg_blit_2d(bg.view, bg_h3f.cells_read, 0, bg_h3f.cells, H3_FRAME_CELLS_X, H3_FRAME_CELLS_Y);
+		ready = bg_read_texture(bg_h3f.cells_read, bg_h3f.cells_pixels);
+		if (ready > bg_h3f.read_ready)
+			bg_h3f.read_ready = ready;
+	}
+	bg_h3f.read_exposure = parameters->exposure;
+	bg_h3f.read_pending = TRUE;
+}
+
+/* a bloom level blurred along (a into b) then across (b into a), as OpenGL's
+h3_frame_blur_level */
+static void bg_h3f_blur_level(bgfx_texture_handle_t a, bgfx_frame_buffer_handle_t a_framebuffer, bgfx_texture_handle_t b,
+	bgfx_frame_buffer_handle_t b_framebuffer, unsigned long w, unsigned long h, float values[BG_H3F_UNIFORMS][4])
+{
+	uint64_t linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+
+	memset(values, 0, sizeof(float) * BG_H3F_UNIFORMS * 4);
+	values[1][0] = (float)w;
+	values[1][1] = (float)h;
+	values[0][0] = 1.0f / (float)w;
+	values[0][3] = 0.5f / (float)h;
+	bg_h3f_view(b_framebuffer, w, h);
+	bgfx_set_texture(0, bg.samplers[0], a, linear);
+	bg_h3f_submit(_bg_h3f_blur, values, TRUE);
+	values[0][0] = 0.0f;
+	values[0][1] = -1.0f / (float)h;
+	values[0][2] = -0.5f / (float)w;
+	values[0][3] = 0.0f;
+	bg_h3f_view(a_framebuffer, w, h);
+	bgfx_set_texture(0, bg.samplers[0], b, linear);
+	bg_h3f_submit(_bg_h3f_blur, values, TRUE);
+}
+
+/* Halo 3's bloom chain, as OpenGL's h3_frame_bloom_chain: the quarter-size
+source (blooms[0][0]) taken down to a sixteenth and a sixty-fourth; the
+sixty-fourth blurred, added times the large color into the sixteenth's own
+times the medium (chain[0][1]) and blurred, that added into the quarter's own
+times the small (blooms[0][1]) and blurred - the whole bloom, in blooms[0][1] */
+static void bg_h3f_bloom_chain(const struct halo_h3_frame_parameters *parameters, unsigned long width, unsigned long height,
+	float values[BG_H3F_UNIFORMS][4])
+{
+	uint64_t linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	unsigned long w[3], h[3];
+	int i, k;
+
+	w[0] = (width >> 2) > 0 ? width >> 2 : 1;
+	h[0] = (height >> 2) > 0 ? height >> 2 : 1;
+	for (i = 1; i < 3; i++)
+	{
+		w[i] = (w[0] >> (2 * i)) > 0 ? w[0] >> (2 * i) : 1;
+		h[i] = (h[0] >> (2 * i)) > 0 ? h[0] >> (2 * i) : 1;
+	}
+	for (i = 1; i < 3; i++)
+	{
+		memset(values, 0, sizeof(float) * BG_H3F_UNIFORMS * 4);
+		values[0][0] = 1.0f / (float)w[i - 1];
+		values[0][1] = 1.0f / (float)h[i - 1];
+		values[1][0] = (float)w[i];
+		values[1][1] = (float)h[i];
+		bg_h3f_view(bg_h3f.chain_framebuffers[i - 1][0], w[i], h[i]);
+		if (i == 1)
+			bg_h3f_read_ask(parameters);
+		bgfx_set_texture(0, bg.samplers[0], i == 1 ? bg_h3f.blooms[0][0] : bg_h3f.chain[0][0], linear);
+		bg_h3f_submit(_bg_h3f_chain_down, values, TRUE);
+	}
+	bg_h3f_blur_level(bg_h3f.chain[1][0], bg_h3f.chain_framebuffers[1][0], bg_h3f.chain[1][1], bg_h3f.chain_framebuffers[1][1],
+		w[2], h[2], values);
+	for (i = 1; i >= 0; i--)
+	{
+		bgfx_texture_handle_t own = i == 1 ? bg_h3f.chain[0][0] : bg_h3f.blooms[0][0];
+		bgfx_texture_handle_t coarse = i == 1 ? bg_h3f.chain[1][0] : bg_h3f.chain[0][1];
+		bgfx_texture_handle_t sum = i == 1 ? bg_h3f.chain[0][1] : bg_h3f.blooms[0][1];
+		bgfx_frame_buffer_handle_t own_framebuffer = i == 1 ? bg_h3f.chain_framebuffers[0][0] : bg_h3f.bloom_framebuffers[0][0];
+		bgfx_frame_buffer_handle_t sum_framebuffer = i == 1 ? bg_h3f.chain_framebuffers[0][1] : bg_h3f.bloom_framebuffers[0][1];
+
+		memset(values, 0, sizeof(float) * BG_H3F_UNIFORMS * 4);
+		values[1][0] = (float)w[i];
+		values[1][1] = (float)h[i];
+		for (k = 0; k < 3; k++)
+		{
+			values[2][k] = parameters->bloom_colors[i][k] * parameters->bloom_intensity;
+			values[3][k] = i == 1 ? parameters->bloom_colors[2][k] * parameters->bloom_intensity : 1.0f;
+		}
+		bg_h3f_view(sum_framebuffer, w[i], h[i]);
+		bgfx_set_texture(0, bg.samplers[0], own, linear);
+		bgfx_set_texture(1, bg.samplers[1], coarse, linear);
+		bg_h3f_submit(_bg_h3f_chain_add, values, TRUE);
+		/* (the sum blurred into the level's own target and back) */
+		bg_h3f_blur_level(sum, sum_framebuffer, own, own_framebuffer, w[i], h[i], values);
+	}
+}
+
 static void bg_h3_frame_pass(const struct halo_h3_frame_parameters *parameters, float measured[2])
 {
 	static float values[BG_H3F_UNIFORMS][4];
@@ -905,8 +1076,10 @@ static void bg_h3_frame_pass(const struct halo_h3_frame_parameters *parameters, 
 	bgfx_set_texture(0, bg.samplers[0], bg_h3f.blooms[0][0], linear);
 	bg_h3f_submit(_bg_h3f_meter, values, TRUE);
 
-	/* the blurs: a quarter, an eighth, a sixteenth */
-	for (level = 0; level < 3; level++)
+	/* the blurs: Halo 3's chain, or a quarter, an eighth, a sixteenth */
+	if (parameters->bloom_chain)
+		bg_h3f_bloom_chain(parameters, width, height, values);
+	for (level = 0; level < 3 && !parameters->bloom_chain; level++)
 	{
 		unsigned long level_width = (width >> (2 + level)) > 0 ? width >> (2 + level) : 1;
 		unsigned long level_height = (height >> (2 + level)) > 0 ? height >> (2 + level) : 1;
@@ -925,23 +1098,8 @@ static void bg_h3_frame_pass(const struct halo_h3_frame_parameters *parameters, 
 		bg_h3f_view(bg_h3f.bloom_framebuffers[level][1], level_width, level_height);
 		/* (the meter's read-backs, copied as this view starts: after the
 		meter's own views) */
-		if (level == 0 && !bg_h3f.read_pending)
-		{
-			uint32_t ready;
-
-			bg_blit_2d(bg.view, bg_h3f.meter_read, 0, bg_h3f.meter, BG_H3F_METER_SIDE, BG_H3F_METER_SIDE);
-			bg_h3f.read_ready = bg_read_texture(bg_h3f.meter_read, bg_h3f.meter_pixels);
-			bg_h3f.read_cells = parameters->meter_cells != NULL;
-			if (bg_h3f.read_cells)
-			{
-				bg_blit_2d(bg.view, bg_h3f.cells_read, 0, bg_h3f.cells, H3_FRAME_CELLS_X, H3_FRAME_CELLS_Y);
-				ready = bg_read_texture(bg_h3f.cells_read, bg_h3f.cells_pixels);
-				if (ready > bg_h3f.read_ready)
-					bg_h3f.read_ready = ready;
-			}
-			bg_h3f.read_exposure = parameters->exposure;
-			bg_h3f.read_pending = TRUE;
-		}
+		if (level == 0)
+			bg_h3f_read_ask(parameters);
 		bgfx_set_texture(0, bg.samplers[0], bg_h3f.blooms[level][0], linear);
 		bg_h3f_submit(_bg_h3f_blur, values, TRUE);
 		values[0][0] = 0.0f;
@@ -953,13 +1111,20 @@ static void bg_h3_frame_pass(const struct halo_h3_frame_parameters *parameters, 
 		bg_h3f_submit(_bg_h3f_blur, values, TRUE);
 	}
 
-	/* the composite, into the frame; alpha kept, the game's own */
+	/* the composite, into the frame; alpha kept, the game's own (Halo 3's
+	chain: its whole bloom in the first level's second target, its colors and
+	intensity in it already) */
 	memset(values, 0, sizeof(values));
 	for (index = 0; index < 3; index++)
-		memcpy(values[index], parameters->bloom_colors[index], 3 * sizeof(float));
+	{
+		if (!parameters->bloom_chain)
+			memcpy(values[index], parameters->bloom_colors[index], 3 * sizeof(float));
+		else if (index == 0)
+			values[index][0] = values[index][1] = values[index][2] = 1.0f;
+	}
 	memcpy(values[3], parameters->tone, sizeof(values[3]));
 	values[4][0] = parameters->display_power;
-	values[4][1] = parameters->bloom_intensity;
+	values[4][1] = parameters->bloom_chain ? 1.0f : parameters->bloom_intensity;
 	values[4][2] = (float)parameters->debug;
 	values[4][3] = parameters->bloom_alpha;
 	memcpy(values[5], parameters->screen_effect, sizeof(values[5]));
@@ -972,7 +1137,8 @@ static void bg_h3_frame_pass(const struct halo_h3_frame_parameters *parameters, 
 	bg_h3f_view(framebuffer, width, height);
 	bgfx_set_texture(0, bg.samplers[0], bg_h3f.light, nearest);
 	for (level = 0; level < 3; level++)
-		bgfx_set_texture((uint8_t)(1 + level), bg.samplers[1 + level], bg_h3f.blooms[level][0], linear);
+		bgfx_set_texture((uint8_t)(1 + level), bg.samplers[1 + level],
+			parameters->bloom_chain && level == 0 ? bg_h3f.blooms[0][1] : bg_h3f.blooms[level][0], linear);
 	bg_h3f_submit(_bg_h3f_composite, values, FALSE);
 	/* (the game's next draw starts a view of its own: bg_view_set) */
 	bg.view_used = TRUE;

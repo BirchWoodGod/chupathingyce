@@ -40,7 +40,11 @@ struct halo_h3_frame_parameters
 	float exposure;                 /* the exposure this frame is shown at */
 	float bloom_point, bloom_inherent, bloom_intensity;
 	float bloom_colors[3][3];       /* small, medium, large */
-	float effects_bloom;            /* the light the effects add, times this more, into the bloom's source (0: as before) */
+	/* (1: the bloom's levels as Halo 3 makes them - a quarter, a sixteenth and a sixty-fourth of the frame, each coarser
+	level blurred, times its color, and added into the next finer before that one is blurred; the composite then takes the
+	finest alone. 0: three levels a quarter, an eighth and a sixteenth, each blurred once and summed in the composite) */
+	int bloom_chain;
+	float effects_bloom;          /* the light the effects add, times this more, into the bloom's source (0: as before) */
 	float tone[4];                  /* the tone curve: its white (the clamp), linear, quadratic, cubic */
 	float display_power;            /* the display's encode: the frame's light to this power */
 	/* (display_power -3, the Xbox 360's output: its display ramp's exponent, 1 / (the brightness setting's scale x 1.95)
