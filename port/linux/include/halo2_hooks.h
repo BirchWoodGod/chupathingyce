@@ -273,6 +273,28 @@ materials of h3_level.c's _h2_material_glow_added_bit) */
 	rasterizer_environment_glow_lightmap_begin, rasterizer_environment_glow_draw, NULL, NULL); \
 	rasterizer_environment_glow_end(); } }
 
+/* (structure_render.c, after the environment's texture pass) a Halo 3
+level's surfaces' specular light from the lightmap's own terms, added
+(rasterizer_xbox_environment.c rasterizer_environment_shine_*,
+port/linux/game/halo3/h3_shine.inc); nothing outside Halo 3 mode */
+#define HALO3_HOOK_ENVIRONMENT_SHINE() \
+	{ extern boolean rasterizer_environment_shine_begin(void); extern void rasterizer_environment_shine_end(void); \
+	extern void rasterizer_environment_shine_lightmap_begin(struct bitmap_data const *); \
+	extern void rasterizer_environment_shine_draw(struct shader const *, short, long, long, long, struct vertex_buffer const *); \
+	if (rasterizer_environment_shine_begin()) { structure_render_pass(render.environment_surface_indices, \
+	render.environment_surface_count, structure_render_globals.environment_triangles_index, \
+	rasterizer_environment_shine_lightmap_begin, rasterizer_environment_shine_draw, NULL, NULL); \
+	rasterizer_environment_shine_end(); } }
+/* (rasterizer_xbox_environment.c, a lightmap pass's group of draws begins) its lightmap page and the view, for a Halo 3
+level's per-pixel light (h3_shine.inc); nothing outside Halo 3 mode */
+#define HALO3_HOOK_SHINE_PAGE(lightmap_bitmap) \
+	{ extern void h3_shine_page(void const *, void const *, void const *); \
+	h3_shine_page((lightmap_bitmap), &global_window_parameters.camera, &global_window_parameters.frustum); }
+/* (rasterizer_xbox_environment.c, the reflection pass) a Halo 3 terrain whose own cube the shine pass reflects is not
+reflected here too; nothing outside Halo 3 mode */
+#define HALO3_HOOK_SHINE_REFLECTION(shader_environment) \
+	{ extern int h3_shine_owns_reflection(void const *); if (h3_shine_owns_reflection((shader_environment))) return; }
+
 /* (rasterizer_xbox_environment.c, the texture pass) a Halo 2 material's
 detail maps: scaled along v apart from u, three of them blended */
 #define HALO2_HOOK_DETAIL_ASPECT(shader_environment, constants) \
@@ -675,6 +697,9 @@ void platform_log(const char *format, ...);
 #define HALO2_HUD_SHOWN() 0
 #define HALO2_HOOK_ENVIRONMENT_OVERBRIGHT(normal)
 #define HALO2_HOOK_ENVIRONMENT_GLOW()
+#define HALO3_HOOK_ENVIRONMENT_SHINE()
+#define HALO3_HOOK_SHINE_PAGE(lightmap_bitmap)
+#define HALO3_HOOK_SHINE_REFLECTION(shader_environment)
 #define HALO2_HOOK_HS_FUNCTION(function_index)
 #define HALO2_HOOK_HS_POSTPROCESS(scenario, success, restore, saved)
 #define HALO2_HOOK_HS_UPDATE()

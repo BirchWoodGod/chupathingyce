@@ -1130,7 +1130,7 @@ void _rasterizer_environment_lightmap_begin(
 	{
 		/* port: the lightmap page an OpenSauce map's directional lightmaps
 		are read from for this group's draws */
-		opensauce_shader_extensions_lightmap_page(lightmap_bitmap);
+		opensauce_shader_extensions_lightmap_page(lightmap_bitmap); HALO3_HOOK_SHINE_PAGE(lightmap_bitmap)
 		if (lightmap_bitmap)
 		{
 			rasterizer_set_texture_bitmap_data(2, lightmap_bitmap);
@@ -2944,7 +2944,7 @@ void _rasterizer_environment_reflection_draw(
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
 
-		reflection_type = shader_environment->environment.reflection.type;
+		reflection_type = shader_environment->environment.reflection.type; HALO3_HOOK_SHINE_REFLECTION(shader_environment)
 		if (reflection_type == _shader_environment_reflection_type_bumped_cube_map ||
 			reflection_type == _shader_environment_reflection_type_bumped_radiosity)
 		{
@@ -3798,5 +3798,130 @@ boolean rasterizer_environment_halo2_specular_lightmap_draw(
 	D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
 	D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
 	return TRUE;
+}
+/* (port, Halo 3 mode) a Halo 3 level's surfaces' specular light - the
+highlight of each texel's dominant light, the area light, the reflection of
+its cluster's cube map - from the lightmap's own terms, added after the
+texture pass (port/linux/game/halo3/h3_shine.inc). Drawn over the lightmap
+pass's vertex program, its lightmap at stage 2; the program and textures
+are the material's record's. Added in the frame's square roots by the
+program itself (it adds the root of the sum less the root of the light
+already there) */
+int h3_shine_pass_wanted(void);
+int h3_shine_draw_begin(void const *shader_environment, unsigned long material_color, float const *bump_scale, float time);
+void h3_shine_draw_end(void);
+void h3_shine_page(void const *lightmap_bitmap, void const *camera, void const *frustum);
+
+static struct pixel_shader_definition rasterizer_environment_shine_shader;
+
+boolean rasterizer_environment_shine_begin(
+	void)
+{
+	if (!h3_shine_pass_wanted() ||
+		rasterizer_debug_options.drawing_mode != _rasterizer_drawing_mode_normal ||
+		!rasterizer_debug_options.draw_environment_lightmaps ||
+		rasterizer_globals.lightmap_mode != _rasterizer_lightmap_mode_normal)
+	{
+		return FALSE;
+	}
+	D3DDevice_SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+	D3DDevice_SetRenderState(
+		D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED |
+		D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE);
+	D3DDevice_SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+	D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+	D3DDevice_SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	D3DDevice_SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	D3DDevice_SetRenderState(D3DRS_ZENABLE, TRUE);
+	D3DDevice_SetRenderState(D3DRS_ZFUNC, D3DCMP_EQUAL);
+	D3DDevice_SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+	D3DDevice_SetRenderState(D3DRS_ZBIAS, 0);
+	csmemset(&rasterizer_environment_shine_shader, 0, sizeof(rasterizer_environment_shine_shader));
+	rasterizer_environment_shine_shader.texture_modes = PS_TEXTUREMODES(
+		PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_PROJECT2D, PS_TEXTUREMODES_NONE);
+	rasterizer_environment_shine_shader.combiner_count = PS_COMBINERCOUNT(1, PS_COMBINERCOUNT_UNIQUE_C0);
+	rasterizer_environment_shine_shader.final_combiner_inputs_abcd = 0x0000000C;
+	rasterizer_environment_shine_shader.final_combiner_inputs_efg = 0x00001C00;
+	return TRUE;
+}
+
+void rasterizer_environment_shine_lightmap_begin(
+	struct bitmap_data const *lightmap_bitmap)
+{
+	rasterizer_environment_globals.lightmap_missing = lightmap_bitmap == NULL;
+	h3_shine_page(lightmap_bitmap, &global_window_parameters.camera, &global_window_parameters.frustum);
+	if (lightmap_bitmap)
+	{
+		rasterizer_set_texture_bitmap_data(2, lightmap_bitmap);
+		D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+		D3DDevice_SetTextureState_Deferred(2, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+		D3DDevice_SetTextureState_Deferred(2, D3DTSS_MAGFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+		D3DDevice_SetTextureState_Deferred(2, D3DTSS_MINFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+		D3DDevice_SetTextureState_Deferred(2, D3DTSS_MIPFILTER, (rasterizer_debug_options.lightmap_filtering_enabled != FALSE) + 1);
+	}
+}
+
+void rasterizer_environment_shine_draw(
+	struct shader const *shader,
+	short bitmap_index,
+	long dynamic_triangle_buffer_index,
+	long first_triangle_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer)
+{
+	struct shader_environment_definition *shader_environment;
+	real_vector4d texture_transform_constants[3];
+
+	if (!shader || !vertex_buffer || rasterizer_environment_globals.lightmap_missing)
+		return;
+	shader_environment = (struct shader_environment_definition *)
+		shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
+	if (!h3_shine_draw_begin(shader_environment,
+		real_rgb_color_to_pixel32(&shader_environment->environment.diffuse.material_color),
+		&shader_environment->environment.diffuse.runtime_bump_map_scale.i, global_frame_parameters.game_time_sec))
+	{
+		return;
+	}
+	rasterizer_set_vertex_shader_permutation(
+		16,
+		vertex_buffer->type,
+		shader_get_vertex_shader_permutation(shader));
+	texture_transform_constants[0].i = shader_environment->environment.diffuse.runtime_bump_map_scale.i;
+	texture_transform_constants[0].j = shader_environment->environment.diffuse.runtime_bump_map_scale.j;
+	texture_transform_constants[0].k = shader_environment->environment.self_illumination.map_scale;
+	texture_transform_constants[0].l = 1.0f;
+	texture_transform_constants[1].i = 1.0f;
+	texture_transform_constants[1].j = 0.0f;
+	texture_transform_constants[1].k = 0.0f;
+	texture_transform_constants[1].l = 0.0f;
+	texture_transform_constants[2].i = 0.0f;
+	texture_transform_constants[2].j = 1.0f;
+	texture_transform_constants[2].k = 0.0f;
+	texture_transform_constants[2].l = 0.0f;
+	shader_environment_texture_animation_evaluate(
+		shader,
+		global_frame_parameters.game_time_sec,
+		&texture_transform_constants[1].l,
+		&texture_transform_constants[2].l);
+	D3DDevice_SetVertexShaderConstant(-84, texture_transform_constants, 3);
+	rasterizer_set_pixel_shader(&rasterizer_environment_shine_shader);
+	rasterizer_draw_dynamic_triangles_static_vertices2(
+		dynamic_triangle_buffer_index,
+		first_triangle_index,
+		triangle_count,
+		vertex_buffer,
+		vertex_buffer + 1);
+	h3_shine_draw_end();
+}
+
+void rasterizer_environment_shine_end(
+	void)
+{
+	D3DDevice_SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+	D3DDevice_SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	D3DDevice_SetRenderState(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_ALL);
 }
 #endif

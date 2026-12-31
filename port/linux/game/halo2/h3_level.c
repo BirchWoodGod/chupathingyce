@@ -596,6 +596,15 @@ H3_ALIGN static void h3sm_shader_write(unsigned char *schi, struct shader const 
 H3_ALIGN static void h3t4_terrain(struct build *build, struct shader *s, unsigned long postprocess, long template_tag, char const *name);
 H3_ALIGN static void h3t4_plain(struct build *build, struct shader *s, unsigned long postprocess, long template_tag, char const *name,
 	unsigned long group_tag, int albedo);
+/* (port/linux/game/halo3/h3_shine.inc) the lightmap's terms kept per texel for the per-pixel light */
+H3_ALIGN static void h3shine_place(struct build *build, long kept);
+H3_ALIGN static void h3shine_texel_cluster(long index, short cluster);
+H3_ALIGN static short h3shine_cluster_at(long index);
+H3_ALIGN static void h3shine_frame_vote(unsigned char const *a, unsigned char const *b, unsigned char const *c);
+H3_ALIGN static void h3shine_bake(struct build *build, float exposure);
+H3_ALIGN static void h3shine_level_cubes(unsigned long bsp, long const *entries, long count);
+H3_ALIGN static void h3shine_cubes_make(struct build *build);
+H3_ALIGN static void h3shine_page(struct build const *build, unsigned long lightmap_file_offset);
 
 enum
 {
@@ -8789,7 +8798,10 @@ H3_ALIGN static void lightprobe_place(struct build *build)
 	p->w = p->h = LIGHTPROBE_KEPT;
 	p->whole = TRUE;
 	if (p->atlas != NONE)
+	{
 		build->lightprobe_normals = calloc((unsigned long)LIGHTPROBE_KEPT * LIGHTPROBE_KEPT, 3 * sizeof(float));
+		h3shine_place(build, LIGHTPROBE_KEPT);
+	}
 }
 
 /* the main menu's fake lightmap as a palette of normals. Its level has ONE light - a 16 x 16 lightprobe
@@ -8833,8 +8845,9 @@ H3_ALIGN static void normal_chart_normal(float u, float v, float normal[3])
 }
 
 /* a triangle's normals into the texels its lightmap coordinates cover (a
-texel of the triangle's rim too: the sampler reads a little past it) */
-H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv, float const *normals)
+texel of the triangle's rim too: the sampler reads a little past it), and
+its cluster (h3_shine.inc) */
+H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv, float const *normals, short cluster)
 {
 	float x[3], y[3], area, margin;
 	long x0, x1, y0, y1, px, py;
@@ -8879,6 +8892,7 @@ H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv
 				{
 					for (k = 0; k < 3; k++)
 						o[k] = w0 * normals[k] + w1 * normals[3 + k] + w2 * normals[6 + k];
+					h3shine_texel_cluster(py * LIGHTPROBE_KEPT + px, cluster);
 				}
 			}
 		}
@@ -9522,6 +9536,9 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 						o[0] += n[0];
 						o[1] += n[1];
 						o[2] += n[2];
+						/* (its cluster a neighbour's: h3_shine.inc) */
+						if (h3shine_cluster_at(y * LIGHTPROBE_KEPT + x) < 0)
+							h3shine_texel_cluster(y * LIGHTPROBE_KEPT + x, h3shine_cluster_at((y + dy) * LIGHTPROBE_KEPT + x + dx));
 					}
 				}
 			}
@@ -9715,6 +9732,9 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 			o[k] = light_texel(lights[3 * i + k] * exposure * menu_sun_of(build) + ambient);
 	}
 	free(lights);
+	/* (the texels' terms at the same exposure: h3_shine.inc) */
+	if (baking)
+		h3shine_bake(build, exposure * menu_sun_of(build));
 	/* (the per-vertex lighting's texels) */
 	for (a = 0; a < build->atlas_count; a++)
 	{
@@ -10313,7 +10333,8 @@ H3_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 						uv[2 * k + 1] = s->lightmap_coordinates[2 * corners[k] + 1];
 						memcpy(normals + 3 * k, bake_normals + 3 * used_corners[k], 3 * sizeof(float));
 					}
-					lightprobe_normals_add(build, uv, normals);
+					lightprobe_normals_add(build, uv, normals, cluster);
+					h3shine_frame_vote(out + a * COMPRESSED_VERTEX_SIZE, out + b * COMPRESSED_VERTEX_SIZE, out + c * COMPRESSED_VERTEX_SIZE);
 				}
 				write16(triangle, base + a);
 				write16(triangle + 2, base + c);
@@ -15371,6 +15392,7 @@ static long h3o8_asking_object = NONE;
 #include "h3_obj8.inc"
 #include "h3_sky_maps.inc"
 #include "h3_cube.inc"
+#include "../halo3/h3_shine.inc"
 
 H3_ALIGN static void bitmap_got(struct build *build, struct bitmap *b, unsigned char *p)
 {
@@ -31216,6 +31238,7 @@ part_things_done:
 	}
 	stream_pad(stream, 0x80);
 	lightmap_file_offset = stream_offset(stream);
+	h3shine_page(build, lightmap_file_offset);
 	{
 		unsigned char *p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
 
@@ -31362,8 +31385,9 @@ part_things_done:
 			h3_sandbox_pixels_flush(sandbox, sandbox_pixels_put, stream);
 		/* (h3_obj8.inc: the sandbox's materials' own records) */
 		h3o8_sandbox_records_make(build, sandbox);
-		/* (the level's cube maps) */
+		/* (the level's cube maps; the clusters' cube maps for the per-pixel light, h3_shine.inc) */
 		h3cube_make(build);
+		h3shine_cubes_make(build);
 	}
 	make_times.sandbox = vita_host_time_us() - phase;
 	phase = vita_host_time_us();

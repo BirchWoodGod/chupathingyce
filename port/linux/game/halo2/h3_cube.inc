@@ -477,13 +477,14 @@ H3_ALIGN static void h3cube_make(struct build *build)
 	{
 		struct h3_cache_tag t;
 		long tag, image_count = 0, k;
-		unsigned long images = 0;
+		unsigned long images = 0, bsp_address;
 		float (*positions)[3];
 		long *entries;
 		int placed;
 
 		if (!h3_cache_tag_get(cache, i, &t) || t.group_tag != 'sbsp')
 			continue;
+		bsp_address = t.address;
 		tag = h3cube_bitmap_of(build, i);
 		if (tag == NONE || !h3_cache_tag_get(cache, tag, &t) || !h3_cache_block(cache, t.address + 0x60, 0x30, &image_count, &images) || image_count < 1)
 			continue;
@@ -561,6 +562,8 @@ H3_ALIGN static void h3cube_make(struct build *build)
 				platform_log("h3 cube: %s cube %ld: %d a side, curve %d, %s %.1f %.1f %.1f", h3_cache_tag_name(cache, tag), k, side, curve,
 					placed ? "at" : "not placed", placed ? positions[k][0] : 0.0f, placed ? positions[k][1] : 0.0f, placed ? positions[k][2] : 0.0f);
 		}
+		/* (the level BSP's: its clusters' cube maps for the per-pixel light, h3_shine.inc) */
+		h3shine_level_cubes(bsp_address, entries, image_count);
 		/* (the points whose cube was read; this BSP's clusters after the earlier BSPs') */
 		pthread_mutex_lock(&h3cube.lock);
 		{

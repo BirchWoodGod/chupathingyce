@@ -172,6 +172,12 @@ int (*halo_h3t4_passes)(void) = NULL;
 H3_ALIGN static void h3t4_render_tick(void);
 H3_ALIGN static boolean h3t4_halo3(void);
 struct h3t4_record;
+/* (port/linux/game/halo3/h3_shine.inc: the lightmap's terms kept per texel, the relief and the pass drawn from them) */
+H3_ALIGN static void h3shine_reset(void);
+H3_ALIGN static boolean h3shine_relief(struct h3t4_record const *r, float (*u)[4]);
+H3_ALIGN static boolean h3shine_takes_fold(struct h3t4_record const *r);
+H3_ALIGN static void h3shine_terrain_read(struct build *build, struct h3t4_record const *r, long index, unsigned long postprocess,
+	long template_tag);
 H3_ALIGN static void h3o8_read(struct build *build, struct h3t4_record *r, long index, unsigned long postprocess, long template_tag);
 H3_ALIGN static void h3o8_change_read(struct build *build, struct h3t4_record *r, unsigned long postprocess, long template_tag,
 	long object_tag);
@@ -283,6 +289,7 @@ H3_ALIGN static void h3t4_reset(void)
 	h3t4.budget = h3t4_budget();
 	h3t4.budget_known = FALSE;
 	pthread_mutex_unlock(&h3t4.lock);
+	h3shine_reset();
 	if (!h3t4_store_wanted())
 		return;
 	if (!h3t4.textures)
@@ -990,6 +997,7 @@ H3_ALIGN static void h3t4_terrain(struct build *build, struct shader *s, unsigne
 	if (!r->layers)
 		return;
 	h3t4_terrain_cube_shader(build, s, r, cube);
+	h3shine_terrain_read(build, r, h3t4.record_count, postprocess, template_tag);
 	s->t4_record_plus_one = (short)(h3t4.record_count + 1);
 	pthread_mutex_lock(&h3t4.lock);
 	h3t4.record_count++;
@@ -1717,7 +1725,7 @@ layers' shares */
 	"in float xFog;\n" \
 	"layout(location = 0) out vec4 fragment_color;\n" \
 	"uniform vec4 texture_scale[4];\n" \
-	"uniform vec4 h2u[39];\n" \
+	"uniform vec4 h2u[56];\n" \
 	"uniform sampler2D tex4;\nuniform sampler2D tex5;\nuniform sampler2D tex6;\nuniform sampler2D tex7;\nuniform sampler2D tex8;\n" \
 	"uniform sampler2D tex9;\nuniform sampler2D tex10;\nuniform sampler2D tex11;\nuniform sampler2D tex12;\n" \
 	"vec2 xf(int i, vec2 uv) { return uv * h2u[5 + i].xy + h2u[5 + i].zw; }\n" \
@@ -1808,11 +1816,47 @@ static char const h3t4_texture_source[] =
 	"	fragment_color = vec4(sqrt(clamp(albedo, 0.0, 1.0)), clamp(alpha, 0.0, 1.0));\n"
 	"}\n";
 
+/* (the pass's programs' GLSL: the place of the pixel, the bent normal, the light at a normal) */
+#define H3SHINE_SOURCE_COMMON \
+	"uniform sampler2D tex13;\nuniform sampler2D tex14;\nuniform sampler2D tex15;\n" \
+	"vec3 sh_place()\n" \
+	"{\n" \
+	"	vec2 ndc = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0)) * 2.0 - 1.0;\n" \
+	"	if (h2u[43].w > 0.5) ndc.y = -ndc.y;\n" \
+	"	vec3 ray = normalize(h2u[41].xyz + ndc.x * h2u[42].xyz + ndc.y * h2u[43].xyz);\n" \
+	"	return ray * (1.0 / gl_FragCoord.w) / max(dot(ray, normalize(h2u[41].xyz)), 0.01);\n" \
+	"}\n" \
+	/* (the normal map's slope t on the texel's normal n0, in the frame of the place's and the coordinates' screen \
+	derivatives - its handedness the screen's turned back - along the vertices' tangent and binormal) */ \
+	"vec3 sh_bent(vec3 n0, vec3 t, vec3 dp1, vec3 dp2, vec2 e1, vec2 e2)\n" \
+	"{\n" \
+	"	vec3 p2 = cross(dp2, n0), p1 = cross(n0, dp1);\n" \
+	"	vec3 tu = p2 * e1.x + p1 * e2.x, tv = p2 * e1.y + p1 * e2.y;\n" \
+	"	float k = inversesqrt(max(max(dot(tu, tu), dot(tv, tv)), 1e-20)) * (dot(cross(dp1, dp2), n0) < 0.0 ? -1.0 : 1.0);\n" \
+	"	return normalize(tu * (k * t.x * h2u[41].w) + tv * (k * t.y * h2u[42].w) + n0 * max(t.z, 0.05));\n" \
+	"}\n" \
+	/* (the texel's light at n: A (1 + b . n) + C max(n . d, 0), A from the lightmap's own light at n0) */ \
+	"vec3 sh_dir(vec4 s1) { return normalize(s1.xyz * 2.0 - 1.0 + vec3(0.0, 0.0, 1e-6)); }\n" \
+	"vec3 sh_lobe(vec4 s2) { return s2.rgb * s2.rgb * 16.0; }\n" \
+	"vec3 sh_linear(vec4 s0, vec4 s1, vec4 s2) { return vec3(s1.w, s2.w, s0.w) * 4.0 - 2.0; }\n" \
+	"vec3 sh_ambient(vec3 n0, vec3 E0, vec4 s0, vec4 s1, vec4 s2)\n" \
+	"{\n" \
+	"	return max(E0 - sh_lobe(s2) * max(dot(n0, sh_dir(s1)), 0.0), vec3(0.0)) / max(1.0 + dot(sh_linear(s0, s1, s2), n0), 0.05);\n" \
+	"}\n" \
+	"vec3 sh_irradiance(vec3 n, vec3 n0, vec3 E0, vec4 s0, vec4 s1, vec4 s2)\n" \
+	"{\n" \
+	"	vec3 A = sh_ambient(n0, E0, s0, s1, s2);\n" \
+	"	return max(A * (1.0 + dot(sh_linear(s0, s1, s2), n)) + sh_lobe(s2) * max(dot(n, sh_dir(s1)), 0.0), vec3(0.0));\n" \
+	"}\n"
+
 /* the lightmap pass's relief: tex2 the lightmap, tex3 the normalization cube (the draw's own); terrain units tex4 blend,
 tex5..tex12 the layers' bump and detail bump (2 a layer); plain tex5 bump, tex6 detail bump; tex0 the draw's bump (its
-alpha the alpha test's). As h2_material_lightmap_program: r1.a = a(N.L - Lz), lit = c + c r1.a, times the colour */
+alpha the alpha test's). As h2_material_lightmap_program: r1.a = a(N.L - Lz), lit = c + c r1.a, times the colour. Where
+the lightmap's terms are kept for the texel (h2u[39].x, h3_shine.inc: S0..S2 at tex13..tex15), the light at the bent
+normal instead: lit = its square root at the texel's scale */
 static char const h3t4_lightmap_source[] =
 	H3T4_SOURCE_HEAD
+	H3SHINE_SOURCE_COMMON
 	"uniform sampler2D tex0;\n"
 	"uniform sampler2D tex2;\n"
 	"uniform samplerCube tex3;\n"
@@ -1827,6 +1871,9 @@ static char const h3t4_lightmap_source[] =
 	"void main()\n"
 	"{\n"
 	"	vec2 uv = xT0.xy / (h2u[2].zw * h2u[2].xy);\n"
+	"	vec3 place = sh_place();\n"
+	"	vec3 dp1 = dFdx(place), dp2 = dFdy(place);\n"
+	"	vec2 e1 = dFdx(uv), e2 = dFdy(uv);\n"
 	"	vec3 n;\n"
 	"	if (h2u[1].x > 1.5)\n"
 	"	{\n"
@@ -1845,11 +1892,32 @@ static char const h3t4_lightmap_source[] =
 	"	vec3 c = texture(tex2, xT2.xy * texture_scale[2].xy).rgb;\n"
 	"	float relief = clamp(clamp(xD0.a * clamp(dot(n, l) - l.z, -1.0, 1.0), -1.0, 1.0) * h2u[32].w, -1.0, 1.0);\n"
 	"	vec3 lit = clamp(c + c * relief, -1.0, 1.0);\n"
+	"	if (h2u[39].x > 0.5)\n"
+	"	{\n"
+	"		vec2 su = xT2.xy * h2u[40].xy + h2u[40].zw;\n"
+	"		vec4 s0 = textureLod(tex13, su, 0.0), s1 = textureLod(tex14, su, 0.0), s2 = textureLod(tex15, su, 0.0);\n"
+	"		vec3 n0 = s0.xyz * 2.0 - 1.0;\n"
+	"		if (su.x >= 0.0 && su.y >= 0.0 && su.x <= 1.0 && su.y <= 1.0 && dot(n0, n0) > 0.25)\n"
+	"		{\n"
+	"			float s = h2u[39].y;\n"
+	"			vec3 E0 = c * c / (s * s);\n"
+	"			n0 = normalize(n0);\n"
+	"			vec3 nw = sh_bent(n0, n, dp1, dp2, e1, e2);\n"
+	"			vec3 E = sh_irradiance(nw, n0, E0, s0, s1, s2);\n"
+	"			lit = clamp(s * sqrt(E), 0.0, 1.0);\n"
+	"			float dbg = h2u[39].z;\n"
+	"			if (dbg > 0.5 && dbg < 4.5) { fragment_color = vec4(dbg < 1.5 ? nw * 0.5 + 0.5 : dbg < 2.5 ? vec3(dot(E, vec3(0.333)) / max(dot(E0, vec3(0.333)), 1e-4) * 0.5) :\n"
+	"				dbg < 3.5 ? n0 * 0.5 + 0.5 : sh_dir(s1) * 0.5 + 0.5, 1.0); return; }\n"
+	/* (9: the relief's own N.L in the vertices' frame (red) against the bent normal's along the texel's dominant light (green); blue
+	the flat surface's two, apart, x 4) */
+	"			if (dbg > 8.5 && dbg < 9.5) { fragment_color = vec4(dot(n, l) * 0.5 + 0.5, dot(nw, sh_dir(s1)) * 0.5 + 0.5, abs(l.z - dot(n0, sh_dir(s1))) * 4.0, 1.0); return; }\n"
+	"		}\n"
+	"	}\n"
 	"	if (h2u[1].z > 3.5 && h2u[1].z < 4.5) { fragment_color = vec4(n * 0.5 + 0.5, 1.0); return; }\n"
 	"	fragment_color = vec4(clamp(lit * h2u[32].rgb, 0.0, 1.0), texture(tex0, xT0.xy * texture_scale[0].xy).a);\n"
 	"}\n";
 
-static float h3t4_uniforms[38][4];
+static float h3t4_uniforms[43][4];
 
 /* the record's slots bound (units tex4.. in order of slots[]) and its uniforms made; FALSE: one would not bind */
 H3_ALIGN static boolean h3t4_prepare(struct h3t4_record const *r, int const *slots, int slot_count, float time)
@@ -1971,6 +2039,9 @@ boolean h3_tex4_texture_pass(void const *shader_environment, int normal_mode, fl
 		return FALSE;
 	if (!h3t4_prepare(r, r->kind == _h3t4_terrain ? terrain_slots : plain_slots, r->kind == _h3t4_terrain ? 9 : 3, time))
 		return FALSE;
+	/* (a material whose area and environment light the shine pass draws: none folded here) */
+	if (h3shine_takes_fold(r))
+		h3t4_uniforms[2][3] = 0.0f;
 	halo_custom_fragment_program(h3t4_texture_source, &h3t4_uniforms[0][0], 38);
 	h3t4.pass_on = TRUE;
 	return TRUE;
@@ -2013,7 +2084,9 @@ boolean h3_tex4_lightmap_pass(void const *shader_environment, unsigned long mate
 	h3t4_uniforms[31][2] = (float)(material_color & 255) / 255.0f;
 	/* (the relief's strength: the extension's, relief_once here - Halo 3's materials) */
 	h3t4_uniforms[31][3] = (extension->flags & _h2_material_relief_once_bit) ? 1.0f : (float)h2_material_level_relief();
-	halo_custom_fragment_program(h3t4_lightmap_source, &h3t4_uniforms[0][0], 38);
+	/* (the light at each pixel's bent normal from the texel's own terms, where they are kept) */
+	h3shine_relief(r, h3t4_uniforms);
+	halo_custom_fragment_program(h3t4_lightmap_source, &h3t4_uniforms[0][0], 43);
 	h3t4.pass_on = TRUE;
 	return TRUE;
 }

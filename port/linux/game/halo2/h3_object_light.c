@@ -61,6 +61,7 @@ no lights (a test of the model path's scale).
 #include "game/game_engine.h"
 #include "game/game_allegiance.h"
 #include "h3_frame.h"
+#include "bitmaps/bitmap_group.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -765,6 +766,13 @@ void h3_obj8_view(void const *camera, void const *frustum, float rays[3][3], flo
 	known = TRUE;
 }
 
+/* (h3_shine.inc, a lightmap pass's group of draws) where its lightmap page's pixels are in the level's virtual file; 0
+none */
+unsigned long h3_shine_page_offset(void const *bitmap)
+{
+	return bitmap ? (unsigned long)((struct bitmap_data const *)bitmap)->pixels_offset : 0;
+}
+
 /* (h3_obj8.inc) a model draw's light: its ambient, its first distant light's travel and colour, its second's */
 void h3_obj8_lighting(void const *lighting_data, float out[5][3])
 {
@@ -1358,6 +1366,7 @@ int h3_obj8_model_centre(float out[3]) { (void)out; return 0; }
 long h3_obj8_model_definition(void) { return -1; }
 long h3_obj8_model_object(void) { return -1; }
 int h3_obj8_on(char const *name) { (void)name; return 0; }
+unsigned long h3_shine_page_offset(void const *bitmap) { (void)bitmap; return 0; }
 void h3_obj8_view(void const *camera, void const *frustum, float rays[3][3], float origin[3]) { (void)camera; (void)frustum; memset(rays, 0, sizeof(float[3][3])); memset(origin, 0, sizeof(float[3])); }
 void h3_obj8_lighting(void const *lighting, float out[5][3]) { (void)lighting; memset(out, 0, sizeof(float[5][3])); }
 int h3_model_scale_is_active(void) { return 0; }
