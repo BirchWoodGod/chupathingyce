@@ -1384,6 +1384,34 @@ boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *insta
 	return FALSE;
 }
 
+/* (physics.c, a contact physics_compute_biped_collision found) whether a Halo 3 vehicle's contact may still do its
+damage where the engine's gate said no. That gate asks the vehicle's speed (over 2 wu/s) or the two bodies' speed
+apart (over 1 wu/s) after the contact has pushed the biped along, which takes about 45 % of the vehicle's speed off:
+the Elephant, at 1.58 wu/s, never passed it, where the original does 23 points at that speed. Here the speed apart is
+the one before the push (sv_meet), with the engine's own threshold and its grace for the vehicle the biped just left;
+the splatter rule then gives the points, none below each vehicle's v0. HALO_H3_RAM_PRE_PUSH=0: the engine's gate alone */
+boolean h3_spec_vehicle_ram_gate(long vehicle_index, long biped_index)
+{
+	static int pre_push = -1;
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	struct biped_datum *biped = biped_try_and_get(biped_index);
+	real_vector3d apart;
+
+	if (pre_push < 0)
+		pre_push = !(getenv("HALO_H3_RAM_PRE_PUSH") && !atoi(getenv("HALO_H3_RAM_PRE_PUSH")));
+	if (!pre_push || !vehicle || !biped || !h3_spec_rules() || sv_meet.generation != halo_map_generation ||
+		sv_meet.tick != (long)game_time_get() || sv_meet.vehicle != vehicle_index || sv_meet.biped != biped_index)
+	{
+		return FALSE;
+	}
+	if (vehicle_index == biped->unit.last_vehicle_index && game_time_get() <= biped->unit.game_time_at_last_vehicle_exit + 90)
+		return FALSE;
+	apart.i = vehicle->object.translational_velocity.i - sv_meet.velocity.i;
+	apart.j = vehicle->object.translational_velocity.j - sv_meet.velocity.j;
+	apart.k = vehicle->object.translational_velocity.k - sv_meet.velocity.k;
+	return magnitude_squared3d(&apart) > 0.0011111111f;
+}
+
 /* (physics.c, a vehicle running a biped down) the first contact does k x (speed - v0)
 points to the biped, shield first then body (a direct hit of the game's vehicle collision damage, its amount set to
 those points); none below v0 (V2-K2). The Wraith's k from its one point with the others' v0 (INFERRED), the Prowler's
