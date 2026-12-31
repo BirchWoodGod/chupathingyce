@@ -1097,7 +1097,7 @@ static boolean physics_compute_biped_collision(
 		if (collision_features_test_point(&features, &base, &collision_plane))
 			collision = TRUE;
 	}
-	HALO2(if (!collision && __extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *, long); /* port: a Halo 3 vehicle meets the biped's whole body (h3_spec_vehicles.c) */ h3_level_direct_loaded() && h3_spec_vehicle_meets_biped(instance, biped_index); })) collision = TRUE;)
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *, long, boolean); /* port: a Halo 3 vehicle meets the biped's whole body; his velocity before the push kept (h3_spec_vehicles.c) */ h3_level_direct_loaded() && h3_spec_vehicle_meets_biped(instance, biped_index, collision); })) collision = TRUE;)
 
 	if (collision)
 	{

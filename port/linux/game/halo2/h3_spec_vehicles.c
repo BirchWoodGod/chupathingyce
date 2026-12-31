@@ -1319,8 +1319,19 @@ whole capsule in the physics world, standing or crouched, player or not (Aaron S
 summers-aaron/halo-3-xbox-360 f0728e3, tu/blamlibxbox/havok_collision_damage.cpp havok_collision_damage_apply_impact_damage:
 the damage comes from a contact of the two bodies, wherever on them). So the biped's capsule here is its standing one
 less its crouch (the player's pill in the engine's rule), and the vehicle's surfaces are tested at points up its axis no
-further apart than its radius. HALO_H3_RAM_CAPSULE=0: the engine's test alone, as before */
-boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *instance, long biped_index)
+further apart than its radius. HALO_H3_RAM_CAPSULE=0: the engine's test alone, as before.
+Called for every vehicle and biped the engine tests (met: whether its own test found them), it also keeps the biped's
+velocity as it was before this contact's push (sv_meet), for h3_spec_splatter */
+extern unsigned long halo_map_generation;
+
+static struct
+{
+	unsigned long generation;
+	long tick, vehicle, biped;
+	real_vector3d velocity;
+} sv_meet = { 0, NONE, NONE, NONE, { 0.0f, 0.0f, 0.0f } };
+
+boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *instance, long biped_index, boolean met)
 {
 	static int off = -1;
 	struct biped_datum *biped = biped_try_and_get(biped_index);
@@ -1333,8 +1344,15 @@ boolean h3_spec_vehicle_meets_biped(struct collision_model_instance const *insta
 
 	if (off < 0)
 		off = getenv("HALO_H3_RAM_CAPSULE") && !atoi(getenv("HALO_H3_RAM_CAPSULE"));
-	if (off || !biped || !h3_spec_rules())
-		return FALSE;
+	if (!biped || !h3_spec_rules())
+		return met;
+	sv_meet.generation = halo_map_generation;
+	sv_meet.tick = (long)game_time_get();
+	sv_meet.vehicle = instance->object_index;
+	sv_meet.biped = biped_index;
+	sv_meet.velocity = biped->object.translational_velocity;
+	if (met || off)
+		return met;
 	definition = biped_definition_get(biped->definition_index);
 	if (TEST_FLAG(definition->biped.flags, _biped_spherical_bit))
 		return FALSE;
@@ -1374,8 +1392,10 @@ TRUE: handled here. An earlier build had it OFF by default - no run reached it
 and the stock damage was taken to kill at the same speeds. It does not at the low ones: the stock rule does its whole
 (lethal) damage from 1 wu/s of closing speed, where V2-K1 gives 4 points and kills from ~4 wu/s - an empty Banshee
 settling on the player who had just left it killed him (Valhalla, the sweep's Banshee #1; "gp vehdrop" repeats it).
-mp-gaps: ON by default, HALO_H3_SPEC_SPLATTER=0 the stock rule. The flyers (Banshee, Hornet) are not measured: the
-light vehicles' mean, k 40 and v0 0.90, stands in for them (INFERRED, Q-MPG-2). The first contact alone does the
+mp-gaps: ON by default, HALO_H3_SPEC_SPLATTER=0 the stock rule. The Banshee's k from its one measured hit (3.65 wu/s:
+91 points, INFERRED); the Hornet keeps the light vehicles' mean, k 40 and v0 0.90, which its measured kill at 4.26 wu/s
+agrees with (INFERRED). The speed is the closing speed before the contact pushed the biped (sv_meet): measured after
+it, a ram counted about half its speed. The first contact alone does the
 formula's points (a pair struck again within SP_LATCH_TICKS takes nothing: before, a contact every tick did the
 points every tick). The pairs struck are the game's: a new level, a game state load or time going back (a revert, a
 film's game started over) forgets them, as the other tables keyed by object index here are forgotten. Kept for the
@@ -1415,12 +1435,13 @@ boolean h3_spec_splatter(long vehicle_index, long biped_index, long effect_index
 	{
 		{ "warthog", 40.5f, 0.90f }, { "mongoose", 32.8f, 1.34f }, { "ghost", 35.2f, 0.93f }, { "chopper", 39.6f, 0.86f },
 		{ "scorpion", 41.3f, 0.94f }, { "wraith", 40.4f, 0.90f }, { "mauler", 40.6f, 1.70f }, { "behemoth", 34.8f, 0.90f },
-		{ "banshee", 40.0f, 0.90f }, { "hornet", 40.0f, 0.90f },
+		{ "banshee", 33.1f, 0.90f }, { "hornet", 40.0f, 0.90f },
 	};
-	static int off = -1;
+	static int off = -1, pre_push = -1;
 	struct object_datum *vehicle = object_try_and_get(vehicle_index), *biped = object_try_and_get(biped_index);
 	struct damage_definition const *definition;
 	real_vector3d closing;
+	real_vector3d const *before;
 	real speed, points;
 	char const *name;
 	long i;
@@ -1448,9 +1469,15 @@ boolean h3_spec_splatter(long vehicle_index, long biped_index, long effect_index
 	sp_latch.pair[k].vehicle = vehicle_index;
 	sp_latch.pair[k].biped = biped_index;
 	sp_latch.pair[k].tick = tick;
-	closing.i = vehicle->object.translational_velocity.i - biped->object.translational_velocity.i;
-	closing.j = vehicle->object.translational_velocity.j - biped->object.translational_velocity.j;
-	closing.k = vehicle->object.translational_velocity.k - biped->object.translational_velocity.k;
+	/* (the biped's velocity before this contact pushed him, as Halo 3 takes both bodies' velocities from before the
+	physics step's contacts: havok_collision_damage.cpp havok_collision_damage_apply_impact_damage, decomp f0728e3) */
+	if (pre_push < 0)
+		pre_push = !(getenv("HALO_H3_RAM_PRE_PUSH") && !atoi(getenv("HALO_H3_RAM_PRE_PUSH")));
+	before = pre_push && sv_meet.generation == halo_map_generation && sv_meet.tick == tick && sv_meet.vehicle == vehicle_index &&
+		sv_meet.biped == biped_index ? &sv_meet.velocity : &biped->object.translational_velocity;
+	closing.i = vehicle->object.translational_velocity.i - before->i;
+	closing.j = vehicle->object.translational_velocity.j - before->j;
+	closing.k = vehicle->object.translational_velocity.k - before->k;
 	speed = magnitude3d(&closing) * TICKS_PER_SECOND;
 	points = ks[i].k * (speed - ks[i].v0);
 	if (points <= 0.0f)
