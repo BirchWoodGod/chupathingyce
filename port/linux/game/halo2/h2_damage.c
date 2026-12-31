@@ -87,6 +87,7 @@ damage effect, shield and body before and after).
 
 #include "h2_cache.h"
 #include "h2_damage.h"
+#include "h3_level.h"
 #include "../halo3/h3_damage_response.h"
 
 #include <stdio.h>
@@ -925,7 +926,6 @@ TRUE: Halo 2's, kept for the tick's end - or on a Halo 3 level Halo 3's
 (h3_damage_response.c), not the stand-in damage effect's */
 boolean h2_damage_screen_flash(long player_index, long definition_index, real scale, real total_damage)
 {
-	extern boolean h3_level_direct_loaded(void);
 	long local_player_index;
 
 	if (h3_level_direct_loaded())
@@ -957,8 +957,6 @@ boolean h2_damage_screen_flash_take(short local_player_index, struct screen_flas
 	struct unit_datum *unit;
 	boolean active, long_flash;
 	real scale;
-
-	extern boolean h3_level_direct_loaded(void);
 
 	/* (a Halo 3 level's hit: its flash its own, h3_damage_response.c) */
 	if (h3_level_direct_loaded())
