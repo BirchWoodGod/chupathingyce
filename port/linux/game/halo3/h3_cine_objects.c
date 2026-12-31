@@ -265,11 +265,6 @@ boolean h3_cine_objects_made_colors(char const *path, char const *variant, real_
 	return TRUE;
 }
 
-long h3_cine_objects_made_count(void)
-{
-	return cine_made.count;
-}
-
 /* ---------- public code: the animations kept */
 
 void h3_cine_tracks_clear(void)

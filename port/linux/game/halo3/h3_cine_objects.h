@@ -106,7 +106,6 @@ long h3_cine_objects_made_find(char const *path, char const *variant);
 /* (the same) its change colours - this engine's four: A and B white, C and D the object's primary and secondary in that
 variant -; FALSE: none of its own */
 boolean h3_cine_objects_made_colors(char const *path, char const *variant, union real_rgb_color *colors);
-long h3_cine_objects_made_count(void);
 
 /* (the game, as a level's cinematics are gathered) the animations its shot
 scripts name kept: their codec blocks copied from the map's pages, a track

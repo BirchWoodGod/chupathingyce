@@ -1426,7 +1426,7 @@ H2_ALIGN static void h3c_cinematic_look(struct h3_cache *cache, unsigned long ob
 }
 
 struct h3c_seen { long tag; char variant[32]; };
-struct h3c_seen_list { struct h3c_seen list[2 * H3C_MAXIMUM_PUPPETS]; long count; struct h3_cache *cache; };
+struct h3c_seen_list { struct h3c_seen list[2 * H3C_MAXIMUM_PUPPETS]; long count; };
 
 H2_ALIGN static void h3c_cinematic_seen(void *context, long tag, char const *variant, boolean attached)
 {
@@ -1454,7 +1454,6 @@ H2_ALIGN static void h3c_cinematic_puppets(struct build *build, struct h3_cache 
 		return;
 	h3c.puppet_bitmap_first = build->bitmap_count;
 	memset(&seen, 0, sizeof(seen));
-	seen.cache = cache;
 	h3_cine_objects_each(cache, scenario, h3c_cinematic_seen, &seen);
 	for (i = 0; i < seen.count; i++)
 	{
