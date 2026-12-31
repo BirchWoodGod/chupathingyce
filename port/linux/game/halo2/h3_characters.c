@@ -49,6 +49,7 @@ Desktop only; HALO_H3_AI=0: none of it (the level as before).
 #include "h3_ai.h"
 #include "h3_sandbox.h"
 #include "h3_gren1.h"
+#include "../halo3/h3_cine_objects.h"
 long h3_weapons_extra_grenade_count(void);
 #include "game/game_globals.h"
 #include "ai/actor_types.h"
@@ -121,8 +122,10 @@ enum
 	H3C_COLL_SPHERES = 0x2C,
 	H3C_COLL_NODES = 0x38,
 
-	H3C_MAXIMUM_SPECIES = 12,
-	H3C_MAXIMUM_BIPEDS = 32,
+	/* (and the cinematics' characters - h3c_cinematic_puppets -: The Covenant's and Halo's scenes hold some twenty of their own) */
+	H3C_MAXIMUM_SPECIES = 40,
+	H3C_MAXIMUM_BIPEDS = 96,
+	H3C_MAXIMUM_PUPPETS = 96,
 	H3C_MAXIMUM_CHARACTERS = 48,
 	H3C_MAXIMUM_VARIANTS = 64,
 	H3C_MAXIMUM_SQUADS = 120,
@@ -296,6 +299,17 @@ static struct
 	/* (models that could not be made: not tried again) */
 	long failed[H3C_MAXIMUM_SPECIES];
 	short failed_count;
+	/* (the cinematics' props - h3c_cinematic_puppets -: a scenery kind each, its model the object's own, its nodes and markers) */
+	struct h3c_puppet
+	{
+		long tag;
+		char variant[32];
+		char name[H3_CINE_OBJECT_PATH_SIZE + 48];
+		struct h2w_model model;
+	} *puppets[H3C_MAXIMUM_PUPPETS];
+	short puppet_count;
+	/* (the bitmaps the cinematics' kinds alone brought - h3c_cinematic_bitmap -: the build's from the first, how many) */
+	long puppet_bitmap_first, puppet_bitmap_count;
 } h3c;
 
 /* (h3_players.inc, compiled after this file) a multiplayer level's players: their tags after the characters' */
@@ -1330,6 +1344,213 @@ H2_ALIGN static void h3c_coop_bodies(struct build *build, struct h3_cache *cache
 	}
 }
 
+/* ---------- the cinematics' characters and props
+
+Each object a Halo 3 cinematic's scene makes itself, and each object one carries on a marker (h3_cine_objects.h: the
+scene's objects block, its tag at 0x38 and model variant at 0x24, the attachments at 0x68), made a kind of this
+engine's as the scenes need it - a puppet the scenes' animations pose, no AI, collision or physics of its own:
+- a biped as the mission's characters' (h3c_biped_for: its own model in its variant's permutations, its graph and
+  sizes - the Chief, the Arbiter, the Marines, Keyes, Johnson, the Brutes), h3\characters\<model> <variant>;
+- anything else (the Pelicans, the Phantoms, the cruisers, the cinematic weapons, the Earth's matte) a scenery kind
+  of its render model in the variant's permutations, its nodes (this engine's most) and markers,
+  h3\cinematics\<its tag's path>[ <variant>].
+Which kind stands for which is left for the game (h3_cine_objects_made_add). As Halo 3 does, a scene object is a new
+object of its tag and variant (cinematics.cpp cinematic_object_create, cinematic_object_create_from_cinematic_scene:
+Aaron Summers' Halo 3 decomp at f0728e3). HALO_H3_CINE_OBJECTS=0: none of it (the level as before) */
+H2_ALIGN static int h3c_change_colors(struct h3_cache *cache, long bipd, char const *variant, float lower[2][3], float upper[2][3]);
+
+/* (the cinematics' kinds) an object's change colours in its variant, the middle of their ranges: NULL none */
+H2_ALIGN static float const (*h3c_cinematic_colors(struct h3_cache *cache, long tag, char const *variant, float out[2][3]))[3]
+{
+	float lower[2][3], upper[2][3];
+	int k, c;
+
+	if (getenv("HALO_H3_CINE_COLORS") && !atoi(getenv("HALO_H3_CINE_COLORS")))
+		return NULL;
+	if (!h3c_change_colors(cache, tag, variant, lower, upper))
+		return NULL;
+	for (k = 0; k < 2; k++)
+		for (c = 0; c < 3; c++)
+			out[k][c] = 0.5f * (lower[k][c] + upper[k][c]);
+	return (float const (*)[3])out;
+}
+
+/* (the cinematics' props) a model variant's look as h3c_look's, for the variant named - none named: the object's own
+default, else the model's first -, and a region the variant wears nothing of named with no permutation, so that none is
+drawn (Miranda's default variant wears no "spikes", the impaled ones of her death; drawn by default, they stood out of
+her shoulder in every scene) */
+H2_ALIGN static void h3c_cinematic_look(struct h3_cache *cache, unsigned long object_address, unsigned long hlmt_address, char const *variant,
+	char *look, long look_size)
+{
+	long count = 0, i, length = 0, chosen = NONE;
+	unsigned long variants = 0;
+	char const *own = h3_cache_string(cache, h3_cache_read32(cache, object_address + 0x30));
+
+	look[0] = 0;
+	if (!h3_cache_block(cache, hlmt_address + H3C_HLMT_VARIANTS, H3C_VARIANT_SIZE, &count, &variants) || count < 1)
+		return;
+	if (!variant || !variant[0])
+		variant = own && own[0] ? own : NULL;
+	for (i = 0; i < count && chosen == NONE; i++)
+	{
+		char const *name = h3_cache_string(cache, h3_cache_read32(cache, variants + H3C_VARIANT_SIZE * (unsigned long)i));
+
+		if (!variant || (name && !strcmp(name, variant)))
+			chosen = i;
+	}
+	if (chosen == NONE)
+		chosen = 0;
+	{
+		unsigned long at = variants + H3C_VARIANT_SIZE * (unsigned long)chosen, regions;
+		long region_count = 0, r;
+
+		if (!h3_cache_block(cache, at + 0x14, H3C_VARIANT_REGION_SIZE, &region_count, &regions))
+			return;
+		for (r = 0; r < region_count; r++)
+		{
+			unsigned long region = regions + H3C_VARIANT_REGION_SIZE * (unsigned long)r, permutations = 0;
+			long permutation_count = 0;
+			char region_name[48], permutation_name[48];
+
+			snprintf(region_name, sizeof(region_name), "%s", h3_cache_string(cache, h3_cache_read32(cache, region)));
+			permutation_name[0] = 0;
+			if (h3_cache_block(cache, region + 8, H3C_VARIANT_PERMUTATION_SIZE, &permutation_count, &permutations) && permutation_count > 0)
+				snprintf(permutation_name, sizeof(permutation_name), "%s", h3_cache_string(cache, h3_cache_read32(cache, permutations)));
+			if (!permutation_name[0])
+				snprintf(permutation_name, sizeof(permutation_name), "-");
+			if (!region_name[0] || length + (long)strlen(region_name) + (long)strlen(permutation_name) + 3 >= look_size)
+				continue;
+			length += snprintf(look + length, (size_t)(look_size - length), "%s%s=%s", length ? "," : "", region_name, permutation_name);
+		}
+	}
+}
+
+struct h3c_seen { long tag; char variant[32]; };
+struct h3c_seen_list { struct h3c_seen list[2 * H3C_MAXIMUM_PUPPETS]; long count; struct h3_cache *cache; };
+
+H2_ALIGN static void h3c_cinematic_seen(void *context, long tag, char const *variant, boolean attached)
+{
+	struct h3c_seen_list *seen = context;
+	long i;
+
+	(void)attached;
+	for (i = 0; i < seen->count; i++)
+		if (seen->list[i].tag == tag && !strcmp(seen->list[i].variant, variant ? variant : ""))
+			return;
+	if (seen->count >= (long)NUMBEROF(seen->list))
+		return;
+	seen->list[seen->count].tag = tag;
+	snprintf(seen->list[seen->count].variant, sizeof(seen->list[seen->count].variant), "%s", variant ? variant : "");
+	seen->count++;
+}
+
+H2_ALIGN static void h3c_cinematic_puppets(struct build *build, struct h3_cache *cache, unsigned long scenario)
+{
+	static struct h3c_seen_list seen;
+	unsigned long long started = vita_host_time_us();
+	long i, bipeds = 0, props = 0, left = 0, bipeds_before = h3c.biped_count, species_before = h3c.species_count;
+
+	if (h3c_odst() || !h3_cine_objects_wanted() || !scenario)
+		return;
+	h3c.puppet_bitmap_first = build->bitmap_count;
+	memset(&seen, 0, sizeof(seen));
+	seen.cache = cache;
+	h3_cine_objects_each(cache, scenario, h3c_cinematic_seen, &seen);
+	for (i = 0; i < seen.count; i++)
+	{
+		long tag = seen.list[i].tag;
+		char const *path = h3_cache_tag_name(cache, tag), *variant = seen.list[i].variant;
+		struct h3_cache_tag t, ht;
+		struct h3c_puppet *puppet;
+		long hlmt, mode;
+		char look[512];
+		boolean made;
+
+		if (!path || !path[0] || !h3_cache_tag_get(cache, tag, &t) || !t.address)
+			continue;
+		if (t.group_tag == 'bipd')
+		{
+			short b;
+
+			h3c_any_unit = TRUE;
+			b = h3c_biped_for(build, cache, tag, variant[0] ? variant : NULL);
+			h3c_any_unit = FALSE;
+			if (b != NONE)
+			{
+				char name[128];
+
+				float colors[2][3];
+
+				snprintf(name, sizeof(name), "h3\\characters\\%s", h3c.bipeds[b]->name);
+				h3_cine_objects_made_add(path, variant, 'bipd', name, h3c_cinematic_colors(cache, tag, h3c.bipeds[b]->variant, colors));
+				bipeds++;
+				continue;
+			}
+		}
+		/* (a scenery puppet of its model) */
+		hlmt = h3_cache_reference(cache, t.address + H3C_BIPD_HLMT);
+		if (hlmt == NONE || !h3_cache_tag_get(cache, hlmt, &ht) || !ht.address ||
+			(mode = h3_cache_reference(cache, ht.address + H3C_HLMT_MODE)) == NONE || h3c.puppet_count >= H3C_MAXIMUM_PUPPETS ||
+			!(puppet = calloc(1, sizeof(*puppet))))
+		{
+			left++;
+			platform_log("h3 characters: cinematic %s '%s': no model to make it of", path, variant);
+			continue;
+		}
+		puppet->tag = tag;
+		snprintf(puppet->variant, sizeof(puppet->variant), "%s", variant);
+		snprintf(puppet->name, sizeof(puppet->name), "h3\\cinematics\\%s%s%s", path, variant[0] ? " " : "", variant);
+		h3c_cinematic_look(cache, t.address, ht.address, variant, look, sizeof(look));
+		{
+			char unit[96];
+
+			snprintf(unit, sizeof(unit), "the Halo 3 cinematic prop %s", tag_short_name(path));
+			h2_build_heap_unit(unit);
+		}
+		h2w_model_begin(&puppet->model);
+		puppet->model.regioned = FALSE;
+		/* (the story's characters - Cortana 159 nodes, Miranda 134, Truth 133, Hood 116, their faces' -: read whole, their
+		leaves let go to this engine's most, h3w_model_nodes_add) */
+		h3_spartan_node_limit = H3_SPARTAN_MAXIMUM_NODES;
+		made = h3w_model_add_look(build, &puppet->model, cache, mode, NULL, NULL, look[0] ? look : NULL, H2W_MAXIMUM_NODES) &&
+			h2w_model_finish(build, &puppet->model);
+		h3_spartan_node_limit = H3_SPARTAN_MODEL_NODES;
+		if (!made)
+		{
+			long node_count = 0;
+			unsigned long nodes = 0;
+			struct h3_cache_tag mt;
+
+			if (h3_cache_tag_get(cache, mode, &mt))
+				h3_cache_block(cache, mt.address + H3W_MODE_NODES, H3W_MODE_NODE_SIZE, &node_count, &nodes);
+			left++;
+			platform_log("h3 characters: cinematic %s '%s': its model could not be read (%ld nodes)", path, variant, node_count);
+			free(puppet);
+			continue;
+		}
+		h3c.puppets[h3c.puppet_count++] = puppet;
+		{
+			float colors[2][3];
+
+			h3_cine_objects_made_add(path, variant, 'scen', puppet->name, h3c_cinematic_colors(cache, tag, variant, colors));
+		}
+		props++;
+		if (getenv("HALO_H3_CINE_OBJECT_LOG") && atoi(getenv("HALO_H3_CINE_OBJECT_LOG")))
+			platform_log("h3 characters: cinematic %s: %ld nodes, %ld markers, look '%s'", puppet->name, puppet->model.node_count,
+				puppet->model.marker_count, look);
+	}
+	h3c.puppet_bitmap_count = build->bitmap_count - h3c.puppet_bitmap_first;
+	platform_log("h3 characters: %s: the cinematics' %ld objects and attachments: %ld bipeds (%d new, %d new models), %ld props, %ld not made, "
+		"%ld maps of their own, %.0f ms", h3_cache_name(cache), seen.count, bipeds, (int)(h3c.biped_count - bipeds_before),
+		(int)(h3c.species_count - species_before), props, left, h3c.puppet_bitmap_count, (double)(vita_host_time_us() - started) / 1000.0);
+}
+
+/* (h3_sandbox.c's budget) whether the build's bitmap index is one the cinematics' kinds alone brought */
+H2_ALIGN static boolean h3c_cinematic_bitmap(long index)
+{
+	return h3c.puppet_bitmap_count > 0 && index >= h3c.puppet_bitmap_first && index < h3c.puppet_bitmap_first + h3c.puppet_bitmap_count;
+}
+
 /* (h3_sandbox.c) a co-op body's biped among the characters' tags (NONE: none), and the map's biped it is */
 H2_ALIGN static long h3c_coop_body(short k, long *bipd)
 {
@@ -1524,6 +1745,8 @@ H2_ALIGN static void h3c_free(void)
 		free(h3c.bipeds[i]);
 	for (i = 0; i < h3c.species_count; i++)
 		h2_graph_free(h3c.species[i].graph);
+	for (i = 0; i < h3c.puppet_count; i++)
+		free(h3c.puppets[i]);
 	free(h3c.squads);
 	memset(&h3c, 0, sizeof(h3c));
 	h3c.template_character = h3c.template_weapon = NONE;
@@ -1985,6 +2208,7 @@ void h3_characters_kept_level(struct h3_cache *cache)
 	h3c_free();
 	h3c_melee_count = 0;
 	h3c_made_count = 0;
+	h3_cine_objects_made_clear();
 	memset(h3c_variant_points, 0, sizeof(h3c_variant_points));
 	h3c_falling_cache = NULL;
 	h3c_falling_kit = NONE;
@@ -2002,6 +2226,7 @@ H2_ALIGN static void h3c_gather(struct build *build, struct h3_cache *cache, str
 	h3c_free();
 	h3c_melee_count = 0;
 	h3c_made_count = 0;
+	h3_cine_objects_made_clear();
 	memset(h3c_variant_points, 0, sizeof(h3c_variant_points));
 	/* (the falling damage's, every level's: h3c_falling_write) */
 	h3c_falling_cache = cache;
@@ -2312,6 +2537,7 @@ the ranks' shots) */
 		}
 	}
 	h3c_coop_bodies(build, cache);
+	h3c_cinematic_puppets(build, cache, palettes->scenario);
 	h3c.gathered = h3c.squad_count > 0;
 	platform_log("h3 characters: %s: %d of %ld squads in this level (%ld in other BSPs, %ld vehicles' crews, %ld no script places, %ld starting locations of "
 		"characters not made; %ld crews' cells made; %ld dropships' pilots' cells made; %ld spare squads, %ld at drop points, %ld spawn places given a template), %d characters, %d actor variants, %d bipeds of %d models, %.0f ms", h3_cache_name(cache), (int)h3c.squad_count,
@@ -2348,7 +2574,7 @@ each character's actr, each actor variant's actv */
 
 H2_ALIGN static long h3c_own_tag_count(void)
 {
-	return h3c.gathered ? h3c.biped_count + 2 * h3c.species_count + h3c.character_count + h3c.variant_count : 0;
+	return h3c.gathered ? h3c.biped_count + 2 * h3c.species_count + h3c.character_count + h3c.variant_count + h3c.puppet_count : 0;
 }
 
 H2_ALIGN static long h3c_tag_count(void)
@@ -2362,6 +2588,7 @@ H2_ALIGN static long h3c_tag_count(void)
 #define H3C_TAG_GRAPH(s) ((long)h3c.biped_count + (long)h3c.species_count + (long)(s))
 #define H3C_TAG_ACTOR(c) ((long)h3c.biped_count + 2 * (long)h3c.species_count + (long)(c))
 #define H3C_TAG_VARIANT(v) ((long)h3c.biped_count + 2 * (long)h3c.species_count + (long)h3c.character_count + (long)(v))
+#define H3C_TAG_PUPPET(p) (H3C_TAG_VARIANT(h3c.variant_count) + (long)(p))
 
 H2_ALIGN static void h3c_tag_name(long index, unsigned long *group, char *text, long size)
 {
@@ -2375,6 +2602,8 @@ H2_ALIGN static void h3c_tag_name(long index, unsigned long *group, char *text, 
 		*group = 'antr', snprintf(text, (size_t)size, "h3\\characters\\%s", h3c.species[index - H3C_TAG_GRAPH(0)].name);
 	else if (index < H3C_TAG_VARIANT(0))
 		*group = 'actr', snprintf(text, (size_t)size, "h3\\ai\\%s", tag_short_name(h3c.characters[index - H3C_TAG_ACTOR(0)].name));
+	else if (index >= H3C_TAG_PUPPET(0))
+		*group = 'scen', snprintf(text, (size_t)size, "%s", h3c.puppets[index - H3C_TAG_PUPPET(0)]->name);
 	else
 	{
 		struct h3c_variant const *v = &h3c.variants[index - H3C_TAG_VARIANT(0)];
@@ -3570,6 +3799,8 @@ H2_ALIGN static boolean h3c_write(struct build *build, struct region *r, unsigne
 		biped->model.hand_on_first_permutation = h3_held_weapon_hand_on() == 2;
 		h2w_model_write(r, h2w_root(r, instances, model_first + biped->model.model), &biped->model);
 	}
+	for (i = 0; i < h3c.puppet_count; i++)
+		h2w_model_write(r, h2w_root(r, instances, model_first + h3c.puppets[i]->model.model), &h3c.puppets[i]->model);
 	/* each model's collision model and graph */
 	memset(&host, 0, sizeof(host));
 	host.context = r;
@@ -3647,6 +3878,30 @@ H2_ALIGN static boolean h3c_write(struct build *build, struct region *r, unsigne
 		n = h2w_model_node(&biped->model, "head");
 		d->biped.runtime_head_node_index = n != NONE ? n : 0;
 		(void)species;
+	}
+	/* the cinematics' props: scenery of their models, nothing else (h3c_cinematic_puppets; objects_write's scenery in h3_level.c) */
+	for (i = 0; i < h3c.puppet_count && !r->b.failed; i++)
+	{
+		struct h3c_puppet const *puppet = h3c.puppets[i];
+		static unsigned long const nulls[] = { 0x28, 0x38, 0x70, 0x80, 0x90, 0xA0 };
+		unsigned long root = region_alloc(r, 0x1FC);
+		float radius = build->models[puppet->model.model].radius > 0.1f ? build->models[puppet->model.model].radius : 1.0f;
+		int k;
+
+		if (r->b.failed)
+			break;
+		h3c_set_root(r, instances, first + H3C_TAG_PUPPET(i), root);
+		for (k = 0; k < (int)(sizeof(nulls) / sizeof(nulls[0])); k++)
+			region_reference(r, root + nulls[k], 0, 0xFFFFFFFFUL);
+		region_reference(r, root + 0x28, 'mode', tag_id(model_first + puppet->model.model));
+		write16(region_at(r, root), 6);
+		/* (no shadow of its own: a ship's, a matte painting's would be drawn over the scene) */
+		write16(region_at(r, root + 2), 1);
+		writef(region_at(r, root + 4), radius + 0.1f);
+		writef(region_at(r, root + 0x20), 1.0f);
+		writef(region_at(r, root + 0x104), radius + 0.1f);
+		write16(region_at(r, root + 0x13C), -1);
+		write16(region_at(r, root + 0x13E), -1);
 	}
 	/* the actors */
 	for (i = 0; i < h3c.character_count && !r->b.failed; i++)

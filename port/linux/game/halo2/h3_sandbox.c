@@ -270,9 +270,12 @@ static struct h3_sandbox *h3sb_gather(char const *maps_directory, char const *na
 		unsigned long budget = h3sb_budget(), total = 0;
 
 		/* (Halo 3's effects' sprite sheets not counted: 6 MB on Outskirts,
-		which put it over and gathered it twice) */
+		which put it over and gathered it twice. Nor the maps of the
+		cinematics' characters and props alone - h3_characters.c -, drawn in
+		a cutscene and not beside the level's in play: Sierra 117's put it at
+		98 MB, gathered again and every multipurpose map DXT-encoded) */
 		for (i = 0; i < build->bitmap_count; i++)
-			if (strncmp(build->bitmaps[i].path, "h3\\fx\\", 6))
+			if (strncmp(build->bitmaps[i].path, "h3\\fx\\", 6) && !h3c_cinematic_bitmap(i))
 				total += build->bitmaps[i].pixels_size;
 		/* (gathered encoded first: what they would have come to without it) */
 		if (h3sb_compact_first)

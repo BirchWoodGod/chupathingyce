@@ -81,7 +81,7 @@ enum
 	MODE_COMPRESSION_SIZE = 0x2C,
 	MODE_RESOURCE = 0xE0,
 
-	MAXIMUM_H3_NODES = 64,
+	MAXIMUM_H3_NODES = H3_SPARTAN_MAXIMUM_NODES,   /* (the room: the most read is h3_spartan_node_limit) */
 	MAXIMUM_MESHES = 64,
 	MAXIMUM_REQUESTS = 3 * MAXIMUM_MESHES + 2 * H3_SPARTAN_MAXIMUM_BITMAPS, /* (+ a PRT stream a mesh) */
 
@@ -3298,7 +3298,7 @@ H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, 
 	if (!cache)
 		return NULL;
 	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) || mode.group_tag != 'mode' ||
-		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 || node_count > MAXIMUM_H3_NODES ||
+		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 || node_count > h3_spartan_node_limit ||
 		!h3_cache_block(cache, mode.address + MODE_REGIONS, MODE_REGION_SIZE, &region_count, &regions) || region_count < 1 ||
 		!h3_cache_block(cache, mode.address + MODE_MATERIALS, MODE_MATERIAL_SIZE, &material_count, &materials) ||
 		!h3_cache_block(cache, mode.address + MODE_MESHES, MODE_MESH_SIZE, &mesh_count, &meshes) ||
@@ -3401,9 +3401,15 @@ H3_ALIGN static struct h3_spartan *model_read(struct h3_cache *cache, long tag, 
 			memset(maps[i].offset, 0, sizeof(maps[i].offset));
 			maps[i].rotation[0] = maps[i].rotation[4] = maps[i].rotation[8] = OWN_SCALE;
 			/* (a finger past what the renderer skins, rasterizer.h's 44: on the
-			ancestor it can) */
-			for (up = i, walked = 0; up >= OWN_SKINNED_NODES && skeleton->parents[up] >= 0 && walked < 32; up = skeleton->parents[up], walked++);
-			maps[i].target = (short)(up < OWN_SKINNED_NODES ? up : 0);
+			ancestor it can. A model read whole past the usual limit - a cinematic's story character - keeps its own: its
+			reader lets its leaves go by name, h3w_model_nodes_add, and Miranda's right forearm and hands, past the 44th, had
+			gone to her upper arm) */
+			{
+				long skinned = h3_spartan_node_limit > H3_SPARTAN_MODEL_NODES ? H3_SPARTAN_MAXIMUM_NODES : OWN_SKINNED_NODES;
+
+				for (up = i, walked = 0; up >= skinned && skeleton->parents[up] >= 0 && walked < 32; up = skeleton->parents[up], walked++);
+				maps[i].target = (short)(up < skinned ? up : 0);
+			}
 		}
 	}
 	/* the meshes of the look */
@@ -3904,13 +3910,44 @@ reads it, for its fingers: fingers_held) */
 			}
 			continue;
 		}
-		if (!h3_cache_read(cache, mesh_addresses[i], MODE_MESH_SIZE, mesh) ||
-			!h3_cache_block(cache, mesh_addresses[i], MODE_PART_SIZE, &part_count, &parts) ||
-			!mesh_add(spartan, &buffers[i], bounds, (short)(signed char)mesh[0x2D], maps, (short)node_count, cache, parts, part_count, part_materials[i],
-				mesh_slots[i], mesh_choices[i]))
+		/* (a model read whole past the usual limit - a cinematic's story character -: a skinned mesh's vertices name its
+		nodes by the mesh's own node map, the render geometry's per-mesh node maps at 0x48 past its meshes - Halo 3's
+		render_model_build_skinning, model_skinning.cpp, Aaron Summers' Halo 3 decomp at f0728e3. Read as the model's own,
+		Miranda's face and arms were bound to other nodes: right at rest, torn as she moved) */
 		{
-			why_set(why, why_size, "a mesh of the Spartan cannot be made%s", NULL);
-			goto done;
+			struct node_map *mesh_maps = NULL;
+			long mesh_map_count = 0, map_count_all = 0;
+			unsigned long node_maps = 0;
+
+			if (h3_spartan_node_limit > H3_SPARTAN_MODEL_NODES && mesh_addresses[i] >= meshes && meshes &&
+				h3_cache_block(cache, mode.address + MODE_MESHES + 0x48, 0xC, &map_count_all, &node_maps) && map_count_all > 0)
+			{
+				unsigned long mesh_index = (mesh_addresses[i] - meshes) / MODE_MESH_SIZE, bytes = 0;
+				long j;
+
+				if ((long)mesh_index < map_count_all && h3_cache_block(cache, node_maps + 0xC * mesh_index, 1, &mesh_map_count, &bytes) &&
+					mesh_map_count > 0 && mesh_map_count <= 255 && (mesh_maps = malloc((size_t)mesh_map_count * sizeof(*mesh_maps))) != NULL)
+				{
+					for (j = 0; j < mesh_map_count; j++)
+					{
+						unsigned char const *b = h3_cache_at(cache, bytes + (unsigned long)j, 1);
+						long global = b ? b[0] : 0;
+
+						mesh_maps[j] = maps[global < node_count ? global : 0];
+					}
+				}
+			}
+			if (!h3_cache_read(cache, mesh_addresses[i], MODE_MESH_SIZE, mesh) ||
+				!h3_cache_block(cache, mesh_addresses[i], MODE_PART_SIZE, &part_count, &parts) ||
+				!mesh_add(spartan, &buffers[i], bounds, (short)(signed char)mesh[0x2D], mesh_maps && (signed char)mesh[0x2D] < 0 ? mesh_maps : maps,
+					(short)(mesh_maps && (signed char)mesh[0x2D] < 0 ? mesh_map_count : node_count), cache, parts, part_count, part_materials[i],
+					mesh_slots[i], mesh_choices[i]))
+			{
+				free(mesh_maps);
+				why_set(why, why_size, "a mesh of the Spartan cannot be made%s", NULL);
+				goto done;
+			}
+			free(mesh_maps);
 		}
 	}
 	empty_parts_drop(spartan);
@@ -4177,6 +4214,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read_from(struct h3_cache *cache, struct 
 	}
 }
 
+int h3_spartan_node_limit = H3_SPARTAN_MODEL_NODES;
+
 H3_ALIGN struct h3_spartan *h3_model_read(struct h3_cache *cache, long mode_tag, char const *look,
 	struct h3_cache_read_control const *control, char *why, long why_size)
 {
@@ -4195,7 +4234,7 @@ H3_ALIGN struct h3_spartan *h3_model_read(struct h3_cache *cache, long mode_tag,
 	holds them (every node its own: nothing moved, every bone kept) */
 	if (mode_tag == NONE || !h3_cache_tag_get(cache, mode_tag, &mode) || mode.group_tag != 'mode' ||
 		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 ||
-		node_count > H3_SPARTAN_MAXIMUM_NODES)
+		node_count > h3_spartan_node_limit)
 	{
 		why_set(why, why_size, "Halo 3's model is not as expected%s", NULL);
 		free(skeleton);
@@ -4251,7 +4290,7 @@ H3_ALIGN boolean h3_spartan_own_skeleton(char const *look, struct h3_spartan_ske
 	if (!cache)
 		return FALSE;
 	if (h3_cache_tag_get(cache, h3_cache_find_tag(cache, 'mode', mode_tag), &mode) &&
-		h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &count, &nodes) && count > 0 && count <= H3_SPARTAN_MAXIMUM_NODES &&
+		h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &count, &nodes) && count > 0 && count <= H3_SPARTAN_MODEL_NODES &&
 		(out = calloc((unsigned long)count, NODE_SIZE)) != NULL)
 	{
 		short children[H3_SPARTAN_MAXIMUM_NODES], siblings[H3_SPARTAN_MAXIMUM_NODES];

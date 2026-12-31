@@ -46,6 +46,9 @@ struct h2_biped_host;
 enum
 {
 	H2_ANIMATION_MAXIMUM_NODES = 96,
+	/* (an animation's own nodes decoded at most - a Halo 3 cinematic's face rigs: Cortana's 159 -, the graphs' kept at
+	H2_ANIMATION_MAXIMUM_NODES) */
+	H2_ANIMATION_MAXIMUM_TRACK_NODES = 192,
 };
 
 /* ---------- structures */
@@ -239,6 +242,12 @@ and Marines of 01b's cutscene stood still or were not there) */
 struct h2_animation_source;
 struct h2_animation_source *h2_animation_source_open(struct h2_cache *cache, long jmad_tag, long animation_index);
 struct h2_animation_source *h2_animation_source_copy(struct h2_animation_source const *from);
+/* a source over one animation's codec blocks given whole (bytes: the static
+block, the animated block, their flags, then the movement - Halo 3's layout as
+Halo 2's), copied: another title's map read (Halo 3's cinematics,
+h3_cine_objects.c). NULL if they are not of a form this reads */
+struct h2_animation_source *h2_animation_source_make(unsigned char const *bytes, unsigned long static_size, unsigned long animated_size,
+	unsigned long static_flags, unsigned long animated_flags, unsigned long movement, short frame_count, short node_count, short type);
 void h2_animation_source_close(struct h2_animation_source *source);
 void h2_animation_source_figures(struct h2_animation_source const *source, short *node_count, short *frame_count, short *type,
 	unsigned long *bytes);

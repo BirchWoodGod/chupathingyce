@@ -896,6 +896,14 @@ H2_ALIGN static void h3w_model_nodes_add(struct h2w_model *m, struct h3_cache *c
 					depth++;
 				score = depth + (strstr(name, "finger") || strstr(name, "thumb") || strstr(name, "index") || strstr(name, "middle") ||
 					strstr(name, "ring") || strstr(name, "pinky") || strstr(name, "toe") ? 1000 : 0);
+				/* (a model read whole past the usual limit - a cinematic's story character, h3_characters.c -: its face's
+				bones first, the brows, lips, cheeks, eyelids, jaw, hair, so its arms and hands are kept: Miranda's 134 lost
+				her forearms and hands to her face's 60. The face then moves with the head) */
+				if (h3_spartan_node_limit > H3_SPARTAN_MODEL_NODES && (!strncmp(name, "f ", 2) || !strncmp(name, "f_", 2) ||
+					strstr(name, "hair") || strstr(name, "eye") || strstr(name, "jaw")))
+				{
+					score += 2000;
+				}
 				if (score >= best_score)
 					best_score = score, best = i;
 			}
@@ -956,6 +964,33 @@ H2_ALIGN static void h3w_model_nodes_add(struct h2w_model *m, struct h3_cache *c
 			platform_log("h3 weapons: %s node %ld '%s' parent %d -> %d: t %.3f %.3f %.3f q %.3f %.3f %.3f %.3f scale %.3f",
 				h3_cache_tag_name(cache, mode_tag), i, name, (int)parent, (int)n, tr[0], tr[1], tr[2], q[0], q[1], q[2], q[3],
 				*(float const *)(c + 0x28));
+		}
+	}
+	/* (a model read whole past the usual limit - a cinematic's story character -: a node let go whose parent comes after
+	it in the model's order - Miranda's lower lip and chin under her jaw - went to the root above, and in a cutscene her
+	face tore toward her hips; it goes to its nearest ancestor kept, and a kept node's parent after it is put in) */
+	if (h3_spartan_node_limit > H3_SPARTAN_MODEL_NODES)
+	{
+		short parents[H3_SPARTAN_MAXIMUM_NODES];
+
+		for (i = 0; i < node_count; i++)
+		{
+			unsigned char const *c = h3_cache_at(cache, nodes + H3W_MODE_NODE_SIZE * (unsigned long)i, H3W_MODE_NODE_SIZE);
+
+			parents[i] = c ? read16(c + 4) : NONE;
+		}
+		for (i = 0; i < node_count; i++)
+		{
+			short up = parents[i], steps = 0;
+
+			if (parents[i] <= i && !dropped[i])
+				continue;
+			while (up >= 0 && up < node_count && dropped[up] && steps++ < 64)
+				up = parents[up];
+			if (dropped[i])
+				node_map[i] = up >= 0 && up < node_count && node_map[up] != NONE ? node_map[up] : 0;
+			else if (node_map[i] != NONE && up >= 0 && up < node_count && node_map[up] != NONE && node_map[up] != node_map[i])
+				m->nodes[node_map[i]].parent = node_map[up];
 		}
 	}
 	/* markers */
@@ -1039,7 +1074,7 @@ H2_ALIGN static boolean h3w_model_add_look(struct build *build, struct h2w_model
 
 	if (mode_tag == NONE || !h3_cache_tag_get(cache, mode_tag, &t) || t.group_tag != 'mode' ||
 		!h3_cache_block(cache, t.address + H3W_MODE_NODES, H3W_MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 ||
-		node_count > H3_SPARTAN_MAXIMUM_NODES)
+		node_count > h3_spartan_node_limit)
 	{
 		return FALSE;
 	}

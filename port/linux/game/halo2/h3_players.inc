@@ -120,7 +120,7 @@ H2_ALIGN static boolean h3p_elite_skeleton(struct h3_cache *cache, struct h3_spa
 	elite->jmad = h3_cache_reference(cache, hlmt.address + H3C_HLMT_JMAD);
 	if (elite->mode == NONE || elite->jmad == NONE || !h3_cache_tag_get(cache, elite->mode, &mode) || mode.group_tag != 'mode' ||
 		!h3_cache_block(cache, mode.address + H3W_MODE_NODES, H3W_MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 ||
-		node_count > H3_SPARTAN_MAXIMUM_NODES)
+		node_count > H3_SPARTAN_MODEL_NODES)
 	{
 		return FALSE;
 	}
@@ -178,7 +178,7 @@ H2_ALIGN static boolean h3p_kit_skeleton(unsigned char *kit, struct h3_spartan_s
 	nodes = read32(root + offsetof(struct model, nodes) + 4) - pack_link;
 	marker_count = (long)read32(root + offsetof(struct model, markers));
 	markers = read32(root + offsetof(struct model, markers) + 4) - pack_link;
-	if (node_count < 1 || node_count > H3_SPARTAN_MAXIMUM_NODES || node_count > H2W_MAXIMUM_NODES)
+	if (node_count < 1 || node_count > H3_SPARTAN_MODEL_NODES || node_count > H2W_MAXIMUM_NODES)
 		return FALSE;
 	memset(skeleton, 0, sizeof(*skeleton));
 	skeleton->node_count = (short)node_count;

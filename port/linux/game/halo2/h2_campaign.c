@@ -103,11 +103,19 @@ HALO_H2_INSTANCE_LOCATION_OLD=1: none */
 #include "physics/collision_bsp.h"
 #include "physics/collisions.h"
 
+boolean h3_cine_objects_location_fallback(long object_index, struct location *location);
+
 void h2_instance_location_fallback(
 	long object_index,
 	struct location *location)
 {
-	struct object_datum *object = object_get(object_index);
+	struct object_datum *object;
+
+	/* (a Halo 3 cinematic's scene object outside the map - a space shot's ships, a hull the camera is inside -: a cluster
+	given it, h3_cine_objects.c) */
+	if (h3_cine_objects_location_fallback(object_index, location))
+		return;
+	object = object_get(object_index);
 	struct collision_model_instance model;
 	boolean have_model;
 	real_vector3d left;

@@ -34,7 +34,10 @@ struct h3_cache;
 
 enum
 {
-	H3_SPARTAN_MAXIMUM_NODES = 64,
+	/* (the room for a model's nodes; the models read hold H3_SPARTAN_MODEL_NODES at most, more where
+	h3_spartan_node_limit is raised - a cinematic's face rigs, Cortana's 159: h3_characters.c) */
+	H3_SPARTAN_MAXIMUM_NODES = 192,
+	H3_SPARTAN_MODEL_NODES = 64,
 	H3_SPARTAN_MAXIMUM_MATERIALS = 64,
 	H3_SPARTAN_MAXIMUM_PARTS = 256,
 	/* (this engine's parts' strips: 65535 indices, six a triangle at worst) */
@@ -54,6 +57,9 @@ enum
 	Vita tier (h3_level.c's bump_p8_make, as the level's bump maps) */
 	H3_SPARTAN_FORMAT_P8_BUMP = 17,
 };
+
+/* the most nodes a model read here holds (H3_SPARTAN_MODEL_NODES, up to H3_SPARTAN_MAXIMUM_NODES) */
+extern int h3_spartan_node_limit;
 
 /* the map files tried for its tags, the first found (any multiplayer map) */
 #define H3_SPARTAN_MAPS { "guardian", "zanzibar", "riverworld", "construct", "isolation", "chill" }

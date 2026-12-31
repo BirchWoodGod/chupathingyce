@@ -176,6 +176,8 @@ void h2_script_text_draw(short local_player_index);
 
 /* ---------- prototypes/H2_CINEMATICS.C: the cinematics' animations */
 
+struct h2_animation_source;
+
 void h2_cinematics_dispose(void);
 /* (a checkpoint reverted to) */
 void h2_cinematics_reset(void);
@@ -202,6 +204,17 @@ the camera animation's anchor flag stands in) */
 long h2_cinematics_object_animation(long object_index, long graph_handle, char const *name, long anchor_object, short anchor_flag,
 	boolean loop);
 long h2_cinematics_object_time(long object_index);
+/* (Halo 3's cinematics, h3_cine_objects.c) an object animated by a track given
+whole - a source of another title's map, its nodes' names (node_count of
+32 characters) -, relative to an anchor's place (its position, forward and
+up), its frame the caller's (h2_cinematics_object_frame_set), held on its
+last frame until stopped. The source is the poser's from now on (closed by
+it, also when this fails). Its frames, 0 if it cannot be played */
+long h2_cinematics_object_animation_given(long object_index, struct h2_animation_source *source, char const (*node_names)[32],
+	short node_count, union real_point3d const *anchor_position, union real_vector3d const *anchor_forward,
+	union real_vector3d const *anchor_up, char const *name);
+/* (the same) the frame a given track's object is posed at now */
+void h2_cinematics_object_frame_set(long object_index, long frame);
 void h2_cinematics_object_stop(long object_index);
 /* (device_set_position_track) a device's track by name played at its position, its last track's motion kept */
 boolean h2_cinematics_device_track(long device_index, char const *name, real interpolation_seconds);

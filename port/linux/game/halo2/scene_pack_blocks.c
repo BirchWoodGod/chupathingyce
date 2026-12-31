@@ -2173,7 +2173,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		return NULL;
 	}
 	node_count = (long)read_u32(model + offsetof(struct model, nodes));
-	nodes = node_count > 0 && node_count <= H3_SPARTAN_MAXIMUM_NODES ?
+	nodes = node_count > 0 && node_count <= H3_SPARTAN_MODEL_NODES ?
 		source_at(source, read_u32(model + offsetof(struct model, nodes) + 4), (unsigned long)node_count * sizeof(struct model_node)) : NULL;
 	region = (long)read_u32(model + offsetof(struct model, regions)) == 1 ?
 		source_at(source, read_u32(model + offsetof(struct model, regions) + 4), sizeof(struct model_region)) : NULL;

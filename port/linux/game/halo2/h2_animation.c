@@ -689,13 +689,13 @@ H2_ALIGN static void decoded_free(struct decoded *d)
 	memset(d, 0, sizeof(*d));
 }
 
-/* the nodes a flag set names, in order (out: up to H2_ANIMATION_MAXIMUM_NODES - a
+/* the nodes a flag set names, in order (out: up to H2_ANIMATION_MAXIMUM_TRACK_NODES - a
 Prophet's 68) */
 H2_ALIGN static long flag_nodes(unsigned char const *flags, long node_count, short *out)
 {
 	long n = 0, i;
 
-	for (i = 0; i < node_count && i < H2_ANIMATION_MAXIMUM_NODES; i++)
+	for (i = 0; i < node_count && i < H2_ANIMATION_MAXIMUM_TRACK_NODES; i++)
 	{
 		if (flags[i / 8] & (1 << (i % 8)))
 			out[n++] = (short)i;
@@ -710,7 +710,7 @@ graph's nodes (mapped to out's by map); FALSE if it is not one this reads */
 H2_ALIGN static boolean codec_decode_port(struct decoded *out, unsigned char const *d, unsigned long size,
 	unsigned char const *flags, unsigned long flag_size, long graph_nodes, short const *map, long *codec_counts)
 {
-	short rotated[H2_ANIMATION_MAXIMUM_NODES], translated[H2_ANIMATION_MAXIMUM_NODES], scaled[H2_ANIMATION_MAXIMUM_NODES];
+	short rotated[H2_ANIMATION_MAXIMUM_TRACK_NODES], translated[H2_ANIMATION_MAXIMUM_TRACK_NODES], scaled[H2_ANIMATION_MAXIMUM_TRACK_NODES];
 	long nr, nt, ns, f, i, frames = out->frame_count;
 	/* (the window of frames decoded: all of them as a rule; a cutscene's
 	track takes them a few dozen at a time, h2_animation_source_decode) */
@@ -890,11 +890,11 @@ H2_ALIGN boolean h2_animation_blocks_decode(struct h2_animation_pose *poses, uns
 	unsigned long animated_flags_size)
 {
 	struct decoded out;
-	short map[H2_ANIMATION_MAXIMUM_NODES];
+	short map[H2_ANIMATION_MAXIMUM_TRACK_NODES];
 	short i;
 	unsigned char const *flags = data + static_size + animated_size;
 
-	if (node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_NODES || !animated_flags_size || (animated_flags_size % 3) || (static_flags_size % 3))
+	if (node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_TRACK_NODES || !animated_flags_size || (animated_flags_size % 3) || (static_flags_size % 3))
 		return FALSE;
 	memset(&out, 0, sizeof(out));
 	out.poses = poses;
@@ -3928,7 +3928,7 @@ struct h2_animation_source
 	unsigned char *data;        /* Halo 2's compressed animation, a copy */
 	unsigned long size, dd, comp, sf, af;
 	short frame_count, node_count, type;
-	short map[H2_ANIMATION_MAXIMUM_NODES];
+	short map[H2_ANIMATION_MAXIMUM_TRACK_NODES];
 };
 
 H2_ALIGN struct h2_animation_source *h2_animation_source_open(struct h2_cache *cache, long jmad_tag, long animation_index)
@@ -4021,6 +4021,38 @@ H2_ALIGN struct h2_animation_source *h2_animation_source_copy(struct h2_animatio
 		return NULL;
 	}
 	memcpy(s->data, from->data, from->size);
+	return s;
+}
+
+H2_ALIGN struct h2_animation_source *h2_animation_source_make(unsigned char const *bytes, unsigned long static_size,
+	unsigned long animated_size, unsigned long static_flags, unsigned long animated_flags, unsigned long movement, short frame_count,
+	short node_count, short type)
+{
+	unsigned long size = static_size + animated_size + static_flags + animated_flags + movement;
+	struct h2_animation_source *s;
+	long i;
+
+	/* (a cinematic's shot runs past a graph's frame limit: a short's worth, decoded a window at a time) */
+	/* (its flag sets a bit a node, in words: 4 bytes each for 32 nodes, Cortana's 159 in 20) */
+	if (!bytes || frame_count < 1 || node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_TRACK_NODES || type < 0 || type > 2 ||
+		!size || size > 4 * MAXIMUM_ANIMATION_BYTES || (static_flags % 12) || (animated_flags % 12) || !animated_flags ||
+		(animated_flags / 3) * 8 < (unsigned long)node_count || (static_flags && (static_flags / 3) * 8 < (unsigned long)node_count))
+	{
+		return NULL;
+	}
+	s = calloc(1, sizeof(*s));
+	if (!s || !(s->data = malloc(size)))
+	{
+		free(s);
+		return NULL;
+	}
+	memcpy(s->data, bytes, size);
+	s->size = size, s->dd = static_size, s->comp = animated_size, s->sf = static_flags, s->af = animated_flags;
+	s->frame_count = frame_count;
+	s->node_count = node_count;
+	s->type = type;
+	for (i = 0; i < node_count; i++)
+		s->map[i] = (short)i;
 	return s;
 }
 

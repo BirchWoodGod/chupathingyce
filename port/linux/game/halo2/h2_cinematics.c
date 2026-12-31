@@ -195,6 +195,10 @@ struct object_animation
 	under the root - root_bind_read) */
 	boolean root_bound;
 	struct place root_bind;
+	/* (a track given whole - Halo 3's cinematics, h2_cinematics_object_animation_given -: its frame
+	the caller's, held on its last until it is stopped) */
+	boolean given;
+	long given_frame;
 };
 
 /* ---------- globals */
@@ -983,6 +987,8 @@ static long animation_frame(struct object_animation const *a)
 		frame = (long)(position * (real)(a->track.frame_count - 1) + 0.5f);
 		return MIN(frame, (long)a->track.frame_count - 1);
 	}
+	if (a->given)
+		return a->given_frame < 0 ? 0 : a->given_frame < a->track.frame_count ? a->given_frame : a->track.frame_count - 1;
 	return track_frame(&a->track, a->start_time, a->loop);
 }
 
@@ -2725,6 +2731,191 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	return animation->track.frame_count;
 }
 
+/* a track made from a source given whole (h2_cinematics_object_animation_given): the root's places
+and frame 0's poses from the first window, the rest as they are asked for (window_load) */
+H2_ALIGN static boolean track_from_source(struct track *track, struct h2_animation_source *source, char const (*node_names)[32],
+	short node_count, char const *name)
+{
+	short frame_count = 0, type = 0, source_nodes = 0;
+	unsigned long bytes = 0;
+	char const *why = NULL;
+	long f, n;
+
+	memset(track, 0, sizeof(*track));
+	h2_animation_source_figures(source, &source_nodes, &frame_count, &type, &bytes);
+	if (source_nodes != node_count || node_count < 1 || frame_count < 1)
+	{
+		h2_animation_source_close(source);
+		h2_cine.failed++;
+		return FALSE;
+	}
+	track->source = source;
+	track->node_count = node_count;
+	track->frames = calloc((size_t)frame_count, sizeof(struct place));
+	track->frames_done = calloc(((size_t)frame_count / WINDOW_FRAMES + 8) / 8, 1);
+	track->poses = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count * WINDOW_FRAMES);
+	track->poses0 = malloc(sizeof(struct h2_animation_pose) * (size_t)node_count);
+	track->sets = calloc((size_t)node_count + 1, 1);
+	track->node_names = calloc((size_t)node_count, 32);
+	if (!track->frames || !track->frames_done || !track->poses || !track->poses0 || !track->sets || !track->node_names)
+		why = "no memory for its frames";
+	else if (!h2_animation_source_decode(source, 0, (short)MIN(WINDOW_FRAMES, frame_count), track->poses, track->sets))
+		why = "its data is not of a form this reads";
+	if (why)
+	{
+		platform_log("h2 cinematics: %s cannot be played (%s)", name ? name : "?", why);
+		track_free(track);
+		h2_cine.failed++;
+		return FALSE;
+	}
+	track->frame_count = frame_count;
+	track->window_first = 0;
+	track->window_count = (short)MIN(WINDOW_FRAMES, frame_count);
+	memcpy(track->poses0, track->poses, sizeof(struct h2_animation_pose) * (size_t)node_count);
+	for (n = 0; n < node_count; n++)
+		memcpy(track->node_names[n], node_names[n], 31);
+	for (f = 0; f < track->window_count; f++)
+	{
+		struct h2_animation_pose const *pose = &track->poses[(long)node_count * f];
+
+		place_from_quaternion(pose->rotation, pose->translation, &track->frames[f]);
+		if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f && !ENV_NO_SCALE())
+		{
+			track->frames[f].scale = pose->scale;
+			track->scaled = TRUE;
+		}
+		for (n = 0; n < node_count && !track->scaled && !ENV_NO_SCALE(); n++)
+		{
+			if ((track->sets[n] & 4) && fabsf(pose[n].scale - 1.0f) > 0.0001f)
+				track->scaled = TRUE;
+		}
+	}
+	track->frames_done[0] |= 1;
+	h2_cine.decoded++;
+	return TRUE;
+}
+
+long h2_cinematics_object_animation_given(long object_index, struct h2_animation_source *source, char const (*node_names)[32],
+	short node_count, real_point3d const *anchor_position, real_vector3d const *anchor_forward, real_vector3d const *anchor_up,
+	char const *name)
+{
+	struct object_animation *animation = NULL;
+	struct object_datum *object;
+	struct object_definition *definition;
+	long i;
+
+	if (!source)
+		return 0;
+	if (object_index == NONE || !(object = object_try_and_get(object_index)) || !anchor_position || !anchor_forward || !anchor_up)
+	{
+		h2_animation_source_close(source);
+		if (h2_cine.objects_missing++ < 16)
+			platform_log("h2 cinematics: %s: its object is not there", name ? name : "?");
+		return 0;
+	}
+	for (i = 0; i < h2_cine.object_count && !animation; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index)
+			animation = &h2_cine.objects[i];
+	}
+	if (animation)
+	{
+		/* (its last track let go: its slot taken again) */
+		track_free(&animation->track);
+		free(animation->node_map);
+		free(animation->blend_rotation);
+		free(animation->blend_translation);
+		track_free(&animation->overlay);
+		free(animation->overlay_map);
+	}
+	else
+	{
+		if (h2_cine.object_count >= MAXIMUM_OBJECT_ANIMATIONS)
+		{
+			h2_animation_source_close(source);
+			return 0;
+		}
+		animation = &h2_cine.objects[h2_cine.object_count++];
+	}
+	memset(animation, 0, sizeof(*animation));
+	animation->object_index = object_index;
+	animation->carrier_index = NONE;
+	if (!track_from_source(&animation->track, source, node_names, node_count, name))
+	{
+		*animation = h2_cine.objects[--h2_cine.object_count];
+		return 0;
+	}
+	h2_cinematics_ever = TRUE; /* (objects.c asks h2_cinematics_node_matrices only from now on) */
+	animation->given = TRUE;
+	animation->given_frame = 0;
+	animation->start_time = game_time_get();
+	animation->anchor.position = *anchor_position;
+	animation->anchor.forward = *anchor_forward;
+	animation->anchor.up = *anchor_up;
+	cross_product3d(&animation->anchor.up, &animation->anchor.forward, &animation->anchor.left);
+	animation->anchor.scale = 1.0f;
+	/* (its model's nodes found in the track by name - a model of one node and a track of one, the two roots, whatever their
+	names: the node's default turn not put on top of the track's, a matte painting's or a ship's set stood on its side -;
+	a model none of whose nodes it names is moved whole) */
+	definition = object_definition_get(object->definition_index);
+	if (definition->object.model.index != NONE)
+	{
+		struct model *model = model_definition_get(definition->object.model.index);
+		short n, k, found = 0;
+
+		animation->node_map = malloc(sizeof(short) * (size_t)(model->nodes.count > 0 ? model->nodes.count : 1));
+		for (n = 0; animation->node_map && n < model->nodes.count; n++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+			animation->node_map[n] = NONE;
+			for (k = 0; k < animation->track.node_count; k++)
+			{
+				if (node_names_match(node->name, animation->track.node_names[k]))
+				{
+					animation->node_map[n] = k;
+					found++;
+					break;
+				}
+			}
+		}
+		if (animation->node_map && model->nodes.count == 1 && animation->node_map[0] == NONE)
+		{
+			animation->node_map[0] = 0;
+			found++;
+		}
+		animation->node_map_count = animation->node_map ? model->nodes.count : 0;
+		if (found < (model->nodes.count == 1 ? 1 : 2))
+		{
+			free(animation->node_map);
+			animation->node_map = NULL;
+			animation->node_map_count = 0;
+		}
+		if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
+			platform_log("h2 cinematics: %s: %d of its model's %d nodes in the track's %d", name ? name : "?", found, (int)model->nodes.count,
+				(int)animation->track.node_count);
+	}
+	if (HALO_ENV_ONCE("HALO_H2_CINEMATIC_LOG"))
+		platform_log("h2 cinematics: %s: %d frames, root at %.2f %.2f %.2f scale %.4f (scaled %d), sets %d", name ? name : "?",
+			(int)animation->track.frame_count, animation->track.frames[0].position.x, animation->track.frames[0].position.y,
+			animation->track.frames[0].position.z, animation->track.frames[0].scale, (int)animation->track.scaled, (int)animation->track.sets[0]);
+	return animation->track.frame_count;
+}
+
+void h2_cinematics_object_frame_set(long object_index, long frame)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index && h2_cine.objects[i].given)
+		{
+			h2_cine.objects[i].given_frame = frame;
+			return;
+		}
+	}
+}
+
 /* an object's animation, if one plays on it */
 static struct object_animation *object_animation_find(long object_index)
 {
@@ -3380,7 +3571,7 @@ void h2_cinematics_update(void)
 		struct place place;
 		long elapsed = game_time_get() - a->start_time;
 
-		if (!object_try_and_get(a->object_index) || (!a->loop && !a->device_driven && elapsed > a->track.frame_count + 30))
+		if (!object_try_and_get(a->object_index) || (!a->loop && !a->device_driven && !a->given && elapsed > a->track.frame_count + 30))
 		{
 			object_animation_release(a);
 			continue;
