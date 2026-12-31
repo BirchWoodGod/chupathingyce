@@ -799,7 +799,8 @@ H2_ALIGN static void h3v_model_unturn_root(struct h2v_vehicle *v)
 			return;
 		platform_log("h3 vehicles: %s: %ld of its %ld nodes turned in its bind pose", v->name, turned, m->node_count);
 	}
-	/* (a turned root - the Banshee, the Chopper - keeps the earlier bodies and collision: their hulls were fitted so) */
+	/* (a turned root - the Banshee, the Chopper - keeps the earlier bodies: their hulls were fitted so; their collision
+	BSPs are turned by their bind turns as every other vehicle's, h3v_collision_write) */
 	v->unturned_all = fabsf(inv[0] - 1.0f) < 1e-3f && fabsf(inv[4] - 1.0f) < 1e-3f && fabsf(inv[8] - 1.0f) < 1e-3f;
 	/* (each marker's turn: its node's local-to-model turn times its own) */
 	for (i = 0; i < m->marker_count; i++)

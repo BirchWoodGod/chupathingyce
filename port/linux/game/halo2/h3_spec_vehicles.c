@@ -1310,8 +1310,8 @@ void h3_spec_vehicle_died(long vehicle_index)
 	}
 }
 
-/* (physics.c physics_compute_biped_collision, where the engine's own test missed) whether a vehicle's collision model
-meets a Halo 3 biped anywhere on its body. The engine's test is Halo 1's: the vehicle's surfaces near the pill's bottom
+/* (physics.c physics_compute_biped_collision, for each vehicle and biped it tests) whether a vehicle's collision model
+meets a Halo 3 biped anywhere on its body, where the engine's own test did not find them. The engine's test is Halo 1's: the vehicle's surfaces near the pill's bottom
 sphere only, and a biped that is not a player has no pill at all, only that sphere at its feet. A hull riding above a
 standing man's feet - the Wraith's, the Chopper's and the Prowler's fronts - never met him, so their rams did no damage
 and only pushed him, while the Mongoose and the Scorpion, low at the front, did. In Halo 3 the vehicle meets the biped's
