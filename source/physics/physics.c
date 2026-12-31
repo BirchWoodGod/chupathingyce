@@ -1146,6 +1146,7 @@ static boolean physics_compute_biped_collision(
 						(real_point3d const *)&biped->object.translational_velocity) > 0.0011111111f);
 		}
 
+		HALO2(if (!cause_damage && __extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_spec_vehicle_ram_gate(long, long); /* port: a Halo 3 ram's damage gate on the closing speed before the push (h3_spec_vehicles.c) */ h3_level_direct_loaded() && h3_spec_vehicle_ram_gate(instance->object_index, biped_index); })) cause_damage = TRUE;)
 		if (cause_damage)
 		{
 			struct game_globals_falling_damage *falling_damage = TAG_BLOCK_GET_ELEMENT(
