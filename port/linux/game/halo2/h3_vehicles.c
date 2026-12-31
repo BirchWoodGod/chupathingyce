@@ -541,14 +541,14 @@ H2_ALIGN static void h3v_phmo_read(struct h3_cache *cache, struct h2v_vehicle *v
 
 #include "physics/collision_model_definitions.h"
 #include "h2_make_state.h"
+#include "../halo3/h3_collision_models.h"
 
 /* a Halo 3 vehicle's own collision model (h2_vehicles.c
 writes it in its own tag, has_h3_collision): the stand-in's copied - its
 damage resistance, its regions - with the vehicle's nodes, the game's
-collision BSPs on them (each region's first permutation's; a node turned in
-its default left out - its BSP is in the node's own frame, which the rig may
-have unturned) and its pathfinding spheres; FALSE (the stand-in's kept) if
-none could be made. As h3_characters.c's h3c_collision_write */
+collision BSPs on them (every one of each region's first permutation) and its
+pathfinding spheres; FALSE (the stand-in's kept) if none could be made. As
+h3_characters.c's h3c_collision_write */
 enum
 {
 	H3V_COLL_MATERIALS = 0x14,
@@ -570,7 +570,7 @@ H2_ALIGN static boolean h3v_collision_write(struct region *r, unsigned long inst
 	long kit = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
 	unsigned long kit_root = kit >= 0 ? h2w_root(r, instances, kit) : 0;
 	unsigned long coll, nodes, h3_nodes, h3_regions, h3_materials, h3_spheres, kit_materials, field;
-	long node_count = 0, region_count = 0, material_count = 0, kit_material_count, sphere_count = 0, i, kept = 0, left_out = 0;
+	long node_count = 0, region_count = 0, material_count = 0, kit_material_count, sphere_count = 0, i, kept = 0, left_out = 0, turned_count = 0;
 	short coll_node[64];
 
 	/* (the tag is counted: it gets the stand-in's copy at least - an empty
@@ -643,54 +643,83 @@ H2_ALIGN static boolean h3v_collision_write(struct region *r, unsigned long inst
 		write16(region_at(r, node + 0x24), (unsigned short)(sibling < model->node_count ? sibling : -1));
 		write16(region_at(r, node + 0x26), (unsigned short)(child < model->node_count ? child : -1));
 	}
+	/* every BSP of each region's first permutation, on its node: a node's
+	block holds all of its regions' (Halo 3 tests each of them: the model is
+	marked for h3_collision_models.c), each turned into the unturned rig by
+	its node's bind turn - a BSP is in its node's own frame, the bind pose's -
+	where the rig was unturned (h3v_model_unturn_root) */
 	if (h3_cache_block(cache, t.address + H3V_COLL_REGIONS, 0x10, &region_count, &h3_regions))
 	{
-		for (i = 0; i < region_count; i++)
+		long on_node[H2W_MAXIMUM_NODES], pass;
+		unsigned long first[H2W_MAXIMUM_NODES];
+
+		memset(on_node, 0, sizeof(on_node));
+		for (pass = 0; pass < 2; pass++)
 		{
-			long permutation_count, bsp_count, b;
-			unsigned long permutations, bsps;
-
-			if (!h3_cache_block(cache, h3_regions + 0x10 * (unsigned long)i + 4, 0x28, &permutation_count, &permutations) ||
-				permutation_count < 1 || !h3_cache_block(cache, permutations + 4, 0x64, &bsp_count, &bsps))
+			for (i = 0; i < region_count; i++)
 			{
-				continue;
+				long permutation_count, bsp_count, b;
+				unsigned long permutations, bsps;
+
+				if (!h3_cache_block(cache, h3_regions + 0x10 * (unsigned long)i + 4, 0x28, &permutation_count, &permutations) ||
+					permutation_count < 1 || !h3_cache_block(cache, permutations + 4, 0x64, &bsp_count, &bsps))
+				{
+					continue;
+				}
+				for (b = 0; b < bsp_count; b++)
+				{
+					unsigned long bsp = bsps + 0x64 * (unsigned long)b;
+					short h3_node = h3_cache_read16(cache, bsp), n;
+					float const *bind, *now;
+					boolean turned;
+
+					n = h3_node >= 0 && h3_node < node_count ? coll_node[h3_node] : NONE;
+					if (n == NONE || n >= model->node_count)
+					{
+						left_out += pass;
+						continue;
+					}
+					if (!pass)
+					{
+						on_node[n]++;
+						continue;
+					}
+					bind = v->native[n].W;
+					now = model->nodes[n].inverse;
+					turned = (fabsf(bind[0] - 1.0f) > 1e-3f || fabsf(bind[4] - 1.0f) > 1e-3f || fabsf(bind[8] - 1.0f) > 1e-3f) &&
+						fabsf(now[0] - 1.0f) < 1e-3f && fabsf(now[4] - 1.0f) < 1e-3f && fabsf(now[8] - 1.0f) < 1e-3f;
+					if (!h3_level_collision_bsp_write_turned(r, first[n] + 0x60 * (unsigned long)on_node[n], cache, bsp + 4, material_count,
+						turned ? bind : NULL))
+					{
+						left_out++;
+						continue;
+					}
+					on_node[n]++;
+					turned_count += turned;
+					kept++;
+				}
 			}
-			for (b = 0; b < bsp_count; b++)
+			for (i = 0; i < model->node_count; i++)
 			{
-				unsigned long bsp = bsps + 0x64 * (unsigned long)b, node, out;
-				short h3_node = h3_cache_read16(cache, bsp), n;
-				float const *inv;
-				boolean turned;
+				unsigned long node = nodes + 64 * (unsigned long)i;
 
-				n = h3_node >= 0 && h3_node < node_count ? coll_node[h3_node] : NONE;
-				/* (a node turned in its bind pose by its bind turn, the rig unturned or not) */
-				inv = n != NONE ? (v->unturned_all ? v->native[n].W : model->nodes[n].inverse) : NULL;
-				turned = n != NONE && (fabsf(inv[0] - 1.0f) > 1e-3f || fabsf(inv[4] - 1.0f) > 1e-3f || fabsf(inv[8] - 1.0f) > 1e-3f);
-				/* (a turret somebody mounts: the piece turned as its node is - the Shade's seat, ring and guns) */
-				if (n == NONE || (turned && !(v->unturned_all && h2v_turret(v) && !h2v_auto_turret(v))))
+				if (!pass && on_node[i] > 0)
 				{
-					left_out++;
-					continue;
+					first[i] = region_block(r, node + 0x34, on_node[i], 0x60);
+					if (r->b.failed)
+						return FALSE;
+					on_node[i] = 0;
 				}
-				node = nodes + 64 * (unsigned long)n;
-				if (read32(region_at(r, node + 0x34)))
+				else if (pass && on_node[i] > 0)
 				{
-					left_out++;
-					continue;
+					write32(region_at(r, node + 0x34), (unsigned long)on_node[i]);
+					write16(region_at(r, node + 0x20), 0);
 				}
-				out = region_block(r, node + 0x34, 1, 0x60);
-				if (r->b.failed)
-					return FALSE;
-				if (!h3_level_collision_bsp_write_turned(r, out, cache, bsp + 4, material_count, turned ? inv : NULL))
-				{
+				else if (pass)
 					memset(region_at(r, node + 0x34), 0, 12);
-					left_out++;
-					continue;
-				}
-				write16(region_at(r, node + 0x20), 0);
-				kept++;
 			}
 		}
+		write32(region_at(r, coll + offsetof(struct collision_model, unused)), H3_COLLISION_WHOLE_MARK);
 	}
 	/* (a level's own turret has no health: nothing breaks it) */
 	if (h2v_auto_turret(v))
@@ -718,8 +747,8 @@ H2_ALIGN static boolean h3v_collision_write(struct region *r, unsigned long inst
 			}
 		}
 	}
-	platform_log("h3 vehicles: %s: its own collision model: %ld of Halo 3's BSPs on its nodes (%ld left out), %ld materials, %ld spheres",
-		v->name, kept, left_out, material_count, sphere_count);
+	platform_log("h3 vehicles: %s: its own collision model: %ld of Halo 3's BSPs on its nodes (%ld turned by their node's bind turn, %ld left out), "
+		"%ld materials, %ld spheres", v->name, kept, turned_count, left_out, material_count, sphere_count);
 	return !r->b.failed && kept > 0;
 }
 
@@ -2180,19 +2209,15 @@ H2_ALIGN static struct h2v_vehicle *h3v_vehicle_make(struct build *build, struct
 			}
 		}
 	}
-	/* its own collision model, the disc's: the Mongoose
-	(on the Warthog's), the turrets, and the Elephant - on the stand-in's
-	there was no deck: a player put on it at its driver's entry fell through
-	to the sand, so its cab could never be boarded -,
-	HALO_H3_OWN_COLLISION=all every Halo 3 vehicle, =0 none */
+	/* its own collision model, the map's, for every Halo 3 vehicle: on the
+	stand-in's there was no Elephant deck to board, and the Wraith's,
+	Chopper's and Prowler's hulls were never met where they are drawn (a ram
+	did nothing, shots went through); HALO_H3_OWN_COLLISION=0 the stand-in's */
 	{
 		char const *setting = getenv("HALO_H3_OWN_COLLISION");
 
 		v->h3_collision = h3_cache_reference(cache, ht.address + H3V_HLMT_COLLISION);
-		v->has_h3_collision = v->h3_collision != NONE && h3w_level.cache == cache && !(setting && !strcmp(setting, "0")) &&
-			((setting && !strcmp(setting, "all")) || !strcmp(v->name, "mongoose") || !strcmp(v->name, "cov_defender") || !strcmp(v->name, "behemoth") ||
-			/* (the turrets somebody mounts: solid, and broken by damage) */
-			!strcmp(v->name, "machinegun_turret") || !strcmp(v->name, "plasma_cannon") || !strcmp(v->name, "shade"));
+		v->has_h3_collision = v->h3_collision != NONE && h3w_level.cache == cache && !(setting && !strcmp(setting, "0"));
 	}
 	v->physics.secondary_on_melee = v->gun2_rate > 0.0f && v->gun2_input == 2 ? 1 | (v->gun2_no_boost_fire ? 2 : 0) : 0;
 	/* its vitality (the hlmt's damage info) */

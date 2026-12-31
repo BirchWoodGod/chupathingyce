@@ -137,6 +137,7 @@ boolean collision_model_test_point(
 	short perm;
 	real_point3d transformed_point;
 
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_collision_model_whole(struct collision_model_instance const *); /* port: a Halo 3 vehicle's model, every BSP of a node (h3_collision_models.c) */ h3_level_direct_loaded() && h3_collision_model_whole(instance); })) { boolean h3_collision_model_test_point(struct collision_model_instance const *, real_point3d const *); return h3_collision_model_test_point(instance, point); })
 	/* port: (instance->node_count, collision_node_region_valid) */
 	for (i = 0; i < instance->node_count; i++)
 	{
@@ -180,6 +181,7 @@ boolean collision_model_test_vector(
 	short node_index;
 	boolean return_value = FALSE;
 
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_collision_model_whole(struct collision_model_instance const *); /* port: a Halo 3 vehicle's model, every BSP of a node (h3_collision_models.c) */ h3_level_direct_loaded() && h3_collision_model_whole(instance); })) { boolean h3_collision_model_test_vector(struct collision_model_instance const *, unsigned long, real_point3d const *, real_vector3d const *, struct collision_model_test_vector_result *); return h3_collision_model_test_vector(instance, flags, point, vector, result); })
 	collision_log_usage(3);
 	collision_log_start_time(&collision_model_test_vector_time);
 
@@ -247,6 +249,7 @@ boolean collision_model_test_pill(
 	boolean return_val;
 	real scaled_radius;
 
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_collision_model_whole(struct collision_model_instance const *); /* port: a Halo 3 vehicle's model, every BSP of a node (h3_collision_models.c) */ h3_level_direct_loaded() && h3_collision_model_whole(instance); })) { boolean h3_collision_model_test_pill(struct collision_model_instance const *, real_point3d const *, real_vector3d const *, real, struct collision_model_test_pill_result *); return h3_collision_model_test_pill(instance, point, vector, radius, result); })
 	result->bsp_result.t = FLT_MAX;
 
 	return_val = FALSE;
@@ -315,6 +318,7 @@ boolean collision_model_get_features_in_sphere(
 	real scaled_radius;
 	const real_matrix4x3 *matrix;
 
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_collision_model_whole(struct collision_model_instance const *); /* port: a Halo 3 vehicle's model, every BSP of a node (h3_collision_models.c) */ h3_level_direct_loaded() && h3_collision_model_whole(instance); })) { boolean h3_collision_model_get_features_in_sphere(struct collision_model_instance const *, real_point3d const *, real, real, real, struct collision_feature_list *); return h3_collision_model_get_features_in_sphere(instance, center, radius, height, width, features); })
 	return_val = FALSE;
 
 	/* port: (instance->node_count, collision_node_region_valid) */
@@ -375,6 +379,7 @@ void render_debug_collision_model(
 	short i;
 	short perm;
 
+	HALO2(if (__extension__ ({ boolean h3_level_direct_loaded(void); boolean h3_collision_model_whole(struct collision_model_instance const *); /* port: a Halo 3 vehicle's model, every BSP of a node (h3_collision_models.c) */ h3_level_direct_loaded() && h3_collision_model_whole(instance); })) { void h3_collision_model_render_debug(struct collision_model_instance const *); h3_collision_model_render_debug(instance); return; })
 	/* port: (instance->node_count, collision_node_region_valid) */
 	for (i = 0; i < instance->node_count; i++)
 	{
