@@ -457,7 +457,6 @@ boolean h3_net_start(void)
 	host's player in a second after it was hosted, so they can't wait for that one) */
 	if (h3n.player_added)
 	{
-		unsigned h3_coop_lobby_controllers(void);
 		unsigned joined = h3_coop_lobby_controllers();
 		short controller;
 
