@@ -1827,26 +1827,30 @@ static char const h3t4_texture_source[] =
 	"	return ray * (1.0 / gl_FragCoord.w) / max(dot(ray, normalize(h2u[41].xyz)), 0.01);\n" \
 	"}\n" \
 	/* (the normal map's slope t on the texel's normal n0, in the frame of the place's and the coordinates' screen \
-	derivatives - its handedness the screen's turned back - along the vertices' tangent and binormal) */ \
-	"vec3 sh_bent(vec3 n0, vec3 t, vec3 dp1, vec3 dp2, vec2 e1, vec2 e2)\n" \
+	derivatives - its handedness the screen's turned back - along the vertices' tangent and binormal; gv the green's way \
+	along v, the texel's: its stored normal's length) */ \
+	"vec3 sh_bent(vec3 n0, vec3 t, vec3 dp1, vec3 dp2, vec2 e1, vec2 e2, float gv)\n" \
 	"{\n" \
 	"	vec3 p2 = cross(dp2, n0), p1 = cross(n0, dp1);\n" \
 	"	vec3 tu = p2 * e1.x + p1 * e2.x, tv = p2 * e1.y + p1 * e2.y;\n" \
 	"	float k = inversesqrt(max(max(dot(tu, tu), dot(tv, tv)), 1e-20)) * (dot(cross(dp1, dp2), n0) < 0.0 ? -1.0 : 1.0);\n" \
-	"	return normalize(tu * (k * t.x * h2u[41].w) + tv * (k * t.y * h2u[42].w) + n0 * max(t.z, 0.05));\n" \
+	"	return normalize(tu * (k * t.x * h2u[41].w) + tv * (k * t.y * h2u[42].w * gv) + n0 * max(t.z, 0.05));\n" \
 	"}\n" \
-	/* (the texel's light at n: A (1 + b . n) + C max(n . d, 0), A from the lightmap's own light at n0) */ \
+	/* (the texel's light at n: the lightmap's own light E0 at n0 plus the change, B . (n - n0) in the colour of the light \
+	less its dominant lobe, and C (max(n . d, 0) - max(n0 . d, 0)); B the linear part's luminance, signed root over 4) */ \
 	"vec3 sh_dir(vec4 s1) { return normalize(s1.xyz * 2.0 - 1.0 + vec3(0.0, 0.0, 1e-6)); }\n" \
 	"vec3 sh_lobe(vec4 s2) { return s2.rgb * s2.rgb * 16.0; }\n" \
-	"vec3 sh_linear(vec4 s0, vec4 s1, vec4 s2) { return vec3(s1.w, s2.w, s0.w) * 4.0 - 2.0; }\n" \
-	"vec3 sh_ambient(vec3 n0, vec3 E0, vec4 s0, vec4 s1, vec4 s2)\n" \
+	"vec3 sh_linear(vec4 s0, vec4 s1, vec4 s2) { vec3 t = vec3(s1.w, s2.w, s0.w) * 2.0 - 1.0; return sign(t) * t * t * 4.0; }\n" \
+	"vec3 sh_rest(vec3 n0, vec3 E0, vec4 s1, vec4 s2) { return max(E0 - sh_lobe(s2) * max(dot(n0, sh_dir(s1)), 0.0), vec3(0.0)); }\n" \
+	"vec3 sh_hue(vec3 R0, vec3 E0)\n" \
 	"{\n" \
-	"	return max(E0 - sh_lobe(s2) * max(dot(n0, sh_dir(s1)), 0.0), vec3(0.0)) / max(1.0 + dot(sh_linear(s0, s1, s2), n0), 0.05);\n" \
+	"	vec3 w = vec3(0.2126, 0.7152, 0.0722);\n" \
+	"	return dot(R0, w) > 1e-5 ? R0 / dot(R0, w) : dot(E0, w) > 1e-5 ? E0 / dot(E0, w) : vec3(1.0);\n" \
 	"}\n" \
 	"vec3 sh_irradiance(vec3 n, vec3 n0, vec3 E0, vec4 s0, vec4 s1, vec4 s2)\n" \
 	"{\n" \
-	"	vec3 A = sh_ambient(n0, E0, s0, s1, s2);\n" \
-	"	return max(A * (1.0 + dot(sh_linear(s0, s1, s2), n)) + sh_lobe(s2) * max(dot(n, sh_dir(s1)), 0.0), vec3(0.0));\n" \
+	"	vec3 d = sh_dir(s1), C = sh_lobe(s2);\n" \
+	"	return max(E0 + sh_hue(sh_rest(n0, E0, s1, s2), E0) * dot(sh_linear(s0, s1, s2), n - n0) + C * (max(dot(n, d), 0.0) - max(dot(n0, d), 0.0)), vec3(0.0));\n" \
 	"}\n"
 
 /* the lightmap pass's relief: tex2 the lightmap, tex3 the normalization cube (the draw's own); terrain units tex4 blend,
@@ -1897,12 +1901,13 @@ static char const h3t4_lightmap_source[] =
 	"		vec2 su = xT2.xy * h2u[40].xy + h2u[40].zw;\n"
 	"		vec4 s0 = textureLod(tex13, su, 0.0), s1 = textureLod(tex14, su, 0.0), s2 = textureLod(tex15, su, 0.0);\n"
 	"		vec3 n0 = s0.xyz * 2.0 - 1.0;\n"
-	"		if (su.x >= 0.0 && su.y >= 0.0 && su.x <= 1.0 && su.y <= 1.0 && dot(n0, n0) > 0.25)\n"
+	"		if (su.x >= 0.0 && su.y >= 0.0 && su.x <= 1.0 && su.y <= 1.0 && dot(n0, n0) > 0.04)\n"
 	"		{\n"
 	"			float s = h2u[39].y;\n"
 	"			vec3 E0 = c * c / (s * s);\n"
+	"			float gv = dot(n0, n0) > 0.5625 ? 1.0 : -1.0;\n"
 	"			n0 = normalize(n0);\n"
-	"			vec3 nw = sh_bent(n0, n, dp1, dp2, e1, e2);\n"
+	"			vec3 nw = sh_bent(n0, n, dp1, dp2, e1, e2, gv);\n"
 	"			vec3 E = sh_irradiance(nw, n0, E0, s0, s1, s2);\n"
 	"			lit = clamp(s * sqrt(E), 0.0, 1.0);\n"
 	"			float dbg = h2u[39].z;\n"

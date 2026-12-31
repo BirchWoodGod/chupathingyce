@@ -12,17 +12,20 @@ reflection of the cluster's cube map - are added on top. This engine's lightmap 
 geometric normal. What this file keeps beside it, as textures of the store (h3_tex4.inc), at the lightprobe page's
 texels:
 
-- S0: the texel's normal (rgb), the harmonics' linear term along z over their constant (alpha);
-- S1: the dominant light's direction (rgb), the linear term along x (alpha);
-- S2: the dominant light's cosine lobe, 0.281 x its intensity (the square root of it over 16, rgb), the linear term
-  along y (alpha);
+- S0: the texel's normal (rgb; at half its length where the normal map's green runs along -v: its triangle's binormal
+  runs along v), the linear part's luminance along z (alpha);
+- S1: the dominant light's direction (rgb), the linear part along x (alpha);
+- S2: the dominant light's cosine lobe, 0.281 x its intensity (the square root of it over 16, rgb), the linear part
+  along y (alpha) - the linear part (the harmonics' less the dominant light's) at the lightmap's exposure, each as its
+  signed square root over 4;
 - S3: the row in the cube atlas of the texel's cluster's cube map + 1 (red; 0 none): a cluster's surfaces take the first
   cube map its cluster lists;
 
 and the level's cube maps in one atlas (the six faces side by side, one cube a row, each at the largest side of them).
-The light at a normal n is then E(n) = A (1 + b . n) + C max(n . d, 0), A the ambient part, b the linear part over it, C
-the dominant lobe, d its direction - Halo 3's irradiance of the harmonics with the dominant light (h3_level.c ravi_light),
-its linear part's colour taken as the ambient part's. A comes from the lightmap's own texel: E(n0) is the lightmap.
+The light at a normal n is Halo 3's irradiance of the harmonics with the dominant light (h3_level.c ravi_light),
+E(n) = A + B . n + C max(n . d, 0): A the ambient part, B the linear part, C the dominant lobe, d its direction. It is
+drawn as the lightmap's own light plus the change from n0, E0 + B . (n - n0) + C (max(n . d, 0) - max(n0 . d, 0)), the
+linear part's colour that of the light less its dominant lobe: a flat pixel is the lightmap exactly.
 
 Drawn:
 - the lightmap pass's relief (h3_tex4.inc's program) lights each pixel by E at its bumped normal, the normal maps on the
@@ -30,21 +33,29 @@ Drawn:
   tangent and binormal (their signs measured against the coordinates at the make; the map's green against the
   binormal, as the engine's own relief reads it);
 - after the texture pass, one pass more (rasterizer_xbox_environment.c rasterizer_environment_shine_*): the specular
-  terms as the object program draws them (h3_obj8.inc: cook-torrance or two-lobe phong, the area tables, the cube scaled
-  by the area light) from the texel's light, added to the frame. The frame holds the light's square root, so the pass
-  adds sqrt(D + S) - sqrt(D), D the diffuse light it works out as the earlier passes drew it. A material the pass draws
-  no longer folds its area and environment share into its albedo (h3_tex4.inc's texture pass);
+  terms from the texel's light, added to the frame. The highlight is the object program's (h3_obj8.inc: cook-torrance or
+  two-lobe phong lobe of the dominant light). The reflection is the cube's colour along the reflected view - the
+  cluster's cube from the atlas, or the material's own - times specular coefficient x environment contribution x env tint
+  x the reflectance at this view, the area light specular coefficient x area contribution x the face-on tint, each held
+  to 1 and times the light on the surface: the strengths the level's folded shares were matched to the original at
+  (h3_level.c material_env_share), now spread by the cube and the view. The object program's own strengths (the cube
+  and the area light x its area term from the probe) read 5 to 20 times the original on Narrows' walls and rails lit
+  from behind, so they are a choice only (HALO_H3_SHINE_STRENGTH=object). The frame holds the light's square root, so
+  the pass adds sqrt(D + S) - sqrt(D), D the diffuse light it works out as the earlier passes drew it. A material the
+  pass draws no longer folds its area and environment share into its albedo (h3_tex4.inc's texture pass), and the
+  engine's own highlight and reflection passes leave it alone;
 - a terrain whose environment is its own static cube: that cube by its layers' own strengths (specular coefficient x
-  environment contribution, by the blend map and each layer's mask), its specular tint x env tint, scaled by the area
-  light, in place of the engine's reflection pass with its fitted gain.
+  environment contribution, by the blend map and each layer's mask), its specular tint x env tint, times the light on
+  the surface, in place of the engine's reflection pass with its fitted gain.
 
 Not here: a surface on a page of per-vertex light (instanced geometry placed in the level) keeps its folded share,
 drawn by this pass as the texture pass drew it; objects (h3_obj8.inc).
 
 Settings: display.lighting "xbox" none of it drawn; HALO_H3_SHINE=0 none made or drawn (1 drawn whatever the lighting
 row says); HALO_H3_SHINE_MAKE=0 none made; a level made for the Vita (HALO_H3_VITA_MAKE=1, the Vita's build) none made.
-HALO_H3_SHINE_DIFFUSE=0 the relief as before, _SPECULAR=0 no highlight, _AREA=0 no area light, _ENV=0 no reflection,
-_TERRAIN=0 a terrain's cube as before. HALO_H3_SHINE_DEBUG=n: 1 the bent normal, 2 the light over the lightmap's, 3 the
+HALO_H3_SHINE_DIFFUSE=0 the relief as before; HALO_H3_SHINE_PASS=0 no specular pass (the shares folded, the engine's
+highlight and reflection as before); within the pass _SPECULAR=0 no highlight, _AREA=0 no area light, _ENV=0 no
+reflection, _TERRAIN=0 a terrain's cube as before. HALO_H3_SHINE_DEBUG=n: 1 the bent normal, 2 the light over the lightmap's, 3 the
 texel's normal, 4 the dominant light, 5 the specular terms alone, 6 the reflection alone, 7 the area light alone, 8 the
 cube row. HALO_H3_SHINE_LOG=1.
 */
@@ -73,6 +84,7 @@ static struct
 {
 	/* (the make's) */
 	short *texel_cluster;              /* the lightprobe page's texels' clusters, -1 none */
+	signed char *texel_along;          /* and whether their triangles' binormal runs along v (1), against it (-1), 0 not known */
 	long kept;                         /* its side */
 	long level_entries[H3SHINE_ENTRIES]; /* the level BSP's cube images' h3cube entries, NONE none */
 	long level_entry_count;
@@ -136,6 +148,14 @@ H3_ALIGN static boolean h3shine_draw_wanted(void)
 
 #define h3shine_switch(name) h3t4_switch(name, TRUE)
 
+/* (the render thread) whether the specular pass draws (HALO_H3_SHINE_PASS=0: not drawn, the materials' shares folded and
+the engine's own highlight and reflection drawn, as before; the relief per pixel kept) */
+H3_ALIGN static boolean h3shine_pass_drawn(void)
+{
+	return h3shine_draw_wanted() && h3shine_switch("HALO_H3_SHINE_PASS") && halo_custom_fragment_program && halo_custom_fragment_extra &&
+		h2_materials_tier() != _h2_materials_cheap;
+}
+
 /* ---------- the make */
 
 /* (a full make begins: h3t4_reset) the last level's let go */
@@ -146,6 +166,8 @@ H3_ALIGN static void h3shine_reset(void)
 	h3shine.generation = 0;
 	free(h3shine.texel_cluster);
 	h3shine.texel_cluster = NULL;
+	free(h3shine.texel_along);
+	h3shine.texel_along = NULL;
 	h3shine.kept = 0;
 	for (i = 0; i < H3SHINE_TEXTURES; i++)
 		h3shine.textures[i] = NONE;
@@ -168,23 +190,40 @@ H3_ALIGN static void h3shine_place(struct build *build, long kept)
 
 	free(h3shine.texel_cluster);
 	h3shine.texel_cluster = NULL;
+	free(h3shine.texel_along);
+	h3shine.texel_along = NULL;
 	h3shine.kept = 0;
 	if (!h3shine_make_wanted(build) || kept <= 0)
 		return;
 	h3shine.texel_cluster = malloc((unsigned long)n * sizeof(short));
-	if (!h3shine.texel_cluster)
+	h3shine.texel_along = calloc((unsigned long)n, 1);
+	if (!h3shine.texel_cluster || !h3shine.texel_along)
+	{
+		free(h3shine.texel_cluster);
+		free(h3shine.texel_along);
+		h3shine.texel_cluster = NULL;
+		h3shine.texel_along = NULL;
 		return;
+	}
 	for (i = 0; i < n; i++)
 		h3shine.texel_cluster[i] = -1;
 	h3shine.kept = kept;
 	h3shine.level_bsp = build->sbsp;
 }
 
-/* (lightprobe_normals_add) a texel's cluster, where its normal is set */
-H3_ALIGN static void h3shine_texel_cluster(long index, short cluster)
+/* (lightprobe_normals_add) a texel's cluster and its triangle's binormal along v, where its normal is set */
+H3_ALIGN static void h3shine_texel_cluster(long index, short cluster, int along)
 {
 	if (h3shine.texel_cluster && index >= 0 && index < h3shine.kept * h3shine.kept)
+	{
 		h3shine.texel_cluster[index] = cluster;
+		h3shine.texel_along[index] = (signed char)(along > 0 ? 1 : along < 0 ? -1 : 0);
+	}
+}
+
+H3_ALIGN static int h3shine_along_at(long index)
+{
+	return h3shine.texel_along && index >= 0 && index < h3shine.kept * h3shine.kept ? h3shine.texel_along[index] : 0;
 }
 
 /* a texel's cluster, -1 none */
@@ -194,15 +233,16 @@ H3_ALIGN static short h3shine_cluster_at(long index)
 }
 
 /* (geometry_add, a lightmapped triangle on the lightprobe page) which way its vertices' tangent and binormal run along its
-coordinates: the bump's axes in the relief's frame (the vertices' 32 bytes: place, normal, binormal, tangent, coordinates) */
-H3_ALIGN static void h3shine_frame_vote(unsigned char const *a, unsigned char const *b, unsigned char const *c)
+coordinates: the bump's axes in the relief's frame (the vertices' 32 bytes: place, normal, binormal, tangent, coordinates).
+Its binormal along v 1, against it -1, 0 not known (a mirrored island of the coordinates turns it) */
+H3_ALIGN static int h3shine_frame_vote(unsigned char const *a, unsigned char const *b, unsigned char const *c)
 {
 	float p[3][3], uv[3][2], e1[3], e2[3], du1, dv1, du2, dv2, det, dpdu[3], dpdv[3], t[3], bn[3], area;
 	unsigned char const *v[3] = { a, b, c };
 	int k, j;
 
 	if (!h3shine.texel_cluster)
-		return;
+		return 0;
 	for (k = 0; k < 3; k++)
 	{
 		for (j = 0; j < 3; j++)
@@ -219,7 +259,7 @@ H3_ALIGN static void h3shine_frame_vote(unsigned char const *a, unsigned char co
 	du2 = uv[2][0] - uv[0][0], dv2 = uv[2][1] - uv[0][1];
 	det = du1 * dv2 - du2 * dv1;
 	if (fabsf(det) < 1e-8f)
-		return;
+		return 0;
 	for (j = 0; j < 3; j++)
 	{
 		dpdu[j] = (e1[j] * dv2 - e2[j] * dv1) / det;
@@ -230,6 +270,7 @@ H3_ALIGN static void h3shine_frame_vote(unsigned char const *a, unsigned char co
 	area = fabsf(det);
 	h3shine.frame_votes[0] += (t[0] * dpdu[0] + t[1] * dpdu[1] + t[2] * dpdu[2] >= 0.0f ? 1.0 : -1.0) * area;
 	h3shine.frame_votes[1] += (bn[0] * dpdv[0] + bn[1] * dpdv[1] + bn[2] * dpdv[2] >= 0.0f ? 1.0 : -1.0) * area;
+	return bn[0] * dpdv[0] + bn[1] * dpdv[1] + bn[2] * dpdv[2] >= 0.0f ? 1 : -1;
 }
 
 /* a store texture of the make's own (no tag): format 11 (B, G, R, A), its curve (3 linear); its index, NONE none - raw
@@ -307,7 +348,7 @@ H3_ALIGN static void h3shine_bake(struct build *build, float exposure)
 			{
 				long sx = bx * 4 + (t & 3), sy = by * 4 + (t >> 2), x, y, i;
 				float const *normal;
-				float texel_sh[4][3], d[3], n[3], length, A[3], L[3][3], al, bl[3], b[3];
+				float texel_sh[4][3], d[3], n[3], length, L[3][3], bl[3], b[3];
 				unsigned char *o0, *o1, *o2;
 
 				if ((sx % h3_lightprobe_step) || (sy % h3_lightprobe_step))
@@ -334,25 +375,32 @@ H3_ALIGN static void h3shine_bake(struct build *build, float exposure)
 					d[0] /= length, d[1] /= length, d[2] /= length;
 				else
 					d[0] = n[0], d[1] = n[1], d[2] = n[2];
-				/* (the ambient part, A = 0.886227 (L00 - Y00 I) / pi, and the linear part less the dominant light, -2 c2 L1 / pi,
-				as ravi_light splits them) */
+				/* (the linear part less the dominant light, -2 c2 L1 / pi, as ravi_light splits it) */
 				for (k = 0; k < 3; k++)
 				{
 					float lx = texel_sh[3][k] + 0.4886025f * d[0] * intensity[t][k];
 					float ly = texel_sh[1][k] + 0.4886025f * d[1] * intensity[t][k];
 					float lz = -texel_sh[2][k] + 0.4886025f * d[2] * intensity[t][k];
 
-					A[k] = 0.886227f * (texel_sh[0][k] - 0.2820948f * intensity[t][k]) / 3.1415926535f;
 					L[k][0] = -1.023328f * lx / 3.1415926535f;
 					L[k][1] = -1.023328f * ly / 3.1415926535f;
 					L[k][2] = -1.023328f * lz / 3.1415926535f;
 				}
-				al = 0.2126f * A[0] + 0.7152f * A[1] + 0.0722f * A[2];
+				/* (its luminance at the texels' exposure, stored as its signed root over 4) */
 				for (k = 0; k < 3; k++)
 				{
-					bl[k] = 0.2126f * L[0][k] + 0.7152f * L[1][k] + 0.0722f * L[2][k];
-					b[k] = al > 1e-6f ? bl[k] / al : 0.0f;
-					b[k] = PIN(b[k], -2.0f, 2.0f);
+					bl[k] = (0.2126f * L[0][k] + 0.7152f * L[1][k] + 0.0722f * L[2][k]) * exposure / 4.0f;
+					bl[k] = PIN(bl[k], -1.0f, 1.0f);
+					b[k] = bl[k] < 0.0f ? -2.0f * sqrtf(-bl[k]) : 2.0f * sqrtf(bl[k]);
+				}
+				/* (the map's green runs against the binormal: along +v where the texel's triangle's binormal runs against v - the
+				normal stored whole -, along -v where it runs along v - the normal at half its length; not known: the level's
+				most) */
+				{
+					int along = h3shine.texel_along[i] ? h3shine.texel_along[i] : h3shine.frame_votes[1] < 0.0 ? -1 : 1;
+
+					if (along > 0)
+						n[0] *= 0.5f, n[1] *= 0.5f, n[2] *= 0.5f;
 				}
 				o0 = s[0] + 4 * i;
 				o1 = s[1] + 4 * i;
@@ -382,7 +430,7 @@ H3_ALIGN static void h3shine_bake(struct build *build, float exposure)
 	the lightmap pass's own relief reads them in the vertices' frame: a panel seam lit from above is dark over light, as
 	in the original's frames) */
 	h3shine.frame_signs[0] = h3shine.frame_votes[0] < 0.0 ? -1.0f : 1.0f;
-	h3shine.frame_signs[1] = h3shine.frame_votes[1] < 0.0 ? 1.0f : -1.0f;
+	h3shine.frame_signs[1] = 1.0f;
 	platform_log("h3 shine: %ld x %ld texels of the lightmap's terms kept; the vertices' tangent %s u (%.0f), binormal %s v (%.0f)", kept, kept,
 		h3shine.frame_signs[0] > 0.0f ? "along" : "against", h3shine.frame_votes[0], h3shine.frame_signs[1] > 0.0f ? "along" : "against",
 		h3shine.frame_votes[1]);
@@ -494,6 +542,8 @@ done:
 	free(s3);
 	free(h3shine.texel_cluster);
 	h3shine.texel_cluster = NULL;
+	free(h3shine.texel_along);
+	h3shine.texel_along = NULL;
 }
 
 /* (part_tags_write's lightmap bitmap) where the lightprobe page's pixels are */
@@ -680,13 +730,25 @@ H3_ALIGN static struct h3shine_terrain const *h3shine_terrain_of(struct h3t4_rec
 /* (h3_tex4_texture_pass) whether the pass draws this material's area and environment share: its texture pass folds none */
 H3_ALIGN static boolean h3shine_takes_fold(struct h3t4_record const *r)
 {
-	return h3shine_draw_wanted() && h3shine_plain_material(r) != NULL;
+	return h3shine_pass_drawn() && h3shine_plain_material(r) != NULL;
 }
 
-/* (HALO3_HOOK_SHINE_REFLECTION, the engine's reflection pass) a terrain whose cube the pass reflects: not drawn there */
+/* (HALO3_HOOK_SHINE_REFLECTION, the engine's reflection pass) a material whose reflection the pass draws - a terrain's
+own cube, a plain material's own or its cluster's -: not drawn there too */
 int h3_shine_owns_reflection(void const *shader_environment)
 {
-	return h3t4_halo3() && h3shine_draw_wanted() && h3shine_terrain_of(h3t4_level_record_of(shader_environment)) != NULL;
+	struct h3t4_record const *r;
+
+	if (!h3t4_halo3() || !h3shine_pass_drawn() || !(r = h3t4_level_record_of(shader_environment)))
+		return FALSE;
+	return h3shine_terrain_of(r) != NULL || h3shine_plain_material(r) != NULL;
+}
+
+/* (the engine's specular lightmap pass, rasterizer_environment_halo2_specular_lightmap_draw) a plain material whose
+highlight the pass draws: not drawn there too */
+int h3_shine_owns_specular(void const *shader_environment)
+{
+	return h3t4_halo3() && h3shine_pass_drawn() && h3shine_plain_material(h3t4_level_record_of(shader_environment)) != NULL;
 }
 
 /* the pass: h2u (u[k] = h2u[k + 1]) 1..38 the texture pass's (h3t4_prepare: kind, layers, debug, detail multiplier; the base
@@ -741,7 +803,8 @@ static char const h3shine_source[] =
 	"	bool page = h2u[55].w > 0.5 && su.x >= 0.0 && su.y >= 0.0 && su.x <= 1.0 && su.y <= 1.0;\n"
 	"	vec4 s0 = textureLod(tex9, su, 0.0), s1 = textureLod(tex10, su, 0.0), s2 = textureLod(tex11, su, 0.0);\n"
 	"	vec3 n0 = s0.xyz * 2.0 - 1.0;\n"
-	"	page = page && dot(n0, n0) > 0.25;\n"
+	"	page = page && dot(n0, n0) > 0.04;\n"
+	"	float gv = dot(n0, n0) > 0.5625 ? 1.0 : -1.0;\n"
 	"	n0 = page ? normalize(n0) : normalize(cross(dp1, dp2)) * (dot(cross(dp1, dp2), v) < 0.0 ? -1.0 : 1.0);\n"
 	"	vec3 albedo, n = n0, t = vec3(0.0, 0.0, 1.0);\n"
 	"	float mask = 1.0;\n"
@@ -769,7 +832,7 @@ static char const h3shine_source[] =
 	"			float bz = sqrt(max(1.0 - dot(b, b), 0.0));\n"
 	"			if (has(4) > 0.5) b += texture(tex8, xf(4, uv)).rg * 2.0 - 1.0;\n"
 	"			t = normalize(vec3(b * h2u[52].w, bz) + vec3(0.0, 0.0, 1e-5));\n"
-	"			n = sh_bent(n0, t, dp1, dp2, e1, e2);\n"
+	"			n = sh_bent(n0, t, dp1, dp2, e1, e2, gv);\n"
 	"		}\n"
 	"	}\n"
 	"	albedo = clamp(albedo * h2u[1].w * h2u[3].rgb, 0.0, 1.0);\n"
@@ -787,20 +850,20 @@ static char const h3shine_source[] =
 	"	{\n"
 	/* (the texel's light as the probe terms the object program takes: L0, the linear terms less the dominant light, the
 	dominant direction and intensity) */
-	"		vec3 d = sh_dir(s1), C = sh_lobe(s2), I = C / 0.281;\n"
-	"		vec3 A = sh_ambient(n0, E0, s0, s1, s2), b = sh_linear(s0, s1, s2);\n"
+	"		vec3 d = sh_dir(s1), C = sh_lobe(s2), I = C / 0.281, b = sh_linear(s0, s1, s2);\n"
+	"		vec3 R0 = sh_rest(n0, E0, s1, s2), hue = sh_hue(R0, E0);\n"
+	"		vec3 A = hue * max(dot(R0, vec3(0.2126, 0.7152, 0.0722)) - dot(b, n0), 0.0);\n"
 	"		vec3 L0 = A * (3.1415926535 / 0.886227) + 0.2820948 * I;\n"
-	"		vec3 Lx = -(3.1415926535 / 1.023328) * A * b.x, Ly = -(3.1415926535 / 1.023328) * A * b.y, Lz = -(3.1415926535 / 1.023328) * A * b.z;\n"
+	"		vec3 Lx = -(3.1415926535 / 1.023328) * hue * b.x, Ly = -(3.1415926535 / 1.023328) * hue * b.y, Lz = -(3.1415926535 / 1.023328) * hue * b.z;\n"
 	"		vec3 rd = reflect(-v, n);\n"
 	"		float nv = max(dot(n, v), 0.0);\n"
 	"		if (h2u[44].y > 1.5) { ivec2 size = textureSize(tex15, 0); row = floor(texelFetch(tex15, min(ivec2(su * vec2(size)), size - 1), 0).r * 255.0 + 0.5) - 1.0; }\n"
 	"		else if (h2u[44].y > 0.5) row = 0.0;\n"
 	"		if (h2u[1].x > 1.5)\n"
 	"		{\n"
-	/* (a terrain: its own cube by its layers' strengths and masks, its colour, x the light along the reflection) */
+	/* (a terrain: its own cube by its layers' strengths and masks, its colour, x the light on the surface) */
 	"			float strength = dot(w * ba, h2u[53]);\n"
-	"			vec3 along = max(A * (1.0 + dot(b, rd)) + C * max(dot(rd, d), 0.0), vec3(0.0));\n"
-	"			shown_env = cube_at(rd, 0.0, row) * h2u[51].rgb * strength * along * h2u[52].y;\n"
+	"			shown_env = cube_at(rd, 0.0, row) * h2u[51].rgb * strength * E * h2u[52].y;\n"
 	"		}\n"
 	"		else\n"
 	"		{\n"
@@ -839,7 +902,7 @@ static char const h3shine_source[] =
 	"			specular *= h2u[45].x * mask * h2u[52].x;\n"
 	/* (the area light: the tables (cook_torrance) or the light along the reflection; then the reflection x it) */
 	"			float ww = 0.35 + 0.65 * max(dot(rd, d), 0.0);\n"
-	"			vec3 area = f0 * max(A * (1.0 + dot(b, rd)) + C * max(dot(rd, d), 0.0), vec3(0.0));\n"
+	"			vec3 area = f0 * max(A + hue * dot(b, rd) + C * max(dot(rd, d), 0.0), vec3(0.0));\n"
 	"			if (h2u[51].w > 2.5 && model != 2)\n"
 	"			{\n"
 	"				float sv = sqrt(max(1.0 - nv * nv, 0.0));\n"
@@ -854,13 +917,31 @@ static char const h3shine_source[] =
 	"			if (model == 2)\n"
 	"				area = f0 * 0.443 * max(L0.r - 0.89 * dot(rd, vec3(Lx.r, Ly.r, Lz.r) - 0.4886025 * d * I.r), 0.0);\n"
 	"			vec3 st = model == 2 ? vec3(1.0) : h2u[47].rgb;\n"
-	"			if (h2u[44].y > 0.5)\n"
-	"				shown_env = cube_at(rd, h2u[48].w, row) * h2u[51].rgb * h2u[46].x * mask * h2u[45].x * max(area * st, vec3(0.001)) * h2u[52].y;\n"
-	"			shown_area = mask * h2u[45].x * st * h2u[45].w * max(area, vec3(0.0)) * h2u[52].z;\n"
+	/* (the strengths: the level's (h2u[53].x 0) - the reflection the cube's colour along the reflection x specular coefficient
+	x environment contribution x env tint x the reflectance at this view (two-lobe: normal to glancing tint, cook-torrance:
+	specular tint to fresnel colour, by (1 - n.v) to the steepness), the area light specular coefficient x area contribution x
+	the face-on tint, each held to 1 and x the light on the surface: the shares the level's own draws were matched to the
+	original at, now spread by the cube and the view; or the object program's (1): x its area light) */
+	"			if (h2u[53].x < 0.5)\n"
+	"			{\n"
+	"				vec3 reflectance = model == 2 ? tm : mix(h2u[47].rgb, h2u[48].rgb, edge);\n"
+	"				vec3 kenv = min(h2u[45].x * h2u[46].x * h2u[51].rgb * reflectance, vec3(1.0));\n"
+	"				vec3 karea = min(h2u[45].x * h2u[45].w * (model == 2 ? h2u[49].rgb : h2u[47].rgb), vec3(1.0));\n"
+	"				if (h2u[44].y > 0.5)\n"
+	"					shown_env = cube_at(rd, h2u[48].w, row) * kenv * E * mask * h2u[52].y;\n"
+	"				shown_area = karea * E * mask * h2u[52].z;\n"
+	"			}\n"
+	"			else\n"
+	"			{\n"
+	"				if (h2u[44].y > 0.5)\n"
+	"					shown_env = cube_at(rd, h2u[48].w, row) * h2u[51].rgb * h2u[46].x * mask * h2u[45].x * max(area * st, vec3(0.001)) * h2u[52].y;\n"
+	"				shown_area = mask * h2u[45].x * st * h2u[45].w * max(area, vec3(0.0)) * h2u[52].z;\n"
+	"			}\n"
 	"		}\n"
 	"		S = specular + shown_env + shown_area;\n"
 	"	}\n"
 	"	float dbg = h2u[39].z;\n"
+	"	if (dbg > 9.5 && dbg < 10.5) { float id = h2u[55].z; fragment_color = vec4(fract(id * 0.137), fract(id * 0.0731), fract(id * 0.0173), 1.0); return; }\n"
 	"	if (dbg > 0.5 && (dbg < 4.5 || dbg > 8.5)) { fragment_color = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
 	"	if (dbg > 0.5)\n"
 	"	{\n"
@@ -884,13 +965,14 @@ static boolean h3shine_pass_on;
 /* (rasterizer_environment_shine_begin) whether the pass is drawn at all */
 int h3_shine_pass_wanted(void)
 {
-	return h3t4_halo3() && h3t4.records && halo_custom_fragment_program && halo_custom_fragment_extra && h3shine_draw_wanted() &&
-		h2_materials_tier() != _h2_materials_cheap;
+	return h3t4_halo3() && h3t4.records && h3shine_pass_drawn();
 }
 
 /* (rasterizer_environment_shine_draw, its draw's lightmap stage set) the pass's program and textures for a material: TRUE
-drawn. material_color: the lightmap pass's colour (ARGB); bump_scale: the T0 coordinates' scale */
-int h3_shine_draw_begin(void const *shader_environment, unsigned long material_color, float const *bump_scale, float time)
+drawn. material_color: the lightmap pass's colour (ARGB); bump_scale: the T0 coordinates' scale; self_illumination_map: the
+shader's (the lightmap pass's relief is not drawn over one, h3_tex4_lightmap_pass) */
+int h3_shine_draw_begin(void const *shader_environment, unsigned long material_color, float const *bump_scale, short self_illumination_map,
+	float time)
 {
 	struct h3t4_record const *r;
 	struct h3o8_material const *m = NULL;
@@ -938,9 +1020,11 @@ int h3_shine_draw_begin(void const *shader_environment, unsigned long material_c
 	memcpy(u[51], gains, sizeof(gains));
 	/* (the lightmap pass's light: the texel's terms where its relief drew them) */
 	extension = h2_material_extension_get(shader_environment);
-	u[54][0] = page && h3shine_switch("HALO_H3_SHINE_DIFFUSE") && extension && (extension->flags & _h2_material_relative_bump_bit) &&
+	u[54][0] = page && h3shine_switch("HALO_H3_SHINE_DIFFUSE") && h3t4_switch("HALO_H3_TEX4_RELIEF", TRUE) && extension &&
+		(extension->flags & _h2_material_relative_bump_bit) && (self_illumination_map == NONE || (extension->flags & _h2_material_glow_added_bit)) &&
 		(r->kind == _h3t4_terrain || r->texture[3] != NONE) ? 1.0f : 0.0f;
 	u[54][1] = env_float("HALO_H3_SHINE_TERRAIN_AXES", 0.0f) > 0.5f ? 1.0f : 0.0f;
+	u[54][2] = (float)(r - h3t4.records);
 	u[54][3] = page ? 1.0f : 0.0f;
 	u[50][3] = area_mode;
 	if (e)
@@ -973,6 +1057,8 @@ int h3_shine_draw_begin(void const *shader_environment, unsigned long material_c
 			u[53][i] = r->add * r->add_colour[i];
 		}
 		u[53][3] = r->add_by_alpha ? 1.0f : 0.0f;
+		/* (the strengths' rule: the level's, or the object program's - HALO_H3_SHINE_STRENGTH=object) */
+		u[52][0] = HALO_ENV_TICK("HALO_H3_SHINE_STRENGTH") && !strcmp(HALO_ENV_TICK("HALO_H3_SHINE_STRENGTH"), "object") ? 1.0f : 0.0f;
 		u[47][3] = 4.0f * m->env_roughness_scale * m->roughness;
 		/* (the reflection: its own cube, or the atlas with each texel's row) */
 		if (m->environment == 1 && m->static_cube != NONE && h3t4_bind(8, m->static_cube, 4))
@@ -1008,9 +1094,9 @@ int h3_shine_draw_begin(void const *shader_environment, unsigned long material_c
 		if (logged && !logged[r - h3t4.records])
 		{
 			logged[r - h3t4.records] = 1;
-			platform_log("h3 shine: %s: kind %d page %d model %.0f environment %.0f (side %.0f rows %.0f) specular %.3f roughness %.3f "
-				"analytical %.3f area %.3f environment %.3f, lightmap light %.0f", r->name, (int)r->kind, (int)page, u[43][0], u[43][1], u[43][2],
-				u[43][3], u[44][0], u[44][1], u[44][2], u[44][3], u[45][0], u[54][0]);
+			platform_log("h3 shine: %s (record %ld): kind %d page %d model %.0f environment %.0f (side %.0f rows %.0f) specular %.3f roughness %.3f "
+				"analytical %.3f area %.3f environment %.3f, lightmap light %.0f", r->name, (long)(r - h3t4.records), (int)r->kind, (int)page, u[43][0],
+				u[43][1], u[43][2], u[43][3], u[44][0], u[44][1], u[44][2], u[44][3], u[45][0], u[54][0]);
 		}
 	}
 	halo_custom_fragment_program(h3shine_source, &u[0][0], H3SHINE_UNIFORMS);

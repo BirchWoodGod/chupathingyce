@@ -598,9 +598,10 @@ H3_ALIGN static void h3t4_plain(struct build *build, struct shader *s, unsigned 
 	unsigned long group_tag, int albedo);
 /* (port/linux/game/halo3/h3_shine.inc) the lightmap's terms kept per texel for the per-pixel light */
 H3_ALIGN static void h3shine_place(struct build *build, long kept);
-H3_ALIGN static void h3shine_texel_cluster(long index, short cluster);
+H3_ALIGN static void h3shine_texel_cluster(long index, short cluster, int along);
 H3_ALIGN static short h3shine_cluster_at(long index);
-H3_ALIGN static void h3shine_frame_vote(unsigned char const *a, unsigned char const *b, unsigned char const *c);
+H3_ALIGN static int h3shine_along_at(long index);
+H3_ALIGN static int h3shine_frame_vote(unsigned char const *a, unsigned char const *b, unsigned char const *c);
 H3_ALIGN static void h3shine_bake(struct build *build, float exposure);
 H3_ALIGN static void h3shine_level_cubes(unsigned long bsp, long const *entries, long count);
 H3_ALIGN static void h3shine_cubes_make(struct build *build);
@@ -8846,8 +8847,8 @@ H3_ALIGN static void normal_chart_normal(float u, float v, float normal[3])
 
 /* a triangle's normals into the texels its lightmap coordinates cover (a
 texel of the triangle's rim too: the sampler reads a little past it), and
-its cluster (h3_shine.inc) */
-H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv, float const *normals, short cluster)
+its cluster and which way its binormal runs along v (h3_shine.inc) */
+H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv, float const *normals, short cluster, int along)
 {
 	float x[3], y[3], area, margin;
 	long x0, x1, y0, y1, px, py;
@@ -8892,7 +8893,7 @@ H3_ALIGN static void lightprobe_normals_add(struct build *build, float const *uv
 				{
 					for (k = 0; k < 3; k++)
 						o[k] = w0 * normals[k] + w1 * normals[3 + k] + w2 * normals[6 + k];
-					h3shine_texel_cluster(py * LIGHTPROBE_KEPT + px, cluster);
+					h3shine_texel_cluster(py * LIGHTPROBE_KEPT + px, cluster, along);
 				}
 			}
 		}
@@ -9538,7 +9539,8 @@ H3_ALIGN static void lightprobe_bake(struct build *build)
 						o[2] += n[2];
 						/* (its cluster a neighbour's: h3_shine.inc) */
 						if (h3shine_cluster_at(y * LIGHTPROBE_KEPT + x) < 0)
-							h3shine_texel_cluster(y * LIGHTPROBE_KEPT + x, h3shine_cluster_at((y + dy) * LIGHTPROBE_KEPT + x + dx));
+							h3shine_texel_cluster(y * LIGHTPROBE_KEPT + x, h3shine_cluster_at((y + dy) * LIGHTPROBE_KEPT + x + dx),
+								h3shine_along_at((y + dy) * LIGHTPROBE_KEPT + x + dx));
 					}
 				}
 			}
@@ -10333,8 +10335,8 @@ H3_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 						uv[2 * k + 1] = s->lightmap_coordinates[2 * corners[k] + 1];
 						memcpy(normals + 3 * k, bake_normals + 3 * used_corners[k], 3 * sizeof(float));
 					}
-					lightprobe_normals_add(build, uv, normals, cluster);
-					h3shine_frame_vote(out + a * COMPRESSED_VERTEX_SIZE, out + b * COMPRESSED_VERTEX_SIZE, out + c * COMPRESSED_VERTEX_SIZE);
+					lightprobe_normals_add(build, uv, normals, cluster,
+						h3shine_frame_vote(out + a * COMPRESSED_VERTEX_SIZE, out + b * COMPRESSED_VERTEX_SIZE, out + c * COMPRESSED_VERTEX_SIZE));
 				}
 				write16(triangle, base + a);
 				write16(triangle + 2, base + c);

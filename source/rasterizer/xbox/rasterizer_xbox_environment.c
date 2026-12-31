@@ -3710,12 +3710,17 @@ boolean rasterizer_environment_halo2_specular_lightmap_draw(
 {
 	int halo2_mode_material_specular(void const *shader, float bump_scale_u, float bump_scale_v);
 	void halo2_mode_material_specular_end(void);
+	int h3_shine_owns_specular(void const *shader_environment);
 	struct shader_environment_definition *shader_environment = (struct shader_environment_definition *)
 		shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
 	struct pixel_shader_definition program;
 	real_vector4d texture_transform_constants[3];
 	real_vector4d eye;
 	int mask;
+
+	/* (a Halo 3 material whose highlight the shine pass draws: not drawn here too) */
+	if (h3_shine_owns_specular(shader_environment))
+		return TRUE;
 
 	if (shader_environment->environment.diffuse.bump_map.index == NONE ||
 		shader_environment->environment.diffuse.base_map.index == NONE)
@@ -3808,7 +3813,8 @@ are the material's record's. Added in the frame's square roots by the
 program itself (it adds the root of the sum less the root of the light
 already there) */
 int h3_shine_pass_wanted(void);
-int h3_shine_draw_begin(void const *shader_environment, unsigned long material_color, float const *bump_scale, float time);
+int h3_shine_draw_begin(void const *shader_environment, unsigned long material_color, float const *bump_scale, short self_illumination_map,
+	float time);
 void h3_shine_draw_end(void);
 void h3_shine_page(void const *lightmap_bitmap, void const *camera, void const *frustum);
 
@@ -3881,7 +3887,8 @@ void rasterizer_environment_shine_draw(
 		shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
 	if (!h3_shine_draw_begin(shader_environment,
 		real_rgb_color_to_pixel32(&shader_environment->environment.diffuse.material_color),
-		&shader_environment->environment.diffuse.runtime_bump_map_scale.i, global_frame_parameters.game_time_sec))
+		&shader_environment->environment.diffuse.runtime_bump_map_scale.i, shader_environment->environment.self_illumination.map.index,
+		global_frame_parameters.game_time_sec))
 	{
 		return;
 	}
