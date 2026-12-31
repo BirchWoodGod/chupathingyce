@@ -35,7 +35,8 @@ Drawn:
 - after the texture pass, one pass more (rasterizer_xbox_environment.c rasterizer_environment_shine_*): the specular
   terms from the texel's light, added to the frame. The highlight is the object program's (h3_obj8.inc: cook-torrance or
   two-lobe phong lobe of the dominant light). The reflection is the cube's colour along the reflected view - the
-  cluster's cube from the atlas, or the material's own - times specular coefficient x environment contribution x env tint
+  cluster's cube from the atlas (a material whose environment is its own static cube keeps its folded share and takes
+  the highlight alone: h3_shine_draw_begin) - times specular coefficient x environment contribution x env tint
   x the reflectance at this view, the area light specular coefficient x area contribution x the face-on tint, each held
   to 1 and times the light on the surface: the strengths the level's folded shares were matched to the original at
   (h3_level.c material_env_share), now spread by the cube and the view. The object program's own strengths (the cube
@@ -55,7 +56,7 @@ Settings: display.lighting "xbox" none of it drawn; HALO_H3_SHINE=0 none made or
 row says); HALO_H3_SHINE_MAKE=0 none made; a level made for the Vita (HALO_H3_VITA_MAKE=1, the Vita's build) none made.
 HALO_H3_SHINE_DIFFUSE=0 the relief as before; HALO_H3_SHINE_PASS=0 no specular pass (the shares folded, the engine's
 highlight and reflection as before); within the pass _SPECULAR=0 no highlight, _AREA=0 no area light, _ENV=0 no
-reflection, _TERRAIN=0 a terrain's cube as before. HALO_H3_SHINE_DEBUG=n: 1 the bent normal, 2 the light over the lightmap's, 3 the
+reflection, _TERRAIN=0 a terrain's cube as before, _STATIC_CUBES=1 a material's own static cube drawn too. HALO_H3_SHINE_DEBUG=n: 1 the bent normal, 2 the light over the lightmap's, 3 the
 texel's normal, 4 the dominant light, 5 the specular terms alone, 6 the reflection alone, 7 the area light alone, 8 the
 cube row. HALO_H3_SHINE_LOG=1.
 */
@@ -726,21 +727,26 @@ H3_ALIGN static struct h3shine_terrain const *h3shine_terrain_of(struct h3t4_rec
 	return e->valid && e->cube != NONE ? e : NULL;
 }
 
-/* (h3_tex4_texture_pass) whether the pass draws this material's area and environment share: its texture pass folds none */
+/* (h3_tex4_texture_pass) whether the pass draws this material's area and environment share: its texture pass folds none.
+A material whose environment is its own static cube keeps its folded share and gets the highlight alone (h3_shine_draw_begin) */
 H3_ALIGN static boolean h3shine_takes_fold(struct h3t4_record const *r)
 {
-	return h3shine_pass_drawn() && h3shine_plain_material(r) != NULL;
+	struct h3o8_material const *m;
+
+	return h3shine_pass_drawn() && (m = h3shine_plain_material(r)) != NULL && m->environment != 1;
 }
 
 /* (HALO3_HOOK_SHINE_REFLECTION, the engine's reflection pass) a material whose reflection the pass draws - a terrain's
-own cube, a plain material's own or its cluster's -: not drawn there too */
+own cube, a plain material's cluster cube -: not drawn there too */
 int h3_shine_owns_reflection(void const *shader_environment)
 {
 	struct h3t4_record const *r;
+	struct h3o8_material const *m;
 
 	if (!h3t4_halo3() || !h3shine_pass_drawn() || !(r = h3t4_level_record_of(shader_environment)))
 		return FALSE;
-	return h3shine_terrain_of(r) != NULL || h3shine_plain_material(r) != NULL;
+	return h3shine_terrain_of(r) != NULL || ((m = h3shine_plain_material(r)) != NULL &&
+		(m->environment != 1 || h3t4_switch("HALO_H3_SHINE_STATIC_CUBES", FALSE)));
 }
 
 /* (the engine's specular lightmap pass, rasterizer_environment_halo2_specular_lightmap_draw) a plain material whose
@@ -806,7 +812,7 @@ static char const h3shine_source[] =
 	"	float gv = dot(n0, n0) > 0.5625 ? 1.0 : -1.0;\n"
 	"	n0 = page ? normalize(n0) : normalize(cross(dp1, dp2)) * (dot(cross(dp1, dp2), v) < 0.0 ? -1.0 : 1.0);\n"
 	"	vec3 albedo, n = n0, t = vec3(0.0, 0.0, 1.0);\n"
-	"	float mask = 1.0;\n"
+	"	float mask = 1.0, share_mask = 1.0;\n"
 	"	vec4 w = vec4(0.0);\n"
 	"	vec4 ba = vec4(1.0);\n"
 	"	if (h2u[1].x > 1.5)\n"
@@ -825,6 +831,9 @@ static char const h3shine_source[] =
 	"		vec3 detail = (has(1) > 0.5 ? lin(dt.rgb, 1) : vec3(has(1) > 0.1 ? 1.0 / h2u[1].w : 1.0)) * (has(2) > 0.5 ? lin(d2.rgb, 2) * h2u[1].w : vec3(1.0));\n"
 	"		albedo = lin(bt.rgb, 0) * detail;\n"
 	"		mask = h2u[33].z > 0.5 ? clamp(bt.a * dt.a * d2.a * h2u[33].w, 0.0, 1.0) : 1.0;\n"
+	/* (the reflection's and the area light's mask: the base's alpha where the level's share of them was folded by it -
+	the make's own reading of the material's specular mask, h3_level.c material_env_share -, else the template's) */
+	"		share_mask = h2u[54].w > 0.5 ? clamp(bt.a * dt.a * d2.a * h2u[33].w, 0.0, 1.0) : mask;\n"
 	"		if (has(3) > 0.5 && h2u[52].w > 0.0)\n"
 	"		{\n"
 	"			vec2 b = texture(tex7, xf(3, uv)).rg * 2.0 - 1.0;\n"
@@ -927,8 +936,8 @@ static char const h3shine_source[] =
 	"				vec3 kenv = min(h2u[45].x * h2u[46].x * h2u[51].rgb * reflectance, vec3(1.0));\n"
 	"				vec3 karea = min(h2u[45].x * h2u[45].w * (model == 2 ? h2u[49].rgb : h2u[47].rgb), vec3(1.0));\n"
 	"				if (h2u[44].y > 0.5)\n"
-	"					shown_env = cube_at(rd, h2u[48].w, row) * kenv * E * mask * h2u[52].y;\n"
-	"				shown_area = karea * E * mask * h2u[52].z;\n"
+	"					shown_env = cube_at(rd, h2u[48].w, row) * kenv * E * share_mask * h2u[52].y;\n"
+	"				shown_area = karea * E * share_mask * h2u[52].z;\n"
 	"			}\n"
 	"			else\n"
 	"			{\n"
@@ -940,7 +949,8 @@ static char const h3shine_source[] =
 	"		S = specular + shown_env + shown_area;\n"
 	"	}\n"
 	"	float dbg = h2u[39].z;\n"
-	"	if (dbg > 9.5 && dbg < 10.5) { float id = h2u[55].z; fragment_color = vec4(fract(id * 0.137), fract(id * 0.0731), fract(id * 0.0173), 1.0); return; }\n"
+	"	if (dbg > 9.5 && dbg < 10.5) { float id = h2u[55].z; fragment_color = vec4(mod(id, 8.0), mod(floor(id / 8.0), 8.0), floor(id / 64.0), 16.0) / 16.0; return; }\n"
+	/* (1..4 and 9: the relief's views - this pass draws nothing; 11 and past: nothing, the relief as it draws) */
 	"	if (dbg > 0.5 && (dbg < 4.5 || dbg > 8.5)) { fragment_color = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
 	"	if (dbg > 0.5)\n"
 	"	{\n"
@@ -1059,8 +1069,16 @@ int h3_shine_draw_begin(void const *shader_environment, unsigned long material_c
 		/* (the strengths' rule: the level's, or the object program's - HALO_H3_SHINE_STRENGTH=object) */
 		u[52][0] = HALO_ENV_TICK("HALO_H3_SHINE_STRENGTH") && !strcmp(HALO_ENV_TICK("HALO_H3_SHINE_STRENGTH"), "object") ? 1.0f : 0.0f;
 		u[47][3] = 4.0f * m->env_roughness_scale * m->roughness;
-		/* (the reflection: its own cube, or the atlas with each texel's row) */
-		if (m->environment == 1 && m->static_cube != NONE && h3t4_bind(8, m->static_cube, 4))
+		/* (the reflection: the atlas with each texel's row. A material's own static cube is not drawn: drawn by the level's
+		strengths, Narrows' dark walls (chill_wall02pp: albedo under 0.1, environment contribution 1.5, the icy chill_blue
+		cube) read 15 times their diffuse light where the original's are dark, so such a material keeps the share its texture
+		pass folds and the engine's own reflection, and takes the highlight alone. HALO_H3_SHINE_STATIC_CUBES=1: drawn here) */
+		if (m->environment == 1 && !h3t4_switch("HALO_H3_SHINE_STATIC_CUBES", FALSE))
+		{
+			u[51][1] = u[51][2] = 0.0f;
+			u[53][0] = u[53][1] = u[53][2] = 0.0f;
+		}
+		else if (m->environment == 1 && m->static_cube != NONE && h3t4_bind(8, m->static_cube, 4))
 		{
 			u[43][1] = 1.0f;
 			u[43][2] = (float)m->static_side;
