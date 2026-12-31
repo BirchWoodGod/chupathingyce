@@ -72,6 +72,8 @@ outside Halo 3 and ODST.
 #include "game/game_engine.h"
 #include "game/players.h"
 #include "game/local_players.h"
+#include "main/main.h"
+#include "interface/player_ui.h"
 #include "interface/ui_widget.h"
 #include "memory/data.h"
 #include "networking/network_game_globals.h"
@@ -2045,12 +2047,7 @@ boolean h3_film_theater_play(struct h3_film_entry const *entry)
 	between its ticks, h3_film_campaign.inc -, from its start: a clip of one is not made, nor is it sought through) */
 	if (h3_film_is_campaign())
 	{
-		void main_set_map_name(char const *map_name);
-		void main_disallow_persistent_storage(void);
-		void main_set_difficulty(short difficulty);
 		void h3_coop_solo_start(void);
-		void player_ui_set_single_player_local_player_controller(short local_player_index, short controller_index);
-		extern short player_spawn_count;
 
 		char level[H3_FILM_PATH];
 		char const *base = h3_film_map_base(h3_film.setup.map_name);
