@@ -174,7 +174,7 @@ H3_ALIGN static boolean h3t4_halo3(void);
 struct h3t4_record;
 /* (port/linux/game/halo3/h3_shine.inc: the lightmap's terms kept per texel, the relief and the pass drawn from them) */
 H3_ALIGN static void h3shine_reset(void);
-H3_ALIGN static boolean h3shine_relief(struct h3t4_record const *r, float (*u)[4]);
+H3_ALIGN static boolean h3shine_relief(float (*u)[4]);
 H3_ALIGN static boolean h3shine_takes_fold(struct h3t4_record const *r);
 H3_ALIGN static void h3shine_terrain_read(struct build *build, struct h3t4_record const *r, long index, unsigned long postprocess,
 	long template_tag);
@@ -2090,7 +2090,7 @@ boolean h3_tex4_lightmap_pass(void const *shader_environment, unsigned long mate
 	/* (the relief's strength: the extension's, relief_once here - Halo 3's materials) */
 	h3t4_uniforms[31][3] = (extension->flags & _h2_material_relief_once_bit) ? 1.0f : (float)h2_material_level_relief();
 	/* (the light at each pixel's bent normal from the texel's own terms, where they are kept) */
-	h3shine_relief(r, h3t4_uniforms);
+	h3shine_relief(h3t4_uniforms);
 	halo_custom_fragment_program(h3t4_lightmap_source, &h3t4_uniforms[0][0], 43);
 	h3t4.pass_on = TRUE;
 	return TRUE;

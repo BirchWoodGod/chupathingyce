@@ -98,7 +98,7 @@ static struct
 	float region[4];                   /* the lightmap page's coordinates to the store's: scale x y, offset x y */
 	unsigned long page_offset;         /* the lightprobe page's pixels in the level's virtual file */
 	float texel_scale;                 /* the lightmap texel's scale (0.5 with the doubling pass) */
-	float frame_signs[2];              /* the bump's x along +u (1) or -u, its y along +v or -v */
+	float frame_signs[2];              /* the bump's x along +u (1) or -u; its y's way is each texel's (1 here) */
 	unsigned long long bytes;          /* its textures' bytes as made */
 	/* (the render thread's) */
 	unsigned long page_now;            /* the lightmap page being drawn (its pixels' offset), 0 none */
@@ -686,9 +686,8 @@ H3_ALIGN static boolean h3shine_common(float (*u)[4], int first, float on)
 
 /* (h3_tex4_lightmap_pass, its slots bound and uniforms made) the relief lit by the texel's terms: S0..S2 at units 9..11
 (tex13..15). FALSE: the relief as before */
-H3_ALIGN static boolean h3shine_relief(struct h3t4_record const *r, float (*u)[4])
+H3_ALIGN static boolean h3shine_relief(float (*u)[4])
 {
-	(void)r;
 	if (!h3shine_draw_wanted() || !h3shine_on_page() || !h3shine_switch("HALO_H3_SHINE_DIFFUSE"))
 		return FALSE;
 	return h3shine_common(u, 9, 1.0f);
